@@ -492,7 +492,7 @@ internal fun Vault.forgetWorkspaces(ids: Collection<String>, words: String = Fam
         // An ended session's cleanup touches nothing: the copies there now may be the next session's.
         if (closed) return gone
         for (id in theirs) familyEpochs.compute(id.lowercase()) { _, old -> ((old?.first ?: 0L) + 1) to words }
-        FamilyCopies.delete(context.cacheDir, context.filesDir, theirs)
+        FamilyCopies.delete(context.cacheDir, theirs)
         // The sealed thumbnails and rows kept of them too: what is still on its way finds the count moved and is not kept
         // (Vault.thumbnail, FamilyMirror.commit).
         val went = letGoKept(theirs, rows)
@@ -551,9 +551,20 @@ fun Vault.forgetFamilyCopies(ids: Collection<String>) {
     synchronized(familyCopiesLock) {
         if (closed) return
         for (id in ids) familyEpochs.compute(id.lowercase()) { _, old -> ((old?.first ?: 0L) + 1) to FamilyWords.OPEN_AGAIN }
-        FamilyCopies.delete(context.cacheDir, context.filesDir, ids)
+        FamilyCopies.delete(context.cacheDir, ids)
     }
     if (ids.isNotEmpty()) familyState.revoked()
+}
+
+/*
+ * What other apps wrote to the files of a family that ended and that was never sent, deleted: only FamilySync.end asks. The
+ * folders are let go of in the same hold of the copies lock, so no edit is made in them after. False when something stayed,
+ * or the session is over.
+ */
+internal fun Vault.endFamilyEdits(groupId: String, ids: Collection<String>): Boolean = synchronized(familyCopiesLock) {
+    if (closed) return false
+    forgetFamilyCopies(ids)
+    FamilyCopies.deleteEdits(context.filesDir, ids, groupId)
 }
 
 /*

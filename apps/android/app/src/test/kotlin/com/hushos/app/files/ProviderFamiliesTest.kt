@@ -20,6 +20,7 @@ import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyWordsSince
 import com.hushos.app.data.vault.familyGuardKept
+import com.hushos.app.data.vault.familyEpoch
 import com.hushos.app.data.vault.forgetFamilyCopies
 import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.transfers.Reservations
@@ -125,8 +126,8 @@ class ProviderFamiliesTest {
      * file as the app opened it being the row this vault holds. The file's slot.
      */
     private fun writeBack(families: ProviderFamilies, doc: FamilyDoc.Node, edit: File,
-                          opened: com.hushos.app.data.vault.Opened = families.vault.item(doc.workspaceId, doc.nodeId)!!, epoch: Long = families.epochOf(doc)): String {
-        assertTrue("the save wasn't kept", families.save(doc, edit, opened, epoch))
+                          opened: com.hushos.app.data.vault.Opened = families.vault.item(doc.workspaceId, doc.nodeId)!!): String {
+        assertTrue("the save wasn't kept", families.save(doc, edit, opened))
         return WriteBacks.slotOf(doc.workspaceId, doc.nodeId)
     }
 
@@ -200,7 +201,7 @@ class ProviderFamiliesTest {
                     { provider.openDocument(file, "w", null) }, { provider.createDocument(folder, "text/plain", "New.txt") }))
                     assertThrows(FileNotFoundException::class.java) { ask() }
             }
-            provider.onFamilyEditClosed(null, families, doc, edit, opened, epoch)
+            provider.onFamilyEditClosed(null, families, doc, edit, opened)
             assertEquals("written before", File(WriteBacks.dir(app, slot), WriteBacks.pending(app, slot)!!.id + ".bin").readText())
 
             // Unlocked, and then removed from the family: what was opened before the lock is let go of with the rest.
@@ -943,9 +944,9 @@ class ProviderFamiliesTest {
     }
 
     /*
-     * Left elsewhere after Files opened the file and before it wrote it back: the close keeps nothing (the folder's
-     * invalidation count moved since the open read it), so no plaintext reaches the queue and nothing is sent. Fails if a
-     * save is kept for a family let go of after its open, on the strength of roots or rows loaded before the leave.
+     * Left elsewhere after Files opened the file and before it wrote it back: the close keeps nothing (the leave took the edit),
+     * so no plaintext reaches the queue and nothing is sent. Fails if a save is kept for a family that ended after its open, on
+     * the strength of roots or rows loaded before the leave.
      */
     @Test
     fun aWriteBackAfterTheFamilyWentElsewhereKeepsNothing() {
@@ -960,12 +961,8 @@ class ProviderFamiliesTest {
         assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
         assertEquals(listOf("family:${family.groupId}"), familyRoots(provider))
         assertTrue(phone.sync.leave(family.groupId) is FamilySync.Leaving.Left)
-        // The leave deleted the family's copies, the edit among them; as if this one had outlived it, so only the
-        // provider's own check of the family stands between it and the server.
-        edit.parentFile!!.mkdirs()
-        edit.writeText("not sent")
         val sent = server.requests.size
-        assertFalse(families.save(doc, edit, opened, epoch))
+        assertFalse(families.save(doc, edit, opened))
         assertFalse("a save of a family let go of reached the queue", WriteBacks.dir(app, slot).exists())
         assertTrue(jobs(slot).isEmpty())
         assertEquals(emptyList<String>(), driveWritesSince(sent))
@@ -2129,29 +2126,96 @@ class ProviderFamiliesTest {
         assertEquals("save the disk refused", serverText())
     }
 
+    /* Everything other apps wrote to the family's files that isn't in the queue yet. */
+    private fun unsentEdits() = FamilyCopies.edits(app.filesDir, family.workspaceId)!!.walkTopDown().filter { it.isFile && !it.name.endsWith(".json") }.toList()
+
+    /* A save of the family's file its slot refuses (a full disk): its edit kept, and the row that Retries it. */
+    private fun refusedByTheDisk(provider: HushOSDocumentsProvider, text: String): com.hushos.app.data.transfers.FailedTransfer {
+        WriteBacks.fault = { at -> if (at == "copy") { WriteBacks.fault = null; throw java.io.IOException("No space left on device") } }
+        ParcelFileDescriptor.AutoCloseOutputStream(provider.openDocument(file, "w", null)).use { it.write(text.toByteArray()) }
+        org.robolectric.Shadows.shadowOf(WriteBacks.closes.looper).idle()
+        return com.hushos.app.data.transfers.FailedTransfers.of(app).all().single { it.stage != null }
+    }
+
     /*
-     * A family save that couldn't be kept left its edit and a retry row; then another vault lets the family's folder go (a
-     * refusal or a removal the app found). The row's Retry keeps nothing in the queue: the edit goes and the row says the
-     * account isn't in the family any more. Fails if a Retry moves a revoked family's edit into the queue, or leaves its
-     * row offering a Retry.
+     * Another app has a family file open, or its save waits for a Retry, while a check of the family is refused, its list leaves the
+     * folder out, this phone's record of it can't be read, or its screen is cleared. None of that ends the family: the save is kept,
+     * waits while the server won't let it up, and is sent once the family is accepted. Fails if anything but the end of the family ends a save.
      */
     @Test
-    fun aRetryOfAFamilySaveAfterItsFolderWasLetGoOfKeepsNothing() {
-        val provider = provider()
-        rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
-        WriteBacks.beforeSlotId = { WriteBacks.beforeSlotId = null; throw java.io.IOException("No space left on device") }
-        ParcelFileDescriptor.AutoCloseOutputStream(provider.openDocument(file, "w", null)).use { it.write("save the disk refused".toByteArray()) }
-        org.robolectric.Shadows.shadowOf(WriteBacks.closes.looper).idle()
-        val row = com.hushos.app.data.transfers.FailedTransfers.of(app).all().single()
-        Vault(app, DriveApi(Shared.session(app)!!)).forgetFamilyCopies(listOf(family.workspaceId))
-        // The cleanup deleted the edit; as if this one had outlived it, so only the revocation count stands in the way.
-        File(row.file!!).apply { parentFile!!.mkdirs(); writeText("save the disk refused") }
-        assertFalse(TransferQueue.retry(app, row))
-        assertNull("a revoked family's edit reached the queue", WriteBacks.pending(app, slot))
-        assertFalse(File(row.file!!).exists())
-        val after = com.hushos.app.data.transfers.FailedTransfers.of(app).all().single()
-        assertEquals(com.hushos.app.data.families.FamilyWords.NOT_IN_FAMILY, after.reason)
-        assertTrue("the row still offers a Retry", after.sourceGone())
+    fun aFamilySaveIsKeptUntilTheFamilyIsAcceptedAgain() {
+        for (way in listOf("refused", "folder not listed", "record unreadable", "screen cleared")) for (open in listOf(true, false)) {
+            val case = "$way, ${if (open) "still open" else "waiting for a Retry"}"
+            val provider = provider()
+            rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+            val phone = family.phone()
+            assertTrue(case, phone.sync.sync(family.summary) is FamilyState.Accepted)
+            rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+            val pfd = if (open) provider.openDocument(file, "w", null) else null
+            val row = if (open) null else refusedByTheDisk(provider, case)
+            val epoch = phone.vault.familyEpoch(family.workspaceId)
+            when (way) {
+                "refused" -> server.falseReply = { _, path -> if (path.endsWith("/rosters")) 403 to org.json.JSONObject().put("code", "not-today").put("message", "Not now.") else null }
+                "folder not listed" -> family.areaListed = false
+                "record unreadable" -> phone.sync.dropRecord(family.groupId)
+                else -> phone.vault.forgetFamilyCopies(listOf(family.workspaceId))
+            }
+            if (way == "refused" || way == "folder not listed") phone.sync.sync(family.summary)
+            assertTrue("$case: the folder still stood", phone.vault.familyEpoch(family.workspaceId) > epoch)
+            assertEquals(case, 1, unsentEdits().size)
+            if (pfd != null) {
+                ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { it.write(case.toByteArray()) }
+                org.robolectric.Shadows.shadowOf(WriteBacks.closes.looper).idle()
+            } else assertTrue(case, TransferQueue.retry(app, row!!))
+            assertNotNull("$case: not in the queue", WriteBacks.pending(app, slot))
+            if (way == "refused" || way == "folder not listed") {
+                assertFalse(case, runJob(slot) == ListenableWorker.Result.success())
+                assertNotNull("$case: gone with a job the server refused", WriteBacks.pending(app, slot))
+                server.falseReply = null
+                family.areaListed = true
+                val waiting = com.hushos.app.data.transfers.FailedTransfers.of(app).all().single { it.slot == slot }
+                assertTrue(case, TransferQueue.retry(app, waiting))
+            }
+            assertEquals(case, ListenableWorker.Result.success(), runJob(slot))
+            assertEquals(case, serverText())
+        }
+    }
+
+    /*
+     * The family ends while another app has one of its files open and an earlier save waits for a Retry: this account left it, the
+     * server says it isn't in it (to a phone that knows nothing of its folders any more), or its member list forked. Both go, and
+     * neither the close nor the Retry puts anything in the queue; the edits of the own drive stay. Fails if what was never sent
+     * outlives the family, or an end takes more than the family's.
+     */
+    @Test
+    fun whatWasNeverSentGoesWithTheFamily() {
+        val own = WriteBacks.personalEdit(app, WriteBacks.Target(server.workspace, UUID.randomUUID().toString(), "own.txt", null, server.root), Shared.session(app)!!.userId).apply { writeText("own") }
+        for (way in listOf("not a member", "left", "forked")) {
+            family.notMember = false
+            family.listed = true
+            val provider = provider()
+            rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+            val phone = family.phone()
+            if (way != "not a member") assertTrue(way, phone.sync.sync(family.summary) is FamilyState.Accepted)
+            rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+            val row = refusedByTheDisk(provider, way)
+            val pfd = provider.openDocument(file, "w", null)
+            assertEquals(way, 2, unsentEdits().size)
+            when (way) {
+                "left" -> assertTrue(phone.sync.leave(family.groupId) is FamilySync.Leaving.Left)
+                "forked" -> phone.sync.refuse(family.groupId, fork = true)
+                else -> { family.notMember = true; assertEquals(FamilyState.Wiped, phone.sync.sync(family.summary)) }
+            }
+            assertEquals(way, emptyList<File>(), unsentEdits())
+            ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { it.write("late".toByteArray()) }
+            org.robolectric.Shadows.shadowOf(WriteBacks.closes.looper).idle()
+            assertFalse(way, TransferQueue.retry(app, row))
+            assertNull(way, WriteBacks.pending(app, slot))
+            assertEquals(way, emptyList<File>(), unsentEdits())
+            assertEquals(way, "own", own.readText())
+            com.hushos.app.data.transfers.FailedTransfers.of(app).forget(row.id)
+            family.leftUnmarked = emptySet()
+        }
     }
 
     /*
@@ -2197,7 +2261,7 @@ class ProviderFamiliesTest {
 
     /*
      * A family save can't be kept and its row can't be written either (the same full disk): the closed edit stays (under
-     * filesDir, where the family's revocation alone deletes it), and the next start gives it its row, whose Retry sends it.
+     * filesDir, where the family's end alone deletes it), and the next start gives it its row, whose Retry sends it.
      * Fails if a family save whose row couldn't be written loses its edit.
      */
     @Test
@@ -2458,27 +2522,27 @@ class ProviderFamiliesTest {
     }
 
     /*
-     * #266 P2: a family save's copy into the queue is made outside the copies lock, so a revocation (and a sign-out's close,
-     * which waits for that lock on the main thread) never waits for a whole file's copy; and a revocation landing during
-     * the copy keeps nothing: the copy is never published and goes. Fails if the copy holds the copies lock, or if a save
-     * revoked during its copy is published.
+     * #266 P2: a family save's copy into the queue is made outside the copies lock, so the family's end (and a sign-out's close,
+     * which waits for that lock on the main thread) never waits for a whole file's copy; and an end landing during the copy keeps
+     * nothing: the copy is never published and goes. Fails if the copy holds the copies lock, or if a save whose family ended
+     * during its copy is published.
      */
     @Test
-    fun aFamilySavesCopyHoldsNoCopiesLockAndKeepsNothingRevokedMeanwhile() {
+    fun aFamilySavesCopyHoldsNoCopiesLockAndKeepsNothingEndedMeanwhile() {
         val provider = provider()
         rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
-        var revoking: Thread? = null
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        var ending: Thread? = null
         WriteBacks.fault = { at ->
-            if (at == "fsync" && revoking == null) revoking = Thread {
-                Vault(app, DriveApi(Shared.session(app)!!)).forgetFamilyCopies(listOf(family.workspaceId))
-            }.apply { start(); join(5_000) }
+            if (at == "fsync" && ending == null) ending = Thread { phone.sync.refuse(family.groupId, fork = true) }.apply { start(); join(5_000) }
         }
-        ParcelFileDescriptor.AutoCloseOutputStream(provider.openDocument(file, "w", null)).use { it.write("revoked during its copy".toByteArray()) }
+        ParcelFileDescriptor.AutoCloseOutputStream(provider.openDocument(file, "w", null)).use { it.write("ended during its copy".toByteArray()) }
         org.robolectric.Shadows.shadowOf(WriteBacks.closes.looper).idle()
         WriteBacks.fault = null
-        revoking!!.join(10_000)
-        assertNull("a save revoked during its copy was published", WriteBacks.pending(app, slot))
-        assertEquals("a revoked save's copy was left", emptyList<String>(), WriteBacks.dir(app, slot).listFiles().orEmpty().map { it.name }.filter { it.contains(".bin") })
+        ending!!.join(10_000)
+        assertNull("a save whose family ended during its copy was published", WriteBacks.pending(app, slot))
+        assertEquals("an ended family's copy was left", emptyList<String>(), WriteBacks.dir(app, slot).listFiles().orEmpty().map { it.name }.filter { it.contains(".bin") })
         assertTrue(com.hushos.app.data.transfers.FailedTransfers.of(app).all().isEmpty())
     }
 

@@ -528,17 +528,7 @@ public actor FamilySync: FamilyJudge {
         // Accepted in this process and not refused since (a refusal drops the chain): open already.
         if chains[groupId] != nil, areasOf[groupId] != nil, ledger.isArea(workspaceId: areasOf[groupId]?.first ?? "") { return }
         let summary: GroupSummary
-        if let known = summaries[groupId] { summary = known } else {
-            let listed: [GroupSummary]
-            do { listed = try await list() } catch where Self.transient(error) {
-                // No answer is the network's: the queue waits for one, it doesn't fail the upload.
-                throw DriveAPI.noAnswer(error)
-            }
-            guard let found = listed.first(where: { $0.id.lowercased() == groupId.lowercased() }) else {
-                throw FamilyFailure.notInFamily
-            }
-            summary = found
-        }
+        if let known = summaries[groupId] { summary = known } else { summary = try await listedNow(groupId) }
         switch await sync(summary) {
         case .accepted: return
         case .failed(let words, .noAnswer): throw DriveAPIError.transport(words)
@@ -547,6 +537,23 @@ public actor FamilySync: FamilyJudge {
         case .failed(let words, _): throw FamilyFailure(message: words)
         case .wiped: throw FamilyFailure.notInFamily
         default: throw FamilyFailure(message: FamilyWords.openAgain)
+        }
+    }
+
+    /*
+     * The family as the list has it now, for something of somebody's that is to go into it. A list can leave a family out by
+     * mistake: only the server's own not-member ends it (`notInFamily`, and what this phone holds of it goes, as at any other
+     * end). Without an answer, or still served, it is the network's, to be asked again.
+     */
+    func listedNow(_ groupId: String) async throws -> GroupSummary {
+        do {
+            let listed = try await list()
+            if let found = listed.first(where: { $0.id.lowercased() == groupId.lowercased() }) { return found }
+            guard try await notMember(groupId) else { throw DriveAPIError.transport(FamilyWords.noAnswer) }
+            if unlisted(listed).contains(groupId.lowercased()) { _ = await removedNow(groupId) }
+            throw FamilyFailure.notInFamily
+        } catch where Self.transient(error) {
+            throw DriveAPI.noAnswer(error)
         }
     }
 

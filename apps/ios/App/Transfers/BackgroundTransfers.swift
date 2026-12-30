@@ -1511,15 +1511,22 @@ final class BackgroundTransfers {
 
     /*
      * This account is not in the family any more (its sync wiped it): every upload queued into the
-     * family's folders fails at once, its tasks stopped and its folder, plaintext included, removed.
+     * family's folders fails at once, its tasks stopped and its folder, plaintext included, removed; one that failed
+     * before and was kept for a Retry loses its file too.
      * The server's half is left: it refuses a member it no longer has, and its expiry releases it.
      * What was coming down to be kept from it just goes: the notice says what was kept went.
      */
     func endFamily(_ groupId: String) {
         removeKeeps(records.filter { $0.kind == .keep && $0.state != .done && $0.family?.groupId.lowercased() == groupId.lowercased() })
         familyWaits[groupId] = nil
-        let gone = records.filter { $0.family?.groupId.lowercased() == groupId.lowercased() && [.waiting, .sending, .finishing].contains($0.state) }
-        guard !gone.isEmpty else { return }
+        let theirs = records.filter { $0.kind == .upload && $0.family?.groupId.lowercased() == groupId.lowercased() }
+        let kept = theirs.filter(canRetry)
+        for record in kept {
+            update(record.id) { $0.message = FamilyWords.notInFamily; $0.sealed = nil; $0.etags = [:] }
+            drop(record.id)
+        }
+        let gone = theirs.filter { [.waiting, .sending, .finishing].contains($0.state) }
+        guard !(gone + kept).isEmpty else { return }
         for record in gone {
             sealing.removeValue(forKey: record.id)?.cancel()
             inFlight[record.id] = nil

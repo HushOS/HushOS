@@ -179,10 +179,10 @@ object WriteBacks {
     @Volatile internal var beforeSlotId: (() -> Unit)? = null
 
     /* A save's file as a failed row keeps it (FailedTransfer.stage), and back. */
-    fun encodeTarget(t: Target, familyEpoch: Long? = null, number: Long? = null, account: String? = null, quarantined: Long? = null): String = JSONObject().put("number", number ?: JSONObject.NULL).put("quarantined", quarantined ?: JSONObject.NULL).put("workspaceId", t.workspaceId).put("nodeId", t.nodeId).put("name", t.name)
+    fun encodeTarget(t: Target, number: Long? = null, account: String? = null, quarantined: Long? = null): String = JSONObject().put("number", number ?: JSONObject.NULL).put("quarantined", quarantined ?: JSONObject.NULL).put("workspaceId", t.workspaceId).put("nodeId", t.nodeId).put("name", t.name)
         .put("mime", t.mime ?: JSONObject.NULL).put("folder", t.folder).put("family", t.family ?: JSONObject.NULL)
         .put("familyWorkspace", t.familyWorkspace ?: JSONObject.NULL).put("root", t.root ?: JSONObject.NULL).put("replaces", t.replaces ?: JSONObject.NULL)
-        .put("familyEpoch", familyEpoch ?: JSONObject.NULL).put("account", account ?: JSONObject.NULL).toString()
+        .put("account", account ?: JSONObject.NULL).toString()
 
     /*
      * A staging row kept aside by a rebuild of unreadable bounds (its save can't be told from one landed or cancelled):
@@ -202,9 +202,6 @@ object WriteBacks {
 
     /* The save number a staging row's save was given as its app closed the file. */
     fun stagedNumber(json: String): Long? = runCatching { JSONObject(json).opt("number") as? Number }.getOrNull()?.toLong()
-
-    /* The family folder's revocation count a staging row was made under (null for this account's own drive). */
-    fun stagedEpoch(json: String): Long? = runCatching { JSONObject(json).opt("familyEpoch") as? Number }.getOrNull()?.toLong()
 
     fun decodeTarget(json: String): Target? = runCatching {
         val o = JSONObject(json)
@@ -255,8 +252,8 @@ object WriteBacks {
             }
         }
         // A family's: copied and synced under the slot's lock alone (staged: no look publishes or removes it), then published
-        // under whatever `publishUnder` holds (the copies lock a revocation's cleanup takes, its recheck first) for the short
-        // rename; not published (revoked meanwhile, the account gone, a step failing), the copy goes.
+        // under whatever `publishUnder` holds (the copies lock a family's end takes, its recheck first) for the short
+        // rename; not published (the family ended meanwhile, the account gone, a step failing), the copy goes.
         val id = Reservations.whileAccount(accountGeneration) { lockOf(slot).withLock { write(context, slot, target, edit, number, staged = true, intoEmptyAbove) } } ?: return null
         afterStaged?.invoke()
         var kept: Pending? = null
@@ -382,7 +379,7 @@ object WriteBacks {
 
     /*
      * Where another app's open of a file writes (filesDir/edits: durable, an account file a sign-out wipes; a family's under
-     * edits/family/<workspace>, which its revocation deletes): `<id>`, with the file it would replace beside it (`<id>.json`,
+     * edits/family/<workspace>, which its end deletes): `<id>`, with the file it would replace beside it (`<id>.json`,
      * written as the edit is made, while there is room). Closed, it is renamed `<id>.<number>.closed` (a rename needs no
      * room, so this holds on a full disk): from then on it is that save until it is kept in the slot, dismissed, or let
      * go of with its family or account, and nothing else deletes it.
@@ -489,7 +486,7 @@ object WriteBacks {
     /* The save number a closed edit was renamed with. */
     fun closedNumber(file: File): Long? = Regex("^[^.]+\\.(\\d+)\\.closed$").find(file.name)?.groupValues?.get(1)?.toLong()
 
-    /* An edit and its target gone: only once its save was kept, dismissed, or let go of. */
+    /* An edit and its target gone: only once its save was kept, dismissed, or gone with its family or account. */
     fun discardEdit(edit: File) {
         edit.delete()
         sidecarOf(edit).delete()
@@ -583,10 +580,8 @@ object WriteBacks {
                 }
             }
             // Its row before the bounds move past it: without one (a row refused), nothing is rebuilt yet.
-            // A family's: no revocation count is known for it here (a revocation deletes the edit, as it deletes every edit
-            // of the folder), so none moves past it.
             if (!kept(rescued) && !TransferQueue.stagingFailed(context, save.target, rescued, Exception("The save wasn't kept."), Reservations.generation,
-                    save.generation, save.target.familyWorkspace?.let { Long.MAX_VALUE }, quarantined = ceiling)) return null
+                    save.generation, quarantined = ceiling)) return null
             // Kept as the row's edit: out of the slot, so it is never sent from there.
             remove(dir, save.id)
             if (read(File(dir, RECORD), slot)?.id == save.id) File(dir, RECORD).delete()
@@ -602,14 +597,14 @@ object WriteBacks {
             } else {
                 val target = runCatching { decodeTarget(sidecarOf(aside).readText()) }.getOrNull() ?: continue
                 if (!TransferQueue.stagingFailed(context, target, aside, Exception("The save wasn't kept."), Reservations.generation, number,
-                        target.familyWorkspace?.let { Long.MAX_VALUE }, quarantined = ceiling)) return null
+                        quarantined = ceiling)) return null
             }
         }
         // An edit set aside before without its row: its row now.
         for ((aside, target, number) in asides) {
             if (kept(aside)) continue
             if (!TransferQueue.stagingFailed(context, target, aside, Exception("The save wasn't kept."), Reservations.generation, number,
-                    target.familyWorkspace?.let { Long.MAX_VALUE }, quarantined = ceiling)) return null
+                        quarantined = ceiling)) return null
         }
         // The other staging rows (an edit kept under its open name): kept aside too.
         for (row in runCatching { records.all() }.getOrDefault(emptyList()).filter { it.slot == slot && it.stage != null && quarantinedAt(it.stage) == null }) {

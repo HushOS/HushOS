@@ -26,6 +26,7 @@ import com.hushos.app.data.vault.ReplacedGround
 import com.hushos.app.data.vault.toRead
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.accountKeyVersion
+import com.hushos.app.data.vault.endFamilyEdits
 import com.hushos.app.data.vault.familyGuardKept
 import com.hushos.app.data.vault.familyGuardLeft
 import com.hushos.app.data.vault.familyGuardsForgotten
@@ -742,11 +743,12 @@ class FamilySync(
 
     /*
      * The family ended for this account: the server said it isn't in it (a wipe that couldn't finish included), or its member list
-     * forked. The one place that acts on it, whoever found the end: what is unsaved in its folders goes, those only the device record
-     * knows included, then the screens are told which folders they were (FamilyEnds). First of all that goes: a stop anywhere later
-     * leaves the family's record, and the next check does the rest. False when something stayed, which is no finished end either: it is
-     * noted on the disk until then, or held by the process where the phone won't write that either, and the next check finishes it
-     * before it asks the server anything (`finishEnd`). Whoever signed in since is told nothing.
+     * forked. The one place that acts on it, whoever found the end: what is unsaved in its folders goes (the text editor's, and what
+     * other apps wrote and was never sent), those only the device record knows included, then the screens are told which folders they were
+     * (FamilyEnds). First of all that goes: a stop anywhere later leaves the family's record, and the next check does the rest. False
+     * when something stayed, which is no finished end either: it is noted on the disk until then, or held by the process where the
+     * phone won't write that either, and the next check finishes it before it asks the server anything (`finishEnd`). Whoever signed
+     * in since is told nothing.
      * A member list that is refused is no end: the core's refusal doesn't say whether it is forged, older, or in a form this version
      * can't read. Nor is a check that only failed for now.
      */
@@ -754,12 +756,14 @@ class FamilySync(
         // Another session's phone now: what is unsaved, and the editors open, are none of this one's. Its own check finds the end.
         if (vault.closed) return false
         step?.invoke("end")
-        // With what an earlier one left.
+        // With what an earlier one left, and never this account's own drive, whatever a member list names.
         val workspaces = (workspaces + runCatching { records.readEnd(userId, groupId) }.getOrNull().orEmpty()).distinctBy { it.lowercase() }
+            .filter { !it.equals(vault.ownWorkspaceId, ignoreCase = true) }
         if (workspaces.isNotEmpty()) runCatching { records.putEnd(userId, groupId, workspaces) }
         step?.invoke("drafts")
         // Still noted, the next check would take what is unsaved by then.
-        val gone = vault.removeDrafts(DraftStore.of(vault.context), workspaces) && records.deleteEnd(userId, groupId)
+        val edits = vault.endFamilyEdits(groupId, workspaces)
+        val gone = vault.removeDrafts(DraftStore.of(vault.context), workspaces) && edits && records.deleteEnd(userId, groupId)
         step?.invoke("told")
         // Locked meanwhile, too: with the note gone, nothing else tells the editor that waits to open again.
         val another = Shared.session(vault.context)?.let { it.token != vault.api.session.token } == true

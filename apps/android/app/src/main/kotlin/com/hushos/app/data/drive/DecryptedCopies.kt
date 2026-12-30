@@ -140,19 +140,29 @@ object FamilyCopies {
 
     /*
      * Where the Files app writes a family file's new bytes until they go up (filesDir/edits/family/<workspace>: durable, so
-     * a save kept for a Retry outlives a cache clear; every forget of the workspace deletes it): apart from the copies,
-     * not among them, so an allowlist sweep (a vault's first, before its sync accepted anything) never deletes an edit
-     * still being written; every forget of the workspace deletes it with them.
+     * a save kept for a Retry outlives a cache clear): apart from the copies, not among them. Somebody's unsent work: only
+     * the family's end deletes it (`deleteEdits`), or the account's.
      */
     fun edits(files: File, workspaceId: String): File? =
         if (FamilyRecords.valid(workspaceId)) File(files, "${WriteBacks.EDITS}/family/${workspaceId.lowercase()}") else null
 
-    /* What a family's clear leaves of these workspaces' copies and edits: nothing. A folder the personal drive's id names holds none. */
-    fun delete(cache: File, files: File, workspaceIds: Collection<String>) {
-        for (id in workspaceIds) {
-            folder(cache, id)?.deleteRecursively()
-            edits(files, id)?.deleteRecursively()
+    /* What a family's clear leaves of these workspaces' read copies: nothing. A folder the personal drive's id names holds none. */
+    fun delete(cache: File, workspaceIds: Collection<String>) {
+        for (id in workspaceIds) folder(cache, id)?.deleteRecursively()
+    }
+
+    /*
+     * The unsent edits of a family that ended: those in its folders, and those whose target names the family (a folder nothing
+     * on this phone lists any more). Whether all of them went.
+     */
+    fun deleteEdits(files: File, workspaceIds: Collection<String>, groupId: String): Boolean {
+        val named = File(files, "${WriteBacks.EDITS}/family").listFiles().orEmpty().filter { workspace ->
+            workspace.walkTopDown().any { file ->
+                file.isFile && file.name.endsWith(".json") &&
+                    runCatching { WriteBacks.decodeTarget(file.readText())?.family }.getOrNull().equals(groupId, ignoreCase = true)
+            }
         }
+        return (workspaceIds.mapNotNull { edits(files, it) } + named).distinct().map { it.deleteRecursively() }.all { it }
     }
 
 }
