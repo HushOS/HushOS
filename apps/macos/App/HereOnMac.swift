@@ -3,9 +3,14 @@ import HushOSKit
 
 /*
  * "I'm here" on a Mac (Here): somebody brought HushOS to the front, opened its window from the menu bar, or signed in.
- * HushOS coming to the front as it starts is none: macOS brings it back by itself after a restart or an update, and so is
- * nothing it does from the menu bar or in Finder. A screen that sleeps or locks ends it, though the window stays in front, and
- * nothing counts behind it; unlocking the Mac with HushOS in front does.
+ *
+ * HushOS coming to the front as it starts says nothing by itself: macOS brings it back after a restart or an update too, its
+ * window with it, and can't tell that from a person's start. So after a start the first click or key press in its window
+ * counts, whoever started it. That is a person; a pointer that only moves over it isn't taken for one.
+ *
+ * A screen that sleeps or locks ends it, though the window stays in front, and nothing counts behind it. Unlocking the Mac
+ * with HushOS in front counts. So does HushOS coming to the front because the app before it quit: somebody is at that Mac.
+ * What it does from the menu bar's icon or in Finder with no window in front doesn't.
  */
 @MainActor
 final class HereOnMac {
@@ -17,6 +22,7 @@ final class HereOnMac {
     })
     private var started = false
     private weak var families: FamilySync?
+    private var firstUse: Any?
 
     init() {
         let on: (NotificationCenter, Notification.Name, @escaping @MainActor (HereOnMac) -> Void) -> Void = { [weak self] center, name, act in
@@ -40,6 +46,18 @@ final class HereOnMac {
             mine.away.remove(.locked)
             if NSApp.isActive { mine.pressed() }
         }
+        firstUse = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak self] event in
+            // The menu bar's icon has a window of its own, which is none of HushOS's.
+            nonisolated(unsafe) let pressed = event
+            MainActor.assumeIsolated { if pressed.window?.canBecomeMain == true { self?.used() } }
+            return event
+        }
+    }
+
+    private func used() {
+        if let firstUse { NSEvent.removeMonitor(firstUse) }
+        firstUse = nil
+        pressed()
     }
 
     private func left(_ why: Away) {
