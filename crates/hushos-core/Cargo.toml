@@ -27,8 +27,8 @@ serde = { version = "1.0.169", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 generic-array = "=0.14.7"
 sha2 = "0.10.9"
-# For the hash of a stored chunk alone (drive/content_root.rs): this release uses the processor's own SHA-256 where it
-# has it, about ten times faster, and is in the build already through ml-kem.
+# For the hash of a file's chunk alone, stored or in a backup (drive/content_root.rs): this release uses the
+# processor's own SHA-256 where it has it, about ten times faster, and is in the build already through ml-kem.
 sha2-chunks = { package = "sha2", version = "0.11" }
 chacha20poly1305 = "0.10"
 # HChaCha20 alone, for the key that opens one re-keyed record's origin (docs/integrity-design.md, "Re-keyed records"); the release chacha20poly1305 already uses.
@@ -42,7 +42,8 @@ digest = "0.10"
 thiserror = "2"
 # macro-scaffolding: from 0.33 a default feature; without it the export macros generate nothing,
 # so the library has no FFI functions and the bindings come out empty.
-uniffi = { version = "0.33", optional = true, default-features = false, features = [
+# Exactly this release: crates/uniffi-core-patched is made from it (PATCH.md there).
+uniffi = { version = "=0.33.0", optional = true, default-features = false, features = [
     "macro-scaffolding",
 ] }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
