@@ -12,16 +12,17 @@ use crate::drive::drive::{
     chunk_context, chunk_length, chunk_nonce, chunk_plaintext_len, sealing_layout, Content,
 };
 use crate::primitives::bytes::KEY_BYTES;
-use crate::primitives::error::{input, CoreResult};
+use crate::primitives::error::{input, CoreError, CoreResult};
 use chacha20::cipher::StreamCipher as _;
 use chacha20::XChaCha20;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use zeroize::Zeroizing;
 
 /// The most of a chunk's padding given out at once.
 const PIECE: u64 = 256 << 10;
 
-struct Sealing {
+/* A chunk on its way through its cipher, in whichever suite: `context` is the suite's own. */
+pub(crate) struct Sealing {
     cipher: XChaCha20,
     tag: ChunkTag,
     /* What is still to come: of the file's bytes, of the padding behind them, and the tag. */
@@ -31,10 +32,48 @@ struct Sealing {
 }
 
 impl Sealing {
-    fn seal(&mut self, mut piece: Vec<u8>) -> Vec<u8> {
-        self.cipher.apply_keystream(&mut piece);
-        self.tag.update(&piece);
-        piece
+    pub(crate) fn new(
+        content: &Content,
+        index: u64,
+        content_length: u64,
+        context: &[u8],
+    ) -> CoreResult<Self> {
+        let nonce = chunk_nonce(content, index)?;
+        let mut key = Zeroizing::new([0u8; KEY_BYTES]);
+        key.copy_from_slice(&content.key);
+        let (cipher, tag) = key_stream(&key, &nonce, context);
+        let file = chunk_length(content.plaintext_size, index);
+        let padding = chunk_plaintext_len(content_length, index) - file;
+        Ok(Sealing { cipher, tag, file, padding, ended: false })
+    }
+
+    /* `piece` is sealed where it lies. False, and nothing is done, where the chunk has fewer bytes of the file left. */
+    pub(crate) fn seal(&mut self, piece: &mut [u8]) -> bool {
+        let Some(left) = self.file.checked_sub(piece.len() as u64) else {
+            return false;
+        };
+        self.file = left;
+        self.through(piece);
+        true
+    }
+
+    /* The padding, a piece at a time, then the tag, then nothing. None while bytes of the file are missing. */
+    pub(crate) fn rest(&mut self) -> Option<Vec<u8>> {
+        if self.file > 0 {
+            return None;
+        }
+        if self.padding > 0 {
+            let mut next = vec![0; self.padding.min(PIECE) as usize];
+            self.padding -= next.len() as u64;
+            self.through(&mut next);
+            return Some(next);
+        }
+        Some(if std::mem::replace(&mut self.ended, true) { vec![] } else { self.tag.finish().to_vec() })
+    }
+
+    fn through(&mut self, piece: &mut [u8]) {
+        self.cipher.apply_keystream(piece);
+        self.tag.update(piece);
     }
 }
 
@@ -84,43 +123,34 @@ impl ChunkSealer {
         if index >= layout.chunk_count {
             return Err(input("chunk index is past the end"));
         }
-        let nonce = chunk_nonce(&content, index)?;
-        let mut key = Zeroizing::new([0u8; KEY_BYTES]);
-        key.copy_from_slice(&content.key);
-        let (cipher, tag) = key_stream(&key, &nonce, &chunk_context(&content, index, layout.chunk_count));
-        let file = chunk_length(content.plaintext_size, index);
-        let padding = chunk_plaintext_len(layout.content_length, index) - file;
-        let state = Mutex::new(Sealing { cipher, tag, file, padding, ended: false });
+        let context = chunk_context(&content, index, layout.chunk_count);
+        let state = Mutex::new(Sealing::new(&content, index, layout.content_length, &context)?);
         Ok(Arc::new(ChunkSealer { state }))
     }
 
     /// The next of the file's bytes in the chunk, sealed.
-    pub fn seal(&self, piece: Vec<u8>) -> CoreResult<Vec<u8>> {
-        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(left) = state.file.checked_sub(piece.len() as u64) else {
-            return Err(input("the chunk does not have the length its index requires"));
-        };
-        state.file = left;
-        Ok(state.seal(piece))
+    pub fn seal(&self, mut piece: Vec<u8>) -> CoreResult<Vec<u8>> {
+        if self.lock().seal(&mut piece) {
+            return Ok(piece);
+        }
+        Err(wrong_length())
     }
 
     /// What is stored behind the file's bytes: the padding, a piece at a time,
     /// then the tag, then nothing. Refused while bytes of the file are missing.
     pub fn rest(&self) -> CoreResult<Vec<u8>> {
-        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.file > 0 {
-            return Err(input("the chunk does not have the length its index requires"));
-        }
-        if state.padding > 0 {
-            let next = state.padding.min(PIECE);
-            state.padding -= next;
-            return Ok(state.seal(vec![0; next as usize]));
-        }
-        if std::mem::replace(&mut state.ended, true) {
-            return Ok(vec![]);
-        }
-        Ok(state.tag.finish().to_vec())
+        self.lock().rest().ok_or_else(wrong_length)
     }
+}
+
+impl ChunkSealer {
+    fn lock(&self) -> MutexGuard<'_, Sealing> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+fn wrong_length() -> CoreError {
+    input("the chunk does not have the length its index requires")
 }
 
 #[cfg(test)]

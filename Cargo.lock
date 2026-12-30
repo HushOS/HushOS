@@ -1432,6 +1432,7 @@ dependencies = [
  "hushos-core",
  "hushos-webp",
  "lopdf",
+ "md-5",
  "ml-dsa",
  "ml-kem",
  "opaque-ke",

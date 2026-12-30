@@ -138,6 +138,7 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 | `drive/reports_v3.rs`            | `packages/crypto/src/drive/reports-v3.ts`                                                                                      | Report suite 3, to an operator on version 3                                                                                                               |
 | `drive/content_root.rs`          | `packages/crypto/src/drive/content-root.ts`                                                                                    | One hash for each stored chunk, and the root the version's signature covers                                                                               |
 | `drive/content_v4.rs`            | `packages/crypto/src/drive/content-v4.ts`                                                                                      | Content suite 4: the version envelope, chunks and thumbnail of a file whose stored bytes are signed                                                       |
+| `drive/upload_sealing.rs`        |                                                                                                                                | `upload_suite`, `UploadSealer`: a file sealed in content suite 4 for upload, a hash for each part, and its version signed over them                       |
 | `drive/content_reading.rs`       | None yet                                                                                                                       | Reading a file in content suite 4: its list of hashes held to the signed root, before any chunk opens                                                     |
 | `drive/hash_reader.rs`           | None yet                                                                                                                       | The list of a file's hashes, made from the file where the server has none                                                                                 |
 | `drive/stored_pieces.rs`         | `packages/crypto/src/drive/stored-pieces.ts`                                                                                   | Where a chunk, a thumbnail or a range of the plain file is when a file is stored in several pieces                                                        |
@@ -489,6 +490,14 @@ Design: docs/identity-pq-design.md.
 - A version 1 signature doesn't cover a file in suite 4: its record is `Unchecked`, whoever signed it.
 - What a key change makes of an item with such a file waits (`judged_suite` in `look.rs`) until the web reads suite 4: every client gives one answer to one key change.
 - `StoredPieces` takes any cut of the file that has every byte once and no chunk in two pieces. Its places are the whole file's, so an app that asks for new addresses makes a new one and goes on.
+
+### Sealing an upload in suite 4 (`upload_sealing.rs`)
+
+- No app calls it yet, and it has no UniFFI export.
+- **Two contents never meet under one key and nonce.** `UploadSealer` makes both itself and seals each part once, whichever way it is asked and whatever became of it. Only an upload that knows the hash of every part beforehand (`part_hashes`) may seal one again, and holds the bytes to that hash first. Nothing takes a part's claim back.
+- A part has a hash only once it was opened again and compared, and the hash is of the bytes that are sent. Written in pieces, the file is read back and has to be what the writer gave out.
+- `record_to_publish` is an upload's last call: whatever can still say no comes before it. The root is over what this sealer sealed, never one a server names.
+- `upload_suite` has no way back from suite 4 to suite 3 for an account with version 3 keys.
 
 ### Links (`links.rs`)
 

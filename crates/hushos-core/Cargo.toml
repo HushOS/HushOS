@@ -30,6 +30,9 @@ sha2 = "0.10.9"
 # For the hash of a stored chunk alone (drive/content_root.rs): this release uses the processor's own SHA-256 where it
 # has it, about ten times faster, and is in the build already through ml-kem.
 sha2-chunks = { package = "sha2", version = "0.11" }
+# The MD5 of an uploaded part (drive/upload_sealing.rs), for file stores that check a part by nothing else. It proves
+# nothing to anybody but the store. In the build already through lopdf.
+md-5 = "0.11"
 chacha20poly1305 = "0.10"
 # HChaCha20 alone, for the key that opens one re-keyed record's origin (docs/integrity-design.md, "Re-keyed records"); the release chacha20poly1305 already uses.
 chacha20 = "0.9"
