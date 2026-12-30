@@ -421,6 +421,11 @@ public actor FamilySync: FamilyJudge {
     nonisolated let filesDomains: FamilyFilesDomains?
     /* Whether this session's families need the background check (FamilyWalkWork), as a join or route 2 finds. */
     public nonisolated let familyWork = FamilyWorkHook()
+    /* Told of each new list of families and each check that ended, whoever asked: what "I'm here" goes by (Here.swift). */
+    public nonisolated let looks = FamilyLooks()
+    /* The newest list of families, and how the last check of each ended (OwnKeys). */
+    var lists = NewestList()
+    var lastStates: [String: FamilyState] = [:]
 
     /*
      * The screens' listener for `releases`, handed this sync on each post. It never holds the sync
@@ -439,6 +444,7 @@ public actor FamilySync: FamilyJudge {
         releases.listen(nil)
         standing.listen(nil)
         familyWork.set(nil)
+        looks.listen(nil)
     }
 
     /*
@@ -504,6 +510,7 @@ public actor FamilySync: FamilyJudge {
     /* Route 2: the families whose ids are ids (a server's other strings never reach a path or a file name). */
     public func list() async throws -> [GroupSummary] {
         let groups: [GroupSummary]
+        let ask = lists.asks(at: .now)
         do { groups = try await api.listGroups().filter { FamilyRecords.valid($0.id) } } catch {
             // Called off by whoever asked, a stopped pass of photo backup too: that says nothing of any family.
             if Task.isCancelled || BackupTurn.current.map({ (try? $0.mayWork()) == nil }) == true { throw error }
@@ -516,6 +523,7 @@ public actor FamilySync: FamilyJudge {
             families[group.id] = group.name
             summaries[group.id] = group
         }
+        if lists.came(groups, to: ask) { looks.told() }
         return groups
     }
 
@@ -709,6 +717,8 @@ public actor FamilySync: FamilyJudge {
         let state = await run(summary)
         var revised = Revised(state: state, revision: Self.revise(), filesGeneration: observed)
         revised.unanswered = state.unanswered && failedUnanswered.contains(summary.id)
+        lastStates[summary.id] = state
+        looks.told()
         return revised
     }
 

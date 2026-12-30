@@ -86,6 +86,7 @@ extension DriveStore {
     func resetFamilies() {
         // Nothing of the ended session's sync reaches the screens or the scheduler again.
         listenedFamilies?.detach()
+        if let listenedFamilies { Here.shared.detach(listenedFamilies) }
         listenedFamilies = nil
         sessionGate.reset()
         // What was coming in through links, and what was said of it.
@@ -381,6 +382,21 @@ extension DriveStore {
             }
         })
         return found?.0.listed
+    }
+
+    /*
+     * After a stop, or news of a take-over (FamilySync outdated the lists asked for before): the list and the family are read
+     * again and say themselves what is so. A read already on its way ends first, since somebody may wait for it.
+     */
+    func readTakeoverAgain(_ groupId: String) async {
+        guard let session = beginSession() else { return }
+        while familyListAsked != nil, current(session) { await familyListTurn.wait() }
+        guard current(session) else { return }
+        // Without an answer now, the next tick asks.
+        familiesSyncedAt = nil
+        guard let summary = await listFamilies(session)?.first(where: { $0.id == groupId }) else { return }
+        while familySyncing.contains(groupId), current(session) { await familySyncTurn.wait() }
+        await refreshFamily(summary, session: session)
     }
 
     private func listFailed(_ error: Error, asked: ContinuousClock.Instant, states: [String: FamilyState]) {
@@ -855,6 +871,8 @@ extension DriveStore {
         families.familyWork.set { wanted in Task { @MainActor in FamilyWalkTasks.wanted(wanted, session: session) } }
         families.standing.listen { [weak self, weak vault] in Task { @MainActor [weak self] in if let self, let vault, self.vault === vault { self.familyStandings += 1 } } }
         vault.familyEnds.listen { [weak self, weak vault] in Task { @MainActor [weak self] in if let self, let vault, self.vault === vault { self.followEnds() } } }
+        families.looks.listen { Task { @MainActor in Here.shared.look() } }
+        Here.shared.attach(families) { [weak self] groupId in Task { await self?.readTakeoverAgain(groupId) } }
         // Anything posted before the store listened (a background pass that ran first).
         applyReleases(families)
         followEnds()

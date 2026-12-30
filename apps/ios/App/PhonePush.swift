@@ -226,6 +226,7 @@ final class PhonePush {
     /* A tapped notice, from the notification centre's delegate, as its userInfo said. */
     func tapped(_ open: PushOpening) {
         opening = open
+        Here.personCame()
     }
 }
 

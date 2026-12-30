@@ -160,7 +160,7 @@ extension OnFakeDrive {
             #expect(person.invitation?.id == id)
             #expect(try await m.phone.sync.invitedRoles(m.family.groupId, person) == [.members])
             #expect(try await Self.quickly { try await m.phone.sync.letIn(m.summary, person) } == .landed)
-            #expect(m.server.lock.withLock { m.server.manage.admitGroupWrites } == ["4"], "the admission didn't say family-write 4")
+            #expect(m.server.lock.withLock { m.server.manage.admitGroupWrites } == ["5"], "the admission didn't say family-write 5")
             #expect(try Self.sentBody(m)["keySeal"] != nil, "a new manager was let in without the family's key")
             guard case .accepted(let view) = await m.phone.sync.sync(m.summary) else { Issue.record("not accepted after the admission"); return }
             #expect(view.members.first { $0.userId.lowercased() == m.grace.userId.lowercased() }?.roles == ["members"], "the invitation's role wasn't applied")

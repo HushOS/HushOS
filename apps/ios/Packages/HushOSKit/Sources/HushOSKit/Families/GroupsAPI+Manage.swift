@@ -82,9 +82,9 @@ struct KeySealView: Decodable {
  * The family-write level this build speaks (`HushOS-Group-Write`, the web's GROUP_WRITE): 3 lets in
  * someone whose signed invitation gives roles, and the server refuses such an admission from an older
  * client with 426 `unsupported` ("Update HushOS to do this."). 4 knows a stand-in and reads a take-over
- * (docs/groups-design.md 3.7).
+ * (docs/groups-design.md 3.7). 5 says that a manager is here (`stopTakeover`, Here.swift): the number and the call go together.
  */
-let groupWriteLevel = "4"
+let groupWriteLevel = "5"
 
 /* A roster call's or grants post's answer as it came: no answer is status 0. Thrown only for a 401. */
 public struct CallAnswer: Sendable, Equatable {
@@ -222,6 +222,12 @@ extension GroupsAPI {
         }
         struct Reply: Decodable { let revoked: Bool }
         _ = try await call("DELETE", try groupPath(groupId) + "/invitations/\(invitationId.lowercased())", body: [:], as: Reply.self)
+    }
+
+    /* 32: ends a take-over of the family, whoever's it is; false when none runs. What an app sends to say "I'm here". */
+    func stopTakeover(_ groupId: String) async throws -> Bool {
+        struct Reply: Decodable { let stopped: Bool }
+        return try await call("POST", try groupPath(groupId) + "/takeover/stop", body: [:], as: Reply.self).stopped
     }
 
     /* 26: Not now: turns someone who waits down. */
