@@ -1822,7 +1822,7 @@ Nothing uploads this way yet, so this has no effect until a later version says s
 - The bundled Garage checks `sha256-checksum` and `md5`. Cloudflare R2 checks `sha256-payload` and `md5`. Other stores haven't been tried; `auto` finds out.
 - With a form set by hand, no other is used. If the store doesn't check it, the log says so as an error, and uploads go on without a check.
 - If the store checks none of them, uploads go on too, and the log says so at every start.
-- Until the store has answered once, such an upload is told to try again in a minute. After that, a store that can't be asked changes nothing.
+- Until the store has answered once, such an upload is told to try again in a minute. After that, a store that can't be asked changes nothing. The log says each time why it gave no answer; if it never does, set a form by hand or `off`.
 - The bucket's CORS rule must allow the header, or uploads from the web fail; the log says so if it doesn't. The bundled Garage allows every header.
 - The web service's credentials need the same rights as for uploads, and no more.
 

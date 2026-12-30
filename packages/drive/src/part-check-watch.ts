@@ -1,8 +1,8 @@
 import { appEnv } from '@hushos/env/app';
 import { storageEnv } from '@hushos/env/storage';
-import { log } from '@hushos/logging';
+import { log, sanitizeFailure } from '@hushos/logging';
 import type { PartCheck } from '@hushos/db/schema';
-import { browsersMaySend, tryForms, type StoreForm } from './part-check';
+import { browsersMaySend, tryForms, Unanswered, type StoreForm } from './part-check';
 import { primaryStore } from './storage';
 
 /*
@@ -26,7 +26,14 @@ export type Asks = {
 const UNCHECKED =
     'an upload whose bytes were damaged on the way is found only when somebody opens the file, which their app then refuses to do.';
 export function watchPartCheck({ set, ...ask }: Asks) {
-    let known: PartCheck | null = set === 'off' ? 'off' : null;
+    if (set === 'off') {
+        const start = () =>
+            log.warn({
+                message: `STORAGE_PART_CHECK is off: the store isn’t asked to check uploads, so ${UNCHECKED}`,
+            });
+        return { start, now: async () => set, known: () => set, stop: () => {} };
+    }
+    let known: PartCheck | null = null;
     let trying: Promise<void> | null = null;
     let unanswered = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -58,16 +65,17 @@ export function watchPartCheck({ set, ...ask }: Asks) {
         clearTimeout(timer);
         const stop = AbortSignal.any([stopped.signal, AbortSignal.timeout(TRY_MS)]);
         let after = AGAIN_SECONDS;
-        const found =
-            set === 'off'
-                ? 'none'
-                : await ask.tryForms(set, stop).catch(() => 'unanswered' as const);
+        const found = await ask
+            .tryForms(set as Exclude<typeof set, 'off'>, stop)
+            .catch((error: unknown) => new Unanswered('failed', 'off', { cause: error }));
         if (stopped.signal.aborted) return;
-        if (found === 'unanswered') {
+        if (found instanceof Unanswered) {
             after = RETRY_SECONDS[Math.min(unanswered++, RETRY_SECONDS.length - 1)]!;
             log.warn({
                 message: 'The store couldn’t be asked how it checks the parts of an upload.',
                 againInSeconds: after,
+                form: found.form,
+                failure: sanitizeFailure(found),
             });
         } else {
             unanswered = 0;
@@ -86,12 +94,7 @@ export function watchPartCheck({ set, ...ask }: Asks) {
         }));
 
     return {
-        start() {
-            if (set !== 'off') return void tryNow();
-            log.warn({
-                message: `STORAGE_PART_CHECK is off: the store isn’t asked to check uploads, so ${UNCHECKED}`,
-            });
-        },
+        start: () => void tryNow(),
         /* How an upload that begins now has its parts checked; null while the store hasn't answered yet. */
         async now(): Promise<PartCheck | null> {
             if (known) return known;

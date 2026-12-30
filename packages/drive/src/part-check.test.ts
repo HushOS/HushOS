@@ -6,7 +6,7 @@ import {
     type Refusal,
     type SentPart,
 } from '../test/fake-store';
-import { TRIAL_PREFIX, tryForms, type StoreForm } from './part-check';
+import { TRIAL_PREFIX, tryForms, Unanswered, type StoreForm } from './part-check';
 
 /*
  * What is made of a store's answers, by one that gives each of them on demand. What Garage does is asked of it in
@@ -81,12 +81,30 @@ describe('the form that is taken', () => {
         ],
         ['whatever is sent is taken', {}, 'none'],
         [
-            'the bytes are looked at, but any header is let through',
+            'the bytes are looked at, but an address is good without its header',
             {
-                loose: true,
+                loose: 'missing',
                 part: checks('x-amz-checksum-sha256', 'x-amz-content-sha256', 'content-md5'),
             },
             'none',
+        ],
+        [
+            'the bytes are looked at, but an address is good with another header',
+            {
+                loose: 'changed',
+                part: checks('x-amz-checksum-sha256', 'x-amz-content-sha256', 'content-md5'),
+            },
+            'none',
+        ],
+        [
+            'as an address that ran out, whenever the bytes are wrong: no app could tell',
+            {
+                part: (part) =>
+                    differs('x-amz-checksum-sha256', part)
+                        ? { status: 403, code: 'AccessDenied' }
+                        : checks('x-amz-content-sha256')(part),
+            },
+            'sha256-payload',
         ],
         [
             'a header it knows is refused whatever the bytes are',
@@ -117,19 +135,31 @@ describe('no answer is never taken for one, nor for a weaker form', () => {
     const says = (refusal: Refusal): Behaviour => ({
         part: (part) => (differs('x-amz-checksum-sha256', part) ? refusal : undefined),
     });
+    const once = (refusal: Refusal): Behaviour => {
+        let said = false;
+        return {
+            part: (part) => {
+                if (!differs('x-amz-checksum-sha256', part)) return undefined;
+                if (said) return wrong;
+                said = true;
+                return refusal;
+            },
+        };
+    };
     test.each<[string, Behaviour]>([
         ['503 to the wrong bytes', says({ status: 503, code: 'SlowDown' })],
         ['429 to the wrong bytes', says({ status: 429 })],
-        ['403 to the wrong bytes alone', says({ status: 403, code: 'AccessDenied' })],
+        ['403 to the wrong bytes, but only once', once({ status: 403, code: 'AccessDenied' })],
         ['they didn’t arrive in time', says({ status: 400, code: 'RequestTimeout' })],
         ['it never answers', says('never')],
         ['no part is taken at all just now', { part: () => ({ status: 403 }) }],
         ['no upload can be opened', { create: () => ({ status: 403 }) }],
         ['no upload can be finished', { complete: () => ({ status: 500 }) }],
+        ['what it finished isn’t there', { loses: true }],
     ])(
         '%s',
         async (_what, behaviour) => {
-            expect(await asked(behaviour)).toBe('unanswered');
+            expect(await asked(behaviour)).toBeInstanceOf(Unanswered);
             expect(fake!.left()).toBe(0);
         },
         20_000,
@@ -138,9 +168,11 @@ describe('no answer is never taken for one, nor for a weaker form', () => {
     test('it is away, or the process stops', async () => {
         const { store, close } = await fakeStore({});
         await close();
-        expect(await tryForms(store, 'auto', new AbortController().signal)).toBe('unanswered');
+        expect(await tryForms(store, 'auto', new AbortController().signal)).toBeInstanceOf(
+            Unanswered,
+        );
         const here = await fakeStore({});
         fake = here;
-        expect(await tryForms(here.store, 'auto', AbortSignal.abort())).toBe('unanswered');
+        expect(await tryForms(here.store, 'auto', AbortSignal.abort())).toBeInstanceOf(Unanswered);
     });
 });

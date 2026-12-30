@@ -103,6 +103,7 @@ import type { personalSpace as personalSpaceOf } from '@/lib/api/drive-responses
  */
 
 // The views live in the server module, which reads its environment on import.
+vi.stubEnv('APP_ORIGIN', 'http://localhost:5173');
 vi.stubEnv('DATABASE_URL', 'postgresql://test:test@127.0.0.1:1/test');
 vi.stubEnv('STORAGE_ACCESS_KEY_ID', 'test');
 vi.stubEnv('STORAGE_BUCKET', 'test');

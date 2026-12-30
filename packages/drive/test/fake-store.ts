@@ -14,8 +14,10 @@ export type Behaviour = {
     part?: (part: SentPart) => Refusal;
     complete?: (asked: { xml: string; sha256: boolean }) => Refusal;
     create?: (asked: { sha256: boolean }) => Refusal;
-    /* Whether a header that is missing, or isn't the one that was signed, is let through. */
-    loose?: boolean;
+    /* Which of these is let through: no header, or another than was signed. */
+    loose?: 'missing' | 'changed';
+    /* Says that it finished an upload, and has nothing. */
+    loses?: boolean;
 };
 export const digests = (body: Buffer) => ({
     'x-amz-checksum-sha256': createHash('sha256').update(body).digest('base64'),
@@ -66,7 +68,7 @@ export async function fakeStore(behaviour: Behaviour) {
                     const { sha256 } = upload;
                     if (refuse(behaviour.complete?.({ xml: body.toString(), sha256 }))) return;
                     uploads.delete(id);
-                    objects.set(key, upload.size);
+                    if (!behaviour.loses) objects.set(key, upload.size);
                     return say(
                         200,
                         '<CompleteMultipartUploadResult><ETag>"e"</ETag></CompleteMultipartUploadResult>',
@@ -78,9 +80,10 @@ export async function fakeStore(behaviour: Behaviour) {
                     const names = (query.get('X-Amz-SignedHeaders') ?? '').split(';');
                     const own = names.filter((name) => name in its);
                     const said = own.map((name) => String(request.headers[name] ?? '')).join();
-                    if (own.length && !behaviour.loose) {
+                    if (own.length) {
                         if (!signed.has(id)) signed.set(id, said);
-                        if (signed.get(id) !== said)
+                        const through = said.replaceAll(',', '') ? 'changed' : 'missing';
+                        if (signed.get(id) !== said && behaviour.loose !== through)
                             return refuse({ status: 403, code: 'AccessDenied' });
                     }
                     const { sha256 } = upload;

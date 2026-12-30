@@ -40,22 +40,29 @@ export const TRIAL_PREFIX = 'part-check/';
 const ANSWER_WITHIN_MS = 5_000;
 const LENGTH = 1024;
 
-/* The store gave no answer, or one that says nothing about the form: it is asked again later. */
-class Unanswered extends Error {
+/* The store gave no answer, or one that says nothing about the form: it is asked again later. `code`: for the log. */
+export class Unanswered extends Error {
     override name = 'Unanswered';
+    constructor(
+        readonly code: string,
+        readonly form: PartCheck,
+        options?: ErrorOptions,
+    ) {
+        super(`The store gave no answer (${code}).`, options);
+    }
 }
 /*
  * `refused`: 400, as a store answers bytes that aren't what a header says, and also a header it doesn't take.
  * `no`: any other refusal. Both are answers about this request; what says that the store is busy or broken is none.
  */
 type Answer = 'taken' | 'refused' | 'no';
-function answerOf(status: number, code: string | undefined): Answer {
+function answerOf(form: PartCheck, status: number, code: string | undefined): Answer {
     if (status >= 200 && status < 300) return 'taken';
     // AWS says with a 400 that the bytes didn't arrive in time.
     if (status === 400 && code !== 'RequestTimeout') return 'refused';
     if (status === 501 || (status >= 300 && status < 500 && ![400, 408, 429].includes(status)))
         return 'no';
-    throw new Unanswered(`The store answered ${status}.`);
+    throw new Unanswered(`status-${status}`, form);
 }
 
 /*
@@ -73,9 +80,11 @@ async function holds(store: ObjectStore, check: PartCheck, stop: AbortSignal): P
         })!;
     const ask = <T>(request: (signal: AbortSignal) => Promise<T>) =>
         within(ANSWER_WITHIN_MS, stop, request).catch((error: unknown) => {
-            if (!(error instanceof S3ServiceException)) throw new Unanswered('', { cause: error });
+            if (error instanceof Unanswered) throw error;
+            if (!(error instanceof S3ServiceException))
+                throw new Unanswered('unreached', check, { cause: error });
             // Thrown on as the store's own no, unless it isn't one.
-            answerOf(error.$metadata.httpStatusCode ?? 0, error.name);
+            answerOf(check, error.$metadata.httpStatusCode ?? 0, error.name);
             throw error;
         });
     let uploadId: string | undefined;
@@ -94,7 +103,7 @@ async function holds(store: ObjectStore, check: PartCheck, stop: AbortSignal): P
                     signal,
                 });
                 const code = /<Code>([^<]*)/.exec(await reply.text())?.[1];
-                return answerOf(reply.status, code);
+                return answerOf(check, reply.status, code);
             });
         if (check === 'off') {
             if ((await put(right)) !== 'taken') return false;
@@ -102,9 +111,11 @@ async function holds(store: ObjectStore, check: PartCheck, stop: AbortSignal): P
             // The very same request each time but for the bytes, so that a refusal can only be about them.
             const first = await put(wrong);
             if (first === 'taken' || (await put(right)) !== 'taken') return false;
-            if (first === 'no')
-                throw new Unanswered('The store refused the bytes for another reason.');
-            if ((await put(wrong)) !== 'refused') return false;
+            const second = await put(wrong);
+            // Something else came between. The same both times is how this store answers, which an app would take for
+            // an address that ran out: no use either.
+            if (second !== first && second !== 'taken') throw new Unanswered('unsteady', check);
+            if (second !== 'refused') return false;
             // Nor may the address be good for other bytes: without the header, or with their own hash in it.
             if ((await put(wrong, [])) === 'taken') return false;
             if ((await put(wrong, headersFor(wrong))) === 'taken') return false;
@@ -130,20 +141,20 @@ async function holds(store: ObjectStore, check: PartCheck, stop: AbortSignal): P
 
 /*
  * The first of the forms, or the one that was set, that the store holds parts to; `none` where it holds them to none.
- * `unanswered` as soon as one request of it goes without an answer: never a weaker form for that.
+ * `Unanswered` as soon as one request of it goes without an answer: never a weaker form for that.
  */
 export async function tryForms(
     store: ObjectStore,
     set: StoreForm | 'auto',
     stop: AbortSignal,
-): Promise<StoreForm | 'none' | 'unanswered'> {
+): Promise<StoreForm | 'none' | Unanswered> {
     try {
-        if (!(await holds(store, 'off', stop))) return 'unanswered';
+        if (!(await holds(store, 'off', stop))) return new Unanswered('refused', 'off');
         for (const form of set === 'auto' ? FORMS : [set])
             if (await holds(store, form, stop)) return form;
         return 'none';
     } catch (error) {
-        if (error instanceof Unanswered) return 'unanswered';
+        if (error instanceof Unanswered) return error;
         throw error;
     }
 }
