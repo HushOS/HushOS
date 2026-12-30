@@ -176,6 +176,8 @@ data class FamilyView(
     val sharing: com.hushos.core.SharingPolicy = com.hushos.core.SharingPolicy.OFF,
     val unknownPolicies: Boolean = false,
     val mayShare: Boolean = false,
+    /* Who may take the family over once nobody manages it, as the member list signs it. */
+    val standIn: String? = null,
 ) {
     /*
      * What the managers' list of shares and links was read against; another value means it is read again. A share or link goes
@@ -1295,7 +1297,7 @@ class FamilySync(
             roster.members.filter { it.status == MemberStatus.ACTIVE }.map { FamilyMember(it.userId, it.roles.map(::role), commitment(it), it.sinceVersion) },
             areas, reset, chain.ownEntryWrongAt().isNotEmpty(), chain.ownEntryBehindAt().isNotEmpty(),
             owners.map { ForeignNotice(it.key, it.value) }.sortedBy { it.owner.orEmpty() },
-            policies.sharing, policies.unknownPolicies, runCatching { chain.mayShare(userId) }.getOrDefault(false),
+            policies.sharing, policies.unknownPolicies, runCatching { chain.mayShare(userId) }.getOrDefault(false), policies.standIn,
         )
     }
 

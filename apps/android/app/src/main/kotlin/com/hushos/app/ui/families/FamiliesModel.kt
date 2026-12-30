@@ -305,6 +305,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* The last accepted view of each family, kept while no answer leaves what was opened open. */
     val shown = mutableStateMapOf<String, FamilyView>()
     val details = mutableStateMapOf<String, GroupDetail>()
+    /* While somebody takes a family over: whether this account can still sign there, as its last check found (OwnKeys). */
+    val stopKeys = mutableStateMapOf<String, com.hushos.app.data.families.OwnKeys>()
     /* Each family's plan as last read here, with this account's own figures for what is free. */
     val plans = mutableStateMapOf<String, com.hushos.app.data.families.FamilyPlan.Read>()
     /* The newest question about each: only its answer counts. */
@@ -748,6 +750,26 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     internal fun memberName(userId: String): String? =
         (details.values.flatMap { it.members }.firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.name
             ?: waiting.values.flatten().firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.name)?.let { com.hushos.core.shownName(it) }?.let { com.hushos.app.data.trust.firstNameOf(it) }
+
+    /* A stand-in's takeover ended by hand, in one tap: it takes nothing from anybody. The family is read again whatever came of it. */
+    fun stopTakeover(groupId: String, member: FamilyMemberRef) {
+        if (roleBusy != null) return
+        val s = begin() ?: return
+        roleBusy = rowKey(groupId, member.userId)
+        model.familyScope.launch {
+            val result = gate.run(s) { s.owner.families.stopTakeover(groupId) }
+            if (result == null || !gate.current(s)) return@launch
+            roleBusy = null
+            result.onSuccess { stopped ->
+                if (stopped) model.notice("${com.hushos.app.data.trust.firstNameOf(member.name)}’s takeover was stopped", untilRead = false)
+            }.onFailure { error ->
+                error.rethrowIfCancelled()
+                if (error is NotAuthenticated) { model.lostSession(); return@launch }
+                model.notice("Couldn’t stop that. ${FamilyWords.error(error)}", untilRead = false)
+            }
+            readTakeoverAgain(groupId)
+        }
+    }
 
     /* The confirmed change, in the families' scope: said once it lands, kept here when no answer came. */
     fun confirmRole() {
@@ -2190,6 +2212,10 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 state.view.areas.forEach { area -> area.root?.let { folders.noteRoot(it.id, summary.id, it.workspaceId) } }
                 tagPlacesMoved(s)
                 sync.detail(summary.id)?.let { details[summary.id] = it }
+                // Its menu's Stop the takeover goes by the same answer as the app's own stop (Here).
+                val keys = if (summary.takeover == null) null else gate.run(s) { sync.ownKeys(summary.id) }?.getOrNull()
+                if (!gate.current(s)) return true
+                if (keys == null) stopKeys.remove(summary.id) else stopKeys[summary.id] = keys
                 // Listed again, not only judged again: a walk since may have re-keyed every row on screen; folders a
                 // refusal, a fork or a removal took off screen open again now.
                 val again = model.state.value.folders.filter { (id, items) -> groupOfFolder(id) == summary.id || items.any { familyOf(it) == summary.id } }.keys +
@@ -2526,7 +2552,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         passRunning = null
         listRun?.done?.complete(); listRun = null
         list = null; served = null; listRefused = false; invitation = null; checking = null; listing = null; asked.clear()
-        states.clear(); names.clear(); shown.clear(); details.clear(); plans.clear(); syncing.clear(); refreshed.clear(); problems.clear(); verdicts.reset()
+        states.clear(); names.clear(); shown.clear(); details.clear(); stopKeys.clear(); plans.clear(); syncing.clear(); refreshed.clear(); problems.clear(); verdicts.reset()
         syncDone.values.forEach { it.complete() }; syncDone.clear(); tagPlacesSeen = emptySet()
         checkedAt.clear(); joining.clear(); syncedAt = 0L; folders = FamilyFolders(); held = null; heldStack = emptyMap(); shownRevision.clear()
         walks.clear(); walking.clear(); walkEnded.clear(); leaving = null; leftFamily = null
