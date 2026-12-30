@@ -6,11 +6,15 @@ import com.hushos.app.data.account.AccountStore
 import com.hushos.app.data.trust.GuardUnreadable
 import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.app.data.trust.GuardWords
+import com.hushos.app.data.vault.SessionEnded
+import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.heldFamilyGuard
+import com.hushos.app.data.vault.keepFamilyGuard
 import com.hushos.app.data.vault.refuseFamilyWrite
 import com.hushos.app.data.vault.requireGuardKept
 import com.hushos.app.data.vault.sendingIntoFamily
 import com.hushos.core.FamilyGuard
+import com.hushos.core.SignedGroupStatement
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -73,6 +77,27 @@ class FamilyGuardTest {
         val forked = listOf(family.r1, family.r2, family.r3Fork)
         assertThrows(FamilyGuardConflict::class.java) { phone.vault.familyGuard.keep(family.groupId, family.pin(forked), family.accepted(forked).pinHistory()) }
         assertEquals(3uL, phone.vault.familyGuard.family(family.groupId)?.rosterVersion)
+    }
+
+    /*
+     * The session ends as the family guard asks for its key: with none on the phone yet, one to be added to, and one read.
+     * Fails if it is said as a guard that couldn't be kept or won't open.
+     */
+    @Test
+    fun aFamilyGuardTheSessionEndsUnderSaysThat() {
+        fun Vault.keep(vararg rosters: SignedGroupStatement) = rosters.toList().let { keepFamilyGuard(family.groupId, family.pin(it), family.accepted(it).pinHistory()) }
+        fun keptAsItEnds() {
+            val vault = family.phone().vault
+            vault.familyGuardWrites = { vault.close(); true }
+            assertThrows(SessionEnded::class.java) { vault.keep(family.r1, family.r2) }
+        }
+        keptAsItEnds()
+        val next = family.phone().vault
+        next.keep(family.r1)
+        keptAsItEnds()
+        val guard = next.familyGuard
+        next.close()
+        assertThrows(SessionEnded::class.java) { guard.record() }
     }
 
     /*

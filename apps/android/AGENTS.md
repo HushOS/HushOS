@@ -858,6 +858,7 @@ Design: `docs/identity-pq-design.md`.
     - Sealed by the core under a key from the settings key (`rollbackMarksUpdate`, the web's format).
     - `Vault.marksKey` finds the key: the envelope kept beside them, then the vault's key, then the server's (made only to keep a first mark).
     - A record that does not open is `MarksUnreadable`; a mark that can't be kept is `MarksUnsaved`. Either fails the step.
+    - A catch that turns any error into a refusal with words (these, the guards', `NotCaughtUp`) lets `SessionEnded` through first: once the session has ended, nothing is said.
 - `AccountStore.wipe` (sign-out, deletion, removal) deletes the marks.
     - It also deletes the plaintext `settings-seen.json` earlier versions kept across sign-outs. The first read folds it in and removes it.
 - Own words are `identity_fingerprint_of_keys` over the four opened keys.

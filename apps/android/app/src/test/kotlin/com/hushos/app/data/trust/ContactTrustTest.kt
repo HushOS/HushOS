@@ -13,6 +13,7 @@ import com.hushos.app.data.drive.catalogueChildren
 import com.hushos.app.data.newPerson
 import com.hushos.app.data.servedKeys
 import com.hushos.app.data.vault.PendingRotations
+import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.granteeSealer
 import com.hushos.core.Integrity
@@ -217,6 +218,36 @@ class ContactTrustTest {
         vault.openWaiting(vault.api.sharedWithMe().single())
         assertFalse(server.settings().removed(server.grace.id))
         assertNotNull(vault.mountShares().single().root)
+    }
+
+    /*
+     * The session ends as this phone's guard asks for its key, whichever time it asks: adding someone and the contacts list
+     * end as that. Fails if one is said as a guard that won't open or couldn't be kept.
+     */
+    @Test
+    fun aGuardTheSessionEndsUnderIsNeverSaidAsUnreadable() {
+        vault.addContact(email)
+        fun next() = Vault(context, DriveApi(Shared.session(context)!!))
+        fun endsAtEveryKey(least: Int, act: (Vault) -> Unit) {
+            var at = 0
+            do {
+                at++
+                next().remove(server.grace.id)
+                val here = next()
+                var asked = 0
+                here.memory.guard = ContactGuard(here.guard.file.parentFile!!, server.origin, server.userId, { kept ->
+                    if (++asked == at) here.close()
+                    here.marksKey(kept, create = false, served = null)
+                })
+                val ended = runCatching { act(here) }.exceptionOrNull()
+                if (asked >= at) assertTrue("asked for the key $at times: $ended", ended is SessionEnded)
+                else assertNull("the session went on", ended)
+            } while (asked >= at)
+            assertTrue("the key was asked for only ${at - 1} times", at > least)
+        }
+        // Read, the act left pending, and what was seen of them kept.
+        endsAtEveryKey(3) { it.addContact(email) }
+        endsAtEveryKey(1) { it.contactStandings() }
     }
 
     @Test

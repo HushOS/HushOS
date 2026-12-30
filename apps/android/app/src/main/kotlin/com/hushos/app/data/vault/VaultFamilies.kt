@@ -839,6 +839,8 @@ internal fun Vault.keepFamilyGuard(groupId: String, pin: GroupPin, history: PinH
         familyGuard.keep(groupId, pin, history)
     } catch (error: FamilyGuardConflict) {
         throw error
+    } catch (ended: SessionEnded) {
+        throw ended
     } catch (_: Exception) {
         throw GuardUnsaved()
     }
