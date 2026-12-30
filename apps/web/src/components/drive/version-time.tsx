@@ -17,7 +17,7 @@ import { sessionNow } from '@/lib/account/device-session';
 import { useAuthView } from '@/lib/auth/auth-view';
 import { driveClient, driveError, stillWanted, versionTimeQueryOptions } from '@/lib/drive/drive';
 import { driveApi } from '@/lib/drive/drive-api';
-import { keptWords, shorterWords } from '@/lib/drive/version-words';
+import { keptWords, losesVersions, shorterWords, VERSION_TIMES } from '@/lib/drive/version-words';
 import { noAnswer } from '@/lib/platform/no-answer';
 import { cue } from '@/lib/platform/sounds';
 
@@ -27,10 +27,7 @@ import { cue } from '@/lib/platform/sounds';
  * shorter one deletes something a day later, so it says what first, by the server's own count.
  */
 
-/* From the shortest. */
-const TIMES: readonly VersionTime[] = ['30 days', '1 year', '10 years'];
-const rank = (time: VersionTime) => TIMES.indexOf(time);
-const OPTIONS = TIMES.map((value) => ({ value, label: value }));
+const OPTIONS = VERSION_TIMES.map((value) => ({ value, label: value }));
 /* The server stops counting after three seconds. */
 const COUNTED_BY_MS = 5_000;
 
@@ -76,8 +73,7 @@ export function VersionTimeSetting({ workspaceId }: { workspaceId: string }) {
 
     async function pick(keep: VersionTime) {
         if (keep === time!.chosen) return;
-        // One chosen a moment ago doesn't count yet: what is kept now is what would be lost.
-        if (rank(keep) >= rank(time!.now ?? time!.chosen)) return save(keep);
+        if (!losesVersions(time!, keep)) return save(keep);
         const stands = sessionNow();
         setPicked(keep);
         const late = new Promise<null>((done) => setTimeout(done, COUNTED_BY_MS, null));
