@@ -65,6 +65,7 @@ import {
 } from '@/lib/drive/everywhere';
 import { sayWaiting } from '@/lib/drive/wait-notice';
 import { isNetworkFailure, OFFLINE_WORDS } from '@/lib/platform/network';
+import { goesWhenRefused } from '@/lib/platform/no-answer';
 
 /*
  * The browser's Drive client and its query layer. Folder listings live in the
@@ -231,6 +232,14 @@ export const driveKeys = {
     versions: (nodeId: string) => ['drive', 'versions', nodeId] as const,
     versionTime: (workspaceId: string) => ['drive', 'version-time', workspaceId] as const,
 };
+
+/* How long a drive keeps earlier versions. Whose drive it isn't isn't told. */
+export const versionTimeQueryOptions = (workspaceId: string) =>
+    queryOptions({
+        queryKey: driveKeys.versionTime(workspaceId),
+        queryFn: () => driveApi.versionTime(workspaceId),
+        ...goesWhenRefused,
+    });
 
 /*
  * Opens the workspace in the worker for drawing: from the copy this device kept when it has one,

@@ -12,7 +12,6 @@ const world = vi.hoisted(() => ({ checkedOf: 'as it was', answer: true }));
 vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => true }));
 vi.mock('@/lib/auth/auth-view', () => ({ useAuthView: () => 'me' }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
-vi.mock('@/lib/drive/drive-api', () => ({ driveApi: { versionTime: async () => null } }));
 vi.mock('@/lib/drive/transfers/downloads', () => ({ downloadAsShown: () => {} }));
 vi.mock('@/lib/drive/sent-by', () => ({ sentOf: () => null, sentWords: () => '' }));
 vi.mock('@/components/drive/viewers/preview', () => ({ Preview: () => null }));
@@ -51,7 +50,8 @@ vi.mock('@/lib/drive/drive', () => {
     };
     return {
         clientFor: () => client,
-        driveKeys: { versions: (id: string) => ['versions', id], versionTime: () => ['time'] },
+        driveKeys: { versions: (id: string) => ['versions', id] },
+        versionTimeQueryOptions: () => ({ queryKey: ['time'], queryFn: async () => null }),
         driveError: String,
         formatBytes: String,
         formatDay: String,

@@ -47,9 +47,9 @@ import {
     formatBytes,
     invalidateFolders,
     settleAfterWrite,
+    versionTimeQueryOptions,
     writableClientFor,
 } from '@/lib/drive/drive';
-import { driveApi } from '@/lib/drive/drive-api';
 import { sentOf, sentWords } from '@/lib/drive/sent-by';
 import { downloadAsShown } from '@/lib/drive/transfers/downloads';
 import {
@@ -179,12 +179,7 @@ export function VersionHistory({
     const [checked, setChecked] = useState<Checks>(new Map());
     const news = [...answers].filter(([of, check]) => checked.get(of) !== check);
     if (news.length) setChecked(new Map([...checked, ...news]));
-    // Whose drive this isn't isn't told how long it keeps them.
-    const time = useQuery({
-        queryKey: driveKeys.versionTime(node.workspaceId),
-        queryFn: () => driveApi.versionTime(node.workspaceId),
-        ...goesWhenRefused,
-    }).data;
+    const time = useQuery(versionTimeQueryOptions(node.workspaceId)).data;
 
     // Nothing is left of them after a refusal (`goesWhenRefused`); without an answer they stay.
     const rows = pages.flatMap(({ versions }) => versions);

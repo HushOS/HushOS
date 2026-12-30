@@ -10,7 +10,7 @@ export const storageQueryOptions = queryOptions({
     retry: false,
 });
 
-export { formatQuota, formatMoney, formatSpace } from '@/lib/platform/format';
+export { formatQuota, formatMoney, formatSpace, roomTaken } from '@/lib/platform/format';
 export {
     billingQueryOptions,
     catalogueQueryOptions,

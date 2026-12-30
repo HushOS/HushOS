@@ -91,7 +91,7 @@ import {
     type SignedRecordView,
     type RotationWorkNode,
 } from './api';
-import { MAX_FOLDER_BATCH, MAX_KEPT_CONFIRM, ROOT_NAME } from './protocol';
+import { MAX_FOLDER_BATCH, MAX_KEPT_CONFIRM, ROOT_NAME, type VersionTime } from './protocol';
 import { createKeptPass } from './kept';
 import { moreWait, newWait, stillIn, type ActWait } from './act-wait';
 import { createEvidence, type Evidence } from './evidence';
@@ -8481,10 +8481,22 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function storageBreakdown() {
         return api.storageBreakdown(ownDriveNow());
     }
-    /* One batch of earlier versions removed; returns how many remain. */
-    async function discardSupersededVersions(beforeSend?: () => void) {
-        const ws = ownDriveNow();
-        return sendAdmitted(ws, undefined, () => server.discardSupersededVersions(ws), {
+    /*
+     * One batch of earlier versions removed, only those replaced by `upTo` where it is given; returns how many remain.
+     * This one and the time they are kept are of a whole drive and need no key: `ws` may be a family's folder, for
+     * somebody who manages it.
+     */
+    async function discardSupersededVersions(
+        beforeSend?: () => void,
+        upTo?: string,
+        ws = ownDriveNow(),
+    ) {
+        return sendAdmitted(ws, undefined, () => server.discardSupersededVersions(ws, upTo), {
+            check: beforeSend,
+        });
+    }
+    async function chooseVersionTime(ws: string, keep: VersionTime, beforeSend?: () => void) {
+        return sendAdmitted(ws, undefined, () => server.chooseVersionTime(ws, keep), {
             check: beforeSend,
         });
     }
@@ -8810,6 +8822,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         emptyTrash,
         storageBreakdown,
         discardSupersededVersions,
+        chooseVersionTime,
         listTrash,
         capabilities: () => api.capabilities(),
     };

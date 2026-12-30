@@ -13,7 +13,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
-import { formatQuota, formatSpace, storageQueryOptions } from '@/lib/billing/queries';
+import { formatQuota, formatSpace, storageQueryOptions, roomTaken } from '@/lib/billing/queries';
 import { afterMembershipChange, familyContext } from '@/lib/families/families';
 import {
     familyBillingQueryOptions,
@@ -54,7 +54,8 @@ export function LeaveDialog({
     // over it, readable but closed to uploads. Nothing is deleted.
     const storage = useQuery(storageQueryOptions);
     const own = storage.data?.pool?.groupId === groupId ? storage.data.own : null;
-    const over = own !== null && BigInt(own.usedBytes) > BigInt(own.allowanceBytes);
+    const files = own && roomTaken(own).toString();
+    const over = own !== null && roomTaken(own) > BigInt(own.allowanceBytes);
     const backup = useQuery({
         queryKey: [...driveKeys.all, 'backup', 'family', groupId],
         queryFn: () => backupRecord(userId).inside((space) => groupOfSpace(space) === groupId),
@@ -71,11 +72,12 @@ export function LeaveDialog({
     const [asked, setAsked] = useState<{ line: string; ids: string[] } | null>(null);
     const planLine =
         asked?.line ?? (planShown ? lapsedEndsWords(family, [planShown], { you: true }) : null);
-    const ownLine = !own
-        ? null
-        : over
-          ? `Your files take ${formatSpace(own.usedBytes)}, more than your own ${formatQuota(own.allowanceBytes)}. You can still open them, but not upload until you make room.`
-          : `Your files take ${formatSpace(own.usedBytes)} of your own ${formatQuota(own.allowanceBytes)}.`;
+    const ownLine =
+        !own || files === null
+            ? null
+            : over
+              ? `Your files take ${formatSpace(files)}, more than your own ${formatQuota(own.allowanceBytes)}. You can still open them, but not upload until you make room.`
+              : `Your files take ${formatSpace(files)} of your own ${formatQuota(own.allowanceBytes)}.`;
 
     async function leave() {
         setBusy(true);

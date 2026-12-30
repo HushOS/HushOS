@@ -1,6 +1,6 @@
-import type { VersionTimeView } from '@hushos/drive/api';
+import type { ShorterTimeView, VersionTimeView } from '@hushos/drive/api';
 import type { VersionTime } from '@hushos/drive/protocol';
-import { formatDay, formatTime, formatWhen } from '@/lib/drive/drive';
+import { formatBytes, formatDay, formatTime, formatWhen } from '@/lib/drive/drive';
 
 /* What the list of a file's versions and the setting for how long they stay say, in the same words. */
 
@@ -14,6 +14,15 @@ export function keptWords(time: VersionTimeView | undefined): string | null {
     if (time.goesAt) return `From ${formatDay(time.goesAt)}, v${rule('30 days')}`;
     if (time.changesAt) return `From ${formatDay(time.changesAt)}, v${rule(time.chosen)}`;
     return `V${rule(time.now)}`;
+}
+
+/* What a shorter time costs, before it is chosen. Without a figure where the server had none in time. */
+export function shorterWords(keep: VersionTime, goes: ShorterTimeView['goes']) {
+    const what = goes
+        ? `${goes.versions.toLocaleString('en-US')} ${goes.versions === 1 ? 'version' : 'versions'}`
+        : 'Versions';
+    const size = goes && goes.bytes !== '0' ? `, ${formatBytes(goes.bytes)},` : '';
+    return `${what} older than ${keep}${size} ${goes?.versions === 1 ? 'goes' : 'go'} from tomorrow. This can’t be undone.`;
 }
 
 type Stays = { until: string; atLeast: boolean } | null | undefined;

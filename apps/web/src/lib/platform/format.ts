@@ -39,6 +39,13 @@ export function formatSpace(bytes: string | number, locale = LOCALE) {
     return Number(bytes) >= GIB ? formatQuota(bytes, locale) : formatBytes(bytes);
 }
 
+/*
+ * What takes room, as it is shown and as a plan has to hold it: files and the Trash. Earlier versions make room by
+ * themselves where the server keeps them, and then it says how much is files (`filesBytes`).
+ */
+export const roomTaken = (storage: { usedBytes: string; filesBytes?: string }) =>
+    BigInt(storage.filesBytes ?? storage.usedBytes);
+
 /* Minor units and an ISO currency code, as Polar reports them; whole amounts drop the cents. */
 export function formatMoney(amount: number, currency: string, locale = LOCALE) {
     return new Intl.NumberFormat(locale, {

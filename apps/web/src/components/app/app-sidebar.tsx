@@ -22,10 +22,10 @@ import {
 import {
     billingQueryOptions,
     catalogueQueryOptions,
-    formatQuota,
     formatSpace,
     storageQueryOptions,
     useBillingEnabled,
+    roomTaken,
 } from '@/lib/billing/queries';
 import { lapsedPlan, livePlan, planStanding } from '@hushos/billing/protocol';
 import { useQuery } from '@tanstack/react-query';
@@ -191,6 +191,9 @@ function StorageMeter({ userId }: { userId: string }) {
     return <OwnMeter label={family ? 'My files' : null} />;
 }
 
+const usedOf = (storage: { usedBytes: string; filesBytes?: string; quotaBytes: string }) =>
+    `${formatSpace(roomTaken(storage).toString())} of ${formatSpace(storage.quotaBytes)} used`;
+
 /*
  * The family's pool, as the server counts it for a member (each part in whole GB): what is
  * stored, what is free, and when nothing is, that the family's storage is full. Uploads stop
@@ -201,12 +204,12 @@ function PoolMeter({
     storage,
 }: {
     family: string;
-    storage: { usedBytes: string; quotaBytes: string; availableBytes: string };
+    storage: { usedBytes: string; filesBytes?: string; quotaBytes: string; availableBytes: string };
 }) {
     const quota = Number(storage.quotaBytes);
-    const used = quota > 0 ? Math.min(1, Math.max(0, Number(storage.usedBytes) / quota)) : 1;
+    const used = quota > 0 ? Math.min(1, Math.max(0, Number(roomTaken(storage)) / quota)) : 1;
     const full = BigInt(storage.availableBytes) <= 0n;
-    const usedLine = `${formatSpace(storage.usedBytes)} of ${formatQuota(storage.quotaBytes)} used`;
+    const usedLine = usedOf(storage);
     const line = full
         ? 'The family’s storage is full'
         : `${formatSpace(storage.availableBytes)} free`;
@@ -230,7 +233,7 @@ function OwnMeter({ label }: { label: string | null }) {
     const billing = useBillingEnabled();
     const { data: catalogue } = useQuery({ ...catalogueQueryOptions, enabled: billing });
     const { data: summary } = useQuery({ ...billingQueryOptions, enabled: billing });
-    const used = storage ? Number(storage.usedBytes) / Number(storage.quotaBytes) : 0;
+    const used = storage ? Number(roomTaken(storage)) / Number(storage.quotaBytes) : 0;
     // "Get more room" only while a plan with more room than the current one is on sale.
     const current = livePlan(summary?.subscription);
     const lapsed = lapsedPlan(summary?.subscription);
@@ -247,9 +250,7 @@ function OwnMeter({ label }: { label: string | null }) {
           ? `${familyTierName({ name: lapsed.productName })}${planStanding(lapsed) === 'paused' ? ' is paused' : '’s payment failed'}`
           : null;
     const free = storage ? `${formatSpace(storage.availableBytes)} free` : null;
-    const usedLine = storage
-        ? `${label ? `${label}: ` : ''}${formatSpace(storage.usedBytes)} of ${formatQuota(storage.quotaBytes)} used`
-        : null;
+    const usedLine = storage ? `${label ? `${label}: ` : ''}${usedOf(storage)}` : null;
     return (
         <Meter
             kind="own"
