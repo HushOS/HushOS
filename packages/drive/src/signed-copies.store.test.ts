@@ -266,13 +266,35 @@ describe('a primary copy that was damaged since', () => {
             await copy();
             const bad = as(object.bytes);
             await put(primary, object.key, bad);
-            expect(await audit()).toMatchObject({ recovered: 0, missing: 1 });
+            expect(await audit()).toMatchObject({ recovered: 0, missing: 1, damaged: 1 });
+            expect(await rowOf(object)).toMatchObject({ status: 'missing', damaged: true });
             expect((await bytesAt(primary, object.key)).equals(bad)).toBe(true);
             const { counts, kept } = await reported(object);
             expect(counts).toMatchObject({ copied: 1, failed: 0, damaged: 1 });
             expect(kept.equals(bad)).toBe(true);
         },
     );
+});
+
+test.each([
+    ['the nightly audit', audit],
+    ['replication', ({ primary: from }: { primary: ObjectStore }) => copy(from)],
+])('a primary copy whose size %s hears wrong once isn’t marked for that', async (_job, run) => {
+    const object = await stored(1);
+    let asked = 0;
+    const head: ObjectStore['head'] = async (...at) => {
+        const found = await primary.store.head(...at);
+        return found && asked++ === 0 ? { ...found, size: found.size - 1 } : found;
+    };
+    const from = { ...primary.store, head };
+    expect(await run({ primary: from })).toMatchObject({ damaged: 0 });
+    expect(asked).toBe(2);
+    expect(await rowOf(object)).toMatchObject({ status: 'ready', damaged: false });
+    // Of another size for good: replication, too, says so once and leaves it alone.
+    await put(primary, object.key, object.bytes.subarray(1));
+    expect(await copy()).toMatchObject({ damaged: 1, failed: 0 });
+    expect(await copy()).toMatchObject({ damaged: 0, failed: 0 });
+    expect(await rowOf(object)).toMatchObject({ damaged: true, copied: false });
 });
 
 test('a lost primary copy isn’t brought back from a damaged one, which is read once', async () => {

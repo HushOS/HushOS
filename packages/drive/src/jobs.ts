@@ -256,7 +256,12 @@ export async function replicateObjects(
                         counts.stopped = true;
                         return;
                     }
-                    if (copy.status === 'unfit') {
+                    if (
+                        copy.status === 'unfit' ||
+                        (copy.status === 'wrong-size' &&
+                            list &&
+                            isAnotherSize(await ask(primary, row.objectKey, signal), list.size))
+                    ) {
                         // Not read twice in one run, whatever becomes of the mark.
                         passed.add(row.objectId);
                         await damagedObjectsRepository.markDamaged(row.objectId);
@@ -444,6 +449,8 @@ export const ORPHAN_MIN_AGE_DAYS = 7;
 export const ORPHAN_PREFIX = 'ws/';
 
 type Head = { size: number } | null;
+/* A store says so twice before a file in suite 4 is marked for its size alone. */
+const isAnotherSize = (head: Head, size: number) => head !== null && head.size !== size;
 type AuditRow = { ciphertextSize: bigint };
 /*
  * What one audited object turns out to be. The primary audit asks the primary,
@@ -472,7 +479,7 @@ export function judgeObject(
  * report holds stays as it is.
  *
  * In content suite 4 only where the primary has nothing, the list of its hashes is good, and each part that comes back
- * fits it. One of another size, or marked as damaged, is left as it is.
+ * fits it. One of another size is marked as damaged, and none that is marked is written over here.
  */
 export async function auditObjects(
     { primary, replica }: Stores,
@@ -487,7 +494,7 @@ export async function auditObjects(
         missing: 0,
         recovered: 0,
         replicaMissing: 0,
-        // The replica's isn't what its writer signed, and wasn't brought back.
+        // The primary's has another size, or it is gone and the replica's isn't what its writer signed.
         damaged: 0,
         damagedObjects: [] as string[],
         // Not brought back, as the list to compare it with is lost.
@@ -509,6 +516,18 @@ export async function auditObjects(
             };
             const verdictOf = () => judgeObject(target, row, heads);
             const signed = row.contentSuite === SIGNED_CONTENT_SUITE;
+            if (
+                signed &&
+                !row.damagedAt &&
+                isAnotherSize(heads.primary, Number(row.ciphertextSize))
+            ) {
+                heads.primary = await ask(primary, row.objectKey, signal);
+                if (isAnotherSize(heads.primary, Number(row.ciphertextSize))) {
+                    await damagedObjectsRepository.markDamaged(row.objectId);
+                    counts.damaged++;
+                    few(counts.damagedObjects, row.objectId);
+                }
+            }
             const mayComeBack =
                 verdictOf() !== 'present' &&
                 (signed
