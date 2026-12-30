@@ -1,0 +1,19 @@
+crates/hushos-core/src/drive/upload_sealing.rs
+  s_98077735526bcb::t_f1e7554e2c7cfc 900-902
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "47fed1dbf62a3bc852c884642c0249088d37129b",
+  "prompts": {},
+  "sessions": {
+    "s_98077735526bcb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3220ee35-0032-4027-8287-61192a98a4cb",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
