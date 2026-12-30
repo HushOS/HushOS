@@ -176,13 +176,13 @@ export function seen(seers: readonly Seer[], firstName: (name: string) => string
 }
 
 /*
- * Whether `now` has somebody a dialog that named `said` didn't: by account, not by name. All links are one there,
- * "anyone with the link". Those who are gone leave fewer than were said, which nobody has to be asked about.
+ * Those of `now` that weren't among `said`, whom a dialog named: by account or link, as the record keeps each yes,
+ * and not by name. So another link counts, though a dialog says "anyone with the link" of one or many. Those who
+ * are gone leave fewer than were said, which nobody has to be asked about.
  */
-export function somebodyNew(said: readonly Seer[], now: readonly Seer[]) {
-    const as = ({ kind, who }: Seer) => (kind === 'link' ? kind : who);
-    const named = new Set(said.map(as));
-    return now.some((seer) => !named.has(as(seer)));
+export function newAmong(said: readonly Seer[], now: readonly Seer[]) {
+    const before = new Set(said.map(({ who }) => who));
+    return now.filter(({ who }) => !before.has(who));
 }
 
 const both = (names: string[], many: string) =>

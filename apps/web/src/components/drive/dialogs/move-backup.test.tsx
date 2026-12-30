@@ -203,15 +203,36 @@ test.each([
     expect(move).toHaveBeenCalledTimes(1);
 });
 
-test('somebody gone since stops nothing, and the yes is for who is left, by the share there is now', async () => {
-    const again = { ...sam, shares: ['s9'] };
-    seersOf.mockReset().mockResolvedValueOnce([sam, anna]).mockResolvedValue([again]);
+test('another link made since stops it too, though the names stay as they are', async () => {
+    const both: Seer[] = [link, { ...link, who: 'link:l2' }];
+    seersOf.mockReset().mockResolvedValueOnce([link]).mockResolvedValue(both);
     const user = show();
     await toTrips(user);
-    await screen.findByText(/Sam and anna@example.com will see/);
+    await screen.findByText(/Anyone with the link will see/);
     await user.click(button());
-    await waitFor(() => expect(moved).toHaveBeenCalledWith([], SAID, [again]));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+        'There’s a new link to this folder. Try again to move it anyway.',
+    );
+    expect(move).not.toHaveBeenCalled();
+    expect(moved).not.toHaveBeenCalled();
+    await user.click(button());
+    await waitFor(() => expect(moved).toHaveBeenCalledWith([], SAID, both));
     expect(move).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+    ['somebody', [sam, anna], [{ ...sam, shares: ['s9'] }], /Sam and anna@example.com will see/],
+    ['a link', [link], [], /Anyone with the link will see/],
+])('%s gone since stops nothing, and the yes is for what there is now', async (...at) => {
+    const [, before, now, named] = at;
+    seersOf.mockReset().mockResolvedValueOnce(before).mockResolvedValue(now);
+    const user = show();
+    await toTrips(user);
+    await screen.findByText(named);
+    await user.click(button());
+    await waitFor(() => expect(move).toHaveBeenCalledTimes(1));
+    if (now.length) await waitFor(() => expect(moved).toHaveBeenCalledWith([], SAID, now));
+    else expect(moved).not.toHaveBeenCalled();
 });
 
 test('names that can’t be confirmed at the press move nothing', async () => {

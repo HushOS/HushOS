@@ -21,9 +21,9 @@ import {
 import {
     backsUp,
     backupRecord,
+    newAmong,
     seen,
     seersOf,
-    somebodyNew,
     soon,
     type Seer,
 } from '@/lib/drive/backup-here';
@@ -325,15 +325,20 @@ function MovePicker({
                         })(),
                     ).catch(() => null);
                     if (!here()) return onOpenChange(false);
-                    if (answer && somebodyNew(seers.data ?? [], answer.now)) {
+                    const added = answer ? newAmong(seers.data ?? [], answer.now) : [];
+                    if (answer && added.length) {
                         queryClient.setQueryData(seersKey(destination.id), answer.now);
                         queryClient.setQueryData(backupKey, answer.told);
                         // The folder it is about, wherever the person has gone in the picker meanwhile.
                         setAt({ folderId: destination.id, workspaceId: destination.workspaceId });
+                        const isLink = ({ kind }: Seer) => kind === 'link';
                         throw new Error(
-                            seers.data
-                                ? 'Who can see this folder has just changed. Check it and try again.'
-                                : 'Check who can see this folder and try again.',
+                            !seers.data
+                                ? 'Check who can see this folder and try again.'
+                                : // The names stay as they are then: "anyone with the link" was there already.
+                                  added.every(isLink) && seers.data.some(isLink)
+                                  ? 'There’s a new link to this folder. Try again to move it anyway.'
+                                  : 'Who can see this folder has just changed. Check it and try again.',
                         );
                     }
                     // Never on names that couldn't be confirmed. With none said, the phone asks, as ever.
