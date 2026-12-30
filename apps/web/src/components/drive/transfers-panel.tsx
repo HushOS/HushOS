@@ -547,6 +547,8 @@ export function TransfersPanel() {
     const runs = useToolRunRows();
     const [collapsed, setCollapsed] = useState(false);
     const [confirming, setConfirming] = useState(false);
+    // What "Cancel all" was asked about: whatever comes later isn't meant.
+    const [asked, setAsked] = useState<ReadonlySet<string>>(new Set());
     const { batch, timeLeft } = useBatchProgress();
     const offline = useOffline();
     // A run's result uploads under the run's own row, not a second one of its own.
@@ -637,6 +639,7 @@ export function TransfersPanel() {
         ...down.downloads.filter((item) => !settled(item.status) && item.status !== 'failed'),
         ...liveRuns,
     ];
+    const meant = unsettled.filter((item) => asked.has(item.id));
     function removeEverything() {
         for (const item of state.uploads) transfers.remove(item.id);
         for (const item of down.downloads) downloads.remove(item.id);
@@ -647,21 +650,21 @@ export function TransfersPanel() {
     }
     async function cancelEverything() {
         // A run's own upload stops with it: the run cleans up what it made.
-        for (const row of liveRuns) toolRunRows.cancel(row.id);
+        for (const row of liveRuns) if (asked.has(row.id)) toolRunRows.cancel(row.id);
+        const stays = new Set(unsettled.filter(({ id }) => !asked.has(id)).map(({ id }) => id));
         await Promise.all([
             ...state.uploads
-                .filter((item) => !settled(item.status) && item.status !== 'failed')
+                .filter((item) => meant.includes(item))
                 .map((item) => transfers.cancel(item.id)),
             ...down.downloads
-                .filter((item) => !settled(item.status) && item.status !== 'failed')
+                .filter((item) => meant.includes(item))
                 .map((item) => downloads.cancel(item.id)),
         ]);
         transfers.clearFinished();
         downloads.clearFinished();
         toolRunRows.clearFinished();
-        for (const item of transfers.getState().uploads)
-            if (!claimed.has(item.id)) transfers.remove(item.id);
-        for (const item of downloads.getState().downloads) downloads.remove(item.id);
+        for (const { id } of state.uploads) if (!stays.has(id)) transfers.remove(id);
+        for (const { id } of down.downloads) if (!stays.has(id)) downloads.remove(id);
     }
     return (
         <section
@@ -744,8 +747,9 @@ export function TransfersPanel() {
                     label={unsettled.length > 0 ? 'Cancel all transfers' : 'Close transfers'}
                     icon={XIcon}
                     onClick={() => {
-                        if (unsettled.length > 0) setConfirming(true);
-                        else removeEverything();
+                        if (unsettled.length === 0) return removeEverything();
+                        setAsked(new Set(unsettled.map(({ id }) => id)));
+                        setConfirming(true);
                     }}
                 />
             </header>
@@ -805,13 +809,14 @@ export function TransfersPanel() {
                     )}
                 </>
             )}
-            <AlertDialog open={confirming} onOpenChange={setConfirming}>
+            {/* Its question goes with the last of what it was asked about. */}
+            <AlertDialog open={confirming && meant.length > 0} onOpenChange={setConfirming}>
                 <AlertDialogContent>
                     <AlertDialogHeader>
                         <AlertDialogTitle>
-                            {unsettled.length === 1
+                            {(meant.length || asked.size) === 1
                                 ? 'Cancel this transfer?'
-                                : `Cancel ${unsettled.length} transfers?`}
+                                : `Cancel ${meant.length || asked.size} transfers?`}
                         </AlertDialogTitle>
                         <AlertDialogDescription>
                             What is still on its way stops and isn’t kept.
@@ -826,7 +831,7 @@ export function TransfersPanel() {
                                 void cancelEverything();
                             }}
                         >
-                            {unsettled.length === 1 ? 'Cancel it' : 'Cancel them all'}
+                            {(meant.length || asked.size) === 1 ? 'Cancel it' : 'Cancel them all'}
                         </AlertDialogAction>
                     </AlertDialogFooter>
                 </AlertDialogContent>

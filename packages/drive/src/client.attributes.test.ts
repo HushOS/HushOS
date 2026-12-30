@@ -180,9 +180,14 @@ function harness() {
     return { api, rpc, sealed, renamed, created };
 }
 
-async function opened() {
+async function opened(onSealed: (operation: string) => void = () => {}) {
     const h = harness();
-    const client = createDriveClient(h.rpc, h.api, { signers: async () => ({}) });
+    const rpc = (async (operation, ...of) => {
+        const answer = await h.rpc(operation, ...of);
+        onSealed(operation);
+        return answer;
+    }) as typeof h.rpc;
+    const client = createDriveClient(rpc, h.api, { signers: async () => ({}) });
     await client.open('owner');
     const top = await client.listFolder(ROOT);
     const byId = (id: string) => top.children.find((child) => child.id === id)!;
@@ -1120,6 +1125,31 @@ test('a folder’s copy that waits for room ends at Cancel, and sends nothing af
     expect(said).toEqual([true, false]);
     await new Promise((resolve) => setTimeout(resolve, 1_200));
     expect(asked).toBe(2);
+});
+
+test('a folder that Cancel is pressed for while it is sealed is not made, nor is more looked through', async () => {
+    const cancelled = new AbortController();
+    // The last thing it does with a folder before it is sent.
+    const h = await opened((operation) => operation === 'driveCreateNodes' && cancelled.abort());
+    const wait = { making: () => {}, signal: cancelled.signal };
+    const made: string[] = [];
+    const create = h.api.createFolders.bind(h.api);
+    h.api.createFolders = async (...of) => {
+        made.push(...of[1].map(({ id }) => id));
+        return create(...of);
+    };
+    await expect(
+        h.client.copyTree(h.folder, h.dest, 'Plans copy', undefined, undefined, wait),
+    ).rejects.toThrow('Cancelled.');
+    expect(made).toEqual([]);
+
+    const listed: string[] = [];
+    const children = h.api.children.bind(h.api);
+    h.api.children = async (...of) => (listed.push(of[1]), children(...of));
+    await expect(
+        h.client.checkAhead([h.folder], undefined, () => cancelled.signal.throwIfAborted()),
+    ).rejects.toThrow();
+    expect(listed).toEqual([]);
 });
 
 test('Cancel pressed while a file is let in keeps the next one out', async () => {
