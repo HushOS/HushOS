@@ -1,0 +1,241 @@
+//! Who wrote a row signed in version 2, as both languages are held to it (docs/identity-v3-design.md 4).
+//! `packages/crypto/scripts/version-two-cases.ts` writes the cases, with every answer stated by hand, and
+//! `packages/crypto/src/drive/version-two-cases.test.ts` reads the same file. An answer that differs between the two
+//! would blame a writer on one device and clear them on another.
+
+use hushos_core::*;
+use serde_json::{json, Value};
+
+fn cases() -> Value {
+    serde_json::from_str(include_str!("../fixtures/version-two-cases.json")).unwrap()
+}
+fn text(value: &Value) -> String {
+    value.as_str().unwrap().into()
+}
+fn bytes(value: &Value) -> Vec<u8> {
+    base64url_decode(text(value)).unwrap()
+}
+fn maybe(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_string)
+}
+
+fn pin_of(pin: &Value) -> SignerPin {
+    SignerPin {
+        keys: PinKeys {
+            key_version: pin["keyVersion"].as_u64(),
+            encryption_public_key: text(&pin["encryptionPublicKey"]),
+            signing_public_key: text(&pin["signingPublicKey"]),
+            ml_dsa_public_key_hash: maybe(&pin["mlDsaPublicKeyHash"]),
+            kem_public_key_hash: maybe(&pin["kemPublicKeyHash"]),
+            fingerprint: text(&pin["fingerprint"]),
+            only_version2: vec![],
+        },
+        replaced_keys: pin["replacedKeys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|one| ReplacedKeys {
+                key_version: one["keyVersion"].as_u64().unwrap(),
+                signing_public_key: text(&one["signingPublicKey"]),
+                ml_dsa_public_key_hash: text(&one["mlDsaPublicKeyHash"]),
+            })
+            .collect(),
+    }
+}
+
+/* A person of the file as an app hands them over, with the Ed25519 keys their pin has. */
+fn person_of(cases: &Value, person: &Value) -> DrivePerson {
+    let links: Vec<Value> = person["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|link| cases["links"][link.as_str().unwrap()].clone())
+        .collect();
+    let served = person["served"].as_str().map(|name| text(&cases["identities"][name]["mlDsaPublicKey"]));
+    let pin = pin_of(&person["pin"]);
+    let key = |key: &String| base64url_decode(key.clone()).unwrap();
+    DrivePerson {
+        user_id: text(&person["userId"]),
+        keys: TrustedKeys {
+            current: key(&pin.keys.signing_public_key),
+            retired: pin.replaced_keys.iter().map(|one| key(&one.signing_public_key)).collect(),
+            seen: false,
+            only_version2: vec![],
+        },
+        pin,
+        ml_dsa_public_key: served,
+        links: identity_links_read(Value::from(links).to_string()).unwrap(),
+    }
+}
+
+#[test]
+fn a_contacts_pairs_are_the_shared_answer() {
+    let cases = cases();
+    for person in cases["people"].as_object().unwrap().values() {
+        let pair = |pair: &Value| SigningIdentity {
+            key_version: pair["keyVersion"].as_u64().unwrap(),
+            signing_public_key: text(
+                &cases["identities"][pair["signing"].as_str().unwrap()]["signingPublicKey"],
+            ),
+            ml_dsa_public_key: maybe(&cases["identities"][pair["mlDsa"].as_str().unwrap()]["mlDsaPublicKey"]),
+        };
+        let DrivePerson { user_id, pin, ml_dsa_public_key, links, .. } = person_of(&cases, person);
+        let found = signer_pairs(user_id, pin, ml_dsa_public_key, links);
+        let current = Some(&person["pairs"]["current"]).filter(|at| !at.is_null()).map(pair);
+        let retired: Vec<_> = person["pairs"]["retired"].as_array().unwrap().iter().map(pair).collect();
+        assert_eq!((&found.current, &found.retired), (&current, &retired), "{}", person["name"]);
+        let mut never: Vec<String> = person["never"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| text(&cases["identities"][name.as_str().unwrap()]["signingPublicKey"]))
+            .collect();
+        let all: Vec<_> = found.retired.into_iter().chain(found.current).collect();
+        let mut shown = only_version2_keys(&all);
+        never.sort();
+        shown.sort();
+        assert_eq!(shown, never, "{}", person["name"]);
+    }
+}
+
+fn record_of(row: &Value) -> ServedRecord {
+    let at = &row["record"]["statement"];
+    let id = |name: &str| text(&at[name]);
+    let statement = if row["record"]["record"] == "metadata" {
+        RecordStatement::Metadata {
+            statement: MetadataStatement {
+                workspace_id: id("workspaceId"),
+                node_id: id("nodeId"),
+                kind: NodeKind::File,
+                metadata_version: at["metadataVersion"].as_u64().unwrap(),
+            },
+        }
+    } else {
+        RecordStatement::Version {
+            statement: VersionStatement {
+                workspace_id: id("workspaceId"),
+                node_id: id("nodeId"),
+                version_id: id("versionId"),
+                object_id: id("objectId"),
+                content_suite: at["contentSuite"].as_u64().unwrap() as u32,
+            },
+        }
+    };
+    ServedRecord {
+        statement,
+        key_epoch: Some(1),
+        envelope: bytes(&row["record"]["envelope"]),
+        signer: maybe(&row["signer"]),
+        signature: Some(bytes(&row["signature"])),
+        rekey: None,
+    }
+}
+
+/* The server's answer to a request for a row's half, which leaves out one it doesn't have. */
+fn answer_of(cases: &Value, row: &Value) -> String {
+    let half = &row["half"];
+    let Some(at) = half["signature"].as_u64() else {
+        return json!({ "batches": [], "records": [] }).to_string();
+    };
+    let signature = &cases["latticeSignatures"][at as usize];
+    json!({
+        "batches": [{ "count": half["count"], "signature": signature }],
+        "records": [{ "id": row["id"], "batch": 0, "index": half["index"], "path": half["path"] }],
+    })
+    .to_string()
+}
+
+/* This account, which none of the rows is by. */
+fn reader() -> RecordReader {
+    let keys = TrustedKeys { current: vec![1; 32], retired: vec![], seen: false, only_version2: vec![] };
+    RecordReader { user_id: "99999999-0000-4000-8000-000000000009".into(), keys, identities: vec![] }
+}
+
+fn word(verdict: &RecordVerdict) -> &'static str {
+    let RecordVerdict::Signed { verdict } = verdict else { panic!("a row by its own signature") };
+    match verdict.verdict {
+        GroupVerdict::Verified => "verified",
+        GroupVerdict::Seen => "seen",
+        GroupVerdict::SavedFromLink => "saved-from-link",
+        GroupVerdict::Resealed => "resealed",
+        GroupVerdict::RetiredKey => "retired-key",
+        GroupVerdict::UnknownSigner => "unknown-signer",
+        GroupVerdict::BadSignature => "bad-signature",
+        GroupVerdict::Unchecked => "unchecked",
+        GroupVerdict::NewerApp => "newer-app",
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_row_is_judged_as_the_shared_answer() {
+    let cases = cases();
+    for row in cases["rows"].as_array().unwrap() {
+        let record = record_of(row);
+        let halves = SignatureHalves::new();
+        let ids = signature_half_ids(vec![record.clone()]);
+        assert_eq!(ids, maybe(&row["id"]).into_iter().collect::<Vec<_>>(), "{}", row["name"]);
+        halves.add(ids, answer_of(&cases, row)).unwrap();
+        let person = row["by"].as_str().map(|name| {
+            let mut person = person_of(&cases, &cases["people"][name]);
+            person.keys.seen = row["seen"] == true;
+            person
+        });
+        let found = drive_record_verdicts(reader(), person.into_iter().collect(), vec![record], Some(halves));
+        assert_eq!(word(&found[0]), row["expected"].as_str().unwrap(), "{}", row["name"]);
+    }
+}
+
+#[test]
+fn one_answer_is_told_from_none_and_a_half_serves_no_other_record() {
+    let cases = cases();
+    let rows = cases["rows"].as_array().unwrap();
+    let (one, other) = (&rows[0], &rows[1]);
+    let records = vec![record_of(one), record_of(other)];
+    let ids = signature_half_ids(records.clone());
+    let halves = SignatureHalves::new();
+    assert_eq!(halves.states(ids.clone()), [HalfState::NotAsked, HalfState::NotAsked]);
+    // An answer nobody can read is none.
+    assert!(halves.add(ids.clone(), "{}".into()).is_err());
+    assert_eq!(halves.states(ids.clone()), [HalfState::NotAsked, HalfState::NotAsked]);
+    // One garbled on its way, here with a path its place doesn't have, is as one left out: nobody is to blame for it.
+    let mut garbled = one.clone();
+    garbled["half"]["path"] = json!(base64url_encode(vec![1; 32]));
+    let without = SignatureHalves::new();
+    without.add(ids.clone(), answer_of(&cases, &garbled)).unwrap();
+    assert_eq!(without.states(ids.clone()), [HalfState::LeftOut, HalfState::LeftOut]);
+    // It brings the first alone, though both were asked for.
+    halves.add(ids.clone(), answer_of(&cases, one)).unwrap();
+    assert_eq!(halves.states(ids.clone()), [HalfState::Here, HalfState::LeftOut]);
+    assert_eq!(halves.missing(records.clone()), ids[1..]);
+    // Nor does what came change what is asked for next, whoever the records name.
+    let strangers = records.iter().map(|record| ServedRecord { signer: None, ..record.clone() }).collect();
+    assert_eq!(signature_half_ids(strangers), ids);
+    // One that wasn't asked for is not taken, and a later answer without it takes none away.
+    halves.add(vec![ids[0].clone()], answer_of(&cases, other)).unwrap();
+    assert_eq!(halves.states(ids.clone()), [HalfState::Here, HalfState::LeftOut]);
+    halves.add(vec![ids[1].clone()], answer_of(&cases, other)).unwrap();
+    assert!(halves.missing(records).is_empty());
+}
+
+/* A record locked again has up to three signatures, and is checked without the one it has for older apps. */
+#[test]
+fn a_record_locked_again_needs_its_key_changes_half_and_its_writers() {
+    let cases = cases();
+    let rows = cases["rows"].as_array().unwrap();
+    let [own, change, written] = [0, 1, 3].map(|at| bytes(&rows[at]["signature"]));
+    let origin = ServedOrigin {
+        envelope: vec![2; 80],
+        signer_id: None,
+        signature: Some(written),
+        key_envelope: vec![3; 72],
+    };
+    let record = ServedRecord {
+        signature: Some(own),
+        rekey: Some(ServedRekey { signature: change, origin }),
+        ..record_of(&rows[0])
+    };
+    let ids: Vec<_> = [0, 1, 3].iter().map(|at| text(&rows[*at]["id"])).collect();
+    assert_eq!(signature_half_ids(vec![record.clone()]), ids);
+    assert_eq!(SignatureHalves::new().missing(vec![record]), ids[1..]);
+}

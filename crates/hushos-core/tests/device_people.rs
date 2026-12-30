@@ -66,6 +66,7 @@ fn people(sam_pin: Option<&Person>) -> FamilyPeople {
         reader: RecordReader {
             user_id: kim.user_id,
             keys: TrustedKeys { current, retired: vec![], seen: false, only_version2: vec![] },
+            identities: vec![],
         },
         people: vec![maya, writer(&sam, sam_pin)],
         checked: true,

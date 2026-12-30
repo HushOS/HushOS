@@ -17,8 +17,10 @@ use crate::trust::contacts::PinKeys;
 /// it does for a key nobody noted. No note goes for a newer one.
 pub const ONLY_VERSION_2_MAX: usize = 64;
 
-/// One identity of somebody, by the two keys they sign with.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One identity of somebody, by the two keys they sign with. `ml_dsa_public_key`
+/// none where the key itself isn't here, or it had none.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SigningIdentity {
     pub key_version: u64,
     pub signing_public_key: String,
@@ -127,8 +129,8 @@ pub fn only_version2_along(pin: PinKeys, links: Vec<IdentityLink>) -> Vec<String
     };
     // The same start as the chain that was checked, so a decoy served in front of it shows nothing.
     let Some(start) = chain_start(&links, &pinned) else { return Vec::new() };
-    let ends = links[start..].iter().map(IdentityLink::ends);
+    let mut ends = links[start..].iter().map(IdentityLink::ends);
     let mut passed: Vec<SigningIdentity> = ends.clone().map(|[old, _]| SigningIdentity::from(&old)).collect();
-    passed.extend(ends.last().map(|[_, next]| SigningIdentity::from(&next)));
+    passed.extend(ends.next_back().map(|[_, next]| SigningIdentity::from(&next)));
     only_version2_keys(&passed)
 }

@@ -670,7 +670,7 @@ pub struct PastKeysChange {
 /// let walker = identity_open(me.into(), root.clone(), identity_create(me.into(), root, 1)?)?;
 /// let seed = walker.signing_seed.to_vec();
 /// let keys = TrustedKeys { current: signing_public_key(seed)?, retired: vec![], seen: false, only_version2: vec![] };
-/// let owner = RecordReader { user_id: me.into(), keys };
+/// let owner = RecordReader { user_id: me.into(), keys, identities: vec![] };
 /// let fresh_key = random_bytes(32)?;
 /// let change = PastKeysChange {
 ///     workspace_id: "80558a81-8dfc-8914-8447-0417b55e2ec5".into(),
@@ -789,7 +789,7 @@ mod tests {
     }
 
     fn owner(keys: &TrustedKeys) -> RecordReader {
-        RecordReader { user_id: ME.into(), keys: keys.clone() }
+        RecordReader { user_id: ME.into(), keys: keys.clone(), identities: vec![] }
     }
 
     fn change(old: &[u8], epoch: u64, fresh: &[u8], history: FileHistory) -> PastKeysChange {

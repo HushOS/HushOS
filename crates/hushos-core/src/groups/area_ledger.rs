@@ -2243,7 +2243,7 @@ impl AreaLedger {
     /// let ledger = AreaLedger::new();
     /// let account = "00000001-abcd-4abc-8abc-abcdefabcdef";
     /// ledger.open_account(account.into(), me.current.clone(), vec![9u8; 32])?;
-    /// let reader = RecordReader { user_id: account.into(), keys: me };
+    /// let reader = RecordReader { user_id: account.into(), keys: me, identities: vec![] };
     /// // A folder no family opened here: no family speaks for it.
     /// let refused = ledger
     ///     .record_verdict("0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), reader, vec![], record, None)
@@ -2388,7 +2388,7 @@ impl AreaLedger {
     /// let ledger = AreaLedger::new();
     /// let account = "00000001-abcd-4abc-8abc-abcdefabcdef";
     /// ledger.open_account(account.into(), me.current.clone(), vec![9u8; 32])?;
-    /// let reader = RecordReader { user_id: account.into(), keys: me };
+    /// let reader = RecordReader { user_id: account.into(), keys: me, identities: vec![] };
     /// // No family chain committed here: nothing is copied out on its word.
     /// let refused = ledger
     ///     .copy_form("0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), reader, vec![], record, None)
@@ -4619,7 +4619,7 @@ pub(crate) mod tests {
             ledger
         }
         fn reader(&self, n: usize) -> RecordReader {
-            RecordReader { user_id: self.id(n), keys: self.keys(n) }
+            RecordReader { user_id: self.id(n), keys: self.keys(n), identities: vec![] }
         }
         /* Every member as a writer: their identity and links loaded, their personal keys known too. */
         fn writers(&self) -> Vec<GroupWriter> {
@@ -5160,7 +5160,7 @@ pub(crate) mod tests {
             message(ledger.record_verdict(GROUP.into(), f.reader(4), f.writers(), record.clone(), None)),
             NOT_THIS_ACCOUNT
         );
-        let posing = RecordReader { user_id: f.id(1), keys: f.keys(2) };
+        let posing = RecordReader { user_id: f.id(1), keys: f.keys(2), identities: vec![] };
         assert_eq!(
             message(ledger.record_verdict(GROUP.into(), posing.clone(), f.writers(), record.clone(), None)),
             NOT_THIS_ACCOUNT

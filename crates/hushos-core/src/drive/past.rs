@@ -700,7 +700,8 @@ pub fn version_read(
             let theirs = owner_id.eq_ignore_ascii_case(user_id);
             return if theirs { ListSigner::Unchecked } else { ListSigner::Nobody };
         };
-        match own_list_signer(&RecordReader { user_id: owner_id.clone(), keys }, user_id) {
+        match own_list_signer(&RecordReader { user_id: owner_id.clone(), keys, identities: vec![] }, user_id)
+        {
             ListSigner::Known { keys, .. } => ListSigner::Known { keys, links_loaded: *whole },
             other => other,
         }

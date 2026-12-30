@@ -1120,7 +1120,11 @@ pub fn read_back(
                     match ledger
                         .record_verdict(
                             GROUP.into(),
-                            RecordReader { user_id: me.user_id.clone(), keys: keys_of(me) },
+                            RecordReader {
+                                user_id: me.user_id.clone(),
+                                keys: keys_of(me),
+                                identities: vec![],
+                            },
                             writers.clone(),
                             served_record(record),
                             None,

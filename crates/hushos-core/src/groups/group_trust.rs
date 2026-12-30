@@ -20,6 +20,7 @@
 use crate::account::device_record::PinHistory;
 use crate::account::identity::{PinnedKeys, PublicIdentity, ServedKeys, SuccessionLink};
 use crate::account::identity_v3::IdentityLink;
+use crate::drive::row_verdict::RowVerdict;
 use crate::groups::area_ledger::SPLIT_CHAIN;
 use crate::groups::groups::{
     group_key_digest_of, group_ml_dsa_key, parse_roster, parse_succession_or_takeover, parse_takeover,
@@ -3172,6 +3173,18 @@ pub enum GroupVerdict {
     Unchecked,
     KeyConflict,
     FormerMember,
+    /// It is in a form that came after this app. Nobody is blamed: HushOS has
+    /// to be updated to say who wrote it.
+    NewerApp,
+}
+
+impl From<RowVerdict> for GroupVerdict {
+    fn from(verdict: RowVerdict) -> Self {
+        match verdict {
+            RowVerdict::Of(integrity) => integrity.into(),
+            RowVerdict::NewerApp => GroupVerdict::NewerApp,
+        }
+    }
 }
 
 impl From<Integrity> for GroupVerdict {

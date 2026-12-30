@@ -29,6 +29,7 @@ use crate::primitives::signatures::{
     metadata_integrity, version_integrity, Integrity, MetadataStatement, RekeyedMetadata, RekeyedVersion,
     TrustedKeys, VersionStatement,
 };
+use crate::trust::only_version2::SigningIdentity;
 use std::collections::HashMap;
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -54,11 +55,17 @@ pub struct GroupWriter {
 
 /// The account reading: its user id and its own signing keys (the current
 /// one, and its earlier ones as retired), as its open identity proves them.
+/// `identities`: the same keys, the present ones first, each identity's under
+/// its key version, for what it signed in version 2. Without them that is
+/// unchecked.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RecordReader {
     pub user_id: String,
     pub keys: TrustedKeys,
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<SigningIdentity>,
 }
 
 /// Which record of a node: its metadata or one version, as its signature names it.
@@ -407,7 +414,7 @@ pub(crate) fn copy_prior(verdict: GroupVerdict) -> CoreResult<Integrity> {
         // A first-seen writer's record is copied as the copier's own (docs/optional-verification.md 2.6).
         GroupVerdict::Seen => Ok(Integrity::Seen),
         GroupVerdict::SavedFromLink => Ok(Integrity::SavedFromLink),
-        GroupVerdict::Unchecked => {
+        GroupVerdict::Unchecked | GroupVerdict::NewerApp => {
             Err(input("HushOS couldn't check who wrote this, so it was not locked again."))
         }
         _ => Ok(Integrity::Resealed),

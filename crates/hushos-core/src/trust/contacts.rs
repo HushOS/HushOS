@@ -175,7 +175,7 @@ pub fn pin_verified(
 /// first-seen one (docs/optional-verification.md 2.2). `only_version2` is the
 /// pin's `onlyVersion2`, the keys noted as never having signed version 1
 /// ([`crate::only_version2_with`]): no rule on which keys a pin holds reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PinKeys {
     pub key_version: Option<u64>,
@@ -185,6 +185,7 @@ pub struct PinKeys {
     pub kem_public_key_hash: Option<String>,
     pub fingerprint: String,
     #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub only_version2: Vec<String>,
 }
 

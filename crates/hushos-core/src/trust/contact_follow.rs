@@ -22,7 +22,7 @@ use serde_json::Value;
 /// An identity somebody had before the one a pin holds (`replacedKeys` in the
 /// settings): the two keys they signed with, by the key version they had them
 /// under, the ML-DSA key by its hex digest.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReplacedKeys {
     pub key_version: u64,

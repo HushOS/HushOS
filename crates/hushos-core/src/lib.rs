@@ -67,6 +67,7 @@ pub use drive::photo::*;
 pub use drive::photo_index::*;
 pub use drive::photo_timeline::*;
 pub use drive::record_signature::*;
+pub use drive::record_verdicts::*;
 pub use drive::replaced::*;
 pub use drive::reports::*;
 pub use drive::reports_v3::*;
@@ -74,6 +75,7 @@ pub use drive::ring::*;
 pub use drive::share_form::*;
 pub use drive::shares::*;
 pub use drive::shares_v3::*;
+pub use drive::signature_halves::*;
 pub use drive::signed_records::*;
 pub use drive::stored_file::*;
 pub use drive::walk_looks::*;
@@ -172,6 +174,7 @@ pub use trust::contacts::*;
 pub use trust::first_seen::*;
 pub use trust::only_version2::*;
 pub use trust::rollback_marks::*;
+pub use trust::writer_keys::*;
 
 /// The statement grammar's parser and encoder, for the fuzz targets in
 /// `fuzz/` only: what every group statement is checked against, which the
