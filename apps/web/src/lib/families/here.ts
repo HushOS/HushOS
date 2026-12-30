@@ -7,6 +7,8 @@ import { canManage, familiesQueryOptions, familyKeys } from '@/lib/families/fami
 import { ownKeys } from '@/lib/families/own-keys';
 import { groupsApi, type GroupSummary } from '@/lib/groups/api';
 import {
+    askingAlone,
+    lastAskedAlone,
     lastList,
     listComing,
     listSession,
@@ -98,8 +100,6 @@ export function watchHere(queryClient: QueryClient, userId: string) {
     let opening: Opening | null = null;
     let looking = false;
     let again = false;
-    /* When this last asked for the list by itself, with an answer or without. */
-    let askedAt = 0;
     let shownAt = 0;
 
     const visible = () => document.visibilityState === 'visible';
@@ -158,8 +158,8 @@ export function watchHere(queryClient: QueryClient, userId: string) {
             ({ state, roles }) => state === 'active' && canManage(roles),
         );
         const now = Date.now();
-        if (!present() || !manages || now - askedAt <= FRESH_MS) return;
-        askedAt = now;
+        if (!present() || !manages || now - lastAskedAlone() <= FRESH_MS) return;
+        askingAlone();
         void readList(queryClient, userId);
     }
     function opened() {
@@ -167,7 +167,7 @@ export function watchHere(queryClient: QueryClient, userId: string) {
         opening = { at: Date.now(), about: null };
         void look();
         // The last list is outdated, and what was to follow it never came: nobody else may ask for it soon.
-        const coming = listComing() || queryClient.isFetching(listOf(userId)) > 0;
+        const coming = listComing(userId) || queryClient.isFetching(listOf(userId)) > 0;
         if (!newestList(userId) && !coming) ask();
     }
     function shown() {
