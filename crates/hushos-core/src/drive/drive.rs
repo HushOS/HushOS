@@ -8,7 +8,7 @@ use crate::drive::content_reading::list_of;
 use crate::drive::content_root::CheckedHashes;
 use crate::drive::content_v4::{
     signed_chunk_decrypt, signed_thumbnail_decrypt, signed_version_open, signed_version_seal,
-    SignedVersionRecord, SIGNED_CONTENT_SUITE,
+    SIGNED_CONTENT_SUITE,
 };
 use crate::drive::photo::PHOTO_ATTRIBUTE;
 use crate::primitives::bytes::{
@@ -963,15 +963,7 @@ pub fn version_open(
             let record = Zeroizing::new(open(&node_key, &envelope, &aad)?);
             read_version_record(&record)
         }
-        SIGNED_CONTENT_SUITE => {
-            let opened = signed_version_open(ctx, node_key.to_vec(), envelope)?;
-            Ok(ContentKey {
-                key: opened.key,
-                plaintext_size: opened.plaintext_size,
-                thumbnail_bytes: opened.thumbnail_bytes,
-                thumbnail_hash: opened.thumbnail_hash,
-            })
-        }
+        SIGNED_CONTENT_SUITE => Ok(signed_version_open(ctx, node_key.to_vec(), envelope)?.into()),
         _ => Err(unknown_suite()),
     }
 }
@@ -1107,11 +1099,7 @@ pub fn version_reseal(
             }
             seal_record(&ctx, suite, &node_key, &content.key, content.plaintext_size, content.thumbnail_bytes)
         }
-        SIGNED_CONTENT_SUITE => {
-            let ContentKey { key, plaintext_size, thumbnail_bytes, thumbnail_hash } = content;
-            let record = SignedVersionRecord { key, plaintext_size, thumbnail_bytes, thumbnail_hash };
-            signed_version_seal(ctx, node_key, record)
-        }
+        SIGNED_CONTENT_SUITE => signed_version_seal(ctx, node_key, content.into()),
         _ => Err(unknown_suite()),
     }
 }

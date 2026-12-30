@@ -82,8 +82,6 @@ const columns = {
     chunkCount: driveObjects.chunkCount,
     ciphertextSize: driveObjects.ciphertextSize,
     contentNonce: driveObjects.contentNonce,
-    keyEnvelope: driveSentFiles.keyEnvelope,
-    body: driveSentFiles.body,
 };
 export type SentFileRow = Awaited<ReturnType<typeof read>>[number];
 function read(tx: Tx | typeof db, which: SQL) {
@@ -155,8 +153,6 @@ async function held(tx: Tx, linkId: string, visitId: string | null) {
 export type BeginSentFile = {
     visit: Visit;
     id: string;
-    keyEnvelope: Buffer;
-    body: Buffer;
     object: {
         id: string;
         objectKey: string;
@@ -213,8 +209,6 @@ export async function beginSentFile(input: BeginSentFile) {
                     visitId: visit.visitId,
                     objectId: object.id,
                     multipartId: input.multipartId,
-                    keyEnvelope: input.keyEnvelope,
-                    body: input.body,
                     expiresAt: input.expiresAt,
                 })
                 .onConflictDoNothing()
@@ -242,24 +236,42 @@ export async function getSentFile(visit: Visit, id: string) {
     });
 }
 
+/* What the sender's device sealed for whoever holds the drive (@hushos/crypto, add-files.ts). */
+export type SentFileBox = { keyEnvelope: Buffer; body: Buffer };
+
 /*
- * Step one of ending an upload: `completing`, while the store puts the parts together. Asked again
- * it answers as the first time, also for a file that waits already: that answer may have been lost.
+ * Step one of ending an upload: `completing`, while the store puts the parts together, and its box
+ * stored in the same step. Asked again it answers as the first time, also for a file that waits already:
+ * that answer may have been lost. `another`: with another box than the one that is here, which stays, or
+ * for another object than the upload's, which its box would never open.
  */
-export async function startReceiving(visit: Visit, id: string) {
+export async function startReceiving(visit: Visit, id: string, objectId: string, box: SentFileBox) {
     return db.transaction(async (tx) => {
         const found = await visitedLocked(tx, visit);
         if (found.status !== 'ok') return found;
         const [row] = await read(tx, ofVisit(visit, id)).for('update', { of: driveSentFiles });
         if (!row || row.shutAt) return { status: 'not-found' as const };
+        if (row.objectId !== objectId) return { status: 'another' as const };
+        const at = eq(driveSentFiles.objectId, row.objectId);
         if (row.status === 'open') {
             if (row.expiresAt!.getTime() <= Date.now()) return { status: 'expired' as const };
             await tx
                 .update(driveSentFiles)
-                .set({ status: 'completing', completingAt: new Date() })
-                .where(eq(driveSentFiles.objectId, row.objectId));
+                .set({ status: 'completing', completingAt: new Date(), ...box })
+                .where(at);
+            return { status: 'ok' as const, row };
         }
-        return { status: 'ok' as const, row };
+        const [same] = await tx
+            .select({ id: driveSentFiles.id })
+            .from(driveSentFiles)
+            .where(
+                and(
+                    at,
+                    eq(driveSentFiles.keyEnvelope, box.keyEnvelope),
+                    eq(driveSentFiles.body, box.body),
+                ),
+            );
+        return same ? { status: 'ok' as const, row } : { status: 'another' as const };
     });
 }
 

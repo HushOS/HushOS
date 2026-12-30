@@ -1,4 +1,4 @@
-//! A link that lets people add files as this core makes it, with two files sent
+//! A link that lets people add files as this core makes it, with three files sent
 //! through it, for the web to open
 //! (`packages/crypto/src/drive/add-files-fixtures.test.ts`). The mirror of
 //! `packages/crypto/scripts/add-files-fixtures.ts`; writes
@@ -22,6 +22,7 @@ fn sent(
     seed: &[u8],
     public_keys: &[u8],
     at: u32,
+    suite: u32,
     size: u64,
     thumbnail_bytes: u32,
     details: DropDetails,
@@ -37,17 +38,29 @@ fn sent(
         object_id: object_id.clone(),
     };
     let key = random_bytes(32).unwrap();
-    let content =
-        ContentKey { key: key.clone().into(), plaintext_size: size, thumbnail_bytes, thumbnail_hash: None };
+    let signed = (suite == 4).then(|| (random_bytes(32).unwrap(), random_bytes(32).unwrap()));
+    let content = ContentKey {
+        key: key.clone().into(),
+        plaintext_size: size,
+        thumbnail_bytes,
+        thumbnail_hash: signed.as_ref().map(|(hash, _)| hash.clone()),
+    };
+    let file = match &signed {
+        None => DropFile::Padded(content),
+        Some((_, root)) => DropFile::Signed { content, root: root.clone() },
+    };
     let link = AddFilesContext { workspace_id: WORKSPACE.into(), link_id: LINK.into() };
     let [node, version] = sent_file_ids(seed, &link, &object_id).unwrap();
     let id = |made: &NewId| json!({ "id": made.id, "seed": made.seed });
-    let sealed = drop_seal(ctx, public_keys.to_vec(), content, details.clone()).unwrap();
+    let sealed = drop_seal(ctx, public_keys.to_vec(), file, details.clone()).unwrap();
     json!({
         "context": { "workspaceId": WORKSPACE, "linkId": LINK, "dropId": drop_id, "objectId": object_id },
         "contentKey": text(&key),
         "plaintextSize": size,
         "thumbnailBytes": thumbnail_bytes,
+        "contentSuite": suite,
+        "thumbnailHash": signed.as_ref().map(|(hash, _)| text(hash)),
+        "root": signed.as_ref().map(|(_, root)| text(root)),
         "details": {
             "name": details.name, "mime": details.mime, "modified": details.modified, "from": details.from,
         },
@@ -116,14 +129,17 @@ fn main() {
         "noTitleEnvelope": text(&seal_title("")),
         "makerRecord": text(&maker_record_seal(maker, settings_key.clone(), record).unwrap()),
         "drops": [
-            sent(&seed, &public_keys, 1, 5_000_000_000, 1234, DropDetails {
+            sent(&seed, &public_keys, 1, 3, 5_000_000_000, 1234, DropDetails {
                 name: said("Quittung “März” 📁.pdf"),
                 mime: said("application/pdf"),
                 modified: said("2026-12-01T09:00:00.000Z"),
                 from: said("José"),
             }),
-            sent(&seed, &public_keys, 2, 0, 0, DropDetails {
+            sent(&seed, &public_keys, 2, 3, 0, 0, DropDetails {
                 name: Some("a".repeat(255)), mime: None, modified: None, from: None,
+            }),
+            sent(&seed, &public_keys, 3, 4, 9_000_000, 500, DropDetails {
+                name: said("beach.jpg"), mime: said("image/jpeg"), modified: None, from: said("Erik"),
             }),
         ],
     });

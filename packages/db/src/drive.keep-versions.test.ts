@@ -625,7 +625,7 @@ async function takenIn(over: Parameters<typeof addLinkInput>[1] = {}) {
     const drop = sentFileInput(link);
     const object = { ...drop.object, contentSuite: 2 };
     expect(await sent.beginSentFile({ ...drop, object })).toEqual({ status: 'ok' });
-    const started = await sent.startReceiving(drop.visit, drop.id);
+    const started = await sent.startReceiving(drop.visit, drop.id, drop.object.id, drop.box);
     if (started.status !== 'ok') throw new Error(started.status);
     await sent.finishReceiving(started.row, SIZE);
 
@@ -726,7 +726,7 @@ test('what a link brought counts once however often it was restored: in its limi
     const more = sentFileInput(link);
     expect(await sent.beginSentFile(more)).toEqual({ status: 'ok' });
     expect(await sent.beginSentFile(sentFileInput(link))).toEqual({ status: 'full' });
-    const started = await sent.startReceiving(more.visit, more.id);
+    const started = await sent.startReceiving(more.visit, more.id, more.object.id, more.box);
     if (started.status !== 'ok') throw new Error(started.status);
     expect(await sent.finishReceiving(started.row, SIZE)).toEqual({ status: 'received' });
     const [undo] = await listUndo(own.workspaceId, inbox.id, own.owner);

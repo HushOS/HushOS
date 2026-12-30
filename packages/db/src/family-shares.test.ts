@@ -1369,7 +1369,7 @@ describe('a link that lets people add files to a family folder', () => {
             { size },
         );
         expect(await beginSentFile(input)).toEqual({ status: 'ok' });
-        const started = await startReceiving(input.visit, input.id);
+        const started = await startReceiving(input.visit, input.id, input.object.id, input.box);
         if (started.status !== 'ok') throw new Error(started.status);
         const { ciphertextSize } = started.row;
         expect((await finishReceiving(started.row, ciphertextSize)).status).toBe('received');
