@@ -15,7 +15,7 @@ import {
 } from '../test/helpers';
 import { account, driveOf, holdKey, type Account, type Item } from '../test/kept-device';
 import { sending, type Sending } from '../test/uploads-v4';
-import { onSigningVersion3, penV1, penV2 } from '../test/writing';
+import { onSigningVersion3, penV1 } from '../test/writing';
 import { deleteAccount } from './auth';
 import { db } from './client';
 import * as drive from './drive';
@@ -32,7 +32,7 @@ import {
     groupHolds,
     workspaceStorage,
 } from './schema';
-import { addParts, type SentParts } from './upload-parts';
+import { addParts, uploadNow, type SentParts } from './upload-parts';
 
 /*
  * Uploads in content suite 4 against a real database: each part's hash is written down once, the version is signed with
@@ -602,40 +602,13 @@ describe('the folder got new keys while it was on its way', () => {
         await add(id, await file.signed([2]));
         await db.update(driveUploads).set({ keyEpoch: 1 }).where(eq(driveUploads.id, id));
         expect(await complete(id, file.size)).toMatchObject({ status: 'conflicted' });
-        const pen = penV2(sam.userId);
-        const nodeId = randomUUID();
-        const [contentKeyEnvelope, metadataEnvelope] = [randomBytes(120), randomBytes(296)];
-        const attach = async (contentRoot: Buffer) => {
-            const at = { workspaceId: family, nodeId };
-            const names = {
-                keyEpoch: (await drive.allocateKeyEpochs(family, 1))!.from,
-                parentKeyEpoch: folder.epoch,
-                keyEnvelope: randomBytes(72),
-                metadataEnvelope,
-                metadataSignature: await pen.name(
-                    { ...at, kind: 'file', metadataVersion: 1 },
-                    metadataEnvelope,
-                ),
-            };
-            const { versionId, objectId } = file;
-            const versionSignature = await pen.version(
-                { ...at, versionId, objectId, contentSuite: 4, contentRoot },
-                contentKeyEnvelope,
-            );
-            return drive.attachUpload(
+        const attach = async (contentRoot: Buffer<ArrayBuffer>) =>
+            drive.attachUpload(
                 family,
                 id,
-                {
-                    mode: 'sibling',
-                    userId: sam.userId,
-                    node: { id: nodeId, parentId: folder.id, ...names },
-                    contentKeyEnvelope,
-                    versionSignature,
-                    halves: await pen.halves(),
-                },
+                (await file.attached(folder, contentRoot)).input,
                 sam.userId,
             );
-        };
         return { file, id, attach };
     }
 
@@ -652,4 +625,71 @@ describe('the folder got new keys while it was on its way', () => {
         await drive.abortUpload(family, id, { by: sam.userId });
         expect(await db.$count(driveUploadHashes)).toBe(0);
     });
+});
+
+describe('how an upload stands', () => {
+    const now = (id: string) => uploadNow({ workspaceId: family, id });
+    const runs = async (id: string) =>
+        (await now(id))!.going?.runs.map(({ from, hashes }) => [from, hashes.length / 32]);
+
+    test('the hashes there are come in runs, each from its first part', async () => {
+        const file = await send(7);
+        const id = await begun(file);
+        expect((await now(id))!.going).toEqual({ signed: false, runs: [] });
+        for (const part of [6, 2, 1, 3])
+            await add(id, { parts: file.parts([part]), signature: null });
+        expect(await runs(id)).toEqual([
+            [1, 3],
+            [6, 1],
+        ]);
+        await add(id, await file.signed([4, 5, 7]));
+        expect((await now(id))!.going).toEqual({
+            signed: true,
+            runs: [{ from: 1, hashes: Buffer.concat(file.hashes) }],
+        });
+    });
+
+    test('once it is a file, or gone, there are none to go on with', async () => {
+        const file = await send();
+        const id = await begun(file);
+        await add(id, await file.signed([1]));
+        await complete(id, file.size);
+        expect(await now(id)).toMatchObject({ row: { status: 'completed' }, going: null });
+        expect(await now(randomUUID())).toBeNull();
+    });
+});
+
+test('a file moved out of its uploader’s own drive: the original goes as the signed copy lands, not before', async () => {
+    const own = await account();
+    await holdOwnWorkspace(own);
+    const its = driveOf(own.workspaceId, own.userId);
+    const mine = await its.root();
+    await setTestMember({ groupId, userId: own.userId, state: 'active' });
+    await holdKey(family, own.userId);
+    await onSigningVersion3(own.userId);
+    const original = await sending(own.workspaceId, own.userId, { into: mine });
+    const first = await original.begin([1], { with: 'signature' });
+    if (first.status !== 'ok') throw new Error(first.status);
+    const finish = async (workspaceId: string, id: string, size: bigint) => {
+        await drive.startCompleting(workspaceId, id, own.userId);
+        return drive.finishCompleting(workspaceId, id, size, own.userId);
+    };
+    expect((await finish(own.workspaceId, first.uploadId, original.size)).status).toBe('published');
+
+    const { nodeId, versionId } = original;
+    const moveOf = { workspaceId: own.workspaceId, nodeId, versionId };
+    const copy = await sending(family, own.userId, { into: folder }, { chunks: 2, moveOf });
+    const id = await begun(copy, [1]);
+    const purgedAt = async () =>
+        (await db.select().from(driveNodes).where(eq(driveNodes.id, nodeId)))[0]!.purgedAt;
+    // Unsigned, it doesn't land, and what it moves stays.
+    expect(await drive.startCompleting(family, id, own.userId)).toEqual({
+        status: 'signature-due',
+    });
+    expect(await purgedAt()).toBeNull();
+    expect(await add(id, await copy.signed([2]), own.userId)).toMatchObject({ signed: true });
+    expect(await purgedAt()).toBeNull();
+    expect((await finish(family, id, copy.size)).status).toBe('published');
+    expect(await published(copy)).toEqual(whole(copy));
+    expect(await purgedAt()).not.toBeNull();
 });

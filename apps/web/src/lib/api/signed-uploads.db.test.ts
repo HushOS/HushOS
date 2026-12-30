@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import type * as dbHelpers from '../../../../../packages/db/test/helpers';
+import type { Sending } from '../../../../../packages/db/test/uploads-v4';
 import type * as uploadsV4 from '../../../../../packages/db/test/uploads-v4';
 import type * as writingV2 from '../../../../../packages/db/test/writing';
 import type * as driveFixtures from '../../../../../packages/drive/test/fixtures';
@@ -20,7 +21,9 @@ const store = vi.hoisted(() => ({
     object: null as number | null,
     fails: null as Error | null,
     /* What happens once the store has said what it lists. */
-    listed: null as (() => Promise<unknown>) | null,
+    listed: null as (() => unknown) | null,
+    /* Whether they stay as others are finished: every upload here has the same. */
+    kept: false,
 }));
 /* How the store was found to check parts; null: it hasn't answered yet. */
 const check = vi.hoisted(() => ({ form: 'off' as string | null }));
@@ -48,7 +51,7 @@ vi.mock('../../../../../packages/drive/src/storage', async (original) => ({
         },
         completeMultipart: async (_key: string, _id: string, parts: { partNumber: number }[]) => {
             const sizes = store.parts!;
-            store.parts = null;
+            if (!store.kept) store.parts = null;
             store.object = parts.reduce((sum, { partNumber }) => sum + sizes.get(partNumber)!, 0);
             return { size: store.object };
         },
@@ -76,6 +79,7 @@ beforeEach(async () => {
     check.form = 'off';
     store.parts = new Map();
     store.object = store.fails = store.listed = null;
+    store.kept = false;
     await edge.resetDatabase();
     owner = await signedIn(edge);
     await helpers.holdOwnWorkspace(owner);
@@ -419,32 +423,268 @@ describe('suite 3', () => {
         const parts = [{ partNumber: 1, etag: 'e' }];
         expect((await ask(`/uploads/${id}/complete`, { parts })).status).toBe(200);
     });
+});
 
-    test('a batch that names an open upload in suite 4 gets no addresses for it', async () => {
-        const file = await send(1);
-        await post('/uploads', await file.body([1], { with: 'signature' }));
-        const { parts: _, ...sent } = await file.body([1], { with: 'signature' });
-        const drive = await import('../../../../../packages/db/src/drive');
-        const audience = drive.audienceDigest((await drive.audienceOf(owner.workspaceId, top.id))!);
-        const { node, halves, ...fields } = sent;
-        const { parentId: __, ...rest } = node;
-        const files = [
+/* As a phone sends a batch: the folder is the batch's, and so is who can open it. */
+async function batch() {
+    const drive = await import('../../../../../packages/db/src/drive');
+    const audience = drive
+        .audienceDigest((await drive.audienceOf(owner.workspaceId, top.id))!)
+        .toString('base64url');
+    type Body = Awaited<ReturnType<Sending['body']>>;
+    return {
+        audience,
+        begin: (...bodies: Body[]) =>
+            post('/uploads/begin-batch', {
+                parentId: top.id,
+                audience,
+                files: bodies.map((body) => ({
+                    ...body,
+                    node: { ...body.node, parentId: undefined },
+                    halves: undefined,
+                })),
+                // Each file's of a batch of its own.
+                halves: {
+                    batches: bodies.flatMap(({ halves }) => halves!.batches),
+                    records: bodies.flatMap(({ halves }, batch) =>
+                        halves!.records.map((record) => ({ ...record, batch })),
+                    ),
+                },
+            }),
+        complete: (...ids: string[]) =>
+            post('/uploads/complete-batch', { uploads: ids.map((id) => ({ id, audience })) }),
+    };
+}
+
+describe('in a batch', () => {
+    const signedBody = async (file: Sending) => file.body([1], { with: 'signature' });
+
+    test('small files land with one begin and one end; one that isn’t whole stops none beside it', async () => {
+        const { begin, complete } = await batch();
+        const files = [await send(1), await send(1), await send(2)];
+        const [one, two, large] = files as [Sending, Sending, Sending];
+        const begun = await begin(
+            await signedBody(one),
+            await signedBody(two),
+            await large.body([1]),
+        );
+        expect(begun.body.results).toMatchObject(
+            [4096, 4096, PART].map((length) => ({
+                status: 'begun',
+                parts: [addressOf(1, length)],
+            })),
+        );
+        const ids = begun.body.results.map(({ upload }: { upload: { id: string } }) => upload.id);
+        store.parts = new Map([[1, 4096]]);
+        store.kept = true;
+        const done = await complete(...ids);
+        expect(done.body.results).toMatchObject([
+            { id: ids[0], status: 'completed', node: { currentVersion: { contentSuite: 4 } } },
+            { id: ids[1], status: 'completed' },
+            // A part of another length, and one that never came.
+            { id: ids[2], status: 'refused', code: 'parts-due', data: { parts: [1, 2], count: 2 } },
+        ]);
+    });
+
+    test('what a file is refused for is said as for one alone', async () => {
+        const { begin } = await batch();
+        const [known, unsigned, wrong] = [await send(2), await send(1), await send(1)];
+        await begin(await known.body([1]));
+        const other = await known.body([1], { hashes: [{ partNumber: 1, hash: randomBytes(32) }] });
+        const reply = await begin(
+            other,
+            await unsigned.body([1]),
+            await wrong.body([1], { with: 'signature', root: randomBytes(32) }),
+        );
+        expect(reply.body.results).toMatchObject([
+            { status: 'refused', code: 'hash-changed', data: { parts: [1] } },
+            { status: 'refused', code: 'signature-due' },
             {
-                ...fields,
-                node: rest,
-                contentSuite: 3,
-                contentKeyEnvelope: randomBytes(84).toString('base64url'),
+                status: 'refused',
+                code: 'bad-signature',
+                data: { contentRoot: wrong.root.toString('base64url') },
             },
-        ];
-        const reply = await post('/uploads/begin-batch', {
-            parentId: top.id,
-            audience: audience.toString('base64url'),
-            files,
-            halves,
+        ]);
+        expect(reply.body.results[0]).not.toHaveProperty('parts');
+    });
+
+    test('begun again, an answer lost: the same upload, and addresses for what it takes now', async () => {
+        const { begin } = await batch();
+        const file = await send(2);
+        const [first] = (await begin(await file.body([1]))).body.results;
+        const [again] = (await begin(await file.body([1, 2], { with: 'signature' }))).body.results;
+        expect(again).toMatchObject({
+            status: 'begun',
+            upload: { id: first.upload.id },
+            parts: [addressOf(1), addressOf(2, 4096)],
         });
-        expect(reply.status).toBe(200);
+        // Cancelled since: no address.
+        await post(`/uploads/${first.upload.id}/abort`, {});
+        const [over] = (await begin(await file.body([1]))).body.results;
+        expect(over.status).toBe('refused');
+        expect(over).not.toHaveProperty('parts');
+    });
+
+    test('the store hasn’t said yet how it checks parts: when to ask again, and MD5 where it is by that', async () => {
+        const { begin } = await batch();
+        const file = await send(2);
+        check.form = null;
+        expect((await begin(await file.body([1]))).body.results).toMatchObject([
+            { status: 'refused', code: 'unavailable', data: { retryInSeconds: 60 } },
+        ]);
+        check.form = 'md5';
+        expect((await begin(await file.body([1]))).body.results).toMatchObject([
+            { status: 'refused', code: 'needs-md5' },
+        ]);
+        expect(await edge.db.$count(edge.schema.driveUploads)).toBe(0);
+    });
+
+    test('more parts than a batch may have: refused before the store is asked for any', async () => {
+        const { begin, complete } = await batch();
+        const [one, two] = [await send(2), await send(2)];
+        const begun = await begin(await one.body([1]), await two.body([1]));
+        const ids = begun.body.results.map(({ upload }: { upload: { id: string } }) => upload.id);
+        // As long as a server with a higher limit for a file would take them.
+        const long = { chunkCount: 6000, ciphertextSize: BigInt(5999 * PART + 4096) };
+        await edge.db.update(edge.schema.driveObjects).set(long);
+        let asked = 0;
+        store.listed = () => asked++;
+        expect(await complete(...ids)).toMatchObject({ status: 400, body: { code: 'invalid' } });
+        expect(asked).toBe(0);
+        expect((await complete(ids[0])).body.results).toMatchObject([
+            { code: 'parts-due', data: { count: 6000, parts: { length: 64 } } },
+        ]);
+    });
+
+    test('in suite 3, one that names an open upload in suite 4 gets no addresses for it', async () => {
+        const { begin } = await batch();
+        const file = await send(1);
+        const sent = await signedBody(file);
+        await post('/uploads', sent);
+        const { parts: _, ...rest } = sent;
+        const contentKeyEnvelope = randomBytes(84).toString('base64url');
+        const old = { ...rest, contentSuite: 3, contentKeyEnvelope } as typeof sent;
+        const reply = await begin(old);
         expect(reply.body.results).toEqual([expect.objectContaining({ status: 'refused' })]);
         expect(reply.body.results[0]).not.toHaveProperty('parts');
+    });
+});
+
+describe('the folder got new keys while it was on its way', () => {
+    async function conflicted() {
+        const file = await send(1);
+        const { body } = await post('/uploads', await file.body([1], { with: 'signature' }));
+        const { id } = body.upload;
+        const { driveUploads } = edge.schema;
+        await edge.db.update(driveUploads).set({ keyEpoch: 99 });
+        store.parts = new Map([[1, 4096]]);
+        expect(await post(`/uploads/${id}/complete`, {})).toMatchObject({
+            status: 409,
+            body: { code: 'conflict', data: { conflicted: true } },
+        });
+        return { file, id };
+    }
+    const into = () => ({ id: top.id, key: randomBytes(32), epoch: top.keyEpoch });
+
+    test('signed again over the same bytes it lands, by itself', async () => {
+        const { file, id } = await conflicted();
+        const wrong = (await file.attached(into(), randomBytes(32))).body;
+        expect(await post(`/uploads/${id}/attach`, wrong)).toMatchObject({
+            status: 400,
+            body: { code: 'bad-signature' },
+        });
+        const { attach, halves } = (await file.attached(into())).body;
+        const reply = await post(`/uploads/${id}/attach`, { attach, halves });
+        const currentVersion = { contentSuite: 4, contentRoot: file.root.toString('base64url') };
+        expect(reply.body).toMatchObject({
+            published: true,
+            node: { id: attach.node.id, currentVersion },
+        });
+    });
+    test('and in a batch', async () => {
+        const { audience } = await batch();
+        const { file, id } = await conflicted();
+        const { attach, halves } = (await file.attached(into())).body;
+        const uploads = [{ id, audience, attach }];
+        const reply = await post('/uploads/attach-batch', { uploads, halves });
+        expect(reply.body.results).toMatchObject([
+            { id, status: 'completed', node: { currentVersion: { contentSuite: 4 } } },
+        ]);
+    });
+});
+
+describe('going on with an upload', () => {
+    const state = (id: string) =>
+        edge.call('GET', `/uploads/${id}?workspaceId=${owner.workspaceId}`, undefined, {
+            cookie: owner.cookie,
+            api: '/api/drive',
+        });
+    async function begun(chunks: number, parts: number[]) {
+        const file = await send(chunks);
+        const { body } = await post('/uploads', await file.body(parts));
+        return { file, id: body.upload.id as string };
+    }
+
+    test('it is said which hashes were taken, which parts are there and whether it is signed', async () => {
+        const { file, id } = await begun(4, [1, 2, 4]);
+        store.parts = new Map([[2, PART]]);
+        const hashes = (...parts: number[]) =>
+            Buffer.concat(parts.map((part) => file.hashes[part - 1]!)).toString('base64url');
+        expect((await state(id)).body).toEqual({
+            upload: expect.objectContaining({ id, status: 'open' }),
+            parts: [{ partNumber: 2, etag: '"2"', size: PART }],
+            contentSuite: 4,
+            signed: false,
+            hashes: [
+                { from: 1, hashes: hashes(1, 2) },
+                { from: 4, hashes: hashes(4) },
+            ],
+        });
+        await post(`/uploads/${id}/parts`, uploads.asBody(await file.signed([3])));
+        expect((await state(id)).body).toMatchObject({
+            signed: true,
+            hashes: [{ from: 1, hashes: hashes(1, 2, 3, 4) }],
+        });
+    });
+
+    test('as it stands once the store has answered: signed or over meanwhile', async () => {
+        const { file, id } = await begun(2, [1]);
+        store.listed = async () => {
+            await post(`/uploads/${id}/parts`, uploads.asBody(await file.signed([2])));
+        };
+        expect((await state(id)).body).toMatchObject({ signed: true, hashes: [{ from: 1 }] });
+        store.listed = () => post(`/uploads/${id}/abort`, {});
+        const over = {
+            upload: expect.objectContaining({ status: 'aborted' }),
+            parts: [],
+            contentSuite: 4,
+        };
+        const reply = await state(id);
+        // A new file's upload goes with its row; either way nothing says that it is still open.
+        expect(reply.status === 404 || reply.body).toEqual(reply.status === 404 ? true : over);
+    });
+
+    test('its bytes are one object at the store already: no part is missing', async () => {
+        const { id } = await begun(2, [1]);
+        [store.parts, store.object] = [null, PART + 4096];
+        expect((await state(id)).body.parts).toEqual([
+            { partNumber: 1, etag: '', size: PART },
+            { partNumber: 2, etag: '', size: 4096 },
+        ]);
+    });
+
+    test('in suite 3 the answer is as before', async () => {
+        const other = await signedIn(edge);
+        await helpers.holdOwnWorkspace(other);
+        const who = { ...other, email: '' };
+        const file = await fixtures.uploadInput(who, who, await fixtures.root(who));
+        const ask = { cookie: other.cookie, api: '/api/drive' };
+        const { workspaceId } = other;
+        const { body } = await edge.call('POST', '/uploads', { workspaceId, ...file }, ask);
+        const path = `/uploads/${body.upload.id}?workspaceId=${workspaceId}`;
+        const reply = await edge.call('GET', path, undefined, ask);
+        expect(Object.keys(reply.body)).toEqual(['upload', 'parts']);
+        expect(Object.keys(reply.body.upload)).toEqual(Object.keys(body.upload));
     });
 });
 

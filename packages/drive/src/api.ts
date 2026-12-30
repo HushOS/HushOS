@@ -899,6 +899,11 @@ export type UploadRefusedView = {
         retryInSeconds?: number;
         /* `bad-signature`, because the account has moved to version 3 keys: sign again with those. */
         identity?: 'upgraded';
+        /* Suite 4's codes (DriveErrorCode): the parts they are about, at most 64, and how many there are in all. */
+        parts?: number[];
+        count?: number;
+        /* `bad-signature` in suite 4: the root that the server makes of the hashes, Base64url. */
+        contentRoot?: string;
     };
 };
 /*
@@ -1636,6 +1641,21 @@ export type PartUrls = { parts: PartUrl[]; urlExpiresAt: string; uploadExpiresAt
 /* A file begun through a link that lets people add files. */
 export type SentFileBegun = PartUrls & { id: string; expiresAt: string };
 export type StoredPart = { partNumber: number; etag: string; size: number };
+/*
+ * An upload as it is now: `parts` are those the store has, and none unless it is open.
+ *
+ * In suite 4 `contentSuite` says so in every status, and while it is open there are, as of one moment, `signed` and
+ * `hashes`: which hashes were written down, in runs of parts without a gap. `from` is the first part's number, counted
+ * from 1, and `hashes` Base64url of 32 bytes for each. None yet: an empty list. Whoever goes on with it asks for
+ * addresses of the parts that aren't in `parts`, with the same hashes for those that are in `hashes`.
+ */
+export type UploadState = {
+    upload: UploadView;
+    parts: StoredPart[];
+    contentSuite?: number;
+    signed?: boolean;
+    hashes?: { from: number; hashes: string }[];
+};
 
 export interface DriveApi {
     beginUpload(
@@ -1665,10 +1685,7 @@ export interface DriveApi {
             moveOf?: MoveOf;
         },
     ): Promise<{ upload: UploadView } & PartUrls>;
-    uploadState(
-        workspaceId: string,
-        uploadId: string,
-    ): Promise<{ upload: UploadView; parts: StoredPart[] }>;
+    uploadState(workspaceId: string, uploadId: string): Promise<UploadState>;
     uploadPartUrls(
         workspaceId: string,
         uploadId: string,
@@ -1720,7 +1737,9 @@ export interface DriveApi {
                 objectId: string;
                 objectIdSeed: string;
                 contentKeyEnvelope: string;
-                versionSignature: string;
+                /* As beginUpload has these two, with at most BATCH_PART_URLS parts. */
+                versionSignature?: string;
+                parts?: HashedPart[];
                 contentNonce: string;
                 contentSuite: number;
                 chunkCount: number;
@@ -1730,11 +1749,11 @@ export interface DriveApi {
     ): Promise<{ results: (UploadBegunView | UploadRefusedView)[] }>;
     completeUploads(
         workspaceId: string,
-        /* At most MAX_BATCH_PARTS parts in all. */
+        /* At most MAX_BATCH_PARTS parts in all, those of suite 4 too, which aren't listed. */
         uploads: {
             id: string;
             audience: AudienceDigest;
-            parts: { partNumber: number; etag: string }[];
+            parts?: { partNumber: number; etag: string }[];
             name?: CompletedNameInput;
         }[],
     ): Promise<{ results: (UploadLandedView | UploadRefusedView)[] }>;

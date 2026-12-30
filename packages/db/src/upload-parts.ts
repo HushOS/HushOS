@@ -1,6 +1,7 @@
 import { contentRoot } from '@hushos/crypto/content-root';
 import { SIGNED_CONTENT_SUITE } from '@hushos/crypto/content-v4';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { db } from './client';
 import {
     lockWorkspace,
     lockWriter,
@@ -279,4 +280,31 @@ export async function addParts(
                   .returning({ expiresAt: driveUploads.expiresAt });
         return { ...taken, upload: upload as UploadRow, expiresAt: now!.expiresAt };
     });
+}
+
+/*
+ * What a device needs to go on with an upload in suite 4, all of it as of one moment: how it stands, whether it is
+ * signed, and which hashes were written down, in runs of parts without a gap. Only an open one has the last two.
+ */
+export async function uploadNow({ workspaceId, id }: { workspaceId: string; id: string }) {
+    return db.transaction(
+        async (tx) => {
+            const [upload] = await tx
+                .select(uploadColumns)
+                .from(driveUploads)
+                .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
+                .where(and(eq(driveUploads.id, id), eq(driveUploads.workspaceId, workspaceId)));
+            if (!upload) return null;
+            const row = upload as UploadRow;
+            if (row.status !== 'open') return { row, going: null };
+            const { rows: runs } = await tx.execute<{ from: number; hashes: Buffer }>(sql`
+                select min(part) as "from", string_agg(hash, ''::bytea order by part) as hashes
+                from (select ${driveUploadHashes.part} as part, ${driveUploadHashes.hash} as hash,
+                        ${driveUploadHashes.part} - row_number() over (order by ${driveUploadHashes.part}) as run
+                    from ${driveUploadHashes} where ${driveUploadHashes.uploadId} = ${id}) as its
+                group by run order by min(part)`);
+            return { row, going: { signed: await isSigned(tx, row.versionId), runs } };
+        },
+        { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
 }

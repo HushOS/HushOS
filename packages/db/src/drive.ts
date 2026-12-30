@@ -3375,6 +3375,16 @@ export async function getUpload(workspaceId: string, uploadId: string): Promise<
     return (row as UploadRow | undefined) ?? null;
 }
 
+/* Those of these uploads that there are, in any order. */
+export async function getUploads(workspaceId: string, uploadIds: string[]) {
+    const rows = await db
+        .select(uploadColumns)
+        .from(driveUploads)
+        .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
+        .where(and(eq(driveUploads.workspaceId, workspaceId), inArray(driveUploads.id, uploadIds)));
+    return rows as UploadRow[];
+}
+
 /* `hours` from now, and never past `most` hours after the upload began, by the clock and not by when this began. */
 export const moreTime = ({ hours, most }: { hours: number; most: number }) =>
     sql`least(clock_timestamp() + make_interval(hours => ${hours}), ${driveUploads.createdAt} + make_interval(hours => ${most}))`;

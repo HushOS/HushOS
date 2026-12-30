@@ -19,6 +19,7 @@ import {
     LINK_TOKEN_HEADER,
     MAX_KEPT_CONFIRM,
     MAX_COPIES_CHECK,
+    BATCH_PART_URLS,
     MAX_PART_URLS_PER_REQUEST,
     MAX_SIGNATURE_BATCHES,
     MAX_TRASH_BATCH,
@@ -663,6 +664,11 @@ export const beginFieldsSchema = {
     contentKeyEnvelope: sealedVersionSchema,
     versionSignature: t.Optional(recordSignatureSchema),
     parts: t.Optional(t.Array(hashedPartSchema, { maxItems: MAX_PART_URLS_PER_REQUEST })),
+};
+/* The same in a batch, with fewer parts of each file. */
+export const batchFieldsSchema = {
+    ...beginFieldsSchema,
+    parts: t.Optional(t.Array(hashedPartSchema, { maxItems: BATCH_PART_URLS })),
 };
 /* A file of a batch: the folder is the batch's, and nothing of an editor's save is taken. */
 export const batchNodeSchema = t.Union([

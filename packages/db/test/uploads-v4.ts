@@ -120,6 +120,60 @@ export async function sending(
             return { parts: parts(numbers), signature, halves: await pen.halves() };
         },
         begin: async (...how: Parameters<typeof asked>) => drive.beginUpload(await asked(...how)),
+        /*
+         * The upload put in as a new file of `into`, because its folder or file got new keys while it was on its way:
+         * signed again over the same bytes. For the repository, and as an app sends it.
+         */
+        async attached(into: Item, over = root) {
+            const pen = penV2(by);
+            const seed = randomBytes(16).toString('base64url');
+            const id = scopedId('node', workspaceId, seed)!;
+            const [envelope, metadata] = [randomBytes(120), randomBytes(296)];
+            const its = { workspaceId, nodeId: id };
+            const envelopes = {
+                keyEpoch: (await drive.allocateKeyEpochs(workspaceId, 1))!.from,
+                parentKeyEpoch: into.epoch,
+                keyEnvelope: randomBytes(72),
+                metadataEnvelope: metadata,
+                metadataSignature: await pen.name(
+                    { ...its, kind: 'file', metadataVersion: 1 },
+                    metadata,
+                ),
+            };
+            const versionSignature = await pen.version(
+                { ...its, versionId, objectId, contentSuite: 4, contentRoot: over },
+                envelope,
+            );
+            const halves = await pen.halves();
+            return {
+                input: {
+                    mode: 'sibling' as const,
+                    userId: by,
+                    node: { id, parentId: into.id, ...envelopes },
+                    contentKeyEnvelope: envelope,
+                    versionSignature,
+                    halves,
+                },
+                body: {
+                    attach: {
+                        mode: 'sibling' as const,
+                        node: {
+                            id,
+                            idSeed: seed,
+                            parentId: into.id,
+                            keyEpoch: envelopes.keyEpoch,
+                            parentKeyEpoch: envelopes.parentKeyEpoch,
+                            keyEnvelope: text(envelopes.keyEnvelope),
+                            metadataEnvelope: text(metadata),
+                            metadataSignature: text(envelopes.metadataSignature),
+                        },
+                        contentKeyEnvelope: text(envelope),
+                        versionSignature: text(versionSignature),
+                    },
+                    halves: onWire(sentOf(halves!)),
+                },
+            };
+        },
         /* The same as an app sends it: a new file. */
         async body(...how: Parameters<typeof asked>) {
             const { node, version: record, object, bytes, halves } = await asked(...how);

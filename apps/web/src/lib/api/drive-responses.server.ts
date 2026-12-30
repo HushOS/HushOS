@@ -1042,6 +1042,10 @@ export const partAddressesResponse = t.Object({
 export const uploadStateResponse = t.Object({
     upload,
     parts: t.Array(t.Object({ partNumber: t.Integer(), etag: t.String(), size: t.Integer() })),
+    // In suite 4 alone; the last two only while it is open.
+    contentSuite: t.Optional(t.Integer()),
+    signed: t.Optional(t.Boolean()),
+    hashes: t.Optional(t.Array(t.Object({ from: t.Integer(), hashes: t.String() }))),
 });
 
 /*
@@ -1067,6 +1071,10 @@ const uploadRefused = t.Object({
             freeBytes: t.Optional(t.String()),
             retryInSeconds: t.Optional(t.Integer()),
             identity: t.Optional(t.Literal('upgraded')),
+            // Suite 4's, as a single upload's error has them.
+            parts: t.Optional(t.Array(t.Integer())),
+            count: t.Optional(t.Integer()),
+            contentRoot: t.Optional(t.String()),
         }),
     ),
 });

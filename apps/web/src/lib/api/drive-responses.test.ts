@@ -1664,6 +1664,17 @@ const cases: Record<string, Case> = {
             aborted: { upload: abortedUpload, parts: [] } satisfies Reply<
                 typeof drive.getUploadState
             >,
+            // Suite 4: what a device goes on from, and once it is over its suite alone.
+            signed: {
+                upload: { ...openUpload, partMd5: true },
+                parts: [],
+                contentSuite: 4,
+                signed: false,
+                hashes: [{ from: 1, hashes: 'A'.repeat(43) }],
+            } satisfies Reply<typeof drive.getUploadState>,
+            signedOver: { upload: abortedUpload, parts: [], contentSuite: 4 } satisfies Reply<
+                typeof drive.getUploadState
+            >,
         },
         stray: (v) => [v.upload, ...v.parts],
         required: ['open', (v) => delete v.parts[0].etag],
@@ -1718,6 +1729,21 @@ const cases: Record<string, Case> = {
                         code: 'over-quota',
                         message: 'Not enough storage.',
                         data: { freeBytes: '12' },
+                    },
+                    // Suite 4's, each with what its app goes on by.
+                    {
+                        id: shareId,
+                        status: 'refused',
+                        code: 'parts-due',
+                        message: 'Some of this file hasn’t arrived yet.',
+                        data: { parts: [2, 3], count: 2 },
+                    },
+                    {
+                        id: shareId,
+                        status: 'refused',
+                        code: 'bad-signature',
+                        message: 'The signature doesn’t fit.',
+                        data: { contentRoot: 'A'.repeat(43) },
                     },
                 ],
             } satisfies Reply<typeof drive.beginUploads>,

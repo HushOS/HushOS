@@ -50,7 +50,7 @@ import {
     uploadAttachSchema,
     uploadBatchSize,
     beginFieldsSchema,
-    uploadFieldsSchema,
+    batchFieldsSchema,
     reportFieldsSchema,
     requestAddress,
     requestIp,
@@ -625,7 +625,7 @@ export const driveApi = new Elysia()
                         parentId: uuidSchema,
                         audience: audienceSchema,
                         files: t.Array(
-                            t.Object({ node: batchNodeSchema, ...uploadFieldsSchema }),
+                            t.Object({ node: batchNodeSchema, ...batchFieldsSchema }),
                             uploadBatchSize,
                         ),
                         halves: halvesSchema(2 * MAX_UPLOAD_BATCH),
@@ -643,10 +643,13 @@ export const driveApi = new Elysia()
                             t.Object({
                                 id: uuidSchema,
                                 audience: audienceSchema,
-                                parts: t.Array(partSchema, {
-                                    minItems: 1,
-                                    maxItems: MAX_BATCH_PARTS,
-                                }),
+                                // Left out in suite 4: the server asks the store.
+                                parts: t.Optional(
+                                    t.Array(partSchema, {
+                                        minItems: 1,
+                                        maxItems: MAX_BATCH_PARTS,
+                                    }),
+                                ),
                                 name: t.Optional(completedNameSchema),
                             }),
                             uploadBatchSize,
