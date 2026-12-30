@@ -1,0 +1,185 @@
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_a7b11ce62248a5 875
+Cargo.toml
+  s_4677cab5ae2f49::t_e15559aec3ae52 4-10
+apps/web/src/lib/api/admin-responses.server.ts
+  s_4677cab5ae2f49::t_34db833eff6a1a 176,188-189,202,206-215
+apps/web/src/lib/api/admin-responses.test.ts
+  s_4677cab5ae2f49::t_9df6d6e4bc6143 255-256,269,278,282-291,396,723
+apps/web/src/lib/api/admin.db.test.ts
+  s_4677cab5ae2f49::t_8495129dac34b3 4,90-108,154-155,158-161,171-180
+apps/web/src/lib/api/content-suite-4.db.test.ts
+  s_4677cab5ae2f49::t_0b8a2f59893fd3 58-59,64,277-290,298-299,309-314
+apps/web/src/lib/api/signed-uploads.db.test.ts
+  s_4677cab5ae2f49::t_3c980794a6576a 389,393-395,573,577-579
+apps/web/src/routes/_authenticated/app/admin/index.tsx
+  s_4677cab5ae2f49::t_a4daecfcee1c46 138-190,264-269,337-338,352-358,366-387
+crates/hushos-bindgen/Cargo.toml
+  s_4677cab5ae2f49::t_83f4307b287f40 13
+crates/hushos-client/Cargo.toml
+  s_4677cab5ae2f49::t_1a582aad260a3f 22
+crates/hushos-client/src/lib.rs
+  s_4677cab5ae2f49::t_8ebf8e07f2ddb5 29-32
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_f92502bac8d9a9 14
+crates/hushos-core/Cargo.toml
+  s_4677cab5ae2f49::t_b562fedce7bf02 30-31,45-46
+crates/hushos-core/src/drive/backup_large.rs
+  s_4677cab5ae2f49::t_1ba2d3ebb9c6e0 17,189
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_2f089008da9066 369-373
+crates/hushos-core/tests/bytes_over_uniffi.rs
+  s_4677cab5ae2f49::t_07599548a6cfe5 1-42
+crates/uniffi-core-patched/.cargo_vcs_info.json
+  s_4677cab5ae2f49::t_48a733d70af06c 1-6
+crates/uniffi-core-patched/Cargo.lock
+  s_4677cab5ae2f49::t_98d118d68db07f 1-213
+crates/uniffi-core-patched/Cargo.toml
+  s_4677cab5ae2f49::t_41926a4bc52752 1-64
+crates/uniffi-core-patched/Cargo.toml.orig
+  s_4677cab5ae2f49::t_e3edd45836c45b 1-40
+crates/uniffi-core-patched/LICENSE
+  s_4677cab5ae2f49::t_cb02f4695ddd16 1-373
+crates/uniffi-core-patched/PATCH.md
+  s_4677cab5ae2f49::t_e4c6fd09554766 1-30
+crates/uniffi-core-patched/README.md
+  s_4677cab5ae2f49::t_7187ecd0bf2fec 1-94
+crates/uniffi-core-patched/release.toml
+  s_4677cab5ae2f49::t_d70cfdb91a2243 1-15
+crates/uniffi-core-patched/src/arc_or_owned.rs
+  s_4677cab5ae2f49::t_e99b669a5cbd1f 1-29
+crates/uniffi-core-patched/src/custom_types.rs
+  s_4677cab5ae2f49::t_5c8777c7e4cd5e 1-22
+crates/uniffi-core-patched/src/ffi/callbackinterface.rs
+  s_4677cab5ae2f49::t_e0ef234543a04f 1-210
+crates/uniffi-core-patched/src/ffi/ffibuffer.rs
+  s_4677cab5ae2f49::t_7744bc2c8de533 1-305
+crates/uniffi-core-patched/src/ffi/ffidefault.rs
+  s_4677cab5ae2f49::t_c7a39572c2a3bd 1-66
+crates/uniffi-core-patched/src/ffi/ffiserialize.rs
+  s_4677cab5ae2f49::t_440a0df177edcd 1-404
+crates/uniffi-core-patched/src/ffi/foreignbytes.rs
+  s_4677cab5ae2f49::t_2505f9cf7d4db3 1-331
+crates/uniffi-core-patched/src/ffi/foreigncallbacks.rs
+  s_4677cab5ae2f49::t_19b904c977777b 1-45
+crates/uniffi-core-patched/src/ffi/foreignfuture.rs
+  s_4677cab5ae2f49::t_20fff5f929941d 1-242
+crates/uniffi-core-patched/src/ffi/handle.rs
+  s_4677cab5ae2f49::t_68f212dd9c95f4 1-107
+crates/uniffi-core-patched/src/ffi/mod.rs
+  s_4677cab5ae2f49::t_5de053cc62078a 1-30
+crates/uniffi-core-patched/src/ffi/rustbuffer.rs
+  s_4677cab5ae2f49::t_c5fb0ded19013e 1-335
+crates/uniffi-core-patched/src/ffi/rustcalls.rs
+  s_4677cab5ae2f49::t_6aca1e8ccd0b0c 1-311
+crates/uniffi-core-patched/src/ffi/rustfuture/future.rs
+  s_4677cab5ae2f49::t_d7d0a01c7e5b59 1-310
+crates/uniffi-core-patched/src/ffi/rustfuture/mod.rs
+  s_4677cab5ae2f49::t_e91d99b719d2bb 1-193
+crates/uniffi-core-patched/src/ffi/rustfuture/scheduler.rs
+  s_4677cab5ae2f49::t_23855f1db382f5 1-154
+crates/uniffi-core-patched/src/ffi/rustfuture/tests.rs
+  s_4677cab5ae2f49::t_e1e4cd1bf5e90b 1-268
+crates/uniffi-core-patched/src/ffi_converter_impls.rs
+  s_4677cab5ae2f49::t_e843ebdb594460 1-695
+crates/uniffi-core-patched/src/ffi_converter_traits.rs
+  s_4677cab5ae2f49::t_2046cdd326c69e 1-676
+crates/uniffi-core-patched/src/lib.rs
+  s_4677cab5ae2f49::t_edae6ec285e1ea 1-301
+crates/uniffi-core-patched/src/metadata.rs
+  s_4677cab5ae2f49::t_1c3c8acd7f1d13 1-291
+crates/uniffi-core-patched/src/oneshot.rs
+  s_4677cab5ae2f49::t_966ec0955e2edb 1-84
+docs/drive-design.md
+  s_4677cab5ae2f49::t_9d3961501ac698 146,550-551,590,1232-1233,1258-1267,2039,2113,2206-2213
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_238d17079db2c9 569
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_d7028211fb4252 142-143,668,1834-1869,2902-2907
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_e99d31764fe706 1444-1449
+packages/config/oxfmt.ts
+  s_4677cab5ae2f49::t_66127441ffdafc 23-24
+packages/db/drizzle/20261230175243_damaged_objects/migration.sql
+  s_4677cab5ae2f49::t_f027a7ee3f49f3 1-31
+packages/db/drizzle/20261230175243_damaged_objects/snapshot.json
+  s_4677cab5ae2f49::t_ed0e65064f4b7b 1-127
+packages/db/src/add-links-end.ts
+  s_4677cab5ae2f49::t_f1d32e80237a09 4,105-106,110-112
+packages/db/src/admin.ts
+  s_4677cab5ae2f49::t_cdab698f54a510 2-15,20,31-33,64,66-70,73,80-81,117,124-137,147-148,156
+packages/db/src/damaged-objects.ts
+  s_4677cab5ae2f49::t_c13cdaef926cd9 1-48
+packages/db/src/drive.ops.test.ts
+  s_4677cab5ae2f49::t_50e480e39f2b2e 255-263
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_d8c220c3712b84 17,26,92,2553-2554,2557-2560,2575-2576,3495,3847,3914-3915,3922,3927,3932-3934,3988,4014,4023-4024,4029,4045,4052-4056,4058,4066-4070,4132-4138,4141,4143,4467-4469,4737,4754-4757,4773,4778,4791-4792,4795-4808,6784-6789,6966,6968-6971,6977,7039-7041,7054-7059,7065-7074,7076-7077,7080,7086-7091,7150,7160,7176
+packages/db/src/drive.uploads.test.ts
+  s_4677cab5ae2f49::t_dbe7e89610a00d 1608
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_047b85377c7b5a 34-35
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_7776ecd6d9b334 14
+packages/db/src/retire-objects.ts
+  s_4677cab5ae2f49::t_bbdcfe61767df0 13-15,31-32,38-41
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_4716f1d22174d1 263-267,279-281,781-782
+packages/db/src/unfinished-uploads.ts
+  s_4677cab5ae2f49::t_0dcc22fafcda04 1-84
+packages/db/test/files-v4.ts
+  s_4677cab5ae2f49::t_8a4b8b1cd9aef0 4,26-38,41,50-54
+packages/drive/package.json
+  s_4677cab5ae2f49::t_4e3740dd223160 41
+packages/drive/src/addresses.ts
+  s_4677cab5ae2f49::t_1811f2529964e5 4,16-18,42-43,74-79
+packages/drive/src/copy-object.ts
+  s_4677cab5ae2f49::t_3bea490386dca3 10,25-26,49-50,52,67,69-74,80-84,112-142,187,257-263,278-280,284-293,295-302,312,314,327-328,334,344-345,396-404,439,446,517-518,520-529
+packages/drive/src/failures.ts
+  s_4677cab5ae2f49::t_74f5521bf9c40e 1-36
+packages/drive/src/finish-uploads.store.test.ts
+  s_4677cab5ae2f49::t_0b7b68deb1d97e 1-346
+packages/drive/src/finish-uploads.ts
+  s_4677cab5ae2f49::t_0dab4061cfb491 1-155
+packages/drive/src/jobs.ts
+  s_4677cab5ae2f49::t_6ac293f7ce884b 1,3,22-23,55-58,63-75,152-156,191-196,229-237,243,259-267,293-295,335-358,360-363,366-367,369,468-475,490-495,510-517,519,522-525,531-546,550-555,561,583-586,590-595,597,604-607,613-617,619,848-851,864-866,871,873-890
+packages/drive/src/replicate.store.test.ts
+  s_4677cab5ae2f49::t_2584c99b585042 25-32,41,232-260,1028,1037,1399-1448,1560-1561,1564-1565,1573,1575-1605
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_83b55a259861b0 2442-2443,2448,4533-4534
+packages/drive/src/server.upload-access.test.ts
+  s_4677cab5ae2f49::t_320132041fb924 16,24-25,316-317,333,346,354,367,369-372,386,394,410,419,508-551
+packages/drive/src/server.upload-batches.test.ts
+  s_4677cab5ae2f49::t_e7419e6679e1c1 29,550,901,904,922,930-934,939,945,952-953,961,970,977,979-981,993,1080-1091,1196,1287
+packages/drive/src/signed-bytes.ts
+  s_4677cab5ae2f49::t_5b7e496427b87b 1-86
+packages/drive/src/signed-copies.store.test.ts
+  s_4677cab5ae2f49::t_c6c2c43c8daac2 1-372
+packages/drive/src/storage.ts
+  s_4677cab5ae2f49::t_615081483f6d86 530-536,557,574
+packages/env/src/identity-v3.ts
+  s_4677cab5ae2f49::t_ad81c213c543af 11-21
+packages/env/src/identity-v3.types.ts
+  s_4677cab5ae2f49::t_3d524166bcc6e0 1-10
+packages/jobs/src/client.ts
+  s_4677cab5ae2f49::t_f80fe1054eea59 21,63,265
+packages/jobs/src/jobs/drive.ts
+  s_4677cab5ae2f49::t_91b6d5eba89c82 18,52-57,102-103,115-118
+packages/jobs/src/worker.ts
+  s_4677cab5ae2f49::t_64c2732218b370 27,253-258,271
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "16c2495d1bd1c29a5d9625f236f058430cc9b2eb",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
