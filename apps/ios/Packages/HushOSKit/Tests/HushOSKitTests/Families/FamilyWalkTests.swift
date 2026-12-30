@@ -447,8 +447,9 @@ extension OnFakeDrive {
 
         /*
          * Retryable errors. No answer, a timeout, too many requests and any server error come back by
-         * themselves, from the groups and the drive routes alike; a refusal doesn't. And a pass whose
-         * route 2 answers 503 comes back. Fails if any of them is taken as final.
+         * themselves, from the groups and the drive routes alike, and so does a page of something in front of the
+         * server, whose refusals all carry a code; a refusal doesn't, nor what the server says it doesn't offer. And a
+         * pass whose route 2 answers 503, or refuses, comes back. Fails if any of them is taken as final.
          */
         @Test func noAnswerTimeoutsLimitsAndServerErrorsAreTriedAgain() async throws {
             for status in [0, 408, 429, 500, 502, 503] {
@@ -456,8 +457,9 @@ extension OnFakeDrive {
                 if status != 0 { #expect(FamilySync.transient(DriveAPIError.server(status, "")), "drive \(status) taken as final") }
             }
             #expect(FamilySync.transient(URLError(.timedOut)))
-            for status in [400, 403, 404, 409] {
-                #expect(!FamilySync.transient(GroupsAPIError(status: status, code: nil, message: "")))
+            for status in [400, 401, 403, 404, 409, 501] {
+                #expect(!FamilySync.transient(GroupsAPIError(status: status, code: "refused", message: "")))
+                #expect(FamilySync.transient(GroupsAPIError(status: status, code: nil, message: "")) == ![401, 501].contains(status))
                 #expect(!FamilySync.transient(DriveAPIError.server(status, "")))
             }
             let (family, server, _) = try await Self.walkable()
@@ -466,6 +468,8 @@ extension OnFakeDrive {
             guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
             server.groupsFail = true
             #expect(await phone.sync.backgroundPass(current: { true }, checkStop: {}) == .retry)
+            server.groupsAnswer = (501, ["code": "unsupported", "message": "This server does not offer groups yet."])
+            #expect(await phone.sync.backgroundPass(current: { true }, checkStop: {}) == .retry, "a refused list ended a family's check")
         }
 
         /*

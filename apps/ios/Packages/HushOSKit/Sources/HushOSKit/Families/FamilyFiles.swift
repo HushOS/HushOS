@@ -973,13 +973,16 @@ public actor FamilyFilesSource {
             known.formUnion(accepted.areas.map { $0.workspaceId.lowercased() })
             checkedAt = now()
             return accepted
-        case .failed(let words) where words == FamilyWords.noAnswer || revised.cause == .noAnswer:
-            // No answer, or the server busy or failing: nothing is decided, what was accepted stands.
+        case .failed(_, .noAnswer):
+            // No answer: nothing is decided, what was accepted stands.
             if let view { return view }
             throw FamilyFilesError.unavailable
-        case .failed where revised.cause == .session:
+        case .failed(_, .session):
             // The session ended: the location asks for the sign-in sheet, and keeps what it holds.
             throw FamilyFilesError.signedOut
+        case .failed(let words, .outdated):
+            // As a list refused for that: said, with nothing of what Files holds dropped.
+            throw DriveAPIError.server(426, words)
         default:
             // The sync let it go (its release took the record and asked for the location to go).
             view = nil

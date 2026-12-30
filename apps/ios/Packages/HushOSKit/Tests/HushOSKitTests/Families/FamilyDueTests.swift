@@ -208,7 +208,7 @@ extension OnFakeDrive {
                 m.server.lock.withLock { m.server.historyAnswer = (200, ["identities": [Auth.json(envelope)]]) }
             }
             func said() async -> String? {
-                guard case .failed(let words) = await phone.sync.sync(m.summary) else { return nil }
+                guard case .failed(let words, _) = await phone.sync.sync(m.summary) else { return nil }
                 return words
             }
             func rename() async -> String? {

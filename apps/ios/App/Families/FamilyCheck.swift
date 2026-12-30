@@ -220,7 +220,7 @@ struct FamilyCheckView: View {
             } catch let removed as FamilyRemovedNow {
                 // Removed meanwhile (adopted above, as the session's). Wiped: out of the family. Refused with the storage words
                 // (its guard couldn't be stored, nothing cleared): said with Try again.
-                if case .failed(let words) = removed.removed.state {
+                if case .failed(let words, _) = removed.removed.state {
                     failure = words
                 } else {
                     self.error = FamilyWords.notInFamily
