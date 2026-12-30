@@ -1,0 +1,33 @@
+apps/web/src/components/drive/command-palette.tsx
+  s_4677cab5ae2f49::t_a46e3bf9bf9066 89,206-207,635-636,643
+apps/web/src/components/drive/dialogs/storage-full-dialog.test.tsx
+  s_4677cab5ae2f49::t_a0b478f15f63dd 16-27,31-33,82,89,176-181
+apps/web/src/components/drive/dialogs/storage-full-dialog.tsx
+  s_4677cab5ae2f49::t_9c100fa7a73e06 12,38-40,114-115,194-204,213,253,293-294,301-303
+apps/web/src/components/drive/trash-view.test.tsx
+  s_4677cab5ae2f49::t_a28b7093d989cb 8,27-28,36-40,121,139,328-350
+apps/web/src/components/drive/trash-view.tsx
+  s_4677cab5ae2f49::t_8767111aa237e5 52,524,536,939
+apps/web/src/lib/drive/trash-place.test.ts
+  s_4677cab5ae2f49::t_7ae776d6e23d83 12,805,807
+apps/web/src/lib/drive/trash-place.ts
+  s_4677cab5ae2f49::t_c20d77ecafa944 474-475,480-482,497,502,517,521
+e2e/palette.spec.ts
+  s_4677cab5ae2f49::t_b9b5fefd927c65 57-63,65-71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e0369442b9bbb05e767788b7c390b1bd8a3971b7",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
