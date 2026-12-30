@@ -1,0 +1,53 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySharingTests.swift
+  s_4677cab5ae2f49::t_19c40c332e95d1 706,2868
+apps/web/src/lib/families/share-list.db.test.ts
+  s_01f69efdba56ca::t_14cdf71a8a3f46 255-284
+crates/hushos-core/fixtures/family-share-repair.json
+  s_4677cab5ae2f49::t_f87dbe4267939c 14,16,22,24,30,32,50,79,108,132-134,146,176-228,240,275,309,338,377,406,445,472,499,526,536-538,552,571-573,588,607-609,624,704,733,749,774-776,788,813-815,827,837-839,850-852,864,870-875,910,920-922,961-963,984-986,1003,1008-1015,1030-1588
+crates/hushos-core/src/groups/area_ledger.rs
+  s_01f69efdba56ca::t_c044c8dbc03b55 5835,5890
+crates/hushos-core/src/groups/family_shares.rs
+  s_45aa9447d7b975::t_ac08f159f3a689 234-239,566-577,580-582,589-621,756-759,801-804,1184-1185,1199,1232,1234-1235,1692,1803-1806
+crates/hushos-core/tests/family_share_repair.rs
+  s_4677cab5ae2f49::t_f441dc9af9f462 6-7,84-107,158,212,217-276
+docs/family-sharing-design.md
+  s_4677cab5ae2f49::t_f9f67266d09afe 66,95,152,163,189-197,221
+packages/crypto/scripts/family-share-repair-fixtures.ts
+  s_4677cab5ae2f49::t_f499636a779687 14,21,28-33,41-42,226-239,489-582,591,593-607,612-614
+packages/crypto/src/groups/family-share-repair-testkit.ts
+  s_4677cab5ae2f49::t_6c72f8d4db2a05 12,18-20,23,54,78-94,222-256
+packages/crypto/src/groups/family-share-repair.test.ts
+  s_01f69efdba56ca::t_53913785077de2 3-4,19-30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d9ab1385c48ba6e4b85453f900a07728edd25c71",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_45aa9447d7b975": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c5e0-e7a3-7f30-9607-2df3d0de5894",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
