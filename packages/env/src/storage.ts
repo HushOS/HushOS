@@ -36,6 +36,14 @@ export const storageEnv = createEnv({
         STORAGE_ACCESS_KEY_ID: z.string().min(1).max(256),
         STORAGE_SECRET_ACCESS_KEY: z.string().min(1).max(256),
         STORAGE_FORCE_PATH_STYLE: flag,
+        /*
+         * How the store is made to refuse a part of an upload whose bytes aren't the ones its app gave the hash of
+         * (docs/self-hosting.md, "Checking uploads at the store"). `auto` tries each way at the store and takes the
+         * first that works. Only for uploads whose stored bytes are signed.
+         */
+        STORAGE_PART_CHECK: z
+            .enum(['auto', 'sha256-checksum', 'sha256-payload', 'md5', 'off'])
+            .default('auto'),
         // The provider's infrequent-access class name for the tiering job, for
         // example STANDARD_IA on R2 and AWS; unset, the job does nothing.
         STORAGE_COLD_CLASS: z

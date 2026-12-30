@@ -30,6 +30,7 @@ export * as accountKeysRepository from './account-keys';
 export * as authRepository from './auth';
 export * as billingRepository from './billing';
 export * as driveRepository from './drive';
+export * as uploadPartsRepository from './upload-parts';
 export { withReplicaLock } from './replica-lock';
 export * as halvesRepository from './halves';
 export { RequestHalves } from './record-signatures';

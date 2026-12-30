@@ -19,7 +19,7 @@ import {
     UploadPartCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import {
     evidenceConfigured,
     replicaConfigured,
@@ -27,6 +27,7 @@ import {
     storageEvidenceEnv,
     storageReplicaEnv,
 } from '@hushos/env/storage';
+import type { PartHeader } from './api';
 
 /*
  * The object store, through the S3 API every candidate speaks: Garage locally, R2
@@ -51,6 +52,8 @@ export type StoreConfig = {
 };
 
 export type ObjectStore = ReturnType<typeof createObjectStore>;
+/* `checksum`: the SHA-256 the store has of it, Base64, where it was sent with one; the store wants it said at the end. */
+export type StoredPart = { partNumber: number; etag: string; size: number; checksum?: string };
 type StoreHandle = { client: S3Client; bucket: string };
 
 /* A copy moves in parts of this size: held in memory one at a time, above the 5 MiB minimum and well under any single-put limit. */
@@ -70,6 +73,56 @@ export class NotDeleted extends Error {
 const LISTS_NO_VERSIONS =
     'The store only hid the object, and does not let these credentials list its versions, so its bytes are still there. They need the right to: listFiles on Backblaze, s3:ListBucketVersions on AWS.';
 const said = (error: S3ServiceException) => `${error.name}, ${error.$metadata.httpStatusCode}`;
+
+const hashed = (text: string) => createHash('sha256').update(text).digest('hex');
+const keyed = (key: string | Buffer, text: string) =>
+    createHmac('sha256', key).update(text).digest();
+const escaped = (text: string) =>
+    encodeURIComponent(text).replace(
+        /[!'()*]/g,
+        (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+/*
+ * The address of a part signed anew with `headers` among what is signed, so that a PUT without one of them, or with
+ * another value, is refused. The SDK's own can't be brought to it: it moves such headers into the address, where no
+ * store compares them with the bytes, and replaces a payload hash. AWS Signature Version 4, in the query.
+ */
+function signedWith(
+    address: string,
+    length: number,
+    headers: readonly PartHeader[],
+    { secretAccessKey, region }: StoreConfig,
+) {
+    const url = new URL(address);
+    const all = new Map([
+        ['host', url.host],
+        ['content-length', String(length)],
+        ...headers.map(({ name, value }) => [name, value] as const),
+    ]);
+    const names = [...all.keys()].sort();
+    const query = url.searchParams;
+    query.delete('X-Amz-Signature');
+    query.set('X-Amz-SignedHeaders', names.join(';'));
+    const params = [...query]
+        .map(([name, value]) => `${escaped(name)}=${escaped(value)}`)
+        .sort()
+        .join('&');
+    const request = [
+        'PUT',
+        url.pathname,
+        params,
+        ...names.map((name) => `${name}:${all.get(name)}`),
+        '',
+        names.join(';'),
+        'UNSIGNED-PAYLOAD',
+    ].join('\n');
+    const date = query.get('X-Amz-Date')!;
+    const scope = [date.slice(0, 8), region, 's3', 'aws4_request'];
+    const key = scope.reduce<string | Buffer>(keyed, `AWS4${secretAccessKey}`);
+    const text = ['AWS4-HMAC-SHA256', date, scope.join('/'), hashed(request)].join('\n');
+    url.search = '';
+    return `${url.href}?${params}&X-Amz-Signature=${keyed(key, text).toString('hex')}`;
+}
 
 export function createObjectStore(config: StoreConfig) {
     const clientFor = (endpoint: string) =>
@@ -180,25 +233,38 @@ export function createObjectStore(config: StoreConfig) {
         bucket: Bucket,
         client,
 
-        async createMultipart(key: string, abortSignal?: AbortSignal) {
+        /* `sha256`: its parts come with a SHA-256 checksum, which some stores want to know from the start. */
+        async createMultipart(
+            key: string,
+            abortSignal?: AbortSignal,
+            { sha256 = false }: { sha256?: boolean } = {},
+        ) {
             const result = await client.send(
-                new CreateMultipartUploadCommand({ Bucket, Key: key }),
+                new CreateMultipartUploadCommand({
+                    Bucket,
+                    Key: key,
+                    ...(sha256 && { ChecksumAlgorithm: 'SHA256' as const }),
+                }),
                 { abortSignal },
             );
             if (!result.UploadId) throw new Error('The store returned no upload id.');
             return result.UploadId;
         },
 
-        /* A PUT URL for one part, valid only for a body of exactly `length` bytes. */
-        presignPart(
+        /*
+         * A PUT URL for one part, valid only for a body of exactly `length` bytes, and only with these headers as
+         * they are here. `internal`: for this process, not for a browser.
+         */
+        async presignPart(
             key: string,
             uploadId: string,
             partNumber: number,
             length: number,
             ttl: number,
+            { headers = [], internal = false }: { headers?: PartHeader[]; internal?: boolean } = {},
         ) {
-            return getSignedUrl(
-                signer,
+            const url = await getSignedUrl(
+                internal ? client : signer,
                 new UploadPartCommand({
                     Bucket,
                     Key: key,
@@ -208,10 +274,11 @@ export function createObjectStore(config: StoreConfig) {
                 }),
                 { expiresIn: ttl, signableHeaders: new Set(['content-length']) },
             );
+            return headers.length ? signedWith(url, length, headers, config) : url;
         },
 
         async listParts(key: string, uploadId: string, abortSignal?: AbortSignal) {
-            const parts: { partNumber: number; etag: string; size: number }[] = [];
+            const parts: StoredPart[] = [];
             let marker: string | undefined;
             try {
                 do {
@@ -231,8 +298,13 @@ export function createObjectStore(config: StoreConfig) {
                                 partNumber: part.PartNumber,
                                 etag: part.ETag,
                                 size: part.Size ?? 0,
+                                ...(part.ChecksumSHA256 && { checksum: part.ChecksumSHA256 }),
                             });
-                    marker = page.IsTruncated ? page.NextPartNumberMarker : undefined;
+                    // Where the store doesn't say from where on, from the last part it listed.
+                    const next = page.NextPartNumberMarker ?? page.Parts?.at(-1)?.PartNumber;
+                    if (page.IsTruncated && !(Number(next) > Number(marker ?? 0)))
+                        throw new Error('The store’s list of an upload’s parts doesn’t go on.');
+                    marker = page.IsTruncated ? String(next) : undefined;
                 } while (marker);
             } catch (error) {
                 if (error instanceof NoSuchUpload) return null;
@@ -249,7 +321,8 @@ export function createObjectStore(config: StoreConfig) {
         async completeMultipart(
             key: string,
             uploadId: string,
-            parts: { partNumber: number; etag: string }[],
+            parts: Omit<StoredPart, 'size'>[],
+            abortSignal?: AbortSignal,
         ) {
             try {
                 await client.send(
@@ -261,14 +334,16 @@ export function createObjectStore(config: StoreConfig) {
                             Parts: parts.map((part) => ({
                                 PartNumber: part.partNumber,
                                 ETag: part.etag,
+                                ChecksumSHA256: part.checksum,
                             })),
                         },
                     }),
+                    { abortSignal },
                 );
             } catch (error) {
                 if (!(error instanceof NoSuchUpload)) throw error;
             }
-            return head(key);
+            return head(key, abortSignal);
         },
 
         async abortMultipart(key: string, uploadId: string, abortSignal?: AbortSignal) {

@@ -319,12 +319,17 @@ test('a code or address given up is known as somebody else’s, but not to whoev
     await db.execute(sql`delete from affiliate_former_handles`);
     expect([await was('ben', cleo.id), await was('ben', ben.id)]).toEqual([true, false]);
 
+    // An address before the one they have, which was never a code.
+    await growth.updateAffiliate(gone.id, { slug: 'their-old-page' }, undefined, operator);
+    await growth.updateAffiliate(gone.id, { slug: 'gone' }, undefined, operator);
     const sessionTokenHash = await signedIn(user.id);
     expect(await deleteAccount({ userId: user.id, credentialVersion: 1, sessionTokenHash })).toBe(
         true,
     );
     expect([await was('gone', gone.id), await was('GONE', null)]).toEqual([true, true]);
+    expect(await was('their-old-page', gone.id)).toBe(true);
     const kept = await db.$client.query('select * from affiliate_former_handles');
+    expect(JSON.stringify(kept.rows)).not.toContain(gone.id);
     expect(JSON.stringify(kept.rows)).not.toMatch(/gone/i);
     expect(await db.$count(affiliates, eq(affiliates.id, gone.id))).toBe(1);
 });
@@ -340,6 +345,9 @@ test('nothing given up is forgotten: by a restart, with an affiliate nothing cam
     const unused = await person('unused', 1000, null, { slug: 'un-used' });
     expect(await growth.deleteAffiliate(unused.id)).toBe(true);
     expect([await was('unused'), await was('un-used')]).toEqual([true, true]);
+    // Deleted by a server from before they were kept: its code is in the record of changes alone.
+    await db.execute(sql`delete from affiliate_former_handles`);
+    expect([await was('unused'), await was('BEFORE')]).toEqual([true, false]);
 
     // A code changed by a server from before they were kept is in the record of changes alone.
     const { user } = await registered();

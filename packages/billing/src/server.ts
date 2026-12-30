@@ -30,8 +30,10 @@ import {
     offeredFamilies,
     polar,
     polarErrorName,
+    polarTimeLeft,
     statusOf,
     unavailable,
+    withPolarDeadline,
     type BillingUser,
     type CatalogueProduct,
     type FamilyCatalogueProduct,
@@ -552,30 +554,47 @@ export async function askProviderDiscount(
 }
 
 /*
- * The provider's discount with exactly this code. Its search finds every code and name with this one
- * in it, a page at a time: after ten of them it can't be told, which isn't that there is none.
+ * How long a search for a code may take, all its pages together: what one call is given, so whatever
+ * follows it (a checkout) still answers before the browser gives up. Where a change to the provider
+ * follows, which has to have its full time too, it is less.
  */
-async function discountWithCode(code: string) {
-    for (let page = 1; page <= 10; page += 1) {
-        const { items, pagination } = await polar().discounts.list({
-            query: code,
-            limit: 100,
-            page,
-        });
-        const match = items.find((discount) => discount.code?.toUpperCase() === code);
-        if (match || page >= pagination.max_page) return match;
-    }
-    throw new Error('Too many discounts at Polar have this code in theirs.');
+export const DISCOUNT_SEARCH_MS = 15_000;
+const TAKEN_SEARCH_MS = 8_000;
+
+/*
+ * The provider's discount with exactly this code. Its search finds every code and name with this one
+ * in it, a page at a time: after ten of them, or once the time is up, it can't be told, which isn't
+ * that there is none.
+ */
+function discountWithCode(code: string, withinMs = DISCOUNT_SEARCH_MS) {
+    return withPolarDeadline(withinMs, async () => {
+        for (let page = 1; page <= 10; page += 1) {
+            if (page > 1 && polarTimeLeft() <= 0)
+                throw new Error('Polar took too long to search its discounts.');
+            const { items, pagination } = await polar().discounts.list({
+                query: code,
+                limit: 100,
+                page,
+            });
+            const match = items.find((discount) => discount.code?.toUpperCase() === code);
+            if (match || page >= pagination.max_page) return match;
+        }
+        throw new Error('Too many discounts at Polar have this code in theirs.');
+    });
 }
 
 /*
  * Whether the provider has a discount with this code, whatever became of it: one that has ended keeps
- * its code from another. Not an answer is not a no.
+ * its code from another. `own` is not counted: the one of whoever gets the code, which has it already
+ * where the provider took a change that was then not saved. Not an answer is not a no.
  */
-export async function discountCodeTaken(code: string) {
-    if (!billingEnabled()) return false;
+export async function discountCodeTaken(raw: string, own: string | null = null) {
+    const code = raw.toUpperCase();
+    // No offer is ever looked for under anything else.
+    if (!billingEnabled() || !DISCOUNT_CODE.test(code)) return false;
     try {
-        return (await discountWithCode(code)) !== undefined;
+        const found = await discountWithCode(code, TAKEN_SEARCH_MS);
+        return found !== undefined && found.id !== own;
     } catch (error) {
         throw unavailable(error);
     }

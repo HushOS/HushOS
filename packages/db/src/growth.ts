@@ -678,7 +678,8 @@ async function giveUpHandles(tx: Tx, affiliateId: string | null, handles: string
 
 /*
  * Whether a slug or code was somebody else's before than `id`'s (null: a new one's): not one for an
- * affiliate to give to anybody but them. Codes given up before they were kept so are in the record of changes.
+ * affiliate to give to anybody but them. Codes given up before they were kept so are in the record of
+ * changes: one that was changed, and the last one of somebody deleted.
  */
 export async function wasSomebodyElses(handle: string, id: string | null, executor: Executor) {
     const { rows } = await executor.execute<{ was: boolean }>(sql`select exists (
@@ -686,7 +687,7 @@ export async function wasSomebodyElses(handle: string, id: string | null, execut
         where f.handle_hash = ${handleHash(handle)} and (f.affiliate_id = ${id}::uuid) is not true
     ) or exists (
         select 1 from ${affiliateChanges} c
-        where c.what = 'code' and c.before ->> 'code' = ${normalizeAffiliateCode(handle)}
+        where c.what in ('code', 'removed') and c.before ->> 'code' = ${normalizeAffiliateCode(handle)}
             and (c.affiliate_id = ${id}::uuid) is not true
     ) as was`);
     return rows[0]!.was;
@@ -1097,6 +1098,10 @@ export async function endAffiliatesOf(tx: Tx, userId: string) {
             select distinct of.value ->> 'code' as code
             from ${affiliateChanges} c, lateral (values (c.before), (c.after)) as of(value)
             where c.affiliate_id = ${id} and of.value ? 'code'`);
+        await tx
+            .update(affiliateFormerHandles)
+            .set({ affiliateId: null })
+            .where(eq(affiliateFormerHandles.affiliateId, id));
         await giveUpHandles(tx, null, [row.code, row.slug, ...codes.map((one) => one.code)]);
         await tx.update(referrals).set({ code }).where(eq(referrals.affiliateId, id));
         for (const side of ['before', 'after'] as const)

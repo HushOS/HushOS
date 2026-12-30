@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { afterReply } from '@hushos/auth/after-reply';
 import { authRepository, growthRepository, ownAffiliateRepository } from '@hushos/db';
 import type { AffiliateChangeMail } from '@hushos/emails/affiliates';
 import { appEnv } from '@hushos/env/app';
@@ -11,6 +12,7 @@ import type {
     AffiliateState,
 } from './api';
 import { affiliateUrl, changeAffiliate, earningsView, endAffiliate, settleBranch } from './growth';
+import { withPolarDeadline } from './provider';
 import { BillingError, offeredDiscount } from './server';
 
 /*
@@ -101,6 +103,17 @@ const CHANGES_A_DAY = 10;
 const DAY_MS = 24 * 60 * 60_000;
 const bucketFor = (id: string) =>
     createHash('sha256').update(`billing:affiliate-changes:${id}`).digest();
+/* All of a change's calls to Polar together: the browser gives up on it after 30 s. */
+const POLAR_MS = 25_000;
+
+/* What may ask Polar for a code is counted by who asks, also one that is refused. */
+const TRIES_AN_HOUR = 20;
+const HOUR_MS = 60 * 60_000;
+export async function countTry(key: string) {
+    const tries = createHash('sha256').update(`billing:affiliate-tries:${key}`).digest();
+    if (!(await authRepository.consumeRateLimit(tries, TRIES_AN_HOUR, HOUR_MS)))
+        throw new BillingError('Too many tries. Try again in an hour.', 429);
+}
 
 const gone = () => new BillingError('They’re not there any more.', 404);
 
@@ -122,11 +135,12 @@ export async function changePerson(userId: string, id: string, patch: AffiliateP
         mayBringIn,
         active,
     };
-    await counted(userId, id, async (by) => {
+    const change = async (by: growthRepository.ChangedBy) => {
         const done = await changeAffiliate(id, wanted, by);
         if (active !== undefined) await after(() => settleBranch(id));
-        if (done) await after(() => tellOfChange(done));
-    });
+        if (done) afterReply(after(() => tellOfChange(done)));
+    };
+    await counted(userId, id, change, { asksForCode: code !== undefined });
 }
 
 /*
@@ -137,10 +151,11 @@ export async function removePerson(userId: string, id: string) {
     await counted(userId, id, async (by) => {
         const { row, clearUp } = await endAffiliate(id, by);
         await after(clearUp);
-        await after(async () =>
-            tell([
-                [row.userId, { kind: 'removed', name: await nameOf(row.parentId), code: row.code }],
-            ]),
+        afterReply(
+            after(async () => {
+                const name = await nameOf(row.parentId);
+                await tell([[row.userId, { kind: 'removed', name, code: row.code }]]);
+            }),
         );
     });
 }
@@ -164,7 +179,7 @@ const nameOf = async (id: string | null) =>
 
 /*
  * What a change took from somebody is told to them, and to everybody below them whose commission it
- * lowered along; what gives them something they see on their page.
+ * lowered along and who still earns; what gives them something they see on their page.
  */
 async function tellOfChange(
     done: NonNullable<Awaited<ReturnType<typeof growthRepository.updateAffiliate>>>,
@@ -178,10 +193,11 @@ async function tellOfChange(
             { kind: 'lowered', name, beforeBps: was.commissionBps, commissionBps },
         ]);
     for (const one of lowered)
-        mails.push([
-            one.userId,
-            { kind: 'lowered-along', beforeBps: one.commissionBps, commissionBps },
-        ]);
+        if (!one.earningEndedAt)
+            mails.push([
+                one.userId,
+                { kind: 'lowered-along', beforeBps: one.commissionBps, commissionBps },
+            ]);
     if (was.active && !done.active)
         mails.push([done.userId, { kind: 'paused', name, code: done.code }]);
     await tell(mails);
@@ -216,14 +232,16 @@ async function counted(
     userId: string,
     id: string,
     change: (by: growthRepository.ChangedBy) => Promise<void>,
+    { asksForCode = false } = {},
 ) {
     // Before anything else is looked at, so that whatever is wrong with the change, somebody else's
     // person and one that never was get one answer. Asked again under the tree's lock.
     if (!(await growthRepository.isAbove(userId, id))) throw gone();
+    if (asksForCode) await countTry(`codes:${userId}`);
     const window = await authRepository.reserveRateLimit(bucketFor(id), CHANGES_A_DAY, DAY_MS);
     if (!window) throw new BillingError('That’s enough changes for today.', 429);
     try {
-        await change({ role: 'above', userId });
+        await withPolarDeadline(POLAR_MS, () => change({ role: 'above', userId }));
     } catch (error) {
         await authRepository.releaseRateLimit(bucketFor(id), window);
         throw saidTo(error);

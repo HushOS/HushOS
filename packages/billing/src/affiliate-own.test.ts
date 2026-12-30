@@ -14,10 +14,11 @@ process.env.EMAIL_FROM = 'HushOS <hushos@hushos.test>';
 
 /* Every mail as it is written; `mailer.down` for a server that takes none. */
 const sent: { to: string; subject: string; text: string }[] = [];
-const mailer = { down: false };
+const mailer = { down: false, slow: null as Promise<void> | null };
 vi.mock('@hushos/emails/affiliates', async (importOriginal) => {
     const real = await importOriginal<typeof AffiliateMails>();
     const send = async (mail: (typeof sent)[number]) => {
+        await mailer.slow;
         if (mailer.down) throw new Error('The mail server is away.');
         sent.push(mail);
     };
@@ -42,6 +43,7 @@ vi.mock('@hushos/db', async (importOriginal) => {
     return { ...real, growthRepository: { ...real.growthRepository, getAffiliate } };
 });
 
+const { afterReplySettled } = await import('@hushos/auth/after-reply');
 const { closeDatabase, createTestAccount, resetDatabase } = await import('../../db/test/helpers');
 const { authRepository, db, growthRepository } = await import('@hushos/db');
 const { registered, signedIn } = await import('../../db/test/accounts');
@@ -56,9 +58,11 @@ const {
 const growth = await import('./growth');
 
 beforeEach(async () => {
+    await afterReplySettled();
     await resetDatabase();
     sent.length = 0;
     mailer.down = false;
+    mailer.slow = null;
     lookup.fails = false;
 });
 afterAll(closeDatabase);
@@ -327,15 +331,31 @@ const words = (mail: (typeof sent)[number] | undefined) => mail!.text.replace(/\
 
 test('what is taken from somebody is told to them, and to those it is lowered along with', async () => {
     const { ada, ben, cleo } = await three();
+    // Both removed. One goes on earning; the other doesn't, and no rate is theirs to hear of.
+    const [eve, dan] = [await affiliate('Eve', 1400, ben.id), await affiliate('Dan', 1400, ben.id)];
+    for (const { id } of [eve, dan])
+        await growthRepository.recordEarning({
+            affiliateId: id,
+            orderId: `order_${id}`,
+            userId: null,
+            currency: 'usd',
+            netAmount: 1000,
+        });
+    await removePerson(ben.userId, eve.id);
+    await growth.removeAffiliate(dan.id, { role: 'operator', userId: null }, { stopEarning: true });
+    await afterReplySettled();
+    sent.length = 0;
     await changePerson(ada.userId, ben.id, { commissionBps: 1250 });
-    expect(sent.map(({ to, subject }) => [to, subject])).toEqual([
-        [ben.email, 'Your commission changed · HushOS'],
-        [cleo.email, 'Your commission changed · HushOS'],
-    ]);
-    expect(words(sent[0])).toContain('Ada changed your commission from 20% to 12.5%.');
+    await afterReplySettled();
+    expect(sent.map(({ to }) => to).sort()).toEqual([ben.email, cleo.email, eve.email].sort());
+    expect(new Set(sent.map(({ subject }) => subject))).toEqual(
+        new Set(['Your commission changed · HushOS']),
+    );
+    const to = (email: string) => sent.find((mail) => mail.to === email);
+    expect(words(to(ben.email))).toContain('Ada changed your commission from 20% to 12.5%.');
     // Who did it, and to whom, isn't theirs to know.
-    expect(words(sent[1])).toContain('Your commission went from 15% to 12.5%, because');
-    expect(sent[1]!.text).not.toMatch(/\b(Ada|Ben)\b/);
+    expect(words(to(cleo.email))).toContain('Your commission went from 15% to 12.5%, because');
+    expect(to(cleo.email)!.text).not.toMatch(/\b(Ada|Ben)\b/);
 
     sent.length = 0;
     await changePerson(ada.userId, ben.id, { active: false });
@@ -343,7 +363,9 @@ test('what is taken from somebody is told to them, and to those it is lowered al
     // Nothing is said of what gives, or changes nothing.
     await changePerson(ada.userId, ben.id, { active: true });
     await changePerson(ada.userId, ben.id, { commissionBps: 2000, code: 'benny' });
+    await afterReplySettled();
     await removePerson(ada.userId, ben.id);
+    await afterReplySettled();
     expect(sent.map(({ to, subject }) => [to, subject])).toEqual([
         [ben.email, 'Your code is paused · HushOS'],
         [ben.email, 'You’re no longer an affiliate with Ada · HushOS'],
@@ -354,7 +376,34 @@ test('what is taken from somebody is told to them, and to those it is lowered al
     // A mail server that is away stops no change.
     mailer.down = true;
     await changePerson(ada.userId, cleo.id, { active: false });
+    await afterReplySettled();
     expect((await growthRepository.getAffiliate(cleo.id))!.active).toBe(false);
+});
+
+test('a change is answered while the mails about it are still on their way', async () => {
+    const { ada, ben } = await three();
+    let delivered = () => {};
+    mailer.slow = new Promise((resolve) => (delivered = resolve));
+    await changePerson(ada.userId, ben.id, { commissionBps: 1250 });
+    expect(sent).toEqual([]);
+    delivered();
+    await afterReplySettled();
+    expect(sent).toHaveLength(2);
+});
+
+test('looking for a free code is limited by who looks, also where every answer is no', async () => {
+    const { ada, ben, cleo } = await three();
+    const change = (userId: string, id: string) =>
+        refusal(changePerson(userId, id, { code: 'ada' }));
+    for (let n = 1; n <= 20; n++)
+        expect(await change(ada.userId, ben.id)).toEqual([409, 'That code is taken.']);
+    expect(await change(ada.userId, ben.id)).toEqual([
+        429,
+        'Too many tries. Try again in an hour.',
+    ]);
+    expect(await change(ben.userId, cleo.id)).toEqual([409, 'That code is taken.']);
+    // Everything else can still be changed.
+    expect(await refusal(changePerson(ada.userId, ben.id, { active: false }))).toBe('done');
 });
 
 test('a change that was made is made and counted, whatever becomes of the mail about it', async () => {
@@ -364,6 +413,7 @@ test('a change that was made is made and counted, whatever becomes of the mail a
         refusal(changePerson(ada.userId, ben.id, { commissionBps }));
     for (let n = 1; n <= 9; n++) expect(await change(2000 - n)).toBe('done');
     expect(await refusal(removePerson(ada.userId, ben.id))).toBe('done');
+    await afterReplySettled();
     const { rows } = await db.$client.query('select max(count) as changes from auth_rate_limits');
     expect(rows).toEqual([{ changes: 10 }]);
     expect(await growthRepository.isAbove(ada.userId, cleo.id)).toBe(true);
