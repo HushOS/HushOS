@@ -1,0 +1,33 @@
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_c441b5d6a903f0 306
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_3f768355ecbf63 351-352,388-389,409,411-413,431-432,434-435,465-471,481,485-486,535-541,543-546,555
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_6ee9e958bd57d9 3855-3858,3860,3865,3869-3871
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/EarlierVersions.swift
+  s_4677cab5ae2f49::t_8c0a8926ce0951 37-45,54,57-67,72,79-80,88,92,98,100,109
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/VersionPages.swift
+  s_4677cab5ae2f49::t_8c54bc33992a93 26-32,117
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/EarlierVersionsTests.swift
+  s_4677cab5ae2f49::t_7b6b772148f044 34,42,47-66,92
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/VersionCasesTests.swift
+  s_4677cab5ae2f49::t_be140ddd24ab61 32-34
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/VersionPagesTests.swift
+  s_4677cab5ae2f49::t_2be36a54756566 68,74-76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4fafaec80a1ed5dd767a021d984bfac76bc69fd2",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
