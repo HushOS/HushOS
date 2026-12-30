@@ -1,0 +1,69 @@
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_63fc1f55e312e8 293,429
+crates/hushos-core/fixtures/past-cases.json
+  s_4677cab5ae2f49::t_1ba193d122d71f 1171-1284
+crates/hushos-core/fixtures/past-cases.md
+  s_01f69efdba56ca::t_295517e745524a 29
+crates/hushos-core/fixtures/web.json
+  s_01f69efdba56ca::t_096d03fb3e6c5a 2147-2185,3048-3104
+crates/hushos-core/src/drive/content_v4.rs
+  s_4677cab5ae2f49::t_1572520b990990 230,238,241,389-390
+crates/hushos-core/src/drive/device_copies.rs
+  s_4677cab5ae2f49::t_e8e36913600547 32-37,69-70,367,370-371,373,393-400,433-434,464,472-478,480-481,493-495,659-670,737-740,810,1036-1040,1057-1070
+crates/hushos-core/src/drive/kept.rs
+  s_01f69efdba56ca::t_a5ea3cb9b9645e 1156-1157,1316-1319
+crates/hushos-core/src/drive/ring.rs
+  s_01f69efdba56ca::t_f0b8b0e9b5e7d2 16,281,283-287
+crates/hushos-core/src/groups/rotation_records.rs
+  s_01f69efdba56ca::t_c123f398a10e78 1015-1049
+crates/hushos-core/src/primitives/signatures.rs
+  s_01f69efdba56ca::t_fbe67268e01ee4 714-716,724-729,1940-1949
+crates/hushos-core/tests/common/rekeyed.rs
+  s_01f69efdba56ca::t_c10918c4f50135 800-804,939-945
+packages/crypto/fuzz/seeds.ts
+  s_4677cab5ae2f49::t_b86cb3236c33d3 103-127
+packages/crypto/scripts/files-v4-cases.ts
+  s_4677cab5ae2f49::t_c3c22de274f4ea 39-41,612-618,620-621
+packages/crypto/scripts/past-cases.ts
+  s_4677cab5ae2f49::t_519d5f223cf674 476-485
+packages/crypto/src/__fixtures__/core.json
+  s_01f69efdba56ca::t_e9ad07293bb8c6 2067-2105,2968-3024
+packages/crypto/src/drive/content-v4.ts
+  s_4677cab5ae2f49::t_ef5d16a4544197 17,35
+packages/crypto/src/drive/drive.ts
+  s_4677cab5ae2f49::t_25a888eca38fa0 33-34
+packages/crypto/src/drive/past-cases.test.ts
+  s_4677cab5ae2f49::t_bf26d9bdcaa663 26
+packages/crypto/src/drive/ring.ts
+  s_4677cab5ae2f49::t_f9d23371c40538 4,294-297,305
+packages/crypto/src/groups/rekeyed-testkit.ts
+  s_01f69efdba56ca::t_6fdd5476f3f1cd 761-763,878-882
+packages/crypto/src/primitives/signatures.test.ts
+  s_4677cab5ae2f49::t_37a94f36ae0dbb 402-428
+packages/crypto/src/primitives/signatures.ts
+  s_4677cab5ae2f49::t_bbd63ef2a1992f 11,295-304,309,647,664,669-670,676,894
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "51aa37c5a43768a1b54ce531b315df193d5eb51a",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
