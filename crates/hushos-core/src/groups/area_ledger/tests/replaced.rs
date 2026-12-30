@@ -341,6 +341,10 @@ fn a_name_nobody_can_check_now_waits() {
     // Whichever of the two can't be checked, neither is chosen.
     assert_eq!(answer(&halved(before.clone()), &renamed(&f, "Hers", Some(4))), waits);
     assert_eq!(answer(&before, &halved(renamed(&f, "Hers", Some(2)))), waits);
+    // Nor where a stranger is named, who may be somebody else once the half is here.
+    let stranger = Some("99999999-9999-4999-8999-999999999999".to_string());
+    let theirs = RotatingNode { metadata_signer: stranger, ..halved(renamed(&f, "Hers", Some(2))) };
+    assert_eq!(answer(&before, &theirs), waits);
     // Unless the present one is its writer's own.
     assert_eq!(answer(&halved(before.clone()), &renamed(&f, "Hers", Some(2))), ReplacedAnswer::Confirm);
     // Where nothing opens the present one, the kept one goes back with its writer's signature. As a new name it would

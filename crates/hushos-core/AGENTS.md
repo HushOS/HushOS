@@ -485,9 +485,10 @@ Design: docs/identity-pq-design.md.
 - The statement names its writer and the version of their keys. No other pair of keys is tried.
 - A row brings its Ed25519 half alone. The app asks for the others by `signature_half_ids`, which goes by the records and nothing else: never leave one out by who wrote it or what is known of them. One `SignatureHalves` belongs to one act and is dropped with it.
 - How many to ask for at once, and how long to wait, is `evidence_limits`. The waiting and the network are the app's.
-- What a person does with a record (a rename, a copy, an earlier version put back) goes by `record_prior`, in a family folder by `AreaLedger::record_prior` and, for a copy, `copy_form`. They refuse one in version 2 that can't be told now. Opening and downloading never ask them.
+- What a person does with a record (a rename, a copy, an earlier version put back) goes by `record_prior`, in a family folder by `AreaLedger::record_prior` and, for a copy, `copy_form`. They refuse one in version 2 that can't be told now, and one whose other half isn't here, whoever wrote it. Opening and downloading never ask them.
 - A key change goes by `key_change_priors`, in a family by `AreaLedger::key_change_prior` for a name that goes back. No record stops it.
 - Each of these takes the record and judges it. Never export one that takes a verdict: an app holds the ones made for its screens too.
+- `metadata_integrity`, `version_integrity` and `version_read` take no other half, so one in version 2 is `Unchecked` in the first two whoever signed it, and the third gives no `restore_as`. Never let them say it is bad.
 - What can't be told is `Unchecked` and accuses nobody: a half that isn't here, a key version this device hasn't heard of, a pair the server didn't bring. A half the server left out (`LeftOut`) is not a record without one.
 - Suite 4 is read by the functions the other suites are read by, and no file is saved in it: `content_suite` stays 3, and whatever seals a file's bytes refuses it. A key change seals its record again as any other's, with a version 1 signature, so what it leaves is `Unchecked` until version 2 signatures are wired. A restore, a copy and a save from a link are refused with `CoreError::UpgradeFirst`.
 - `chunk_hash` uses `sha2` 0.11, which finds the processor's SHA-256 by itself. Everything else stays on 0.10.

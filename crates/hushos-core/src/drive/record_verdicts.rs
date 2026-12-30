@@ -199,7 +199,8 @@ fn is_in_version2(record: &ServedRecord, verdict: &RecordVerdict) -> bool {
 /// `Resealed`.
 ///
 /// Refused ([`RECORD_UNSURE`]) where the record is signed in version 2, or
-/// after it, and can't be told now: re-sealed, it would keep the mark for good.
+/// after it, and can't be told now, or a half it goes by isn't here, whoever
+/// wrote it: re-sealed, it would keep the mark for good.
 /// Opening and downloading never ask this. Nothing in a record says that its
 /// folder is a family's, so there it is the caller who has to ask
 /// [`crate::AreaLedger::record_prior`]; in a key change, [`key_change_priors`].
@@ -210,8 +211,8 @@ pub fn record_prior(
     record: ServedRecord,
     halves: Option<Arc<SignatureHalves>>,
 ) -> CoreResult<Integrity> {
-    let verdict = Known::new(reader, people, halves).record(&record);
-    asked_prior(&record, &verdict)
+    let known = Known::new(reader, people, halves);
+    asked_prior(&record, &known.record(&record), known.halves.as_deref())
 }
 
 /// How a key change of a drive that is no family's signs each of `records`
@@ -229,9 +230,28 @@ pub fn key_change_priors(
     records.iter().map(|record| key_change_prior(&known.record(record))).collect()
 }
 
+/*
+ * Whether a half this verdict on it goes by isn't here. Nothing is signed again without it, whoever wrote the record: a
+ * stranger's would read as one that was looked at.
+ */
+pub(crate) fn lacks_half(
+    record: &ServedRecord,
+    verdict: &RecordVerdict,
+    halves: Option<&SignatureHalves>,
+) -> bool {
+    let is_family = matches!(verdict, RecordVerdict::Rekeyed { .. });
+    let none = SignatureHalves::default();
+    !halves.unwrap_or(&none).missing(vec![record.clone()], is_family).is_empty()
+}
+
 /* What a person asks for, by a verdict that something may be signed by. */
-pub(crate) fn asked_prior(record: &ServedRecord, verdict: &RecordVerdict) -> CoreResult<Integrity> {
-    if is_in_version2(record, verdict) && is_untold(verdict.writer()) {
+pub(crate) fn asked_prior(
+    record: &ServedRecord,
+    verdict: &RecordVerdict,
+    halves: Option<&SignatureHalves>,
+) -> CoreResult<Integrity> {
+    let is_unsure = is_in_version2(record, verdict) && is_untold(verdict.writer());
+    if is_unsure || lacks_half(record, verdict, halves) {
         return Err(input(RECORD_UNSURE));
     }
     Ok(key_change_prior(verdict))
@@ -244,9 +264,16 @@ pub(crate) fn key_change_prior(verdict: &RecordVerdict) -> Integrity {
 
 /*
  * How a copy out of a family folder signs it. Bytes that do not bind to the writer's record are re-sealed, never
- * vouched for. But one kept in version 2 that couldn't be told is refused: that may be for want of a half.
+ * vouched for. But one kept in version 2 that couldn't be told is refused, and so is one a half is missing of.
  */
-pub(crate) fn family_copy_prior(record: &ServedRecord, verdict: &RecordVerdict) -> CoreResult<Integrity> {
+pub(crate) fn family_copy_prior(
+    record: &ServedRecord,
+    verdict: &RecordVerdict,
+    halves: Option<&SignatureHalves>,
+) -> CoreResult<Integrity> {
+    if lacks_half(record, verdict, halves) {
+        return Err(input(RECORD_UNSURE));
+    }
     let (said, in_version2) = (verdict.writer(), is_in_version2(record, verdict));
     if let RecordVerdict::Rekeyed { verdict } = verdict {
         if verdict.bound != Some(true) && !(in_version2 && is_untold(said)) {

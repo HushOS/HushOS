@@ -56,7 +56,7 @@ use crate::drive::drive::{
 use crate::drive::kept::{judge_kept_in, KeptFamily, KeptKeys, KeptWorkspaceKey};
 use crate::drive::look::{judge_look_in, KeptLook, LookPaths};
 use crate::drive::past::{VersionRead, VersionToRead};
-use crate::drive::record_verdicts::{asked_prior, family_copy_prior, key_change_prior};
+use crate::drive::record_verdicts::{asked_prior, family_copy_prior, key_change_prior, lacks_half};
 use crate::drive::signature_halves::SignatureHalves;
 use crate::drive::walk_looks::{LookStep, WalkLooks};
 use crate::groups::area_batch::{AheadKeys, Unwrapped};
@@ -2373,21 +2373,25 @@ impl AreaLedger {
             (judge(), kept.then(|| judge().signing()), node_key)
         };
         let of = &version.version;
+        let record_at = |epoch: Option<u64>| ServedRecord {
+            statement: version.record_statement(),
+            key_epoch: Some(epoch.unwrap_or(key_epoch)),
+            envelope: of.envelope.clone(),
+            signer: of.signer.clone(),
+            signature: of.signature.clone(),
+            rekey: of.rekey.clone(),
+        };
         let verdict = |judge: &Judge, key: Option<&Zeroizing<Vec<u8>>>, epoch: Option<u64>| {
-            let record = ServedRecord {
-                statement: version.record_statement(),
-                key_epoch: Some(epoch.unwrap_or(key_epoch)),
-                envelope: of.envelope.clone(),
-                signer: of.signer.clone(),
-                signature: of.signature.clone(),
-                rekey: of.rekey.clone(),
-            };
-            judge.record(&record, key.cloned())
+            judge.record(&record_at(epoch), key.cloned())
         };
         let node_key = node_key.map(Zeroizing::new);
         let read = |by: &Judge| {
             let said = |key: Option<&Zeroizing<Vec<u8>>>, epoch| verdict(by, key, epoch);
-            version.read(node_key.as_ref(), &|id| by.list_signer(id), said, Judge::prior_of)
+            let prior = |said: &RecordVerdict| {
+                let is_short = lacks_half(&record_at(None), said, halves.as_deref());
+                Judge::prior_of(said).filter(|_| !is_short)
+            };
+            version.read(node_key.as_ref(), &|id| by.list_signer(id), said, prior)
         };
         let mut found = read(&judge);
         if let Some(signing) = signing {
@@ -2442,13 +2446,14 @@ impl AreaLedger {
         cache: Option<Arc<SuccessionCache>>,
         halves: Option<Arc<SignatureHalves>>,
     ) -> CoreResult<Integrity> {
+        let held = halves.clone();
         let verdict = self.verdict_to_sign(&group_id, reader, writers, &record, cache, halves)?;
         // A re-keyed record without its epoch: its signature columns are the walker's, so nothing about its writer can
         // be judged.
         if record.rekey.is_some() && record.key_epoch.is_none() {
             return copy_prior(GroupVerdict::Unchecked);
         }
-        family_copy_prior(&record, &verdict)
+        family_copy_prior(&record, &verdict, held.as_deref())
     }
 
     /// How something a person asks for in a family folder (a rename, a new
@@ -2465,8 +2470,9 @@ impl AreaLedger {
         cache: Option<Arc<SuccessionCache>>,
         halves: Option<Arc<SignatureHalves>>,
     ) -> CoreResult<Integrity> {
+        let held = halves.clone();
         let verdict = self.verdict_to_sign(&group_id, reader, writers, &record, cache, halves)?;
-        asked_prior(&record, &verdict)
+        asked_prior(&record, &verdict, held.as_deref())
     }
 
     /// The same of a name that goes back within a key change
@@ -5956,6 +5962,13 @@ pub(crate) mod tests {
         let halved = ServedRecord { signature: Some(without_its_half()), ..replaced.clone() };
         assert_eq!(message(act(AreaLedger::record_prior, &halved, f.writers())), RECORD_UNSURE);
         assert_eq!(act(AreaLedger::key_change_prior, &halved, f.writers()), Ok(Integrity::Resealed));
+        // So for a stranger's: without its other half nobody has looked at it.
+        let stranger = Some("99999999-9999-4999-8999-999999999999".to_string());
+        let theirs = ServedRecord { signer: stranger, ..halved };
+        for asked in [AreaLedger::record_prior, AreaLedger::copy_form] {
+            assert_eq!(message(act(asked, &theirs, f.writers())), RECORD_UNSURE);
+        }
+        assert_eq!(act(AreaLedger::key_change_prior, &theirs, f.writers()), Ok(Integrity::Resealed));
         // Nor of what goes back of what a key change replaced.
         let ground = reading.replaced_ground(GROUP, AREA, f.reader(4), kept, None, None).unwrap();
         let ServedRecord { statement, envelope, signer, signature, .. } = &replaced;

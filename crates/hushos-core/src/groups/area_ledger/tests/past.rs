@@ -760,6 +760,16 @@ fn what_the_server_kept_of_somebody_gone_is_for_the_screen_and_a_copy_is_signed_
         (screen.restore_as, before.restore_as),
         (Some(Integrity::Resealed), Some(Integrity::Resealed))
     );
+
+    // In version 2 it doesn't go back while its other half isn't here, whoever is named beside it.
+    written.version.signature = Some(without_its_half());
+    let stranger = "99999999-9999-4999-8999-999999999999".to_string();
+    for (signer, said) in [(f.id(2), GroupVerdict::Unchecked), (stranger, GroupVerdict::UnknownSigner)] {
+        written.version.signer = Some(signer);
+        let found = read(&written, f.writers());
+        assert_eq!(found.verdict, RecordVerdict::Signed { verdict: side(said, false) });
+        assert_eq!(found.restore_as, None);
+    }
 }
 
 #[test]

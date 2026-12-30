@@ -82,7 +82,8 @@ export const recordOfRow = (
         return { record, statement: statement as MetadataStatement, envelope };
     const version = statement as VersionStatement;
     const root = version.contentSuite === SIGNED_CONTENT_SUITE ? contentRoot : null;
-    return { record, statement: version, envelope, bytes: root ? { root } : 'unread' };
+    // One that is no root, an empty one too, is what the signature is checked over: that isn't a row without one.
+    return { record, statement: version, envelope, bytes: root == null ? 'unread' : { root } };
 };
 /* Whether version 2 signs more of a file than its row brings here: one in suite 4 without its root, or in a later suite. */
 export const saysMore = (signed: SignedRecord) =>

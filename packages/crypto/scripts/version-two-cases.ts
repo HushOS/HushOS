@@ -592,6 +592,13 @@ const rows: RowCase[] = [
         expected: 'bad-signature',
     },
     {
+        name: 'a file in suite 4 with an empty text for its root',
+        ...whole4,
+        contentRoot: '',
+        ...known,
+        expected: 'bad-signature',
+    },
+    {
         name: 'a file in suite 4 whose row brings no root',
         ...whole4,
         ...known,
@@ -674,6 +681,51 @@ const rows: RowCase[] = [
     },
 ];
 
+/*
+ * One answer about the halves of these rows, a batch each: the last of them has these fields garbled, and null takes
+ * one out. `here`: whose half is there all the same.
+ */
+const two = ['good by both halves', 'good of a file'];
+const answers = [
+    { name: 'nothing garbled', garbled: {}, here: two },
+    {
+        name: 'a batch without its signature',
+        garbled: { batches: { signature: null } },
+        here: two.slice(0, 1),
+    },
+    {
+        name: 'a batch with a signature cut short',
+        garbled: { batches: { signature: 'AAAA' } },
+        here: two.slice(0, 1),
+    },
+    {
+        name: 'a batch of less than nothing',
+        garbled: { batches: { count: -1 } },
+        here: two.slice(0, 1),
+    },
+    {
+        name: 'a batch of half a record',
+        garbled: { batches: { count: 1.5 } },
+        here: two.slice(0, 1),
+    },
+    {
+        name: 'a record at a place below none',
+        garbled: { records: { index: -1 } },
+        here: two.slice(0, 1),
+    },
+    {
+        name: 'a record of a batch that isn’t there',
+        garbled: { records: { batch: 7 } },
+        here: two.slice(0, 1),
+    },
+    {
+        name: 'a record without its path',
+        garbled: { records: { path: null } },
+        here: two.slice(0, 1),
+    },
+    { name: 'a record without its id', garbled: { records: { id: null } }, here: two.slice(0, 1) },
+].map(({ name: said, garbled, here }) => ({ name: said, rows: two, garbled, here }));
+
 /* ------------------------------------------------------------------------- */
 
 /* A lattice signature is long: each is written once, and named by its place. */
@@ -717,6 +769,7 @@ const out = {
     ),
     latticeSignatures,
     rows: rows.map(row),
+    answers,
 };
 await writeFile(
     new URL('../../../crates/hushos-core/fixtures/version-two-cases.json', import.meta.url),

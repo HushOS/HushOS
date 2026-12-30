@@ -10,6 +10,7 @@ use crate::primitives::error::{input, CoreResult};
 use crate::primitives::signature_batch::{BatchPlace, BatchProof};
 use crate::primitives::signatures::{digest, SIGNATURE_BYTES};
 use crate::primitives::sizes::ML_DSA_87;
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -170,10 +171,11 @@ struct Half {
     place: BatchPlace,
 }
 
+/* Each entry is read by itself, so that one garbled on its way takes no other with it. */
 #[derive(serde::Deserialize)]
 struct Answer {
-    batches: Vec<Batch>,
-    records: Vec<Record>,
+    batches: Vec<Value>,
+    records: Vec<Value>,
 }
 #[derive(serde::Deserialize)]
 struct Batch {
@@ -188,18 +190,24 @@ struct Record {
     path: String,
 }
 
-impl Answer {
-    /* The half of a record, if what is served can be one by its form: whether it holds is for the check to say. */
-    fn half(&self, record: &Record, signatures: &[Option<Arc<Vec<u8>>>]) -> Option<Half> {
-        let at = usize::try_from(record.batch).ok()?;
-        let signature = Arc::clone(signatures.get(at)?.as_ref()?);
-        let count = u32::try_from(self.batches[at].count).ok()?;
-        let index = u32::try_from(record.index).ok()?;
-        // One alone in its batch has no path.
-        let path = if record.path.is_empty() { vec![] } else { decode("path", &record.path, None).ok()? };
-        let place = BatchPlace { count, index, path };
-        place.is_one().then_some(Half { signature, place })
-    }
+/* How many records a batch is over, and its signature. */
+type Over = (u32, Arc<Vec<u8>>);
+
+fn over_of(batch: Value) -> Option<Over> {
+    let Batch { count, signature } = serde_json::from_value(batch).ok()?;
+    let signature = decode("signature", &signature, Some(ML_DSA_87.signature)).ok()?;
+    Some((u32::try_from(count).ok()?, Arc::new(signature)))
+}
+
+/* The half of a record by its id, if what is served can be one by its form: whether it holds is for the check to say. */
+fn half_of(record: Value, batches: &[Option<Over>]) -> Option<(String, Half)> {
+    let Record { id, batch, index, path } = serde_json::from_value(record).ok()?;
+    let (count, signature) = batches.get(usize::try_from(batch).ok()?)?.clone()?;
+    let index = u32::try_from(index).ok()?;
+    // One alone in its batch has no path.
+    let path = if path.is_empty() { vec![] } else { decode("path", &path, None).ok()? };
+    let place = BatchPlace { count, index, path };
+    place.is_one().then_some((id, Half { signature, place }))
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -210,19 +218,14 @@ impl SignatureHalves {
     }
 
     /// Takes in the server's answer, as it came, to a request for `asked`. What
-    /// it has beside that is left. Refused when the answer can't be read, and
-    /// then nothing is changed: those are still not asked.
+    /// it has beside that is left, and one that is garbled counts as left out,
+    /// alone. Refused when the answer can't be read, and then nothing is
+    /// changed: those are still not asked.
     pub fn add(&self, asked: Vec<String>, answer: String) -> CoreResult<()> {
         let answer: Answer = serde_json::from_str(&answer).map_err(|_| input("Invalid signature halves."))?;
-        let signature = |batch: &Batch| {
-            decode("signature", &batch.signature, Some(ML_DSA_87.signature)).ok().map(Arc::new)
-        };
-        let signatures: Vec<_> = answer.batches.iter().map(signature).collect();
-        let mut came: HashMap<&str, Half> = answer
-            .records
-            .iter()
-            .filter_map(|record| Some((record.id.as_str(), answer.half(record, &signatures)?)))
-            .collect();
+        let batches: Vec<_> = answer.batches.into_iter().map(over_of).collect();
+        let mut came: HashMap<String, Half> =
+            answer.records.into_iter().filter_map(|record| half_of(record, &batches)).collect();
         let mut held = self.held();
         for id in once(asked.into_iter()) {
             let half = came.remove(id.as_str());

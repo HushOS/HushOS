@@ -918,17 +918,34 @@ mod tests {
         };
         let found = read(&served, DriveOwner { identities: vec![identity.clone()], ..drive.clone() });
         assert_eq!((found.listed, found.confirmed), (Some(Listed::Unlisted), false));
+        // The version's own signature by that key is no better, under the present key too. Somebody else's stands.
+        let shown = DriveOwner { identities: vec![identity.clone()], ..drive.clone() };
+        let present = VersionToRead { past_key: None, ..served.clone() };
+        let own = |drive: DriveOwner| {
+            let found = version_read(present.clone(), first.clone().into(), Some(keys.clone()), drive);
+            (found.verdict, found.restore_as)
+        };
+        let said = |verdict| RecordVerdict::Signed { verdict: GroupIntegrity { verdict, via: None } };
+        assert_eq!(own(shown.clone()), (said(GroupVerdict::BadSignature), Some(Integrity::BadSignature)));
+        assert_eq!(read(&served, shown.clone()).verdict, said(GroupVerdict::BadSignature));
+        let others = DriveOwner { user_id: SOMEBODY.into(), ..shown };
+        assert_eq!(own(others), (said(GroupVerdict::Verified), Some(Integrity::Verified)));
         let closer = RecordReader { identities: vec![identity], ..owner(&keys) };
         assert!(matches!(own_list_signer(&closer, ME), ListSigner::Known { keys, .. } if keys.is_empty()));
 
         // Signed in version 2: it opens, accuses nobody, and doesn't go back as anybody's.
         let mut later = VersionToRead { past_key: None, ..served.clone() };
         later.version.signature = Some([&[2, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0][..], &[9; 64]].concat());
-        let found = version_read(later, first.clone().into(), Some(keys.clone()), drive.clone());
-        assert!(found.content.is_some());
-        let unchecked = GroupIntegrity { verdict: GroupVerdict::Unchecked, via: None };
-        assert_eq!(found.verdict, RecordVerdict::Signed { verdict: unchecked });
-        assert_eq!(found.restore_as, None);
+        // Nor does a stranger's: nobody has looked at it here.
+        for (signer, said) in
+            [(Some(keys.clone()), GroupVerdict::Unchecked), (None, GroupVerdict::UnknownSigner)]
+        {
+            let found = version_read(later.clone(), first.clone().into(), signer, drive.clone());
+            assert!(found.content.is_some());
+            let said = GroupIntegrity { verdict: said, via: None };
+            assert_eq!(found.verdict, RecordVerdict::Signed { verdict: said });
+            assert_eq!(found.restore_as, None);
+        }
 
         // One a key change marked as opening with nothing: no key is tried on it, though one here opens it.
         let mut marked = served;

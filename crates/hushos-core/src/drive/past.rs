@@ -21,7 +21,7 @@ use crate::drive::ring::{
 use crate::drive::row_verdict::version_two_integrity;
 use crate::drive::signature_halves::is_longer;
 use crate::groups::group_trust::GroupIntegrity;
-use crate::groups::group_verdicts::{Judge, RecordReader, RecordStatement, RecordVerdict};
+use crate::groups::group_verdicts::{RecordReader, RecordStatement, RecordVerdict};
 use crate::groups::rotation_records::{RotatingVersion, ServedRekey};
 use crate::primitives::bytes::{decode, expect_len, SecretBytes};
 use crate::primitives::error::{input, CoreError, CoreResult};
@@ -742,13 +742,24 @@ pub fn version_read(
     };
     let of = &version.version;
     let signed = |verdict| RecordVerdict::Signed { verdict: GroupIntegrity { verdict, via: None } };
-    // Neither the pair of keys nor the half that one in version 2 needs is given here, so nothing goes back as its writer's.
+    // The owner's own record goes by what their identities show, as the list does.
+    let signer = signer.map(|keys| {
+        let DriveOwner { user_id, identities, .. } = owner.clone();
+        let is_theirs = of.signer.as_ref().is_some_and(|id| id.eq_ignore_ascii_case(&user_id));
+        if is_theirs {
+            RecordReader { user_id, keys, identities }.trusted()
+        } else {
+            keys
+        }
+    });
+    // Neither the pair of keys nor the half that one in version 2 needs is given here, so nothing goes back, whoever
+    // signed it.
     if let Some(signature) = of.signature.as_deref().filter(|signature| is_longer(signature)) {
         let statement = version.record_statement();
         let known = signer.map(|_| None);
         let found =
             version_two_integrity(&statement, &of.envelope, of.signer.as_deref(), signature, None, known);
-        return version.read(Some(&node_key), &signer_of, |_, _| signed(found.into()), Judge::prior_of);
+        return version.read(Some(&node_key), &signer_of, |_, _| signed(found.into()), |_| None);
     }
     // By its legacy signature, as a personal drive's records are read everywhere.
     let integrity = version_integrity(signer, version.statement(), of.envelope.clone(), of.signature.clone());

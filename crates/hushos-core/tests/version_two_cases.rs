@@ -212,6 +212,8 @@ fn a_row_that_cant_be_told_is_not_signed_again_as_somebodys() {
             "seen" => Some(Integrity::Seen),
             "saved-from-link" => Some(Integrity::SavedFromLink),
             "unchecked" | "newer-app" => None,
+            // Without its other half nothing is signed again, whatever the first says.
+            _ if row["id"].is_string() && row["half"].is_null() => None,
             _ => Some(Integrity::Resealed),
         };
         let (people, record, halves) = given(&cases, row);
@@ -219,6 +221,55 @@ fn a_row_that_cant_be_told_is_not_signed_again_as_somebodys() {
         assert_eq!(again.ok(), prior, "{}", row["name"]);
         let change = key_change_priors(reader(), people, vec![record], Some(halves));
         assert_eq!(change, [prior.unwrap_or(Integrity::Resealed)], "{}", row["name"]);
+        // Nor a stranger's, who reads as nobody this reader knows with a half or without. One that has no form of a
+        // signature in version 2 is bad by itself: no half can be missing of it.
+        if row["id"].is_string() {
+            let record = record_of(row);
+            let is_whole = record.signature.as_ref().is_some_and(|one| matches!(one.len(), 76 | 92));
+            let expected = (!is_whole).then_some(Integrity::Resealed);
+            for halves in [None, Some(SignatureHalves::new())] {
+                let again = record_prior(reader(), vec![], record.clone(), halves.clone());
+                assert_eq!(again.ok(), expected, "{}", row["name"]);
+                let change = key_change_priors(reader(), vec![], vec![record.clone()], halves);
+                assert_eq!(change, [Integrity::Resealed], "{}", row["name"]);
+            }
+        }
+    }
+}
+
+/* One half that was garbled on its way takes no other with it. */
+#[test]
+fn what_is_garbled_in_an_answer_is_left_out_alone() {
+    let cases = cases();
+    let rows = cases["rows"].as_array().unwrap();
+    for case in cases["answers"].as_array().unwrap() {
+        let named = |name: &Value| rows.iter().find(|row| row["name"] == *name).unwrap();
+        let asked: Vec<_> = case["rows"].as_array().unwrap().iter().map(named).collect();
+        let mut answer = json!({ "batches": [], "records": [] });
+        for (at, row) in asked.iter().enumerate() {
+            let mut one: Value = serde_json::from_str(&answer_of(&cases, row)).unwrap();
+            one["records"][0]["batch"] = json!(at);
+            for list in ["batches", "records"] {
+                answer[list].as_array_mut().unwrap().push(one[list][0].take());
+            }
+        }
+        for (list, fields) in case["garbled"].as_object().unwrap() {
+            let last = answer[list].as_array_mut().unwrap().last_mut().unwrap().as_object_mut().unwrap();
+            for (field, value) in fields.as_object().unwrap() {
+                last.remove(field);
+                if !value.is_null() {
+                    last.insert(field.clone(), value.clone());
+                }
+            }
+        }
+        let halves = SignatureHalves::new();
+        let ids: Vec<_> = asked.iter().map(|row| text(&row["id"])).collect();
+        halves.add(ids.clone(), answer.to_string()).unwrap();
+        let here = case["here"].as_array().unwrap();
+        for (row, state) in asked.iter().zip(halves.states(ids)) {
+            let expected = if here.contains(&row["name"]) { HalfState::Here } else { HalfState::LeftOut };
+            assert_eq!(state, expected, "{}: {}", case["name"], row["name"]);
+        }
     }
 }
 

@@ -42,6 +42,32 @@ test.each(named(Object.values(cases.people)))('a contact’s pairs are %s', asyn
     expect(onlyVersion2(pairs).sort()).toEqual(never.sort());
 });
 
+/* One half that was garbled on its way takes no other with it. */
+test.each(named(cases.answers))('an answer about two records: %s', (_, answer) => {
+    const rows = answer.rows.map((name) => cases.rows.find((row) => row.name === name)!);
+    const served = {
+        batches: rows.map(({ half }) => ({
+            count: half!.count,
+            signature: cases.latticeSignatures[half!.signature],
+        })),
+        records: rows.map(({ id, half }, batch) => ({
+            id,
+            batch,
+            index: half!.index,
+            path: half!.path,
+        })),
+    };
+    for (const [list, fields] of Object.entries(answer.garbled))
+        for (const [field, value] of Object.entries(fields)) {
+            const last = served[list as keyof typeof served].at(-1)! as Record<string, unknown>;
+            if (value === null) delete last[field];
+            else last[field] = value;
+        }
+    const proofs = proofsIn(served as never);
+    const here = rows.filter((row) => proofs(edHalf(decode(row.signature))));
+    expect(here.map((row) => row.name)).toEqual(answer.here);
+});
+
 test.each(named(cases.rows))('a row is judged: %s', async (_, row) => {
     const person = row.by ? cases.people[row.by as keyof typeof cases.people] : null;
     const seen = 'seen' in row;

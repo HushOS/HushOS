@@ -1535,6 +1535,32 @@
             "expected": "bad-signature"
         },
         {
+            "name": "a file in suite 4 with an empty text for its root",
+            "record": {
+                "record": "version",
+                "statement": {
+                    "workspaceId": "d4d4d4d4-0000-4000-8000-000000000004",
+                    "nodeId": "e5e5e5e5-0000-4000-8000-000000000005",
+                    "versionId": "f6f6f6f6-0000-4000-8000-000000000006",
+                    "objectId": "f7f7f7f7-0000-4000-8000-000000000007",
+                    "contentSuite": 4
+                },
+                "envelope": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+            },
+            "signature": "AgEBAAAAAAMAAAAAs6F9ayh7BXscYBJfZqd7YfDVuXFzT9cNzmi4KFXdoaMc6PE9BcwvMG8whVFAzcwD_ORMk_wyfC8qPVKv0UlDCQ",
+            "id": "Q2kPxKTLOSWt4e7DEn7gtJciD8y_usOXq_vuWqgUvRw",
+            "half": {
+                "count": 1,
+                "signature": 12,
+                "index": 0,
+                "path": ""
+            },
+            "signer": "a1a1a1a1-0000-4000-8000-000000000001",
+            "contentRoot": "",
+            "by": "maya",
+            "expected": "bad-signature"
+        },
+        {
             "name": "a file in suite 4 whose row brings no root",
             "record": {
                 "record": "version",
@@ -1777,6 +1803,94 @@
             "signer": "b2b2b2b2-0000-4000-8000-000000000002",
             "by": "oskarUnversioned",
             "expected": "bad-signature"
+        }
+    ],
+    "answers": [
+        {
+            "name": "nothing garbled",
+            "rows": ["good by both halves", "good of a file"],
+            "garbled": {},
+            "here": ["good by both halves", "good of a file"]
+        },
+        {
+            "name": "a batch without its signature",
+            "rows": ["good by both halves", "good of a file"],
+            "garbled": {
+                "batches": {
+                    "signature": null
+                }
+            },
+            "here": ["good by both halves"]
+        },
+        {
+            "name": "a batch with a signature cut short",
+            "rows": ["good by both halves", "good of a file"],
+            "garbled": {
+                "batches": {
+                    "signature": "AAAA"
+                }
+            },
+            "here": ["good by both halves"]
+        },
+        {
+            "name": "a batch of less than nothing",
+            "rows": ["good by both halves", "good of a file"],
+            "garbled": {
+                "batches": {
+                    "count": -1
+                }
+            },
+            "here": ["good by both halves"]
+        },
+        {
+            "name": "a batch of half a record",
+            "rows": ["good by both halves", "good of a file"],
+            "garbled": {
+                "batches": {
+                    "count": 1.5
+                }
+            },
+            "here": ["good by both halves"]
+        },
+        {
+            "name": "a record at a place below none",
+            "rows": ["good by both halves", "good of a file"],
+            "garbled": {
+                "records": {
+                    "index": -1
+                }
+            },
+            "here": ["good by both halves"]
+        },
+        {
+            "name": "a record of a batch that isn’t there",
+            "rows": ["good by both halves", "good of a file"],
+            "garbled": {
+                "records": {
+                    "batch": 7
+                }
+            },
+            "here": ["good by both halves"]
+        },
+        {
+            "name": "a record without its path",
+            "rows": ["good by both halves", "good of a file"],
+            "garbled": {
+                "records": {
+                    "path": null
+                }
+            },
+            "here": ["good by both halves"]
+        },
+        {
+            "name": "a record without its id",
+            "rows": ["good by both halves", "good of a file"],
+            "garbled": {
+                "records": {
+                    "id": null
+                }
+            },
+            "here": ["good by both halves"]
         }
     ]
 }
