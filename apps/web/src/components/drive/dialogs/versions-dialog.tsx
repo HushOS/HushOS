@@ -1,11 +1,4 @@
 import type { DriveNode } from '@hushos/drive/client';
-import type { Signer } from '@hushos/drive/api';
-import {
-    recordIssues,
-    type IntegrityIssue,
-    type RecordIntegrity,
-    type RekeyNote,
-} from '@hushos/drive/trust';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DownloadIcon, EyeIcon, RotateCcwIcon, Trash2Icon } from 'lucide-react';
 import { useState } from 'react';
@@ -58,24 +51,6 @@ const replacedWhen = (iso: string) =>
  * version can be opened in the viewer, downloaded as it was, restored (the two
  * swap, nothing is purged) or discarded now rather than at the next save or after 30 days.
  */
-/* A listed version's own check: who added it, as the server says, and whether that holds. */
-function versionIssues(version: {
-    integrity: RecordIntegrity | null;
-    signer?: Signer | null;
-    rekeyed?: RekeyNote | null;
-    waits?: true;
-}): IntegrityIssue[] {
-    if (!version.integrity) return [];
-    // A re-keyed version names its writer, or for a re-key of its own the re-keyer.
-    return recordIssues(
-        'version',
-        version.integrity,
-        version.signer ?? null,
-        version.rekeyed,
-        version.waits ? 'unasked' : null,
-    );
-}
-
 /* Counts the dialog's openings, each with its own list (VersionList). */
 let openings = 0;
 
@@ -229,7 +204,7 @@ function VersionList({
                         <span className="flex min-w-0 flex-1 flex-col">
                             <span className="flex items-center gap-2">
                                 <span className="text-[15px] font-semibold">Current version</span>
-                                <UnverifiedMark issues={versionIssues(current)} />
+                                <UnverifiedMark node={node} version={current} />
                             </span>
                             <span className="text-[13px] text-muted-foreground tabular-nums">
                                 {formatWhen(current.readyAt ?? current.createdAt)} ·{' '}
@@ -258,7 +233,7 @@ function VersionList({
                                     <span className="text-[15px] font-semibold">
                                         Earlier version
                                     </span>
-                                    <UnverifiedMark issues={versionIssues(earlier)} />
+                                    <UnverifiedMark node={node} version={earlier} />
                                 </span>
                                 <span className="text-[13px] text-muted-foreground tabular-nums">
                                     {formatWhen(earlier.readyAt ?? earlier.createdAt)} ·{' '}
@@ -337,6 +312,7 @@ function VersionList({
                     onChange={(next) => !next && setViewing(false)}
                     onDownload={download}
                     version={{
+                        row: earlier,
                         meta: `Earlier version · ${formatWhen(earlier.readyAt ?? earlier.createdAt)} · ${sizeOf(earlier)}`,
                         banner: `Replaced${earlier.supersededAt ? ` ${replacedWhen(earlier.supersededAt)}` : ''}${
                             daysLeft !== null

@@ -63,6 +63,7 @@ import {
     searchAcross,
 } from '@/lib/drive/everywhere';
 import { sayWaiting } from '@/lib/drive/wait-notice';
+import { createLookedAt } from '@/lib/trust/looked-at';
 import { isNetworkFailure, OFFLINE_WORDS } from '@/lib/platform/network';
 
 /*
@@ -130,6 +131,19 @@ authClient.store.subscribe((state, previous) => {
 });
 // Another tab continued, checked or added someone: the catalogue's verdicts are judged again.
 onGuardMovedElsewhere(() => void recheckAllIntegrity());
+
+/*
+ * What this page found of the items somebody looks at (lib/trust/looked-at.ts). A lock, an unlock or a
+ * sign-out empties it, a drive let go of takes its own with it (forget-space.ts), and with other
+ * people trusted it is judged again as every row is.
+ */
+export const lookedAt = createLookedAt(async (node, version, signal) =>
+    clientFor(node.workspaceId).lookAt(node, version, signal),
+);
+authClient.store.subscribe((state, previous) => {
+    if (state.unlockedUserId !== previous.unlockedUserId) lookedAt.clear();
+});
+deviceSession.onSignedOut(() => lookedAt.clear());
 
 /*
  * Family folders each have a Drive client of their own (lib/families/spaces.ts, loaded
@@ -831,6 +845,7 @@ export function addedByOthers(madeBy: (node: DriveNode) => string | null, limit:
 }
 /* Every catalogue's records judged again, one's own and each family folder's (`recheckAcross`). */
 export function recheckAllIntegrity() {
+    lookedAt.judgeAgain();
     return recheckAcross(driveClient, spaces.entries());
 }
 /* Which family folders search may read changed (a sync accepted, forked, or lost a key). */

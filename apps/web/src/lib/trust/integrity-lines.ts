@@ -360,8 +360,12 @@ export function issueLines(issues: IntegrityIssue[], names: SignerNames): IssueL
     return issues.map((issue) => line(issue, names));
 }
 
-/* What the mark says on its face: Couldn't check when nothing could be, else Unverified. */
+/*
+ * What the mark says on its face: Couldn't check when nothing could be, Not checked when that is only
+ * for want of an answer, else Unverified.
+ */
 export function markLabel(issues: IntegrityIssue[]) {
+    if (issues.length > 0 && issues.every((issue) => issue.unanswered)) return 'Not checked';
     if (issues.length > 0 && issues.every((issue) => COULDNT.includes(issue.integrity)))
         return 'Couldn’t check';
     // Keys that look different are said calmly in the mark's own words (6.12), under the same

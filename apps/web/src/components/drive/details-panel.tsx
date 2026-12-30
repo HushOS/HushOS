@@ -32,6 +32,7 @@ import {
     verifiedByLine,
     vouchedByLine,
 } from '@/lib/trust/integrity-lines';
+import { useLookAt } from '@/lib/trust/use-looked-at';
 import {
     clientFor,
     driveError,
@@ -384,8 +385,11 @@ function SentFact({ label, sent }: { label: string; sent: Sent }) {
     );
 }
 
+/* The arrows pass through a list faster than that. */
+const RESTS_AFTER_MS = 400;
+
 export function ItemDetails({
-    node,
+    node: listed,
     heading,
     location,
     onTags,
@@ -393,6 +397,8 @@ export function ItemDetails({
     inherited = false,
     nameFirst = false,
 }: ItemDetailsProps) {
+    // Asked about by itself once the selection rests on it: what it checks as is said here.
+    const { judged: node } = useLookAt(listed, { rest: RESTS_AFTER_MS });
     const access = useAccessIndex(Boolean(onShare));
     // A family folder's items: the family's tag list, and the family's word on who wrote them.
     // Shown away from its folder's page (Home, search), the item's own family folder says both.
@@ -475,7 +481,8 @@ export function ItemDetails({
                 {unverified.length > 0 && (
                     <Fact label={changedByLabel(unverified[0]!)}>
                         <span className="inline-flex flex-wrap items-center gap-2">
-                            <ChangedBy issue={unverified[0]!} />
+                            {/* The mark says it already where no answer came. */}
+                            {!unverified[0]!.unanswered && <ChangedBy issue={unverified[0]!} />}
                             <UnverifiedMark node={node} />
                         </span>
                     </Fact>
