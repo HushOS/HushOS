@@ -126,7 +126,8 @@ fn a_larger_key_goes_only_to_the_keys_the_list_names() {
 #[test]
 fn no_larger_key_is_given_back_once_the_list_or_the_key_moved_on_or_the_account_locked() {
     let m = upgraded(&[1]);
-    let made = |happens: &dyn Fn(&History) -> Box<dyn Fn(&AreaLedger)>| {
+    type Meanwhile = Box<dyn Fn(&AreaLedger)>;
+    let made = |happens: &dyn Fn(&History) -> Meanwhile| {
         let (ledger, listed) = m.listed();
         let mut h = m.f.h.clone();
         h.rosters.push(signed_of(&listed["roster"]));
