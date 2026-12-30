@@ -29,7 +29,9 @@ const world = vi.hoisted(() => ({
     ahead: 0,
     looked: [] as unknown[],
     waits: [] as unknown[],
-    onCheck: null as ((node: DriveNode) => unknown) | null,
+    /* A read that no answer comes for: over only as its reader is closed, which waits for the server too. */
+    silent: false,
+    closed: 0,
     /* How many files were read, each this large; and the bytes of those in the queue. */
     reads: 0,
     size: null as number | null,
@@ -80,8 +82,7 @@ vi.mock('@/lib/drive/drive', () => ({
     driveClient: {},
     clientFor: () => ({
         photoOf: async ({ id }: DriveNode) => ({ of: id }),
-        checkToSign: async (node: DriveNode, wait: unknown) => {
-            world.onCheck?.(node);
+        checkToSign: async (_node: DriveNode, wait: unknown) => {
             world.waits.push(wait);
             if (!world.checks) throw new Error(RECORD_UNSURE);
             return world.checks;
@@ -107,9 +108,15 @@ vi.mock('@/lib/drive/drive', () => ({
     nextName: (name: string) => name,
 }));
 vi.mock('@/lib/viewers/previews', () => ({
-    openReader: () => ({ close: async () => {} }),
+    openReader: () => ({
+        close: () => {
+            world.closed++;
+            return world.silent ? new Promise(() => {}) : Promise.resolve();
+        },
+    }),
     readAll: async () => {
         world.reads++;
+        if (world.silent) await new Promise(() => {});
         const bytes = world.size
             ? new Uint8Array(world.size)
             : new TextEncoder().encode('MAYA-PAYROLL');
@@ -200,7 +207,8 @@ beforeEach(() => {
         holdSeal: null,
         reachedThumbnail: false,
         reachedSeal: false,
-        onCheck: null,
+        silent: false,
+        closed: 0,
         checks: { metadata: 'verified', version: 'verified' },
     });
     enqueue.mockReset();
@@ -363,19 +371,42 @@ test('one stopped while it waits for room is over at once, and the room is there
     expect(enqueue).toHaveBeenCalledTimes(1);
 });
 
-test('no folder is made for a copy stopped while its name is checked', async () => {
+test('one stopped while it is read, with no answer from the server, is over at once and frees its room', async () => {
+    const size = COPY_ROOM_BYTES;
+    Object.assign(world, { reads: 0, queued: 0, silent: true });
+    enqueue.mockClear();
+    const large = { ...file, currentVersion: { plaintextSize: size } } as unknown as DriveNode;
+    const stop = new AbortController();
+    const copying = saveCopy(queryClient, [large], destination, 'drive', undefined, stop.signal);
+    await vi.waitFor(() => expect(world.reads).toBe(1));
+    const next = room.roomForCopy(size, () => true);
+    stop.abort(new Error('Stopped.'));
+    await expect(copying).rejects.toThrow('Stopped.');
+    (await next).release();
+    // Closed, which is what ends the reading.
+    expect(world.closed).toBe(1);
+    expect([enqueue.mock.calls.length, disk.stashes()]).toEqual([0, []]);
+});
+
+test('no folder is made for a copy stopped while it is sealed', async () => {
     const { driveClient } = (await import('@/lib/drive/drive')) as unknown as {
         driveClient: Record<string, unknown>;
     };
     const stop = new AbortController();
     const made: string[] = [];
-    driveClient.createFolderPath = async (_into: DriveNode, [name]: string[]) => {
+    driveClient.createFolderPath = async (
+        _into: DriveNode,
+        [name]: string[],
+        { onMinted }: { onMinted: () => void },
+    ) => {
+        // Stopped while this one is sealed: it is asked last before it is sent.
+        if (name === 'Inner') stop.abort(new Error('Stopped.'));
+        onMinted();
         made.push(name!);
         return [{ id: 'made', name } as DriveNode];
     };
     const children = [{ id: 'inner', name: 'Inner', kind: 'folder' } as DriveNode];
     driveClient.listFolder = async (id: string) => ({ children: id === 'plans' ? children : [] });
-    world.onCheck = ({ id }) => id === 'inner' && stop.abort(new Error('Stopped.'));
     const plans = { id: 'plans', name: 'Plans', kind: 'folder' } as DriveNode;
     const copying = saveCopy(queryClient, [plans], destination, 'drive', undefined, stop.signal);
     await expect(copying).rejects.toThrow('Stopped.');

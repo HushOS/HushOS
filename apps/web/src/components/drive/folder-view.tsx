@@ -881,10 +881,10 @@ export function FolderView({
     async function saveToMyDrive(nodes: DriveNode[]) {
         if (!nodes.length) return;
         try {
-            const root = (await queryClient.fetchQuery(folderQueryOptions(drive.rootId))).folder;
-            const made = await copyRun(`Copying ${whatIn(nodes)}`, (went, room) =>
-                saveCopy(queryClient, nodes, root, 'drive', went, room.signal),
-            );
+            const made = await copyRun(`Copying ${whatIn(nodes)}`, async (went, room) => {
+                const root = await queryClient.fetchQuery(folderQueryOptions(drive.rootId));
+                return saveCopy(queryClient, nodes, root.folder, 'drive', went, room.signal);
+            });
             if (made === null) return;
             cue('close');
             toast.add({

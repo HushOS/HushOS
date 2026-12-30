@@ -5095,8 +5095,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      *
      * The server is asked for nothing but halves and keys that the copy itself wouldn't ask for: a folder this device
      * has is looked through here, and one it hasn't is listed once, for this and for the copy (`children`).
+     * `wanted` is asked before each folder and each batch, and throws once nobody wants it any more.
      */
-    async function checkAhead(nodes: readonly DriveNode[], wait: ActWait = newWait()) {
+    async function checkAhead(
+        nodes: readonly DriveNode[],
+        wait: ActWait = newWait(),
+        wanted: () => void = () => {},
+    ) {
         // Also of records in version 1, of which nothing is asked.
         for (const { workspaceId } of nodes) stillIn(wait, workspaceId, sitting);
         const inside = new Map<string, DriveNode[]>();
@@ -5119,6 +5124,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const stack = node.kind === 'folder' ? [node] : [];
             while (stack.length) {
                 const folder = stack.pop()!;
+                wanted();
                 const children = await childrenOf(folder);
                 inside.set(folder.id, children);
                 for (const child of children) {
@@ -5130,6 +5136,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const untold = refusals();
         for (const rows of byDrive.values())
             for (let at = 0; at < rows.length; at += AHEAD_BATCH) {
+                wanted();
                 const some = rows.slice(at, at + AHEAD_BATCH);
                 gathered.together(some.map(signedToCopy), wait);
                 const checked = await checkAllToSign(some, wait);
@@ -5166,7 +5173,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     ) {
         let done = 0;
         const tick = () => onProgress?.(++done);
-        const ahead = checked ?? (await checkAhead([node]));
+        const ahead = checked ?? (await checkAhead([node], undefined, () => notCancelled(room)));
         if (node.kind === 'file') {
             await copyFile(node, destination, name, ahead.wait, room);
             tick();
@@ -5186,6 +5193,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 signAs: signAs(source),
                 attributes:
                     source.metadata?.attributes && withCover(source.metadata.attributes, null),
+                // Cancel may have been pressed while it was sealed.
+                onMinted: () => notCancelled(room),
             });
             return { source, target: target! };
         };

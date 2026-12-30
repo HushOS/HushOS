@@ -20,6 +20,7 @@ import { SignedOutError, type EnqueueInput, type MemoryFile } from '@hushos/driv
 import { forgetStashed, stashBytes } from '@/lib/drive/transfers/stash';
 import { thumbnailBytes } from '@/lib/viewers/thumbnails';
 import { transfers } from '@/lib/drive/transfers/transfers';
+import { orStopped } from '@/lib/platform/or-stopped';
 
 /*
  * "Save a copy to my Drive": what a person keeps of something shared with
@@ -120,7 +121,7 @@ export type FileCopy = Pick<EnqueueInput, 'parent' | 'signAs' | 'move'> & {
  * (@hushos/drive/copy-room), which may take minutes, so `resolve` says only then what is copied and
  * whether it still may be; and again after another wait, where the file is larger by then than it was
  * listed. Its record's attributes come along, every key this client doesn't know included. `stop`: nobody wants
- * it any more. It ends every wait here, and what is read by then isn't queued.
+ * it any more. Whatever this waits for ends then, its room is free for others, and nothing is queued.
  */
 export async function queueFileCopy(
     start: CopyStart,
@@ -130,7 +131,7 @@ export async function queueFileCopy(
 ) {
     const room = await transfers.roomForCopy(roomOf(listed), () => stillCurrent(start), stop);
     async function resolved() {
-        const copy = await resolve();
+        const copy = await orStopped(resolve(), stop);
         // Its bytes can still be read there, and would be a file again somewhere else.
         if (trashedNow(copy.node)) throw new Error(`“${copy.node.name}” is no longer there.`);
         if (roomOf(copy.node) > SAVE_COPY_MAX_BYTES)
@@ -144,7 +145,10 @@ export async function queueFileCopy(
         const size = contentSize(node);
         const reader = openReader(node, true);
         try {
-            const { bytes, truncated } = await readAll(reader, SAVE_COPY_MAX_BYTES);
+            const { bytes, truncated } = await orStopped(
+                readAll(reader, SAVE_COPY_MAX_BYTES),
+                stop,
+            );
             // Part of a file must never stand for it, least of all in place of a moved one.
             if (truncated || (size !== null && bytes.byteLength !== size))
                 throw new Error(`“${node.name}” couldn’t be read whole.`);
@@ -152,11 +156,12 @@ export async function queueFileCopy(
             // page no longer holds them, and a reload goes on from there.
             const input: EnqueueInput = {
                 ...into,
-                file: await memoryFileOf(node, name, bytes),
+                file: await orStopped(memoryFileOf(node, name, bytes), stop),
                 name,
                 origin: 'copy',
                 attributes: node.metadata?.attributes,
-                photo: (await clientFor(node.workspaceId).photoOf(node)) ?? undefined,
+                photo:
+                    (await orStopped(clientFor(node.workspaceId).photoOf(node), stop)) ?? undefined,
                 room,
             };
             return await queueCopy(start, bytes, input, async () => {
@@ -164,7 +169,10 @@ export async function queueFileCopy(
                 stop?.throwIfAborted();
             });
         } finally {
-            await reader.close();
+            // It ends the reading at once, and is itself over only once the server answered.
+            const closed = reader.close();
+            if (stop?.aborted) closed.catch(() => {});
+            else await closed;
         }
     } finally {
         // Let go of already where it was queued (EnqueueInput.room): the upload's bytes count from then on.
@@ -196,9 +204,7 @@ export async function saveCopy(
     async function saveFile(listed: DriveNode, into: DriveNode, name: string, from?: DriveNode) {
         const resolve = async () => {
             const node = source === 'drive' ? await fileNow(listed) : listed;
-            const signAs = await formsOf(node);
-            stop?.throwIfAborted();
-            return { node, parent: into, name, signAs };
+            return { node, parent: into, name, signAs: await formsOf(node) };
         };
         const upload = await queueFileCopy(start, listed, resolve, stop);
         if (from) coverOnceUp(from, into, listed, upload);
@@ -206,11 +212,11 @@ export async function saveCopy(
     }
     async function saveTree(node: DriveNode, into: DriveNode, name: string, from?: DriveNode) {
         if (node.kind === 'file') return saveFile(node, into, name, from);
-        const { metadata: signAs } = await formsOf(node);
-        stop?.throwIfAborted();
         const [made] = await driveClient.createFolderPath(into, [name], {
-            signAs,
+            signAs: (await formsOf(node)).metadata,
             attributes: attributesFor(node),
+            // The last thing before it is sent.
+            onMinted: () => stop?.throwIfAborted(),
         });
         tick();
         const children = ahead
@@ -220,7 +226,8 @@ export async function saveCopy(
     }
     const rows: DriveNode[] = [];
     for (const node of nodes) rows.push(source === 'drive' ? await fileNow(node) : node);
-    const ahead = source === 'drive' ? await checkedAhead(rows) : null;
+    const ahead =
+        source === 'drive' ? await checkedAhead(rows, () => stop?.throwIfAborted()) : null;
     try {
         // Checked, and none made yet: whoever stopped it meanwhile ends it here.
         onProgress?.(0);

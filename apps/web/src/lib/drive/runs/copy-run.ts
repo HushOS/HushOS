@@ -1,7 +1,8 @@
-import { MAKING_ROOM, RoomWaitEnded, type RoomWait } from '@hushos/drive/making-room';
+import { MAKING_ROOM, type RoomWait } from '@hushos/drive/making-room';
 import { toast } from '@/components/ui/toast';
 import { sessionNow } from '@/lib/account/device-session';
 import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
+import { orStopped } from '@/lib/platform/or-stopped';
 
 /*
  * A copy started without a dialog that could show how it goes (Alt-drag, "Save a copy to my files"),
@@ -13,8 +14,10 @@ const SHOWN_AFTER_MS = 300;
 class CopyStopped extends Error {}
 
 /*
- * Null once it was stopped. `work` calls `went` with how many are made, and with 0 right before the first, which throws
- * once it was stopped; `room.signal` says so at once, wherever it waits. `room`: the row says that the drive makes room.
+ * Null the moment it is stopped, whatever `work` still waits for; it says no more then, and one request that was on its
+ * way may still make something. `work` calls `went` with how many are made, and with 0 right before the first, which
+ * throws once it was stopped, and looks at `room.signal` before it makes anything after a wait. `room`: the row says that
+ * the drive makes room.
  */
 export async function copyRun<T>(
     title: string,
@@ -40,29 +43,25 @@ export async function copyRun<T>(
                 progress: null,
                 uploadId: null,
             },
-            () => {
-                stop.abort(new CopyStopped());
-                row?.update({ phase: 'stopping', line: 'Stopping' });
-            },
+            () => stop.abort(new CopyStopped()),
         );
     }, SHOWN_AFTER_MS);
     const room: RoomWait = {
         signal: stop.signal,
         making(now) {
             making = now;
-            if (!stop.signal.aborted) row?.update({ line: line() });
+            row?.update({ line: line() });
         },
     };
     try {
         const went = (now: number) => {
-            made = now;
             stop.signal.throwIfAborted();
+            made = now;
             row?.update({ line: line() });
         };
-        return await work(went, room);
+        return await orStopped(work(went, room), stop.signal);
     } catch (error) {
-        const ended = error instanceof CopyStopped || error instanceof RoomWaitEnded;
-        if (!stop.signal.aborted || !ended) throw error;
+        if (!(error instanceof CopyStopped)) throw error;
         if (stands())
             toast.add({
                 title: made

@@ -644,7 +644,7 @@ export async function copyInto(
     const rows: DriveNode[] = [];
     if (checked) rows.push(...nodes);
     else for (const node of nodes) rows.push(await rowOf(node));
-    const ahead = checked ?? (await client.checkAhead(rows));
+    const ahead = checked ?? (await client.checkAhead(rows, undefined, () => notCancelled(room)));
     const waits = room && {
         ...room,
         async still() {

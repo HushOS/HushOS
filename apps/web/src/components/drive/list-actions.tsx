@@ -229,10 +229,10 @@ export function useListActions({
     async function saveToMine(picked: DriveNode[]) {
         const nodes = outermost(picked);
         try {
-            const root = (await queryClient.fetchQuery(folderQueryOptions(rootId))).folder;
-            const made = await copyRun(`Copying ${whatIn(nodes)}`, (went, room) =>
-                saveCopy(queryClient, nodes, root, 'drive', went, room.signal),
-            );
+            const made = await copyRun(`Copying ${whatIn(nodes)}`, async (went, room) => {
+                const root = await queryClient.fetchQuery(folderQueryOptions(rootId));
+                return saveCopy(queryClient, nodes, root.folder, 'drive', went, room.signal);
+            });
             if (made === null) return;
             cue('close');
             toast.add({
