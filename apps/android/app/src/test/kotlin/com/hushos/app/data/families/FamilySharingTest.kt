@@ -349,7 +349,7 @@ class FamilySharingTest {
         assertFalse(phone.vault.revokeShare(third.share, rekeyed))
         phone.vault.share(rekeyed, grace, "viewer")
         assertEquals(listOf(owed), listed(phone))
-        assertTrue(store.read(family.member.id, family.workspaceId).owed.isEmpty)
+        assertEquals(emptyList<Any>(), store.read(family.member.id, family.workspaceId).owed.ends)
 
         // The server's own refusals of a family share, in the person's words.
         shareAnswer = 409 to JSONObject().put("code", "member").put("message", "member")
@@ -861,6 +861,9 @@ class FamilySharingTest {
         assertEquals(1, listed(phone).size)
         assertTrue(phone.vault.revokeShare(first.share, file))
         assertEquals(emptyList<String>(), listed(phone))
+        // The first press's look is the next family check's to pay.
+        assertEquals(emptyList<Any>(), owed().ends)
+        assertTrue(phone.vault.settleOwedRemovals())
         assertTrue(owed().isEmpty)
 
         val second = phone.vault.share(file, grace, "viewer")
@@ -868,7 +871,7 @@ class FamilySharingTest {
         assertTrue(runCatching { phone.vault.endOutside(outside(second.share.id)) }.exceptionOrNull() is com.hushos.app.data.drive.Unreachable)
         assertEquals(Ended(Rekey.REKEYED, listed = true), phone.vault.endOutside(outside(second.share.id)))
         assertEquals(emptyList<String>(), listed(phone))
-        assertTrue(owed().isEmpty)
+        assertEquals(emptyList<Any>(), owed().ends)
     }
 
     /*
@@ -891,7 +894,9 @@ class FamilySharingTest {
         answerEnds(503, "unavailable") { assertTrue(runCatching { phone.vault.endOutside(outside(second.share.id)) }.isFailure) }
         assertEquals(listOf(Grant.of(family.fileId, server.grace.id)), owed().looks.map { it.grant })
         phone.vault.share(file, grace, "viewer")
-        assertTrue("shared again", owed().isEmpty)
+        assertEquals("shared again", emptyList<Any>(), owed().ends)
+        assertTrue(phone.vault.settleOwedRemovals())
+        assertTrue(owed().isEmpty)
         assertEquals(1, listed(phone).size)
     }
 
@@ -2146,6 +2151,8 @@ class FamilySharingTest {
                 posted.add(body)
                 200 to JSONObject().put("link", JSONObject().put("id", body.getString("linkId")).put("keyEpoch", body.getLong("keyEpoch")).put("secretEnvelope", body.getString("secretEnvelope"))
                     .put("hasPassword", false).put("expiresAt", JSONObject.NULL).put("useCount", 0).put("lastUsedAt", JSONObject.NULL).put("createdAt", "2026-12-02T10:00:00.000Z"))
+            } else if (method == "GET" && segments.joinToString("/") == "drive/nodes/${cleaned.item.id}/links") {
+                200 to JSONObject().put("links", JSONArray(posted.map { JSONObject().put("id", it.getString("linkId")).put("record", it.getJSONObject("record")) }))
             } else served?.invoke(method, segments, query, body)
         }
         val (link, _) = phone.vault.createLink(cleaned.item, null, null, cleaned.versionId)
