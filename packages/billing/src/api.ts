@@ -368,7 +368,44 @@ export type AffiliatePlace = {
     total: AffiliatePeriods;
     /* From the top down. */
     people: AffiliatePerson[];
+    /* The open ones the reader sent, the oldest first. */
+    invitations: AffiliateOpenInvitation[];
 };
+export type AffiliateOpenInvitation = {
+    id: string;
+    /* As the reader typed it. */
+    email: string;
+    code: string;
+    commissionBps: number;
+    keepBps: number;
+    mayBringIn: boolean;
+    expiresAt: string;
+};
+export type AffiliateInviteInput = {
+    email: string;
+    code: string;
+    commissionBps: number;
+    mayBringIn: boolean;
+};
+/* What somebody invited is offered now, sent back with their yes. */
+export type AffiliateInviteTerms = {
+    code: string;
+    commissionBps: number;
+    mayBringIn: boolean;
+    percentOff: number;
+    duration: 'once' | 'forever' | 'repeating';
+    durationMonths: number | null;
+};
+export type AffiliateInviteView =
+    | {
+          state: 'open';
+          from: string;
+          terms: AffiliateInviteTerms;
+          url: string;
+          hasDiscount: boolean;
+          expiresAt: string;
+      }
+    | { state: 'other-address' | 'gone' };
 export type AffiliatePage = { asOf: string; places: AffiliatePlace[] };
 /* What the one above may change of somebody directly below them. */
 export type AffiliatePersonPatch = {

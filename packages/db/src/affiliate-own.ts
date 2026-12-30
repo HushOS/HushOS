@@ -11,6 +11,7 @@ import {
     sql,
 } from 'drizzle-orm';
 import { alias, union } from 'drizzle-orm/pg-core';
+import { invitationsBy } from './affiliate-invitations';
 import { db } from './client';
 import {
     affiliatesStats,
@@ -233,6 +234,7 @@ export async function ownPlaces(userId: string) {
             };
             const people = new Map(placeIds.map((id) => [id, below(id)]));
             const everybody = [...people.values()].flat().map(({ id }) => id);
+            const invitations = await invitationsBy(userId, tx);
             const statsOf = await affiliatesStats(placeIds, asOf, tx);
             const earned = await earnedBySeller(placeIds, asOf, tx);
             const brought = await broughtIn([...placeIds, ...everybody], asOf, tx);
@@ -274,6 +276,8 @@ export async function ownPlaces(userId: string) {
                         earnings: statsOf(place.id).earnings,
                         own,
                         people: mineBelow,
+                        // Only what this account sent: nobody sees whom somebody else invited.
+                        invitations: invitations.filter((one) => one.affiliateId === place.id),
                         elsewhere: isNothing(elsewhere) ? null : elsewhere,
                         total,
                     };
@@ -284,14 +288,23 @@ export async function ownPlaces(userId: string) {
     );
 }
 
-/* Whether an account is an affiliate, removed since or not: whether it has a page to go to. */
+/*
+ * Whether an account is an affiliate, removed since or not: whether it has a page to go to. One read,
+ * unless they were enrolled under this account's email before it existed and aren't linked yet.
+ */
 export async function hasPlace(userId: string) {
-    // Enrolled under this account's email before it existed, and not linked to it yet.
-    await linkPendingAffiliates(userId);
     const rows = await db
-        .select({ id: affiliates.id })
+        .select({ userId: affiliates.userId })
         .from(affiliates)
-        .where(eq(affiliates.userId, userId))
-        .limit(1);
-    return rows.length > 0;
+        .where(
+            or(
+                eq(affiliates.userId, userId),
+                and(
+                    isNull(affiliates.userId),
+                    sql`${affiliates.pendingEmail} = (select ${users.normalizedEmail} from ${users} where ${users.id} = ${userId})`,
+                ),
+            ),
+        );
+    if (rows.some((row) => row.userId !== null)) return true;
+    return rows.length > 0 && (await linkPendingAffiliates(userId)) > 0;
 }

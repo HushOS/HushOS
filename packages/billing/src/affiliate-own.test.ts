@@ -1,4 +1,5 @@
-import { afterAll, beforeEach, expect, test } from 'vitest';
+import type * as AffiliateMails from '@hushos/emails/affiliates';
+import { afterAll, beforeEach, expect, test, vi } from 'vitest';
 import type { AffiliatePersonPatch } from './api';
 
 /*
@@ -7,14 +8,46 @@ import type { AffiliatePersonPatch } from './api';
  */
 process.env.APP_ORIGIN = 'http://localhost:5173';
 process.env.BILLING_PROVIDER = '';
+process.env.EMAIL_ADAPTER = 'log';
+process.env.EMAIL_FROM = 'HushOS <hushos@hushos.test>';
+
+/* Every mail as it is written; `mailer.down` for a server that takes none. */
+const sent: { to: string; subject: string; text: string }[] = [];
+const mailer = { down: false };
+vi.mock('@hushos/emails/affiliates', async (importOriginal) => {
+    const real = await importOriginal<typeof AffiliateMails>();
+    const send = async (mail: (typeof sent)[number]) => {
+        if (mailer.down) throw new Error('The mail server is away.');
+        sent.push(mail);
+    };
+    return {
+        ...real,
+        sendAffiliateInvitation: async (
+            ...mail: Parameters<typeof real.composeAffiliateInvitation>
+        ) => send(real.composeAffiliateInvitation(...mail)),
+        sendAffiliateChange: async (...mail: Parameters<typeof real.composeAffiliateChange>) =>
+            send(real.composeAffiliateChange(...mail)),
+    };
+});
 
 const { closeDatabase, createTestAccount, resetDatabase } = await import('../../db/test/helpers');
 const { authRepository, growthRepository } = await import('@hushos/db');
 const { registered, signedIn } = await import('../../db/test/accounts');
 const { changePerson, ownAffiliate, removePerson } = await import('./affiliate-own');
+const {
+    acceptAffiliateInvite,
+    declineAffiliateInvite,
+    invitePerson,
+    openAffiliateInvite,
+    takeBackInvitation,
+} = await import('./affiliate-invitations');
 const growth = await import('./growth');
 
-beforeEach(resetDatabase);
+beforeEach(async () => {
+    await resetDatabase();
+    sent.length = 0;
+    mailer.down = false;
+});
 afterAll(closeDatabase);
 
 async function affiliate(name: string, commissionBps: number, parentId: string | null = null) {
@@ -82,6 +115,7 @@ test('the page says of those below only what their one above may know', async ()
             own: every(none),
             elsewhere: null,
             total: one,
+            invitations: [],
             people: [
                 {
                     id: ben.id,
@@ -257,4 +291,219 @@ test('somebody whose account was deleted is there for what they brought, without
     });
     // The commission above theirs is still Ada's; nothing on the page says who they were.
     expect(JSON.stringify(place)).not.toMatch(/dana/i);
+});
+
+const words = (mail: (typeof sent)[number] | undefined) => mail!.text.replace(/\s+/g, ' ');
+
+test('what is taken from somebody is told to them, and to those it is lowered along with', async () => {
+    const { ada, ben, cleo } = await three();
+    await changePerson(ada.userId, ben.id, { commissionBps: 1250 });
+    expect(sent.map(({ to, subject }) => [to, subject])).toEqual([
+        [ben.email, 'Your commission changed · HushOS'],
+        [cleo.email, 'Your commission changed · HushOS'],
+    ]);
+    expect(words(sent[0])).toContain('Ada changed your commission from 20% to 12.5%.');
+    // Who did it, and to whom, isn't theirs to know.
+    expect(words(sent[1])).toContain('Your commission went from 15% to 12.5%, because');
+    expect(sent[1]!.text).not.toMatch(/\b(Ada|Ben)\b/);
+
+    sent.length = 0;
+    await changePerson(ada.userId, ben.id, { active: false });
+    await changePerson(ada.userId, ben.id, { active: false });
+    // Nothing is said of what gives, or changes nothing.
+    await changePerson(ada.userId, ben.id, { active: true });
+    await changePerson(ada.userId, ben.id, { commissionBps: 2000, code: 'benny' });
+    await removePerson(ada.userId, ben.id);
+    expect(sent.map(({ to, subject }) => [to, subject])).toEqual([
+        [ben.email, 'Your code is paused · HushOS'],
+        [ben.email, 'You’re no longer an affiliate with Ada · HushOS'],
+    ]);
+    expect(words(sent[0])).toContain('Ada paused your code BEN.');
+    expect(words(sent[1])).toContain('Your code BENNY has stopped. You go on earning');
+
+    // A mail server that is away stops no change.
+    mailer.down = true;
+    await changePerson(ada.userId, cleo.id, { active: false });
+    expect((await growthRepository.getAffiliate(cleo.id))!.active).toBe(false);
+});
+
+const MAYA = 'maya@hushos.test';
+const asked = {
+    email: ' Maya@HushOS.test ',
+    code: 'maya20',
+    commissionBps: 1200,
+    mayBringIn: true,
+};
+const tokenOf = (mail = sent.at(-1)) => /#invite=([\w-]+)/.exec(mail!.text)![1]!;
+const invited = async (userId: string, id: string) =>
+    (await ownAffiliate(userId)).places.find((place) => place.id === id)!.invitations;
+
+test('an invitation goes by mail and says whose, what for and until when; its yes makes the place', async () => {
+    const { ada } = await three();
+    const { id, expiresAt } = await invitePerson(ada.userId, ada.id, asked);
+    expect(sent).toMatchObject([{ to: MAYA, subject: 'You’re invited to earn with HushOS' }]);
+    const until = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: 'UTC' });
+    const mail = words(sent[0]);
+    for (const part of [
+        'Ada invites you to become an affiliate.',
+        'Your code MAYA20',
+        'You earn 12% of what they pay, before tax',
+        'You can add people Yes',
+        `Open until ${until.format(new Date(expiresAt))}`,
+    ])
+        expect(mail).toContain(part);
+    // No provider here, so the code takes nothing off.
+    expect(mail).not.toContain('They get');
+    expect(await invited(ada.userId, ada.id)).toEqual([
+        {
+            id,
+            email: MAYA,
+            code: 'MAYA20',
+            commissionBps: 1200,
+            keepBps: 1800,
+            mayBringIn: true,
+            expiresAt,
+        },
+    ]);
+
+    const token = tokenOf();
+    const { userId } = await createTestAccount({ email: MAYA });
+    const view = await openAffiliateInvite(userId, token);
+    expect(view).toStrictEqual({
+        state: 'open',
+        from: 'Ada',
+        terms: {
+            code: 'MAYA20',
+            commissionBps: 1200,
+            mayBringIn: true,
+            percentOff: 20,
+            duration: 'forever',
+            durationMonths: null,
+        },
+        url: 'http://localhost:5173/go/maya20',
+        hasDiscount: false,
+        expiresAt,
+    });
+    expect(await openAffiliateInvite(ada.userId, token)).toStrictEqual({ state: 'other-address' });
+    expect(await openAffiliateInvite(userId, 'nothing')).toStrictEqual({ state: 'gone' });
+
+    const { terms } = view as Extract<typeof view, { state: 'open' }>;
+    const accept = (name: string, shown = terms) =>
+        refusal(acceptAffiliateInvite(userId, { token, name, shown }));
+    for (const [name, message] of [
+        ['  ', 'Enter a name.'],
+        ['Hush OS Support', 'A name can’t have HushOS in it.'],
+        ['ＨｕｓｈＯＳ', 'A name can’t have HushOS in it.'],
+        ['pay.example.com', 'A name can’t be a web address.'],
+        ['Maya\u202eadA', 'A name can’t have these characters in it.'],
+    ] as const)
+        expect(await accept(name)).toEqual([400, message]);
+    expect(await accept('Maya', { ...terms, commissionBps: 3000 })).toEqual([
+        409,
+        'Something changed. Look again before you accept.',
+    ]);
+    expect(await accept('Maya St. John')).toBe('done');
+    expect(await accept('Maya')).toEqual([409, 'This invitation isn’t open any more.']);
+    const [place] = (await ownAffiliate(userId)).places;
+    expect(place).toMatchObject({ name: 'Maya St. John', addedBy: 'Ada', canAdd: true });
+    expect(await invited(ada.userId, ada.id)).toEqual([]);
+});
+
+test('a mail that didn’t go out leaves no invitation and counts for nothing', async () => {
+    const { ada } = await three();
+    mailer.down = true;
+    for (let n = 0; n < 4; n++)
+        expect(await refusal(invitePerson(ada.userId, ada.id, asked))).toEqual([
+            503,
+            'The mail didn’t go out. Try again.',
+        ]);
+    expect(await invited(ada.userId, ada.id)).toEqual([]);
+    mailer.down = false;
+    expect(await refusal(invitePerson(ada.userId, ada.id, asked))).toBe('done');
+});
+
+test('an address gets three mails in thirty days from anybody, and none for a year after a no', async () => {
+    const { ada, ben } = await three();
+    const other = await affiliate('Other', 3000);
+    const notNow = [409, 'This address can’t be invited now.'];
+    const inviteBy = (one: typeof ada, email = MAYA) =>
+        refusal(invitePerson(one.userId, one.id, { ...asked, email, mayBringIn: false }));
+    for (const one of [ada, ben, other]) {
+        expect(await inviteBy(one)).toBe('done');
+        const { id } = (await invited(one.userId, one.id))[0]!;
+        await takeBackInvitation(one.userId, id);
+    }
+    expect(await inviteBy(ada)).toEqual(notNow);
+    expect(await invited(ada.userId, ada.id)).toEqual([]);
+    expect(sent).toHaveLength(3);
+
+    const kris = 'kris@hushos.test';
+    expect(await inviteBy(ada, kris)).toBe('done');
+    // The link alone answers, and what it was is said to nobody.
+    expect(await declineAffiliateInvite(tokenOf())).toBeUndefined();
+    expect(await declineAffiliateInvite('nothing')).toBeUndefined();
+    expect(await invited(ada.userId, ada.id)).toEqual([]);
+    expect(await inviteBy(ada, kris)).toEqual(notNow);
+    expect(await inviteBy(ben, kris)).toBe('done');
+});
+
+test('ten mails a day from one account, thirty from a tree', async () => {
+    const { ada, ben } = await three();
+    let n = 0;
+    const send = async (one: typeof ada) => {
+        n += 1;
+        const result = await refusal(
+            invitePerson(one.userId, one.id, {
+                email: `p${n}@hushos.test`,
+                code: `CODE${n}`,
+                commissionBps: 500,
+                mayBringIn: false,
+            }),
+        );
+        for (const { id } of await invited(one.userId, one.id))
+            await takeBackInvitation(one.userId, id);
+        return result;
+    };
+    const enough = [429, 'That’s enough invitations for today.'];
+    for (const one of [ada, ben]) {
+        for (let i = 0; i < 10; i++) expect(await send(one)).toBe('done');
+        expect(await send(one)).toEqual(enough);
+    }
+    const [dan, eve] = [await affiliate('Dan', 2000, ada.id), await affiliate('Eve', 2000, ada.id)];
+    for (let i = 0; i < 10; i++) expect(await send(dan)).toBe('done');
+    expect(await send(eve)).toEqual(enough);
+});
+
+test('nobody is told whether an address has an account, or whose a place is', async () => {
+    const { ada, ben } = await three();
+    const { email } = await createTestAccount();
+    const invite = (userId: string, id: string, more = {}) =>
+        refusal(invitePerson(userId, id, { ...asked, ...more }));
+    expect(await invite(ada.userId, ada.id, { email, code: 'known' })).toBe('done');
+    // Also somebody who is below them already: they hear it themselves, at their yes.
+    expect(await invite(ada.userId, ada.id, { email: ben.email, code: 'again' })).toBe('done');
+    const view = await openAffiliateInvite(ben.userId, tokenOf());
+    if (view.state !== 'open') throw new Error('The invitation isn’t open.');
+    expect(
+        await refusal(
+            acceptAffiliateInvite(ben.userId, { token: tokenOf(), name: 'Ben', shown: view.terms }),
+        ),
+    ).toEqual([409, 'You already have a place with these affiliates.']);
+    const no = [409, 'You can’t add people now.'];
+    expect(await invite(ada.userId, ben.id, { code: 'other' })).toEqual(no);
+    expect(await invite(ada.userId, '00000000-0000-4000-8000-000000000000')).toEqual(no);
+    const { id } = (await invited(ada.userId, ada.id))[0]!;
+    expect(await refusal(takeBackInvitation(ben.userId, id))).toEqual([
+        404,
+        'This invitation isn’t open any more.',
+    ]);
+});
+
+test('an operator can’t give somebody a code that is held for an invitation', async () => {
+    const { ada } = await three();
+    await invitePerson(ada.userId, ada.id, asked);
+    const message = 'is held for somebody invited. Take the invitation back first.';
+    await expect(affiliate('Maya20', 1000)).rejects.toThrow(message);
+    await expect(growth.updateAffiliate(ada.id, { slug: 'maya20' })).rejects.toThrow(message);
+    expect(await growth.isHandleFree('maya20')).toBe(false);
 });

@@ -1,4 +1,4 @@
-import { growthRepository } from '@hushos/db';
+import { affiliateInvitationsRepository, growthRepository } from '@hushos/db';
 import { appEnv } from '@hushos/env/app';
 import { log, sanitizeFailure } from '@hushos/logging';
 import type {
@@ -450,44 +450,56 @@ function validate(input: AffiliateInput) {
  * between, that line is all that is left to find the discount by.
  */
 export async function createAffiliate(input: NewAffiliate, by?: growthRepository.ChangedBy) {
+    const row = await withNewDiscount((make) =>
+        growthRepository.withHandlesHeld(async (tx) => {
+            const offer = await offerOf(input, tx);
+            const { name, slug, code, durationMonths: months } = validate({ ...input, ...offer });
+            // Before the provider: a refused handle must not leave a discount behind at Polar.
+            await assertHandleFree(slug, undefined, 'slug', tx);
+            await assertHandleFree(code, undefined, 'code', tx);
+            const account = await accountForEmail(input.userEmail, tx);
+            const terms = {
+                percentOff: offer.percentOff,
+                duration: offer.duration,
+                durationMonths: months,
+            };
+            return growthRepository.createAffiliate(
+                {
+                    name,
+                    slug,
+                    code,
+                    ...terms,
+                    commissionBps: input.commissionBps,
+                    ...account,
+                    notes: input.notes?.trim() || null,
+                    providerDiscountId: null,
+                    parentId: input.parentId ?? null,
+                    mayBringIn: input.mayBringIn ?? false,
+                },
+                by,
+                tx,
+                () => make({ name: `${name} (${code})`, code, ...terms }),
+            );
+        }),
+    );
+    return view(row.id);
+}
+
+/* A new place and its discount at Polar, made by `add` in its transaction: both of them or neither. */
+export async function withNewDiscount<T extends { id: string }>(
+    add: (
+        make: (discount: Parameters<typeof createProviderDiscount>[0]) => Promise<string | null>,
+    ) => Promise<T>,
+) {
     let made: string | null = null;
-    const adding = growthRepository.withHandlesHeld(async (tx) => {
-        const offer = await offerOf(input, tx);
-        const { name, slug, code, durationMonths: months } = validate({ ...input, ...offer });
-        // Before the provider: a refused handle must not leave a discount behind at Polar.
-        await assertHandleFree(slug, undefined, 'slug', tx);
-        await assertHandleFree(code, undefined, 'code', tx);
-        const account = await accountForEmail(input.userEmail, tx);
-        const terms = {
-            percentOff: offer.percentOff,
-            duration: offer.duration,
-            durationMonths: months,
-        };
-        return growthRepository.createAffiliate(
-            {
-                name,
-                slug,
-                code,
-                ...terms,
-                commissionBps: input.commissionBps,
-                ...account,
-                notes: input.notes?.trim() || null,
-                providerDiscountId: null,
-                parentId: input.parentId ?? null,
-                mayBringIn: input.mayBringIn ?? false,
-            },
-            by,
-            tx,
-            async () => {
-                made = await createProviderDiscount({ name: `${name} (${code})`, code, ...terms });
-                if (made)
-                    log.info({
-                        message: 'Discount made at Polar for a new affiliate',
-                        billing: { discount: made },
-                    });
-                return made;
-            },
-        );
+    const adding = add(async (discount) => {
+        made = await createProviderDiscount(discount);
+        if (made)
+            log.info({
+                message: 'Discount made at Polar for a new affiliate',
+                billing: { discount: made },
+            });
+        return made;
     });
     const row = await explained(adding).catch(async (error: unknown) => {
         if (made) await dropDiscountOf(made);
@@ -495,7 +507,7 @@ export async function createAffiliate(input: NewAffiliate, by?: growthRepository
     });
     // Below somebody paused, the code Polar just made shouldn't work there either.
     await settleNow([row.id]);
-    return view(row.id);
+    return row;
 }
 
 /*
@@ -547,16 +559,19 @@ async function dropDiscountOf(discount: string) {
  * types; saving asks again, and that answer is the one that counts.
  */
 export async function isHandleFree(handle: string, except?: string) {
-    return handleFree(handle, except);
+    return (await holderOf(handle, except)) === null;
 }
 
 /* The same rule, inside the affiliate's lock: through its transaction. */
-async function handleFree(
+/* Whose a slug or code is, if not `except`'s: another affiliate's, or held for somebody invited. */
+async function holderOf(
     handle: string,
     except: string | undefined,
     executor?: growthRepository.Executor,
 ) {
-    return !(await growthRepository.findAffiliateByHandle(handle, except, executor));
+    if (await growthRepository.findAffiliateByHandle(handle, except, executor)) return 'affiliate';
+    const invited = await affiliateInvitationsRepository.isHandleInvited(handle, executor);
+    return invited ? 'invitation' : null;
 }
 
 async function assertHandleFree(
@@ -565,10 +580,15 @@ async function assertHandleFree(
     what: 'slug' | 'code',
     executor?: growthRepository.Executor,
 ) {
-    if (!(await handleFree(handle, except, executor)))
-        throw new BillingError(`That ${what} belongs to another affiliate.`, 400, {
-            cause: new growthRepository.AffiliateRuleError('taken'),
-        });
+    const holder = await holderOf(handle, except, executor);
+    if (holder)
+        throw new BillingError(
+            holder === 'affiliate'
+                ? `That ${what} belongs to another affiliate.`
+                : `That ${what} is held for somebody invited. Take the invitation back first.`,
+            400,
+            { cause: new growthRepository.AffiliateRuleError('taken') },
+        );
 }
 
 /* What the enrolment form sets about the offer; a patch naming none of them leaves them alone. */
@@ -607,12 +627,11 @@ export async function changeAffiliate(
     if (!TERMS.some((key) => patch[key] !== undefined)) {
         if (!(await growthRepository.getAffiliate(id))) throw missing();
         const changes = await otherChanges(patch);
-        await explained(growthRepository.updateAffiliate(id, changes, undefined, by));
-        return;
+        return explained(growthRepository.updateAffiliate(id, changes, undefined, by));
     }
     // A change of terms holds the affiliate's lock from its read to its write, so the
     // provider and the row end on the same terms whichever of two saves came first.
-    await underAffiliateLock(id, async (tx) => {
+    return underAffiliateLock(id, async (tx) => {
         const row = await growthRepository.getAffiliate(id, tx);
         if (!row) throw missing();
         const merged: AffiliateInput = {

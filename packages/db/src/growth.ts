@@ -29,6 +29,7 @@ import {
     affiliateCustomers,
     affiliateEarnings,
     affiliateFormerHandles,
+    affiliateInvitations,
     affiliatePastDiscounts,
     affiliateWithdrawnOrders,
     affiliates,
@@ -552,7 +553,7 @@ async function record(
  * deletes it; an order being recorded for the tree is then waited for. Everything that takes rows
  * of a tree takes the top one's first and goes down.
  */
-async function lockTree(tx: Tx, id: string, key = false): Promise<Affiliate | null> {
+export async function lockTree(tx: Tx, id: string, key = false): Promise<Affiliate | null> {
     const [seen] = await tx
         .select({ treeId: affiliates.treeId })
         .from(affiliates)
@@ -942,7 +943,8 @@ export async function updateAffiliate(
             );
         if (now.active !== was.active)
             await record(tx, now, change, 'active', { on: was.active }, { on: now.active });
-        return now;
+        // What it was, and everybody below whose rate went down with it as they were: to be told.
+        return { ...now, was: { commissionBps: was.commissionBps, active: was.active }, lowered };
     });
 }
 
@@ -1023,6 +1025,9 @@ async function endPlace(tx: Tx, row: Affiliate, change: Change, stopEarning: boo
         .returning();
     if (row.mayBringIn) await record(tx, now!, change, 'may-bring-in', { on: true }, { on: false });
     if (ends) await record(tx, now!, change, 'ended', null, null);
+    // Nobody can come under a place that is gone.
+    if (ends)
+        await tx.delete(affiliateInvitations).where(eq(affiliateInvitations.affiliateId, row.id));
     if (stops) await record(tx, now!, change, 'earning-ended', null, null);
     return now!;
 }

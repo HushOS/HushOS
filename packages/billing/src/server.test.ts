@@ -1165,6 +1165,16 @@ const planEndingMail: { to: string; endsOn: string; reason?: string }[] = [];
 const mailer = { failures: 0 };
 /* Verification links sign-up sends, as the email would carry them. */
 const verificationMail: { to: string; url: string }[] = [];
+/* Written in affiliate-own.test.ts; here only that they went. */
+const affiliateMail: { to: string; discount?: unknown; inviteUrl?: string }[] = [];
+vi.mock('@hushos/emails/affiliates', () => ({
+    sendAffiliateChange: async (to: string) => void affiliateMail.push({ to }),
+    sendAffiliateInvitation: async (
+        to: string,
+        { discount, inviteUrl }: { discount: unknown; inviteUrl: string },
+    ) => void affiliateMail.push({ to, discount, inviteUrl }),
+}));
+
 vi.mock('@hushos/emails/server', () => ({
     sendVerificationEmail: async (to: string, url: string) => {
         verificationMail.push({ to, url });
@@ -2918,6 +2928,78 @@ describe('affiliates', () => {
         expect((await ownAffiliate(userId)).places[0]!.people[0]!.state).toBe('paused');
         await changePerson(userId, seller.id, { active: true });
         expect(atPolar().ends_at).toBeNull();
+    });
+
+    test('an invitation asks Polar for its code, and the yes makes the discount and the place or neither', async () => {
+        const { acceptAffiliateInvite, invitePerson, openAffiliateInvite } =
+            await import('./affiliate-invitations');
+        const { ownAffiliate } = await import('./affiliate-own');
+        const { userId, email } = await createTestAccount();
+        const ada = await creator();
+        await growth.updateAffiliate(ada.id, { userEmail: email, mayBringIn: true });
+        const maya = await createTestAccount();
+        const invite = (code: string) =>
+            invitePerson(userId, ada.id, {
+                email: maya.email,
+                code,
+                commissionBps: 1000,
+                mayBringIn: false,
+            }).catch((error: unknown) => error);
+        const open = async () => (await ownAffiliate(userId)).places[0]!.invitations.length;
+
+        // Ended, but Polar gives its code to nobody else.
+        polar.discounts.push({
+            code: 'SPRING',
+            duration: 'forever',
+            basis_points: 1000,
+            ends_at: '2026-01-01T00:00:00Z',
+        });
+        expect(await invite('spring')).toMatchObject({
+            status: 409,
+            message: 'That code is taken.',
+        });
+        polar.discountsFail = true;
+        expect(await invite('maya20')).toMatchObject({
+            status: 503,
+            message: 'That couldn’t be changed. Try again later.',
+        });
+        polar.discountsFail = false;
+        expect([await open(), polar.discounts.length]).toEqual([0, 2]);
+
+        expect(await invite('maya20')).toMatchObject({ id: expect.any(String) });
+        const mail = affiliateMail.at(-1)!;
+        expect(mail).toMatchObject({
+            to: maya.email,
+            discount: { percentOff: 25, duration: 'forever', durationMonths: null },
+        });
+        const token = mail.inviteUrl!.split('#invite=')[1]!;
+        const view = await openAffiliateInvite(maya.userId, token);
+        if (view.state !== 'open') throw new Error('The invitation isn’t open.');
+        expect(view.hasDiscount).toBe(true);
+        const accept = () =>
+            acceptAffiliateInvite(maya.userId, { token, name: 'Maya', shown: view.terms }).catch(
+                (error: unknown) => error,
+            );
+        // Somebody at Polar took the code since.
+        polar.discounts.push({ code: 'MAYA20', duration: 'forever', basis_points: 1000 });
+        polar.beforeDiscountCreate = async () => {
+            throw new PolarClientError(422, { error: 'HTTPValidationError' });
+        };
+        expect(await accept()).toMatchObject({
+            status: 409,
+            message: 'This code can’t be used. Ask for a new invitation.',
+        });
+        expect(await open()).toBe(1);
+        polar.discounts.pop();
+
+        const { id } = (await accept()) as { id: string };
+        expect(await growthRepository.getAffiliate(id)).toMatchObject({
+            providerDiscountId: 'disc_maya20',
+            percentOff: 25,
+            parentId: ada.id,
+        });
+        expect(polar.discounts.at(-1)).toMatchObject({ code: 'MAYA20', basis_points: 2500 });
+        expect(await open()).toBe(0);
     });
 
     test('a creator without a discount at Polar has a page and credits, and no discount is promised', async () => {

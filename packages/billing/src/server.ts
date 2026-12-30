@@ -551,6 +551,20 @@ export async function askProviderDiscount(
 }
 
 /*
+ * Whether the provider has a discount with this code, whatever became of it: one that has ended keeps
+ * its code from another. Not an answer is not a no.
+ */
+export async function discountCodeTaken(code: string) {
+    if (!billingEnabled()) return false;
+    try {
+        const { items } = await polar().discounts.list({ query: code, limit: 100 });
+        return items.some((discount) => discount.code?.toUpperCase() === code);
+    } catch (error) {
+        throw unavailable(error);
+    }
+}
+
+/*
  * A percentage discount at the provider, for an affiliate's code. The code is
  * what a person types at checkout; the id is what a checkout started from the
  * affiliate's page carries.

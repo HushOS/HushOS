@@ -160,6 +160,38 @@ export const affiliateFormerHandles = pgTable(
     (table) => [index('affiliate_former_handles_affiliate_idx').on(table.affiliateId)],
 );
 
+/*
+ * An open invitation to a place below `affiliate_id`, by mail to `normalized_email`. Answered, taken
+ * back, run out, or with the place or the inviter's account gone, the row goes: whoever invited sees
+ * no more than that. Its code is held for it.
+ */
+export const affiliateInvitations = pgTable(
+    'affiliate_invitations',
+    {
+        id: uuid().defaultRandom().primaryKey(),
+        affiliateId: uuid('affiliate_id')
+            .notNull()
+            .references(() => affiliates.id, { onDelete: 'cascade' }),
+        // The account the place was at the time: another one linked to it since didn't send this.
+        invitedBy: uuid('invited_by')
+            .notNull()
+            .references(() => users.id, { onDelete: 'cascade' }),
+        normalizedEmail: text('normalized_email').notNull(),
+        code: text().notNull().unique(),
+        commissionBps: integer('commission_bps').notNull(),
+        mayBringIn: boolean('may_bring_in').notNull(),
+        tokenHash: bytea('token_hash').notNull().unique(),
+        createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+        expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    },
+    (table) => [
+        unique('affiliate_invitations_address_key').on(table.affiliateId, table.normalizedEmail),
+        index('affiliate_invitations_invited_by_idx').on(table.invitedBy),
+        index('affiliate_invitations_expires_idx').on(table.expiresAt),
+        check('affiliate_invitations_rate', sql`${table.commissionBps} between 100 and 10000`),
+    ],
+);
+
 export const AFFILIATE_CHANGES = [
     'added',
     'rate',

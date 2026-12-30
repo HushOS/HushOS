@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { authRepository, growthRepository, ownAffiliateRepository } from '@hushos/db';
+import type { AffiliateChangeMail } from '@hushos/emails/affiliates';
+import { appEnv } from '@hushos/env/app';
 import { log, sanitizeFailure } from '@hushos/logging';
 import type {
     AffiliatePage,
@@ -66,6 +68,15 @@ function placeView(place: Read): AffiliatePlace {
         own: place.own,
         elsewhere: place.elsewhere,
         total: place.total,
+        invitations: place.invitations.map((one) => ({
+            id: one.id,
+            email: one.email,
+            code: one.code,
+            commissionBps: one.commissionBps,
+            keepBps: Math.max(0, place.commissionBps - one.commissionBps),
+            mayBringIn: one.mayBringIn,
+            expiresAt: one.expiresAt.toISOString(),
+        })),
         people: place.people.map((person): AffiliatePerson => ({
             id: person.id,
             parentId: person.parentId!,
@@ -92,7 +103,7 @@ const bucketFor = (id: string) =>
 const gone = () => new BillingError('They’re not there any more.', 404);
 
 /* A code for somebody below: as any other, and never one that looks like it is HushOS's own. */
-function readCode(raw: string) {
+export function readCode(raw: string) {
     const code = growthRepository.normalizeAffiliateCode(raw);
     if (!/^[A-Z0-9]{3,32}$/.test(code))
         throw new BillingError('A code is 3 to 32 letters and digits.');
@@ -110,8 +121,9 @@ export async function changePerson(userId: string, id: string, patch: AffiliateP
         active,
     };
     await counted(userId, id, async (by) => {
-        await changeAffiliate(id, wanted, by);
+        const done = await changeAffiliate(id, wanted, by);
         if (active !== undefined) await settleBranch(id);
+        if (done) await tellOfChange(done);
     });
 }
 
@@ -121,8 +133,68 @@ export async function changePerson(userId: string, id: string, patch: AffiliateP
  */
 export async function removePerson(userId: string, id: string) {
     await counted(userId, id, async (by) => {
+        const row = await growthRepository.getAffiliate(id);
         await removeAffiliate(id, by);
+        if (row)
+            await tell([
+                [row.userId, { kind: 'removed', name: await nameOf(row.parentId), code: row.code }],
+            ]);
     });
+}
+
+type Change = DistributiveOmit<AffiliateChangeMail, 'appOrigin'>;
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+const nameOf = async (id: string | null) =>
+    (id && (await growthRepository.getAffiliate(id))?.name) || 'Somebody';
+
+/*
+ * What a change took from somebody is told to them, and to everybody below them whose commission it
+ * lowered along; what gives them something they see on their page.
+ */
+async function tellOfChange(
+    done: NonNullable<Awaited<ReturnType<typeof growthRepository.updateAffiliate>>>,
+) {
+    const { was, lowered, commissionBps } = done;
+    const mails: [string | null, Change][] = [];
+    const name = await nameOf(done.parentId);
+    if (commissionBps < was.commissionBps)
+        mails.push([
+            done.userId,
+            { kind: 'lowered', name, beforeBps: was.commissionBps, commissionBps },
+        ]);
+    for (const one of lowered)
+        mails.push([
+            one.userId,
+            { kind: 'lowered-along', beforeBps: one.commissionBps, commissionBps },
+        ]);
+    if (was.active && !done.active)
+        mails.push([done.userId, { kind: 'paused', name, code: done.code }]);
+    await tell(mails);
+}
+
+/* A few at a time. The change is made: a mail that doesn't go out is logged and changes nothing. */
+async function tell(mails: [string | null, Change][]) {
+    const left = [...mails];
+    const send = async () => {
+        for (let next = left.shift(); next; next = left.shift()) {
+            const [userId, change] = next;
+            try {
+                const account = userId && (await authRepository.getUserById(userId));
+                if (!account) continue;
+                const { sendAffiliateChange } = await import('@hushos/emails/affiliates');
+                await sendAffiliateChange(account.email, {
+                    ...change,
+                    appOrigin: appEnv.APP_ORIGIN,
+                });
+            } catch (error) {
+                log.warn({
+                    message: 'An affiliate was not told of a change',
+                    failure: sanitizeFailure(error),
+                });
+            }
+        }
+    };
+    await Promise.all([send(), send(), send(), send()]);
 }
 
 async function counted(
@@ -144,7 +216,7 @@ async function counted(
 }
 
 /* What was in the way, for whoever is above: an operator's words name settings and people they don't have. */
-function saidTo(error: unknown) {
+export function saidTo(error: unknown) {
     const cause = error instanceof BillingError ? error.cause : error;
     const refused = (message: string) => new BillingError(message, 409, { cause: error });
     if (cause instanceof growthRepository.AffiliateBusyError)
