@@ -331,8 +331,6 @@ async function sentThrough(
         id: ctx.dropId,
         objectId: object.id,
         objectIdSeed: object.seed,
-        keyEnvelope: b64(drop.keyEnvelope),
-        body: b64(drop.bodyEnvelope),
         contentSuite: 3,
         chunkCount: 1,
         contentNonce: b64(randomBytes(16)),
@@ -350,6 +348,8 @@ async function sentThrough(
         on.send('POST', `/${ctx.dropId}/complete`, {
             ticket: shown,
             objectId: ctx.objectId,
+            keyEnvelope: b64(drop.keyEnvelope),
+            body: b64(drop.bodyEnvelope),
             parts,
         });
     const whole = await end();

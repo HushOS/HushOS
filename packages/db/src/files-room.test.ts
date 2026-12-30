@@ -109,6 +109,7 @@ describe('joining a family', () => {
                 .update(driveSentFiles)
                 .set({
                     status: 'waiting',
+                    ...file.box,
                     receivedAt: new Date(),
                     multipartId: null,
                     expiresAt: null,

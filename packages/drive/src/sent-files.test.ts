@@ -74,8 +74,6 @@ function input(ticket: string, over: Partial<SendFileInput> = {}): SendFileInput
         id: randomUUID(),
         objectId: object.id,
         objectIdSeed: object.seed,
-        keyEnvelope: b64(randomBytes(1704)),
-        body: b64(randomBytes(340)),
         contentSuite: 3,
         chunkCount: 1,
         contentNonce: b64(randomBytes(16)),
@@ -85,7 +83,8 @@ function input(ticket: string, over: Partial<SendFileInput> = {}): SendFileInput
 }
 const PARTS = [{ partNumber: 1, etag: 'e' }];
 /* Its object's id matters only once the file was taken in (add-links.db.test.ts in the web app). */
-const END = { parts: PARTS, objectId: randomUUID() };
+const BOX = { keyEnvelope: b64(randomBytes(1704)), body: b64(randomBytes(296)) };
+const END = { parts: PARTS, objectId: randomUUID(), ...BOX };
 const rows = () => db.select().from(driveSentFiles);
 async function storage() {
     const { used, reserved } = (await driveRepository.getStorage(owner.workspaceId))!;
@@ -159,11 +158,6 @@ describe('beginning', () => {
             { contentSuite: 2 },
             { objectId: elsewhere.id, objectIdSeed: elsewhere.seed },
             { objectIdSeed: undefined },
-            { keyEnvelope: b64(randomBytes(1703)) },
-            // A length between the steps would say how long the name is.
-            { body: b64(randomBytes(341)) },
-            { body: b64(randomBytes(340 - 256)) },
-            { body: b64(randomBytes(4180 + 256)) },
             { chunkCount: 2 },
             { ciphertextSize: '15' },
         ])
@@ -216,8 +210,6 @@ describe('beginning', () => {
             { ciphertextSize: String(SIZE + 1) },
             { chunkCount: 2, ciphertextSize: String(12 * SIZE) },
             { contentNonce: b64(randomBytes(16)) },
-            { keyEnvelope: b64(randomBytes(1704)) },
-            { body: b64(randomBytes(340)) },
         ])
             await expect(
                 sending.beginSentFile(on.token, ADDRESS, { ...last, ...over }),
@@ -427,6 +419,38 @@ describe('ending', () => {
                 sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END, parts: listed }),
             ).rejects.toMatchObject({ code: 'invalid' });
         expect(await storage()).toEqual({ used: 0n, reserved: BigInt(size) });
+    });
+
+    test('with a box no page of ours seals, or another than the first, nothing is over', async () => {
+        const on = await link();
+        const ticket = await on.visit();
+        const { id } = await sending.beginSentFile(on.token, ADDRESS, input(ticket));
+        const end = (over: object = {}) =>
+            sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END, ...over });
+        for (const wrong of [
+            { keyEnvelope: b64(randomBytes(1703)) },
+            // A length between the steps would say how long the name is.
+            { body: b64(randomBytes(297)) },
+            { body: b64(randomBytes(296 - 256)) },
+            { body: b64(randomBytes(4392 + 256)) },
+        ])
+            await expect(end(wrong)).rejects.toMatchObject({ code: 'invalid' });
+        expect(await rows()).toMatchObject([{ status: 'open', keyEnvelope: null, body: null }]);
+        // The clean-up finishes no upload whose box never came, whole at the store or not.
+        await db.$client.query("update drive_sent_files set expires_at = now() - interval '1 day'");
+        expect(await sweep(async () => ({ size: SIZE }))).toMatchObject({
+            received: 0,
+            released: 1,
+        });
+
+        const again = await sending.beginSentFile(on.token, ADDRESS, input(ticket));
+        const last = (over: object = {}) => end({ id: again.id, ...over });
+        const longest = { body: b64(randomBytes(4392)) };
+        expect(await last(longest)).toEqual({ received: true });
+        expect(await last(longest)).toEqual({ received: true });
+        await expect(last()).rejects.toMatchObject({ code: 'conflict', status: 409 });
+        const [row] = await rows();
+        expect(row!.body!.toString('base64url')).toBe(longest.body);
     });
 
     test('a link stopped while the store puts it together takes nothing in', async () => {

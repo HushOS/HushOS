@@ -74,10 +74,13 @@ function setUp() {
                 sealed.set(id, { name, from, size });
                 const chunkCount = Math.max(1, Math.ceil(size / 10));
                 return {
-                    id,
-                    objectId: `object-${ids}:${name}`,
-                    chunkCount,
-                    ciphertextSize: `${size + (say.grows?.(name) ?? 0)}`,
+                    file: {
+                        id,
+                        objectId: `object-${ids}:${name}`,
+                        chunkCount,
+                        ciphertextSize: `${size + (say.grows?.(name) ?? 0)}`,
+                    },
+                    box: { keyEnvelope: `key of ${id}`, body: `body of ${id}` },
                 };
             },
             begin: async ({ id, objectId }: { id: string; objectId: string }) => {
@@ -94,7 +97,9 @@ function setUp() {
                 log.addresses++;
                 return pieces();
             },
-            complete: async ({ id }: { id: string }, parts: unknown[]) => {
+            complete: async ({ id }: { id: string }, box: unknown, parts: unknown[]) => {
+                // Its own, each time it is asked: the server refuses another.
+                expect(box).toEqual({ keyEnvelope: `key of ${id}`, body: `body of ${id}` });
                 if (say.finishes) await new Promise((resolve) => setTimeout(resolve, say.finishes));
                 const error = say.complete?.();
                 if (error) {

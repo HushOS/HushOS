@@ -61,8 +61,11 @@ export async function listWaitingFiles(
             id: driveSentFiles.id,
             linkId: driveSentFiles.linkId,
             objectId: driveSentFiles.objectId,
-            keyEnvelope: driveSentFiles.keyEnvelope,
-            body: driveSentFiles.body,
+            // Always there by then (the table's check).
+            keyEnvelope: sql<Buffer>`${driveSentFiles.keyEnvelope}`.mapWith(
+                driveSentFiles.keyEnvelope,
+            ),
+            body: sql<Buffer>`${driveSentFiles.body}`.mapWith(driveSentFiles.body),
             receivedAt: sql<Date>`${driveSentFiles.receivedAt}`.mapWith(driveSentFiles.receivedAt),
             takenAt: driveSentFiles.takenAt,
             takenNodeId: driveSentFiles.nodeId,

@@ -14,7 +14,7 @@ import type { AddLinkSeal, CreateAddLink } from '../src/add-links';
 import { db } from '../src/client';
 import { keepFamilySpace } from '../src/earlier-versions';
 import type { CreateLink, CreateShare } from '../src/drive';
-import type { BeginSentFile } from '../src/sent-files';
+import type { BeginSentFile, SentFileBox } from '../src/sent-files';
 import {
     areaGrants,
     accountKeys,
@@ -694,14 +694,13 @@ export function addLinkSeal(): AddLinkSeal {
 export function sentFileInput(
     link: Pick<CreateAddLink, 'id' | 'workspaceId' | 'tokenHash'>,
     over: Partial<BeginSentFile> & { size?: bigint; visitId?: string; generation?: number } = {},
-): BeginSentFile {
+): BeginSentFile & { box: SentFileBox } {
     const { size = 1_048_576n, visitId = randomUUID(), generation = 1, ...rest } = over;
     const objectId = randomUUID();
     return {
         visit: { linkId: link.id, tokenHash: link.tokenHash, generation, visitId },
         id: randomUUID(),
-        keyEnvelope: randomBytes(SIZES.addFiles.dropKey),
-        body: randomBytes(340),
+        box: { keyEnvelope: randomBytes(SIZES.addFiles.dropKey), body: randomBytes(296) },
         object: {
             id: objectId,
             objectKey: `ws/${link.workspaceId}/${objectId}`,

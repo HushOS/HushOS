@@ -61,7 +61,7 @@ export async function driveWithInbox() {
         const input = sentFileInput(on, { size });
         const begun = await sent.beginSentFile(input);
         if (begun.status !== 'ok') throw new Error(begun.status);
-        const started = await sent.startReceiving(input.visit, input.id);
+        const started = await sent.startReceiving(input.visit, input.id, input.box);
         if (started.status !== 'ok') throw new Error(started.status);
         const { status } = await sent.finishReceiving(started.row, size);
         if (status !== 'received') throw new Error(status);
