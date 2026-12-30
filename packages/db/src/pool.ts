@@ -1,5 +1,6 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { billingEnv } from '@hushos/env/billing';
+import { versionsEnv } from '@hushos/env/versions';
 import type { db } from './client';
 import { liveBytes } from './counted';
 import type { Tx } from './drive';
@@ -173,7 +174,16 @@ async function readPool(tx: Conn, groupId: string, lock: boolean) {
     return row ?? null;
 }
 
-async function readOwn(tx: Conn, workspaceId: string, lock: boolean, live = false) {
+async function readOwn(
+    tx: Conn,
+    workspaceId: string,
+    lock: boolean,
+    live = false,
+): Promise<OwnRow | null> {
+    // Locked first, then read by a statement of its own: one that waited for the row reads what else `live` counts
+    // as it was before the wait, and would miss a file that came through a link meanwhile.
+    if (lock && live)
+        return (await readOwn(tx, workspaceId, true)) && readOwn(tx, workspaceId, false, true);
     const query = tx
         .select({
             baseQuotaBytes: workspaceStorage.baseQuotaBytes,
@@ -188,11 +198,13 @@ async function readOwn(tx: Conn, workspaceId: string, lock: boolean, live = fals
     return row ?? null;
 }
 
+type OwnRow = { baseQuotaBytes: bigint; usedBytes: bigint; reservedBytes: bigint };
+
 /* A workspace's own allowance: its base plus every grant in force now. */
 async function ownFigures(
     tx: Conn,
     workspaceId: string,
-    own: { baseQuotaBytes: bigint; usedBytes: bigint; reservedBytes: bigint },
+    own: OwnRow,
     at: Date,
 ): Promise<StorageFigures> {
     const grants = await tx
@@ -378,9 +390,10 @@ export async function storageFigures(
  * A workspace's own figures, whatever pool it draws from now, read once for display: what
  * it stores and the allowance it would have on its own (its base and every grant in force),
  * which is what a pooled member keeps if they leave (docs/families-shared-pool.md 3.4).
+ * `live` as for storageFigures.
  */
-export async function ownStorage(tx: Conn, workspaceId: string) {
-    const own = await readOwn(tx, workspaceId, false);
+export async function ownStorage(tx: Conn, workspaceId: string, live = false) {
+    const own = await readOwn(tx, workspaceId, false, live);
     if (!own) return null;
     const figures = await ownFigures(tx, workspaceId, own, new Date());
     return { used: figures.used, allowance: figures.allowance };
@@ -402,6 +415,9 @@ export async function poolName(tx: Conn, groupId: string) {
  * nothing is pooled: billing off, or a family without a live plan, whose
  * admission pools nobody yet. A newcomer who pays for a personal plan is
  * counted like anyone else: they draw from the pool from the moment they're in.
+ *
+ * Earlier versions count on neither side where this server keeps them: under a live plan they
+ * make room for files by themselves (version-space.ts), so nobody is kept out for them.
  */
 export async function admissionFits(
     tx: Conn,
@@ -417,13 +433,14 @@ export async function admissionFits(
         .from(personalWorkspaces)
         .where(eq(personalWorkspaces.userId, userId));
     if (!personal) return true;
-    const own = await readOwn(tx, personal.workspaceId, options.lock);
+    const live = versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED;
+    const own = await readOwn(tx, personal.workspaceId, options.lock, live);
     if (!own) return true;
     const at = new Date();
     if (!planLive(pool, at)) return true;
     // As the pool will count them once they're in: their files rounded up to a whole GiB on
     // their own, beside every part already in it, uploads in flight included (PoolPart).
-    const { countedReserved } = await poolUsage(tx, groupId);
+    const { countedReserved } = await poolUsage(tx, groupId, { live });
     return (
         countedReserved + counted({ used: own.usedBytes, reserved: own.reservedBytes }, true) <=
         pool.quotaBytes
