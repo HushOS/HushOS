@@ -497,6 +497,7 @@ Design: docs/identity-pq-design.md.
 
 - No app calls it yet, and it has no UniFFI export.
 - **Two contents never meet under one key and nonce.** `UploadSealer` makes both itself and seals each part once, whichever way it is asked and whatever became of it. Only an upload that knows the hash of every part beforehand (`part_hashes`) may seal one again, and holds the bytes to that hash first. Nothing takes a part's claim back.
+- Such an upload goes on after the app ended: `keep` seals its key, its nonce and the whole list of hashes for this account and version, and `resume` brings back the same upload, which gives the same parts. `begun_version` takes the envelope it was begun with, for that is the one the server holds the signature to. An upload that seals each part once can't be kept.
 - A part has a hash only once it was opened again and compared, and the hash is of the bytes that are sent. Written in pieces, the file is read back and has to be what the writer gave out.
 - `record_to_publish` is an upload's last call: whatever can still say no comes before it. The root is over what this sealer sealed, never one a server names.
 - `upload_suite` has no way back from suite 4 to suite 3 for an account with version 3 keys.
