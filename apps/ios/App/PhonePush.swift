@@ -131,10 +131,14 @@ final class PhonePush {
         guard await Self.authorized else { return }
         let center = UNUserNotificationCenter.current()
         for pending in await PushNotifications.catchUp() {
+            await PushNotifications.makeRoom(for: pending.shown.notice)
+            // They waited for each other: none is posted once the account they are about is gone.
+            guard let shown = pending.shown.now() else { return }
             let content = UNMutableNotificationContent()
-            PushNotifications.write(pending.notice, opening: pending.opening, into: content)
-            await PushNotifications.makeRoom(for: pending.notice)
+            PushNotifications.write(shown.notice, opening: shown.opening, into: content)
             try? await center.add(UNNotificationRequest(identifier: "push-" + pending.id, content: content, trigger: nil))
+            // Signed out while it was handed over: that took down only what was up by then.
+            if pending.shown.now() == nil { center.removeDeliveredNotifications(withIdentifiers: ["push-" + pending.id]) }
         }
     }
 

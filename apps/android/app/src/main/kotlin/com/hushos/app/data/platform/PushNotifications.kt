@@ -416,8 +416,8 @@ object PushNotifications {
      * the fallback whenever anything doesn't hold (a tag that isn't this registration's, another account signed in, a
      * fetch that fails, an event gone). An event read is marked seen. Blocking: PushService runs it under its deadline.
      */
-    fun notice(context: Context, data: Map<String, String>): Pair<PushNotice, PushOpening> {
-        val fallback = pushNoticeFallback().let { it to PushOpening.of(it, null) }
+    fun notice(context: Context, data: Map<String, String>): PushShown {
+        val fallback = PushShown.fallback
         val id = data["id"] ?: return fallback
         val tag = data["tag"] ?: return fallback
         val session = Shared.session(context) ?: return fallback
@@ -430,7 +430,7 @@ object PushNotifications {
             markSeen(context, listOf(id))
             // Another device is asking this one to confirm it's you: an app that is open reads its requests now (ApprovalPushes).
             if (event.kind == PushEventKind.APPROVAL_REQUEST) ApprovalPushes.arrived()
-            words(context, event, session).let { it to PushOpening.of(it, event) }
+            words(context, event, session)
         }.getOrElse { fallback }
     }
 
@@ -439,26 +439,28 @@ object PushNotifications {
      * over the session the event was read over, never with keys, since the phone may be locked. With App lock on nobody is
      * named. Without an answer the words are the fallback, by the core. Blocking.
      */
-    private fun words(context: Context, event: PushEvent, session: Shared.Session): PushNotice {
-        if (!com.hushos.core.pushNeedsFamily(event.kind)) return pushNotice(event, sender(context, event, session))
+    private fun words(context: Context, event: PushEvent, session: Shared.Session): PushShown {
+        val over = PushShown.Over(session, com.hushos.app.data.account.AppLock.isOn(context))
+        fun shown(notice: PushNotice) = PushShown(notice, PushOpening.of(notice, event), over)
+        if (!com.hushos.core.pushNeedsFamily(event.kind)) return shown(pushNotice(event, sender(context, event, session)))
         val groupId = event.groupId?.lowercase()?.takeIf(com.hushos.app.data.families.FamilyRecords::valid)
         val family = groupId?.let { id ->
             TakeoverPushes.arrived(id)
             runCatching { pushRequest(session, "/api/groups/$id", timeout = 6_000).takeIf { it.status == 200 }?.let { com.hushos.core.pushFamilyRead(it.text, id) } }.getOrNull()
         }
         val from = family?.takeover?.let { TakeoverTime.moment(it.readyAt) }
-        return com.hushos.core.pushTakeoverNotice(event, session.userId.lowercase(), family, from, !com.hushos.app.data.account.AppLock.isOn(context))
+        return shown(com.hushos.core.pushTakeoverNotice(event, session.userId.lowercase(), family, from, !over.locked))
     }
 
     /*
      * When the app opens or comes back, signed in: what the server holds for this device that no push showed
      * (`GET /api/notifications`, which also answers the device's open ping, so later events are not held back as
      * coalesced). Only while this phone has notifications on for the account. Unseen events come back in the core's
-     * words, at most the last ten; every one listed is marked seen. Blocking.
+     * words, at most the last ten, each to `post` before the next is read; every one listed is marked seen. Blocking.
      */
-    fun catchUp(context: Context): List<Triple<String, PushNotice, PushOpening>> {
-        val session = Shared.session(context) ?: return emptyList()
-        if (registration(context)?.belongsTo(session) != true) return emptyList()
+    fun catchUp(context: Context, post: (String, PushShown) -> Unit) {
+        val session = Shared.session(context) ?: return
+        if (registration(context)?.belongsTo(session) != true) return
         val events = mutableListOf<PushEvent>()
         for (page in 0 until 5) {
             val reply = runCatching { pushRequest(session, "/api/notifications") }.getOrNull()?.takeIf { it.status == 200 } ?: break
@@ -469,7 +471,7 @@ object PushNotifications {
         val seen = seen(context).toSet()
         val unseen = events.filterNot { it.id in seen }.distinctBy { it.id }
         markSeen(context, events.map { it.id })
-        return unseen.takeLast(10).map { event -> words(context, event, session).let { Triple(event.id, it, PushOpening.of(it, event)) } }
+        for (event in unseen.takeLast(10)) post(event.id, words(context, event, session))
     }
 
     /*
@@ -488,6 +490,25 @@ object PushNotifications {
                 // Turned on while they were read.
                 ?.takeUnless { com.hushos.app.data.account.AppLock.isOn(context) }
         }.getOrNull()
+    }
+}
+
+/*
+ * A notice and what a tap on it opens, with what its words were read `over` (none for the fallback): they may name people of
+ * the account signed in then, and the reading takes a while.
+ */
+data class PushShown(val notice: PushNotice, val opening: PushOpening, val over: Over?) {
+    data class Over(val session: Shared.Session, val locked: Boolean)
+
+    /* As it may be shown now: null once that session or its notifications are gone, the fallback where App lock was switched meanwhile. */
+    fun now(context: Context): PushShown? {
+        if (over == null) return this
+        if (Shared.session(context) != over.session || PushNotifications.registration(context)?.belongsTo(over.session) != true) return null
+        return if (com.hushos.app.data.account.AppLock.isOn(context) == over.locked) this else fallback
+    }
+
+    companion object {
+        val fallback: PushShown get() = pushNoticeFallback().let { PushShown(it, PushOpening.of(it, null), null) }
     }
 }
 
@@ -532,10 +553,13 @@ object PushNotices {
 
     /*
      * `event`: the event a notice is about, so a catch-up that finds it again replaces it rather than adding one. One that says
-     * what it is about (PushNotice.about) takes the place of the one before about the same thing instead. `opening`:
-     * what its tap opens (by default where the notice says, with nothing more).
+     * what it is about (PushNotice.about) takes the place of the one before about the same thing instead. A `pushed` one is
+     * always seen, as the fallback if need be; one found by asking is nobody's once its account is gone. Under the lock a
+     * sign-out clears them under, so none that names anybody is posted after it.
      */
-    fun post(context: Context, notice: PushNotice, event: String? = null, opening: PushOpening = PushOpening.of(notice, null)) {
+    @Synchronized
+    fun post(context: Context, found: PushShown, event: String?, pushed: Boolean) {
+        val (notice, opening) = found.now(context) ?: if (pushed) PushShown.fallback else return
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
@@ -577,6 +601,7 @@ object PushNotices {
     }
 
     /* Sign-out and every wipe: notices that may name a contact go with the account. */
+    @Synchronized
     fun clear(context: Context) {
         runCatching {
             val system = context.getSystemService(NotificationManager::class.java)

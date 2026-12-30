@@ -589,28 +589,51 @@ public enum PushNotifications {
      * over the session the event was read over, never with keys, since the phone may be locked. With App lock on nobody is
      * named. Without an answer the words are the fallback, by the core.
      */
-    static func words(for event: PushEvent, session: SharedKeychain.Session, over registrar: PushRegistrar) async -> PushNotice {
-        guard pushNeedsFamily(kind: event.kind) else { return pushNotice(event: event, checkedSender: sender(of: event, session: session)) }
+    static func words(for event: PushEvent, session: SharedKeychain.Session, over registrar: PushRegistrar) async -> Shown {
+        let over = Shown.Over(session: session, locked: AppLock.shared.isOn)
+        guard pushNeedsFamily(kind: event.kind) else {
+            return Shown(pushNotice(event: event, checkedSender: sender(of: event, session: session)), event: event, over: over)
+        }
         var family: PushFamily?
         if let id = event.groupId?.lowercased(), FamilyRecords.valid(id),
            let reply = try? await registrar.request(session, "/api/groups/" + id, timeout: 10), reply.status == 200 {
             family = try? pushFamilyRead(json: String(decoding: reply.data, as: UTF8.self), expectedId: id)
         }
         let from = family?.takeover.map { TakeoverTime.moment(Date(timeIntervalSince1970: Double($0.readyAt) / 1000)) }
-        return pushTakeoverNotice(event: event, me: session.userId.lowercased(), family: family, from: from, named: !AppLock.shared.isOn)
+        let notice = pushTakeoverNotice(event: event, me: session.userId.lowercased(), family: family, from: from, named: !over.locked)
+        return Shown(notice, event: event, over: over)
     }
 
-    /* A notice and what a tap on it opens. */
+    /*
+     * A notice and what a tap on it opens, with what its words were read `over` (none for the fallback): they may name people of
+     * the account signed in then, and the reading takes a while.
+     */
     public struct Shown: Sendable {
-        public let notice: PushNotice
-        public let opening: PushOpening
-
-        init(_ notice: PushNotice, event: PushEvent?) {
-            self.notice = notice
-            opening = PushOpening(notice, event: event)
+        struct Over: Sendable {
+            let session: SharedKeychain.Session
+            let locked: Bool
         }
 
-        static var fallback: Shown { Shown(pushNoticeFallback(), event: nil) }
+        public let notice: PushNotice
+        public let opening: PushOpening
+        private let over: Over?
+
+        init(_ notice: PushNotice, event: PushEvent?, over: Over?) {
+            self.notice = notice
+            opening = PushOpening(notice, event: event)
+            self.over = over
+        }
+
+        /* As it may be shown now: nil once that session or its notifications are gone, the fallback where App lock was switched meanwhile. */
+        public func now() -> Shown? { now(PushRegistrar.shared.keep, locked: AppLock.shared.isOn) }
+
+        func now(_ keep: PushKeep, locked: Bool) -> Shown? {
+            guard let over else { return self }
+            guard keep.session() == over.session, keep.read()?.belongs(to: over.session) == true else { return nil }
+            return locked == over.locked ? self : .fallback
+        }
+
+        public static var fallback: Shown { Shown(pushNoticeFallback(), event: nil, over: nil) }
     }
 
     /*
@@ -630,7 +653,7 @@ public enum PushNotifications {
             guard reply.status == 200 else { return .fallback }
             let event = try pushEventRead(json: String(decoding: reply.data, as: UTF8.self), expectedId: id)
             markSeen([id])
-            return Shown(await words(for: event, session: session, over: registrar), event: event)
+            return await words(for: event, session: session, over: registrar)
         } catch {
             return .fallback
         }
@@ -639,8 +662,7 @@ public enum PushNotifications {
     /* A notice the catch-up found, with the event it is about and what a tap on it opens. */
     public struct Pending: Sendable {
         public let id: String
-        public let notice: PushNotice
-        public let opening: PushOpening
+        public let shown: Shown
     }
 
     /*
@@ -664,8 +686,7 @@ public enum PushNotifications {
         markSeen(events.map(\.id))
         var found: [Pending] = []
         for event in unseen.suffix(10) {
-            let notice = await words(for: event, session: session, over: registrar)
-            found.append(Pending(id: event.id, notice: notice, opening: PushOpening(notice, event: event)))
+            found.append(Pending(id: event.id, shown: await words(for: event, session: session, over: registrar)))
         }
         return found
     }
