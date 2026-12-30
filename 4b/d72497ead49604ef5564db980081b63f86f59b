@@ -1,0 +1,59 @@
+apps/android/app/src/main/kotlin/com/hushos/app/MainActivity.kt
+  s_4677cab5ae2f49::t_77811a129b2804 99
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Foreground.kt
+  s_4677cab5ae2f49::t_a8dfb6d7bcf578 26-33
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/Here.kt
+  s_4677cab5ae2f49::t_de4c0d3141bdee 3,40,55-56,70,74,83,86-90,92,112-114,129-131,149-152,156
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_c6afa6a791429b 726,2073,2882-2883
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_01f69efdba56ca::t_b12c9ec3678df4 605,757-763,1982-1994,2014,2238,2350,2388,2394-2399,2575-2576
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/HereTest.kt
+  s_4677cab5ae2f49::t_41285443fc091a 41,96-119,145
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_b552e0c0a345e8 217-219
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_7ea21c74f603a0 543-544,3514
+apps/ios/App/Families/Families.swift
+  s_01f69efdba56ca::t_63a332aad766f6 137,359-368,373,563,889-891,1547-1550
+apps/ios/App/Families/FamilyManaging.swift
+  s_4677cab5ae2f49::t_cca6f8d7fa19f6 294-300
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Foreground.swift
+  s_4677cab5ae2f49::t_e272b3d664a943 28-34
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/Here.swift
+  s_4677cab5ae2f49::t_7343925e939f9e 30,60-61,80-82,84,87,97,100-103,128,130,146-149,158-161,167
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/HereTests.swift
+  s_4677cab5ae2f49::t_0f691ab2cbe60b 9,53,126-142
+apps/ios/docs/families.md
+  s_4677cab5ae2f49::t_762e3d5c098d6c 208-209
+apps/macos/App/HereOnMac.swift
+  s_4677cab5ae2f49::t_017516c35b4cb6 73,77
+apps/macos/App/MacModel.swift
+  s_4677cab5ae2f49::t_2b8fbff203e303 314-315
+docs/families-clients.md
+  s_4677cab5ae2f49::t_0c4624e19fe62c 146-154,157
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4bd72497ead49604ef5564db980081b63f86f59b",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
