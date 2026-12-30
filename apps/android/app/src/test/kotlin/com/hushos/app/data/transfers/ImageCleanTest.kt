@@ -52,6 +52,8 @@ class ImageCleanTest {
         var losesAnswer = false
         /* The file's changes, as the server counts them. */
         var changes = versions.size
+        /* A server that doesn't tell of them. */
+        var countless = false
         val files = ArrayList<Triple<String, String, ByteArray>>()
         val made = ArrayList<Pair<String, String?>>()
         var stale = false
@@ -116,7 +118,7 @@ class ImageCleanTest {
         }
         override fun versionsNow(item: Opened) = com.hushos.app.data.vault.FileVersions(versions.mapIndexed { index, id ->
             VersionListView(id, "o-$id", "", "ready", 3u, "n", null, index == 0, "2026-12-01", if (index == 0) null else "2026-12-01", mayDelete = id !in others)
-        }, whole = true, changes)
+        }, whole = true, changes.takeUnless { countless })
         override fun mayDelete() = stands
         override fun history(item: Opened) = object : com.hushos.app.data.vault.FileHistory {
             override fun now() = com.hushos.app.data.vault.HistoryTop(versions.first(), changes, versions.size == 1)
@@ -133,7 +135,7 @@ class ImageCleanTest {
         }
     }
 
-    private suspend fun clean(drive: FakeDrive, mode: ImageClean.Mode, startedFrom: String = "v-original", asked: Int = drive.changes) =
+    private suspend fun clean(drive: FakeDrive, mode: ImageClean.Mode, startedFrom: String = "v-original", asked: Int? = drive.changes) =
         ImageClean.make(drive, drive.file, mode, startedFrom, asked)
 
     @Test
@@ -562,6 +564,21 @@ class ImageCleanTest {
         assertEquals(ImageClean.purgeWords("quadrants.jpg"), left.message)
         assertTrue(late.deletes.isEmpty())
         assertEquals(listOf("ver-1", "v-theirs", "v-original"), late.versions)
+    }
+
+    /*
+     * The question never got a count: its look had no answer, or the server doesn't count. Fails if anything is read, saved or
+     * deleted all the same, also where the look before saving gets none either.
+     */
+    @Test
+    fun withoutACountNothingIsReplaced() = runBlocking {
+        for (countless in listOf(false, true)) {
+            val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("v-original", "v-older"))
+            drive.countless = countless
+            val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE, asked = null) } }
+            assertEquals(ImageClean.UNCOUNTED, refused.message)
+            assertFalse(drive.read || drive.made.isNotEmpty() || drive.deletes.isNotEmpty())
+        }
     }
 
     /* Not every version is this person's to delete. Fails if they are asked about a deletion that can't be. */

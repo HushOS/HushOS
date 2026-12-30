@@ -706,6 +706,15 @@ class ImageEditingTest {
         }
     }
 
+    /* The question got no count: the save goes on, and its words say that earlier versions are still there. Fails if one of them goes. */
+    @Test fun withoutACountASaveKeepsThemAll() {
+        val bench = Bench()
+        val file = bench.add("photo.png", "oldest", "original")
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), null)
+        assertEquals(setOf("oldest", "original", "edited"), bench.contents(file.id).toSet())
+        assertEquals("Saved, but earlier versions are still there. Delete them in Versions.", ImageEditing.saved(done.purged!!))
+    }
+
     /* No answer to the delete: what the history holds says whether it landed. Fails if it is sent again, or a delete that didn't land is said to be done. */
     @Test fun aDeleteWithoutAnAnswerIsLookedAtAndNeverSentAgain() {
         for (landed in listOf(true, false)) {

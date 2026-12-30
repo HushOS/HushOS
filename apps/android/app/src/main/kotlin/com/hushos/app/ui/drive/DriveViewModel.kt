@@ -6555,7 +6555,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Whether the server says every version of `item` is this person's to delete; no without an answer. */
     suspend fun mayReplaceOriginal(item: Opened): Boolean = quietly { ImageClean.mayReplaceOriginal(it.versionsNow(item)) } ?: false
 
-    /* The changes `item` has as "Replace and delete the original?" is asked, or why it can't be (`ImageClean.asks`). */
+    /*
+     * The changes `item` has as "Replace and delete the original?" is asked, by one look; null when the server doesn't say. An
+     * ImageConvertRefused is why it can't be asked at all (`ImageClean.asks`).
+     */
     suspend fun asksToReplace(item: Opened): Result<Int?> {
         val vault = vault ?: return Result.failure(com.hushos.app.data.vault.SessionEnded())
         return runCatching { withContext(Dispatchers.IO) { ImageClean.asks(vault.versionsNow(item), item.name) } }

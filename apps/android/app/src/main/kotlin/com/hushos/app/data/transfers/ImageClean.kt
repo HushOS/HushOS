@@ -115,12 +115,15 @@ object ImageClean {
 
     /*
      * Asked as "Replace and delete the original?" opens: every version is this person's to delete, or it says no, and the file's
-     * changes as they are then. The answer to the question is good for those alone (`make`).
+     * changes as they are then, null where the server doesn't say. The answer to the question is good for those alone (`make`), so
+     * without them there is none to give.
      */
     fun asks(now: FileVersions?, name: String): Int? {
         if (!mayReplaceOriginal(now)) throw ImageConvertRefused(notYoursToReplaceWords(name))
         return now?.changes
     }
+
+    const val UNCOUNTED = "Couldn’t check its earlier versions."
 
     fun notYoursToReplaceWords(name: String) =
         "Only a family manager can delete the original of “$name”. Save a new file instead."
@@ -441,7 +444,12 @@ object ImageClean {
             throw ImageConvertRefused("“${item.name}” is over 64 MB, too large to clean.")
         // Before anything is saved: a replacement whose original can't be deleted is never made.
         // Nor one over a version that came since the question, though it isn't the current one any more.
-        if (mode == Mode.REPLACE && asks(drive.versionsNow(file), item.name) != asked) throw ImageConvertRefused(staleWords(item.name))
+        // Without a count nothing could be deleted, so nothing is replaced.
+        if (mode == Mode.REPLACE) {
+            val now = asks(drive.versionsNow(file), item.name)
+            if (asked == null) throw ImageConvertRefused(UNCOUNTED)
+            if (now != asked) throw ImageConvertRefused(staleWords(item.name))
+        }
         val sources = drive.sources(file)
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         val stillOn = { job?.isActive != false }

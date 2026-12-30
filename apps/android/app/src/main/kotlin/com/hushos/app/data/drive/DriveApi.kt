@@ -703,8 +703,10 @@ class DriveApi(val session: Shared.Session) : RootApi {
         var changes: Int? = null
         while (true) {
             val page = try {
+                // `changes` by the first answer alone: what is asked for again is later, and may count a version more.
+                val first = page("once").also { if (after == null) changes = it.versionChanges() }
                 // Signed again since the page that had it: this one whole, then.
-                page("once").takeUnless { it.getJSONArray("pastKeys").objects().any { key -> key.isNull("listed") && at(key) !in lists } } ?: page(null)
+                first.takeUnless { it.getJSONArray("pastKeys").objects().any { key -> key.isNull("listed") && at(key) !in lists } } ?: page(null)
             } catch (refused: ApiError) {
                 // A server from before it, which tells everybody who may see the file of every version.
                 if (after == null && refused.status == 501) return FileVersions(shown(versions(nodeId, workspaceId)), whole = true)
@@ -715,7 +717,6 @@ class DriveApi(val session: Shared.Session) : RootApi {
             for (key in pastKeys.values) if (key.isNull("listed")) lists[at(key)]?.let { key.put("listed", it) } else lists[at(key)] = key.getString("listed")
             for (version in versions) listed.add(VersionListView.from(version, if (version.isNull("keyId")) null else pastKeys[version.getString("keyId")]))
             whole = whole && page.getBoolean("whole")
-            if (after == null) changes = page.versionChanges()
             val next = if (page.isNull("nextCursor")) return FileVersions(shown(listed), whole, changes) else page.getString("nextCursor")
             // It gets no further, or goes round: never taken for the end of the list.
             if (!asked.add(next) || versions.isEmpty()) throw Unreachable()

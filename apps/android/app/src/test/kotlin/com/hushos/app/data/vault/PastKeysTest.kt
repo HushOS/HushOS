@@ -764,6 +764,25 @@ class PastKeysTest {
         assertEquals(2, past.lists)
     }
 
+    /*
+     * The first page is read again for a list, and somebody's version comes in between: the changes stay those of the first answer, so
+     * nothing said yes to by them deletes it. Fails if the later number takes their place.
+     */
+    @Test
+    fun theChangesAreThoseOfTheFirstAnswer() {
+        repeat(2) { server.newVersion(f, "v$it".toByteArray()) }
+        vault = phone()
+        changeKeys()
+        val fresh = phone()
+        val counted = server.node(f).versionChanges
+        past.withheld = true
+        val before = past.pages
+        past.afterPage = { if (it == before + 1) server.newVersion(f, second) }
+        assertEquals(counted, fresh.versionsNow(fresh.file())!!.changes)
+        assertEquals(before + 2, past.pages)
+        assertEquals(counted + 1, server.node(f).versionChanges)
+    }
+
     /* Two pages that name each other: the list isn't had. Fails if it is asked for as long as the server answers. */
     @Test
     fun aHistoryThatGoesRoundIsNoList() {
