@@ -1,10 +1,10 @@
 import { and, eq, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { billingEnv } from '@hushos/env/billing';
 import { versionsEnv } from '@hushos/env/versions';
-import { LIVE_STATUSES } from './billing';
 import type { db } from './client';
 import type { Tx } from './drive';
 import { uuids } from './kept';
+import { LIVE_STATUSES } from './plan-status';
 import {
     driveNodes,
     driveVersionSettings,

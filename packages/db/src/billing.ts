@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, isNotNull, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import { db } from './client';
+import { LIVE_STATUSES } from './plan-status';
 import { memberUsage, poolUsage, pooledFamilyOf, takePoolLock } from './pool';
 
 export { wholeGibUp } from './pool';
@@ -21,8 +22,6 @@ import {
     storageEntitlements,
 } from './schema';
 
-// past_due keeps its allowance through the retry window; the entitlement's own expiry bounds it.
-export const LIVE_STATUSES: ReadonlySet<string> = new Set(['active', 'trialing', 'past_due']);
 /*
  * Polar still holds the plan, but it gives nothing: its retries ran out, its first payment
  * never went through, or it is paused. Named, so a status Polar adds later is never revoked.
