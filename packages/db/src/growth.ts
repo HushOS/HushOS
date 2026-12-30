@@ -1477,7 +1477,11 @@ export async function affiliatesStats(
     return of;
 }
 
-/* These earnings with these sums, and no others: in the order of their ids, as one short text. */
+/*
+ * These earnings with these sums, and no others: in the order of their ids, as one short text. Each
+ * with the payout that took it in last, since the same sum can be due of it again after one.
+ */
+const inDigest = sql<string>`concat_ws(':', ${affiliateEarnings.id}, ${due}, extract(epoch from coalesce(${affiliateEarnings.settledAt}, ${affiliateEarnings.paidAt})))`;
 const digestOf = (all: string[]) => createHash('sha256').update(all.join(',')).digest('hex');
 const inPayout = (at: Date) => and(countsBy(at), ne(due, 0));
 /*
@@ -1492,9 +1496,7 @@ export async function readyDigests(
     const rows = await executor
         .select({
             affiliateId: affiliateEarnings.affiliateId,
-            all: sql<
-                string[]
-            >`array_agg(${affiliateEarnings.id} || ':' || ${due} order by ${affiliateEarnings.id})`,
+            all: sql<string[]>`array_agg(${inDigest} order by ${affiliateEarnings.id})`,
         })
         .from(affiliateEarnings)
         .leftJoin(affiliateOrderRefunds, refundsOfOrder)
@@ -2018,7 +2020,7 @@ export async function markEarningsPaid(
         const ids = (some: { id: string }[]) => sql.param(some.map((row) => row.id));
         // A statement of its own, which sees what another payout wrote while this one waited for it.
         const rows = await tx
-            .select({ id, currency, due, earned })
+            .select({ id, currency, due, earned, inDigest })
             .from(affiliateEarnings)
             .leftJoin(affiliateOrderRefunds, refundsOfOrder)
             .where(and(sql`${id} = any(${ids(held)}::uuid[])`, inThis))
@@ -2032,7 +2034,7 @@ export async function markEarningsPaid(
         const asked = Object.entries(shown.ready).filter(([, amount]) => amount !== 0);
         if (
             !asked.length ||
-            digestOf(rows.map((row) => `${row.id}:${row.due}`)) !== shown.digest ||
+            digestOf(rows.map((row) => row.inDigest)) !== shown.digest ||
             asked.length !== Object.keys(paid).length ||
             asked.some(([currency, amount]) => paid[currency] !== amount)
         )

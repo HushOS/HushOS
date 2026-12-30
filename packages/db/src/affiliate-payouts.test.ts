@@ -350,6 +350,26 @@ describe('a refund after the payout', () => {
         expect(await earnings(nia.id)).toMatchObject({ usd: { ready: 2800, paid: 0 } });
     });
 
+    test('that fails after a payout makes the same sum due again, which an old page can’t mark', async () => {
+        const nia = await affiliate();
+        const { orderId } = await sold(nia.id, 31 * DAY);
+        await refund(orderId, 5000);
+        const page = await shown(nia.id, { usd: 1000 });
+        await growth.markEarningsPaid(nia.id, page, operator);
+        await refund(orderId, 0);
+        expect(await earnings(nia.id)).toMatchObject({ usd: { ready: 1000, paid: 1000 } });
+        await expect(growth.markEarningsPaid(nia.id, page, operator)).rejects.toEqual(changed);
+        // Nor after it went and came back once more, with the same sums paid out as then.
+        const second = await shown(nia.id, { usd: 1000 });
+        await growth.markEarningsPaid(nia.id, second, operator);
+        await refund(orderId, 5000);
+        await sold(nia.id, 31 * DAY);
+        await pay(nia.id, { usd: 1000 });
+        await refund(orderId, 0);
+        expect(await earnings(nia.id)).toMatchObject({ usd: { ready: 1000 } });
+        await expect(growth.markEarningsPaid(nia.id, second, operator)).rejects.toEqual(changed);
+    });
+
     test('a disputed payment waits without a day, and is ready once the dispute is won', async () => {
         const nia = await affiliate();
         const { orderId } = await sold(nia.id, 31 * DAY);

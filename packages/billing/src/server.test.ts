@@ -1201,6 +1201,7 @@ const {
     driveRepository,
     groupsRepository,
     growthRepository,
+    orderRefundsRepository,
 } = await import('@hushos/db');
 /* Raw SQL on the test database, for fault injection only. */
 const rawSql = (text: string) => db.$client.query(text);
@@ -10285,18 +10286,47 @@ describe('one plan per family', () => {
             orders: 0,
             earnings: { usd: { waiting: 0, ready: -199, paid: 199 } },
         });
-        // Its payment is disputed: HushOS refunds nothing after all, and the dispute decides.
-        polar.revokeRefusals.clear();
+    });
+
+    test('a refund refused for a dispute holds the commission until that is decided, also when the plan is revoked again', async () => {
+        await growth.createAffiliate({
+            name: 'Creator',
+            slug: 'creator',
+            code: 'creator25',
+            percentOff: 25,
+            duration: 'forever',
+            commissionBps: 2000,
+        });
+        const { groupId, newer } = await twoPlans();
+        await growthRepository.recordEarning({
+            affiliateId: (await affiliatesNow())[0]!.id,
+            orderId: 'order_newer',
+            userId: null,
+            currency: 'usd',
+            netAmount: 999,
+        });
+        // Long past its 30 days: nothing else holds it.
+        await rawSql(`update affiliate_earnings set order_paid_at = now() - interval '40 days'`);
         polar.refusedOrders.set('order_newer', 'RefundDisputedPayment');
-        await quietly(async () => {
-            await billing.reconcileGroup(groupId);
-            await billing.endPersonalPlans(endingJobs.at(-1)!);
-        });
+        const usd = async () => (await affiliatesNow())[0]!.stats.earnings.usd;
+        const revokedAndRefused = () =>
+            quietly(async () => {
+                await billing.reconcileGroup(groupId);
+                await runQueued(endingJobs.length - 1);
+            });
+        await revokedAndRefused();
         expect(callsTo('refunds.create:order_newer')).toHaveLength(1);
-        expect((await affiliatesNow())[0]!.stats).toMatchObject({
-            orders: 1,
-            earnings: { usd: { ready: 0, paid: 199 } },
-        });
+        expect(await usd()).toEqual({ waiting: 199, nextReadyAt: null, ready: 0, paid: 0 });
+        // Polar lets the plan run again, and HushOS revokes it a second time.
+        newer.ended_at = null;
+        newer.status = 'active';
+        await revokedAndRefused();
+        expect(callsTo('subscriptions.revoke')).toHaveLength(2);
+        await orderRefundsRepository.noteDisputes(
+            new Map([['order_newer', null]]),
+            await billingRepository.readingStamp(),
+        );
+        expect(await usd()).toMatchObject({ waiting: 0, ready: 199 });
     });
 });
 

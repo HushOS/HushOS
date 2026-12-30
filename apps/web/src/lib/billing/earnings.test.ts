@@ -1,6 +1,15 @@
 import type { EarningTotals } from '@hushos/billing/api';
 import { expect, test } from 'vitest';
-import { comesOff, isSettled, NOTHING, owed, ready, readyAmounts, sumEarnings } from './earnings';
+import {
+    comesOff,
+    comesOffAll,
+    isSettled,
+    NOTHING,
+    owed,
+    ready,
+    readyAmounts,
+    sumEarnings,
+} from './earnings';
 
 /*
  * What an operator reads as owed, and as the sum of several affiliates: too little here and somebody
@@ -41,4 +50,10 @@ test('more came off for refunds than there is to pay: not asked to be paid, and 
     // Somebody removed stays in sight with it.
     expect(isSettled({ eur: minus.eur! })).toBe(false);
     expect(isSettled(lukas)).toBe(true);
+});
+
+test('what comes off for one is taken from nobody else’s sum', () => {
+    const minus: EarningTotals = { usd: { waiting: 0, nextReadyAt: null, ready: -5000, paid: 0 } };
+    expect(sumEarnings([ada, minus, minus]).usd!.ready).toBe(5960);
+    expect(comesOffAll([ada, minus, minus])).toBe('$100');
 });

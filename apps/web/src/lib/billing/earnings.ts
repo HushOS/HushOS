@@ -54,14 +54,14 @@ export const ready = (earnings: EarningTotals) => line(readyAmounts(earnings));
  * What more was paid out than is left of refunded orders, where that is more than there is to pay:
  * "$2" that comes off the next payout, or a dash.
  */
-export const comesOff = (earnings: EarningTotals) =>
-    line(
-        Object.fromEntries(
-            Object.entries(earnings)
-                .filter(([, totals]) => totals.ready < 0)
-                .map(([currency, totals]) => [currency, -totals.ready]),
-        ),
-    );
+export const comesOff = (earnings: EarningTotals) => comesOffAll([earnings]);
+/* The same of several affiliates, each of their own payout. */
+export function comesOffAll(all: EarningTotals[]) {
+    const off: Record<string, number> = {};
+    for (const [currency, { ready }] of all.flatMap((earnings) => Object.entries(earnings)))
+        if (ready < 0) off[currency] = (off[currency] ?? 0) - ready;
+    return line(off);
+}
 export const COMES_OFF = 'Comes off the next payout';
 
 /* Nothing waits, is ready, or has yet to come off: their books are closed. */
@@ -75,7 +75,10 @@ export const owed = (earnings: EarningTotals) =>
         .map(([currency, { waiting, ready }]) => formatMoney(waiting + ready, currency))
         .join(' · ') || NOTHING;
 
-/* Several affiliates' earnings together. */
+/*
+ * Several affiliates' earnings together. `ready` is what can be paid out: what comes off for one of
+ * them is taken from nobody else's money, and stands by itself (`comesOffAll`).
+ */
 export function sumEarnings(all: EarningTotals[]): EarningTotals {
     const sum: EarningTotals = {};
     for (const [currency, totals] of all.flatMap((earnings) => Object.entries(earnings))) {
@@ -84,7 +87,7 @@ export function sumEarnings(all: EarningTotals[]): EarningTotals {
         sum[currency] = {
             waiting: so.waiting + totals.waiting,
             nextReadyAt: days[0] ?? null,
-            ready: so.ready + totals.ready,
+            ready: so.ready + Math.max(0, totals.ready),
             paid: so.paid + totals.paid,
         };
     }

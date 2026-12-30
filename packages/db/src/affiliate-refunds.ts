@@ -82,14 +82,22 @@ export const noteRefundedWhole = (orderId: string, executor: Executor = db) =>
         .onConflictDoUpdate({ target: affiliateOrderRefunds.orderId, set: { whole: true } });
 
 /*
- * HushOS doesn't refund the order any more, since its payment is disputed: the dispute decides, and
- * what the provider lists. An order that had no commission yet stays without (withdrawEarning).
+ * The provider refused HushOS's refund of the order since its payment is disputed: nothing is refunded
+ * whole any more, and what isn't paid out waits for the dispute, from this moment on and not only from
+ * the next reading of them. `read` is from before the refused call: a reading begun since knows
+ * better, and one that is lost stays lost. An order that had no commission yet stays without
+ * (withdrawEarning).
  */
-export const noteNotRefundedWhole = (orderId: string) =>
-    db
-        .update(affiliateOrderRefunds)
-        .set({ whole: false })
-        .where(eq(affiliateOrderRefunds.orderId, orderId));
+export async function noteRefundDisputed(orderId: string, read: ReadingStamp) {
+    const newer = sql`((r.disputes_read is null or r.disputes_read < excluded.disputes_read) and r.dispute is distinct from 'lost')`;
+    await db.execute(sql`
+        insert into ${affiliateOrderRefunds} as r (order_id, dispute, disputes_read)
+        values (${orderId}, 'open', ${read}::bigint)
+        on conflict (order_id) do update set
+            whole = false,
+            dispute = case when ${newer} then excluded.dispute else r.dispute end,
+            disputes_read = case when ${newer} then excluded.disputes_read else r.disputes_read end`);
+}
 
 /*
  * The orders an operator was told to pay by hand and of which something went back: how much by

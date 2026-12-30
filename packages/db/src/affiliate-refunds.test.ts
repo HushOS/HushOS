@@ -14,6 +14,7 @@ import {
 } from './affiliate-due';
 import {
     noteDisputes,
+    noteRefundDisputed,
     noteRefundedWhole,
     noteRefunds,
     ordersRefundedInAnotherCurrency,
@@ -214,6 +215,24 @@ describe('what is due after a payout', () => {
         expect(await seller('unpaid', false)).toMatchObject({ now: false });
         await dispute('paid', 'lost');
         expect(await seller('paid')).toMatchObject({ due: -2000, now: true });
+    });
+
+    test('a refund HushOS can’t make for a dispute holds it at once, unless a newer reading knows better', async () => {
+        const nia = await affiliate(2000);
+        const orders = ['unknown', 'lost', 'won-since'];
+        for (const order of orders) {
+            await deliver(nia.id, order);
+            await noteRefundedWhole(order);
+        }
+        await dispute('lost', 'lost');
+        const read = await readingStamp();
+        await dispute('won-since', null);
+        for (const order of orders) await noteRefundDisputed(order, read);
+        expect(await seller('unknown')).toMatchObject({ due: 2000, disputed: true, now: false });
+        expect(await seller('lost')).toMatchObject({ earned: 0, gone: true });
+        expect(await seller('won-since')).toMatchObject({ due: 2000, disputed: false, now: true });
+        await dispute('unknown', null);
+        expect(await seller('unknown')).toMatchObject({ due: 2000, now: true });
     });
 
     test('a dispute read earlier and written later changes nothing, nor does a refund’s reading', async () => {

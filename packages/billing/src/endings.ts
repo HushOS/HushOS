@@ -918,6 +918,7 @@ async function refundOrder(
     if (await billingRepository.planRefundUnsure(row.orderId)) return 'waiting';
     await hold.check();
     await billingRepository.markPlanRefundAttempt(row.orderId);
+    const read = await billingRepository.readingStamp();
     let refund: models.Refund;
     try {
         refund = await polar().refunds.create({
@@ -948,7 +949,7 @@ async function refundOrder(
             });
             // From here the dispute says whether its commissions stay: once won, the order was paid.
             // First, as nothing asks about the order again once its refund is given up.
-            await orderRefundsRepository.noteNotRefundedWhole(row.orderId);
+            await orderRefundsRepository.noteRefundDisputed(row.orderId, read);
             await billingRepository.markPlanRefundDisputed(row.orderId);
             return 'disputed';
         }
@@ -1573,8 +1574,14 @@ export async function endUnwantedFamilyPlan(
         // Another run restarted or took the ending over while this one read Polar: it notes,
         // withdraws and revokes from its own, newer read.
         if (!written) return false;
-        // Refunded whole: they earn no commission, also one a delivery already recorded.
-        for (const order of paid.filter(after))
+        // Refunded whole: they earn no commission, also one a delivery already recorded. Not one
+        // whose refund Polar refused before, as disputed: it is given up, and the dispute decides.
+        const givenUp = new Set(
+            (await billingRepository.listPlanRefunds(subscriptionId))
+                .filter((refund) => refund.status === 'disputed')
+                .map((refund) => refund.orderId),
+        );
+        for (const order of paid.filter((one) => after(one) && !givenUp.has(one.id)))
             await growthRepository.withdrawEarning(order.id, () => sayByHandRefunded(order.id));
         try {
             const revoked = await polar().subscriptions.revoke(subscriptionId);
