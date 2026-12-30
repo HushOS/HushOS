@@ -324,6 +324,20 @@ test('what is refused once it is read is neither queued nor left on disk', async
     expect(disk.stashes()).toEqual([]);
 });
 
+test('one stopped while it is read is neither queued nor left on disk, nor is the next one read', async () => {
+    Object.assign(world, { reads: 0 });
+    enqueue.mockClear();
+    const still = () => {
+        if (world.reads) throw new Error('Stopped.');
+    };
+    const two = [file, { ...file, id: 'g' } as DriveNode];
+    const copying = saveCopy(queryClient, two, destination, 'drive', undefined, still);
+    await expect(copying).rejects.toThrow('Stopped.');
+    expect(world.reads).toBe(1);
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(disk.stashes()).toEqual([]);
+});
+
 /* A photo saved again while it waited, or one whose size isn't known: listed small, it would go beside others. */
 test.each([
     ['larger by then', 200 * 1024 * 1024],

@@ -11,10 +11,13 @@ import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
 const SHOWN_AFTER_MS = 300;
 class CopyStopped extends Error {}
 
-/* Null once it was stopped. `work` calls `went` with how many are made, and with 0 right before the first. */
+/*
+ * Null once it was stopped. `work` calls `went` with how many are made, and with 0 right before the first; and `still`
+ * wherever something is about to be made after a wait. Both throw once it was stopped.
+ */
 export async function copyRun<T>(
     title: string,
-    work: (went: (made: number) => void) => Promise<T>,
+    work: (went: (made: number) => void, still: () => void) => Promise<T>,
 ): Promise<T | null> {
     const stands = sessionNow();
     let [stopped, made] = [false, 0];
@@ -38,12 +41,15 @@ export async function copyRun<T>(
             },
         );
     }, SHOWN_AFTER_MS);
+    const still = () => {
+        if (stopped) throw new CopyStopped();
+    };
     try {
         return await work((now) => {
             made = now;
-            if (stopped) throw new CopyStopped();
+            still();
             row?.update({ line: line() });
-        });
+        }, still);
     } catch (error) {
         if (!(error instanceof CopyStopped)) throw error;
         if (stands())

@@ -230,8 +230,8 @@ export function useListActions({
         const nodes = outermost(picked);
         try {
             const root = (await queryClient.fetchQuery(folderQueryOptions(rootId))).folder;
-            const made = await copyRun(`Copying ${whatIn(nodes)}`, (went) =>
-                saveCopy(queryClient, nodes, root, 'drive', went),
+            const made = await copyRun(`Copying ${whatIn(nodes)}`, (went, still) =>
+                saveCopy(queryClient, nodes, root, 'drive', went, still),
             );
             if (made === null) return;
             cue('close');

@@ -880,8 +880,8 @@ export function FolderView({
         if (!nodes.length) return;
         try {
             const root = (await queryClient.fetchQuery(folderQueryOptions(drive.rootId))).folder;
-            const made = await copyRun(`Copying ${whatIn(nodes)}`, (went) =>
-                saveCopy(queryClient, nodes, root, 'drive', went),
+            const made = await copyRun(`Copying ${whatIn(nodes)}`, (went, still) =>
+                saveCopy(queryClient, nodes, root, 'drive', went, still),
             );
             if (made === null) return;
             cue('close');
