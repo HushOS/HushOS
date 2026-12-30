@@ -1,0 +1,19 @@
+crates/hushos-core/src/drive/stored_file.rs
+  s_8d9b3be874e4c8::t_9edd9b3d813e16 120-121,140-143,317-321
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bfedd862dc96c8a69b0ff91a4175532779369f77",
+  "prompts": {},
+  "sessions": {
+    "s_8d9b3be874e4c8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-aee0cf0f8cc4a2d59",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
