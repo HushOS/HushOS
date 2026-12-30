@@ -6095,7 +6095,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * that came to wait for a later list since `than` were read stays as it is.
      */
     function owing(ws: string, ends: FamilyEnd[], than: FamilyEnd[] = []): ListChange {
-        const paid = new Map(than.map((at) => [at.look, waitsFor(at)]));
+        const paid = new Map(eachOnce(than).map((at) => [at.look, waitsFor(at)]));
         pend(ws, (owed) => [
             ...owed.filter((at) => !isLook(at) || waitsFor(at) > (paid.get(at.look) ?? -1)),
             ...ends,
