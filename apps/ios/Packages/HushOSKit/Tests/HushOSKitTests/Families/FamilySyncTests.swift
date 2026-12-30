@@ -1770,7 +1770,7 @@ struct FamilyFixture {
     /* `renewed`: the account's keys as it replaced them on another device, which this phone unlocked with. */
     func phone(_ server: FamilyServer, renewed: FamilyPerson? = nil, records: FamilyRecords? = nil, guards: FamilyGuardStore? = nil, account: CopyEpoch = CopyEpoch(),
                filesDomains: FamilyFilesDomains = TestFamilyDomains.throwaway()) async throws -> Phone {
-        let session = SharedKeychain.Session(origin: "https://family.test", token: "t", userId: member.userId)
+        let session = SharedKeychain.Session(origin: FamilyServer.origin, token: "t", userId: member.userId)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FamilyServerProtocol.self]
         FamilyServer.current = server
@@ -1808,7 +1808,10 @@ struct FamilyFixture {
         let held: FamilyGuardStore
         let temporary: URL
         let drafts: DraftStore
-        func done() { Auth.testSession = nil; Auth.testTransport = nil; FamilyServer.current = nil }
+        func done() {
+            Auth.testSession = nil; Auth.testTransport = nil; FamilyServer.current = nil
+            AppUpdate.nothingOwed(FamilyServer.origin)
+        }
     }
 }
 
@@ -1831,8 +1834,17 @@ func familyGuards(_ person: FamilyPerson, writes: GuardSwitch = GuardSwitch()) -
                             generation: GuardGeneration()) { writes.writable }
 }
 
+extension AppUpdate {
+    /*
+     * An update a test's server asked for is kept for the whole process, as it is for the app until the app asks again at its next
+     * start. Every later test at that server would find it owed, and its own 426 not looked into.
+     */
+    static func nothingOwed(_ origin: String) { lock.withLock { _ = Unbacked.write(kept().filter { $0.key != origin }, file) } }
+}
+
 /* The group routes, the settings routes, and the family folder's and the member's own drive's tree, as the server has them. */
 final class FamilyServer: @unchecked Sendable {
+    static let origin = "https://family.test"
     nonisolated(unsafe) static var current: FamilyServer?
     let family: FamilyFixture
     let lock = NSLock()

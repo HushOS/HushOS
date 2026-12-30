@@ -67,6 +67,7 @@ extension OnFakeDrive {
         var workspace: String { top.workspaceId }
 
         init(_ drive: Drive, chunks: UInt64 = 0) async throws {
+            AppUpdate.nothingOwed(FamilyServer.origin)
             self.drive = drive
             base = FileManager.default.temporaryDirectory.appendingPathComponent("files-kept-\(UUID().uuidString)", isDirectory: true)
             downloads = base.appendingPathComponent("downloads", isDirectory: true)
