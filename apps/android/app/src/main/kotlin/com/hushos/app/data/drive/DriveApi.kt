@@ -498,7 +498,6 @@ class DriveApi(val session: Shared.Session) : RootApi {
     private fun refused(asked: Asked, status: Int, said: JSONObject?) {
         Silence.over()
         Asking.refused()
-        standing.refused(asked, status, said)
         calls.ear?.refused(asked, status, said)
     }
 
@@ -522,9 +521,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
         try {
             if (call?.isCut == true || calls.over) throw calls.noAnswer()
             status = calls.sent(call) { connection.responseCode }
-            // Before the body, which may never come.
-            standing.heard(status, sent.asked)
-            text = if (status == 401) "" else bodyOf(status) { calls.sent(call) {
+            text = standing.answer(status, sent.asked) { if (status == 401) "" else calls.sent(call) {
                 val stream = if (status in 200..299) connection.inputStream else connection.errorStream
                 stream?.use { it.text(status, if (call == null) null else CUT_BODY_MAX) { if (call?.isCut == true || calls.over) calls.noAnswer() else null } } ?: ""
             } }
@@ -621,10 +618,10 @@ class DriveApi(val session: Shared.Session) : RootApi {
             json.optJSONObject("root")?.let { r -> NodeView.from(r) })
 
     fun children(nodeId: String, workspaceId: String, after: String?): Listing =
-        get("/nodes/$nodeId/children" + q("workspaceId" to workspaceId, "after" to after)).let {
+        get("/nodes/$nodeId/children" + q("workspaceId" to workspaceId, "after" to after)).let { reading {
             Listing(NodeView.from(it.getJSONObject("folder")), it.getJSONArray("ancestors").objects().map(NodeView::from),
                 it.getJSONArray("children").objects().map(NodeView::from), if (it.isNull("nextCursor")) null else it.getString("nextCursor"))
-        }
+        } }
 
     /*
      * A version's presigned address. `guard` gets the request as a `RangeCall`, as `range`'s does, so
@@ -634,11 +631,12 @@ class DriveApi(val session: Shared.Session) : RootApi {
         address(versionId, workspaceId, guard).getString("url")
 
     /*
-     * The file a version is of, as it is now: its address is given of an earlier version too, and of a file in the Trash. An answer
-     * that doesn't say it is none.
+     * The same with the file the version is of, as it is now: an address is given of an earlier version too, and of a file in the
+     * Trash. An answer that doesn't say it is none.
      */
-    fun fileOfVersion(versionId: String, workspaceId: String): NodeView =
-        address(versionId, workspaceId) { _, request -> request() }.let { said -> try { NodeView.from(said.getJSONObject("node")) } catch (_: JSONException) { throw Unreachable() } }
+    fun versionServed(versionId: String, workspaceId: String): ServedVersion =
+        address(versionId, workspaceId) { _, request -> request() }.let { said -> try { ServedVersion(said.getString("url"), NodeView.from(said.getJSONObject("node"))) } catch (_: JSONException) { throw Unreachable() } }
+    class ServedVersion(val url: String, val node: NodeView)
 
     private fun address(versionId: String, workspaceId: String, guard: com.hushos.app.data.platform.Guard): JSONObject {
         val sent = open("/versions/$versionId/url" + q("workspaceId" to workspaceId), "GET")
@@ -708,7 +706,13 @@ class DriveApi(val session: Shared.Session) : RootApi {
     /* `mirrored`: the page goes into the mirror, which says all that is in it. */
     fun changes(workspaceId: String, since: Int, limit: Int = 500, mirrored: Boolean = false): ChangeFeed {
         val sent = page(workspaceId, since.toLong(), limit)
-        return ChangeFeed.from(JSONObject(changesBody(sent))).also { standing.took(sent.asked); if (!mirrored) calls.ear?.heardPage(sent.asked, it) }
+        val body = changesBody(sent)
+        return reading { JSONObject(body).let { page ->
+            ChangeFeed.from(page).also { read ->
+                // Not by a page with a change in it that doesn't say to what.
+                if (read.changes.none { it.kind == "node" && it.node == null }) standing.took(sent.asked)
+            }
+        } }.also { if (!mirrored) calls.ear?.heardPage(sent.asked, it) }
     }
 
     /* A page of the change feed as the server sent it: what the shared crate reads and the mirror keeps. `took`: called once the crate went on from it. */
@@ -912,14 +916,14 @@ class DriveApi(val session: Shared.Session) : RootApi {
             .getJSONObject("rotation").getLong("targetEpoch").toULong()
 
     fun rotationWork(workspaceId: String, nodeId: String, after: String?): RotationWork =
-        get("/nodes/$nodeId/rotation/work" + q("workspaceId" to workspaceId, "after" to after) + "&$KNOWS_PAST_KEYS").let { json ->
+        get("/nodes/$nodeId/rotation/work" + q("workspaceId" to workspaceId, "after" to after) + "&$KNOWS_PAST_KEYS").let { json -> reading {
             RotationWork(
                 json.getJSONObject("rotation").getLong("targetEpoch").toULong(),
                 json.getJSONArray("nodes").objects().map(::workNode),
                 if (json.isNull("nextCursor")) null else json.getString("nextCursor"),
                 json.optBoolean("done"),
             )
-        }
+        } }
 
     private fun workNode(n: JSONObject): RotationWorkNode {
         val past = n.optJSONObject("history")
@@ -931,7 +935,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     /* Items of the running change as its work has them, whether or not they are work: two hundred to a request. */
     fun rotationItems(workspaceId: String, nodeId: String, items: List<String>): List<RotationWorkNode> = items.chunked(200).flatMap { some ->
-        write(workspaceId, "/nodes/$nodeId/rotation/items?$KNOWS_PAST_KEYS", JSONObject().put("workspaceId", workspaceId).put("items", JSONArray(some))).getJSONArray("nodes").objects().map(::workNode)
+        reading { write(workspaceId, "/nodes/$nodeId/rotation/items?$KNOWS_PAST_KEYS", JSONObject().put("workspaceId", workspaceId).put("items", JSONArray(some))).getJSONArray("nodes").objects().map(::workNode) }
     }
 
     /* Sets items of the running change aside, each as it was at the change number given. */
@@ -1199,8 +1203,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
         val text: String
         try {
             status = calls.sent { connection.responseCode }
-            standing.heard(status, opened.asked)
-            text = if (status == 401) "" else bodyOf(status) { calls.sent { (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" } }
+            text = standing.answer(status, opened.asked) { if (status == 401) "" else calls.sent { (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" } }
         } catch (error: java.io.IOException) {
             // Sent and no answer: what moved isn't known, as for any lost response.
             throw calls.noAnswer()

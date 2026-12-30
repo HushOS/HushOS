@@ -106,14 +106,3 @@ internal object WithoutAnswer {
     fun isHere(vault: Vault, workspaceId: String, id: String, groupId: String?): Boolean =
         CopiesHere.read(vault.context, workspaceId, id, drive = groupId == null) || Offline.entry(vault.context, Offline.Key(id, workspaceId, groupId)) != null
 }
-
-/*
- * What the server says of `item`'s file as it gives the address of the version that is here: whether the file still is that version,
- * in that folder. False where it is another by now, which is looked at anew; thrown where it is in the Trash.
- */
-internal fun Vault.asServed(item: Opened): Boolean {
-    val version = item.node.currentVersion?.id ?: return true
-    val now = api.fileOfVersion(version, item.node.workspaceId)
-    if (now.trashedAt != null) throw java.io.FileNotFoundException("This item no longer exists.")
-    return now.id.equals(item.id, ignoreCase = true) && now.currentVersion?.id.equals(version, ignoreCase = true) && now.parentId.equals(item.node.parentId, ignoreCase = true)
-}

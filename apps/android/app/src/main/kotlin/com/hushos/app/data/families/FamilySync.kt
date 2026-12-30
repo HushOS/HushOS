@@ -1274,9 +1274,9 @@ class FamilySync(
 
         /*
          * Whether work that waits is tried again: after no answer, and where the app itself could make nothing of one (its own
-         * errors of 500 and up) or the file store failed. Of what may stay open that says nothing: `transient` does.
+         * errors of 500 and up, or its reader's `UnreadAnswer`) or the file store failed. Of what may stay open that says nothing: `transient` does.
          */
-        fun mayPass(error: Throwable): Boolean = transient(error) || (error is ApiError && busy(error.status))
+        fun mayPass(error: Throwable): Boolean = transient(error) || error is com.hushos.app.data.drive.UnreadAnswer || (error is ApiError && busy(error.status))
 
         /* A request that got no answer: nothing was refused, so nothing is taken away. */
         fun unanswered(error: Throwable): Boolean = when (error) {

@@ -522,7 +522,7 @@ class ProviderFamilies internal constructor(
         val version = item.node.currentVersion?.id ?: throw FileNotFoundException("This file has no content yet.")
         val kept = vault.keptCopy(item)
         // A copy here saves the download alone. Another file by now than the one just listed: once more from the listing, then no further.
-        if ((kept != null || copyAt(item.node.workspaceId, item.id, version).isFile) && !vault.asServed(item))
+        if ((kept != null || copyAt(item.node.workspaceId, item.id, version).isFile) && vault.asServed(item) == null)
             return if (again) asked(doc, again = false) else throw com.hushos.app.data.drive.ReplacedSince()
         return Allowed(item, version, epoch, kept)
     }
@@ -553,7 +553,7 @@ class ProviderFamilies internal constructor(
         // account it opens for is still here; one kept meanwhile by another open stays, and this one goes.
         val incoming = File(FamilyCopies.folder(vault.context.cacheDir, workspaceId), "incoming/${java.util.UUID.randomUUID()}")
         try {
-            if (!vault.copyKept(kept, incoming, workspaceId, epoch)) vault.download(item.id, incoming, expectedVersionId = version, workspaceId = workspaceId, familyEpochAt = epoch)
+            if (!vault.copyKept(kept, incoming, workspaceId, epoch)) vault.download(item.id, incoming, expectedVersionId = version, workspaceId = workspaceId, familyEpochAt = epoch, forApp = item)
             synchronized(FamilyCopies.LOCK) {
                 if (vault.closed) throw SessionEnded()
                 vault.familyWordsSince(workspaceId, epoch)?.let { throw FileNotFoundException(it) }

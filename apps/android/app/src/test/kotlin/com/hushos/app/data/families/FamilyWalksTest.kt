@@ -462,6 +462,9 @@ class FamilyWalksTest {
         val space = JSONObject().put("space", JSONObject().put("kind", "group").put("groupId", family.groupId)).put("areas", org.json.JSONArray().put(area))
         server.falseReply = { _, path -> if (path == "drive/spaces") 200 to JSONObject().put("spaces", org.json.JSONArray().put(space)) else null }
         assertEquals(FamilyWalkWork.Outcome.RETRY, FamilyWalkWork.run(this.app, Vault.fromShared(this.app), stop = {}))
+        // And one its own reader gives up on.
+        server.falseReply = { _, path -> if (path == "groups") 200 to JSONObject().put("groups", org.json.JSONArray().put(JSONObject())) else null }
+        assertEquals(FamilyWalkWork.Outcome.RETRY, FamilyWalkWork.run(this.app, Vault.fromShared(this.app), stop = {}))
         server.falseReply = null
         assertEquals(FamilyWalkWork.Outcome.DONE, FamilyWalkWork.run(this.app, Vault.fromShared(this.app), stop = {}))
     }

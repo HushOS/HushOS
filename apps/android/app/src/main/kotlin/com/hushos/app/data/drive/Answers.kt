@@ -24,6 +24,20 @@ internal inline fun bodyOf(status: Int, read: () -> String): String = try { read
     ""
 }
 
+/*
+ * An answer its route's own reader can make nothing of. An answer all the same: nothing stays open by it (`noAnswer`), and work that
+ * waits asks again (`FamilySync.mayPass`).
+ */
+class UnreadAnswer(cause: Exception) : org.json.JSONException(cause)
+
+/* What a route's reader makes of an answer, by `read`. */
+internal inline fun <T> reading(read: () -> T): T = try { read() } catch (unread: UnreadAnswer) { throw unread } catch (unread: org.json.JSONException) {
+    throw UnreadAnswer(unread)
+} catch (unread: com.hushos.core.CoreException) {
+    // Bytes in it that aren't base64.
+    throw UnreadAnswer(unread)
+}
+
 /* The server was asked for a file another app opens, and didn't answer. As one that isn't there to the app: it has no other word for it. */
 class NobodyAnswered : java.io.FileNotFoundException(GroupsApiError.NO_ANSWER)
 

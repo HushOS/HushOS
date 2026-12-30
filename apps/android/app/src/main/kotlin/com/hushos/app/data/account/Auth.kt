@@ -1022,9 +1022,10 @@ object Auth {
         connection.connectTimeout = 20_000
         connection.readTimeout = 20_000
         val status = connection.responseCode
+        val text = bodyOf(session, connection, status, "/api/auth/session")
         if (status != 200) throw SessionUnavailable(status)
         // This route answers a session that is over as well, in words of its own.
-        return SessionCheck.from(JSONObject(connection.inputStream.bufferedReader().use { it.readText() })).also { said ->
+        return SessionCheck.from(JSONObject(text)).also { said ->
             com.hushos.app.data.drive.StandingNoes.of(session).let { if (said is SessionCheck.SignedIn) it.accepted(asked) else it.ended() }
         }
     }
@@ -1065,16 +1066,17 @@ object Auth {
                 connection.outputStream.use { it.write(body.toByteArray()) }
             }
             val status = connection.responseCode
-            session?.let { com.hushos.app.data.drive.StandingNoes.of(it).heard(status) }
-            return ApprovalWire.Reply(status, bodyOf(connection, status))
+            return ApprovalWire.Reply(status, bodyOf(session, connection, status, path))
         } catch (error: java.io.IOException) {
             throw AuthUnreachable()
         }
     }
 
-    /* What came with `status`, heard by then: nothing where it never comes and the status says enough. */
-    private fun bodyOf(connection: HttpURLConnection, status: Int): String = com.hushos.app.data.drive.bodyOf(status) {
-        (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+    /* What came with `status`, under `session` where there is one: its refusals are heard there (StandingNoes). */
+    private fun bodyOf(session: Shared.Session?, connection: HttpURLConnection, status: Int, path: String): String {
+        fun text() = (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+        if (session == null) return com.hushos.app.data.drive.bodyOf(status, ::text)
+        return com.hushos.app.data.drive.StandingNoes.of(session).answer(status, com.hushos.app.data.drive.Asked(path, connection.requestMethod), ::text)
     }
 
     /* Sends under `session` and returns whatever came back, any status; throws only when nothing did. */
@@ -1095,8 +1097,7 @@ object Auth {
                 connection.outputStream.use { it.write(body.toString().toByteArray()) }
             }
             status = connection.responseCode
-            com.hushos.app.data.drive.StandingNoes.of(session).heard(status)
-            text = bodyOf(connection, status)
+            text = bodyOf(session, connection, status, path)
         } catch (error: java.io.IOException) {
             throw AuthUnreachable()
         }

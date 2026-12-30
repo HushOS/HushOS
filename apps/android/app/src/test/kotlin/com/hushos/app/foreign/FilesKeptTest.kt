@@ -397,6 +397,36 @@ class FilesKeptTest {
         online()
     }
 
+    /* The same of a file that isn't on this phone, right after its drive was looked at: read anew once, and what is over by then goes to no other app. */
+    @Test
+    fun theAddressSaysWhatAFileToDownloadIsByNow() {
+        fun file(name: String) = server.file(folder, name, name.toByteArray())
+        val (trashed, moved, newer, edited, restless) = listOf("trashed", "moved", "newer", "edited", "restless").map(::file)
+        assertEquals("trashed", open(trashed))
+        server.newVersion(trashed, "not here".toByteArray())
+        fun meanwhile(change: () -> Unit) {
+            val once = java.util.concurrent.atomic.AtomicBoolean()
+            server.beforeAnswer = { _, path -> if (path.endsWith("/url") && once.compareAndSet(false, true)) change() }
+        }
+        meanwhile { server.moveAs(moved, server.root) }
+        assertEquals("moved elsewhere", "moved", open(moved))
+        meanwhile { server.newVersion(newer, "newer still".toByteArray()) }
+        assertEquals("a newer version", "newer still", open(newer))
+        // Known to the server alone, within the time a look at the drive stands for.
+        online()
+        server.newVersion(newer, "newest".toByteArray())
+        assertEquals("newest", open(newer))
+        val times = java.util.concurrent.atomic.AtomicInteger()
+        server.beforeAnswer = { _, path -> if (path.endsWith("/url")) { times.incrementAndGet(); server.newVersion(restless, "again".toByteArray()) } }
+        shut("another each time it is asked about", restless)
+        assertEquals("asked for ever", 2, times.get())
+        meanwhile { server.trash(edited) }
+        assertThrows(Exception::class.java) { provider.personalEdit(vault(), edited, "rw") }
+        meanwhile { server.trash(trashed) }
+        shut("put in the Trash", trashed)
+        online()
+    }
+
     /* A folder above it is in the Trash, and this phone can't open that folder's row any more: the file is in the Trash all the same. */
     @Test
     fun aFolderAboveThatDoesntOpenStillSaysItIsInTheTrash() {

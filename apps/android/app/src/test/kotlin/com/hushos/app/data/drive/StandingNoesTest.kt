@@ -15,6 +15,7 @@ class StandingNoesTest {
     private val noes = StandingNoes.of(Shared.Session("https://one.test", java.util.UUID.randomUUID().toString(), "u"))
     private val no = JSONObject().put("message", "No.").put("code", "new-to-this-app")
     private fun stands(whose: String) = noes.stands(setOf(whose))
+    private fun refused(asked: Asked, status: Int, said: JSONObject?) { noes.answer(status, asked) { said?.toString() ?: "<html></html>" } }
     @Test
     fun itStandsUntilTheSameQuestionHasAnAnswer() {
         val questions = listOf("/workspace" to StandingNoes.OWN, "/workspaces/D/changes?since=4&limit=500" to "d", "/groups" to StandingNoes.FAMILIES, "/drive/spaces" to StandingNoes.FAMILIES,
@@ -22,7 +23,7 @@ class StandingNoesTest {
         val whose = questions.map { it.second }.toSet() + "another"
         for ((path, of) in questions) {
             val before = Asked(path)
-            noes.refused(Asked(path), 423, no)
+            refused(Asked(path), 423, no)
             for (one in whose) assertTrue("$path: $one", stands(one) == (one == of))
             for ((other, _) in questions) if (other != path) noes.took(Asked(other))
             assertTrue("$path: another question", stands(of))
@@ -37,11 +38,11 @@ class StandingNoesTest {
     @Test
     fun onlyHushOSsOwnNoToAllFilesStands() {
         for ((status, said) in listOf(401 to no, 503 to no, 429 to no, 403 to null, 403 to JSONObject(), 403 to JSONObject().put("message", "No."), 426 to JSONObject().put("code", "unsupported"))) {
-            noes.refused(Asked("/workspace"), status, said)
+            refused(Asked("/workspace"), status, said)
             assertFalse("$status $said", stands(StandingNoes.OWN))
         }
-        noes.refused(Asked("/nodes/n/children"), 403, no)
-        noes.refused(Asked("/groups/f", "PATCH"), 403, no)
+        refused(Asked("/nodes/n/children"), 403, no)
+        refused(Asked("/groups/f", "PATCH"), 403, no)
         assertFalse(noes.stands(setOf(StandingNoes.OWN, StandingNoes.FAMILIES, "f", "n")))
     }
 
@@ -50,29 +51,29 @@ class StandingNoesTest {
     fun aRefusedVersionStandsForEveryoneUntilItIsLookedInto() {
         val one = Asked("/versions/v/restore", "POST")
         val before = ItemsSaid.now()
-        noes.refused(one, 426, no)
+        refused(one, 426, no)
         assertTrue(stands("any"))
         noes.served(before)
         assertTrue("a look from before", stands("any"))
         // The look for a later one: the version is served, whichever request was refused by then.
-        noes.refused(Asked("/versions/w/restore", "POST"), 426, no)
+        refused(Asked("/versions/w/restore", "POST"), 426, no)
         noes.served(ItemsSaid.now())
         assertFalse(stands("any"))
         // Of a drive's feed it is that drive's too, which only the feed takes back.
-        noes.refused(Asked("/workspaces/d/changes"), 426, no)
+        refused(Asked("/workspaces/d/changes"), 426, no)
         noes.served(ItemsSaid.now())
         assertFalse(stands("any"))
         assertTrue(stands("d"))
         // And any good answer to what all files wait for says the version is served.
-        noes.refused(one, 426, no)
+        refused(one, 426, no)
         noes.took(Asked("/workspace"))
         assertFalse(stands("any"))
     }
 
     @Test
     fun aSessionsNoesAreItsOwn() {
-        noes.refused(Asked("/workspace"), 423, no)
-        noes.heard(401)
+        refused(Asked("/workspace"), 423, no)
+        noes.answer(401, Asked("/nodes/n/children")) { "" }
         val other = StandingNoes.of(Shared.Session("https://one.test", java.util.UUID.randomUUID().toString(), "u"))
         assertFalse(other.stands(setOf(StandingNoes.OWN)))
         assertFalse(other.sessionOut())
@@ -82,7 +83,7 @@ class StandingNoesTest {
     @Test
     fun aSessionRefusedIsTakenBackOnlyByWhatWasAskedSince() {
         val before = Asked("/workspaces/d/changes")
-        noes.heard(401)
+        noes.answer(401, Asked("/nodes/n/children")) { "" }
         assertTrue(noes.sessionOut())
         noes.took(before)
         assertTrue("asked before", noes.sessionOut())
@@ -91,7 +92,7 @@ class StandingNoesTest {
         noes.took(Asked("/workspaces/d/changes"))
         assertFalse(noes.sessionOut())
         // Nor does any other status end one.
-        for (status in listOf(200, 403, 426, 500, 501, 503)) noes.heard(status, before)
+        for (status in listOf(200, 403, 426, 500, 501, 503)) noes.answer(status, before) { "" }
         assertFalse(noes.sessionOut())
     }
 }

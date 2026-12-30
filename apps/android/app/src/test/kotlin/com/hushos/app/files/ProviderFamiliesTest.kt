@@ -691,6 +691,31 @@ class ProviderFamiliesTest {
         }
     }
 
+    /* The same of one that isn't on this phone: read anew once, and what is over by then goes to no other app. */
+    @Test
+    fun theAddressSaysWhatAFamilyFileToDownloadIsByNow() {
+        val provider = fileHere(kept = false)
+        val later = server.folder(family.rootId, "Later")
+        fun meanwhile(change: () -> Unit) {
+            // A version that isn't here.
+            server.newVersion(family.fileId, "not here".toByteArray())
+            val once = java.util.concurrent.atomic.AtomicBoolean()
+            server.beforeAnswer = { _, path -> if (path.endsWith("/url") && once.compareAndSet(false, true)) change() }
+        }
+        meanwhile { server.moveAs(family.fileId, later) }
+        assertEquals("moved elsewhere", "not here", read(provider, file))
+        meanwhile { server.newVersion(family.fileId, "newer".toByteArray()) }
+        assertEquals("a newer version", "newer", read(provider, file))
+        val times = java.util.concurrent.atomic.AtomicInteger()
+        server.newVersion(family.fileId, "not here".toByteArray())
+        server.beforeAnswer = { _, path -> if (path.endsWith("/url")) { times.incrementAndGet(); server.newVersion(family.fileId, "again".toByteArray()) } }
+        shut("another each time it is asked about", provider)
+        assertEquals("asked for ever", 2, times.get())
+        meanwhile { server.trash(family.fileId) }
+        shut("put in the Trash", provider)
+        online()
+    }
+
     /* The app was refused the changes of the family's folder: a copy doesn't open where nobody answers since, until they are read. */
     @Test
     fun aNoToAFamilysFeedStandsUntilItIsRead() {

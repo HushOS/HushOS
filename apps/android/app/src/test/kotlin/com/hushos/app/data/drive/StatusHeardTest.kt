@@ -1,6 +1,7 @@
 package com.hushos.app.data.drive
 
 import com.hushos.app.data.account.Auth
+import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.families.GroupsApi
 import com.hushos.app.data.platform.pushRequest
 import org.json.JSONObject
@@ -44,12 +45,14 @@ class StatusHeardTest {
         while (true) { val head = line(); if (head.isEmpty()) break; if (head.startsWith("Content-Length:", ignoreCase = true)) length = head.substringAfter(':').trim().toInt() }
         repeat(length) { input.read() }
         val bytes = body?.toByteArray()
+        // Before anything goes out: whoever hears the status may let go of it at once.
+        if (bytes == null) held += socket
         socket.getOutputStream().run {
             write("HTTP/1.1 $status Said\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ${bytes?.size ?: 100}\r\n\r\n".toByteArray())
             bytes?.let(::write)
             flush()
         }
-        if (bytes == null) held += socket else socket.close()
+        if (bytes != null) socket.close()
     }
     private fun letGo() { held.forEach { it.close() }; held.clear() }
 
@@ -70,6 +73,7 @@ class StatusHeardTest {
         "a family" to { GroupsApi(it).group(group) },
         "a family's change" to { GroupsApi(it).postSuccession(group, "{}") },
         "the account" to { Auth.requestAt(it, "/api/auth/two-step") },
+        "the session's own check" to { Auth.sessionCheckAt(it) },
         "an approval" to { Auth.plain(it.origin, it, "GET", "/api/auth/approvals", null, null) },
         "phone notifications" to { pushRequest(it, "/api/notifications") },
     )
@@ -90,6 +94,22 @@ class StatusHeardTest {
             asks.join(10_000)
             assertFalse("$what, $said: a body that broke off made it no answer", came!!.exceptionOrNull()?.let(::noAnswer) ?: false)
             if (said == 501) assertFalse("$what: 501 says nothing of the session", noes.sessionOut())
+        }
+    }
+
+    /* This version of the app is refused, whichever request hears it: a no to every file. A page of something in front of HushOS is none. */
+    @Test
+    fun aRefusedVersionCountsWhicheverRequestHearsIt() {
+        status = 426
+        for ((what, ask) in ways) {
+            val session = session()
+            fun stands() = StandingNoes.of(session).stands(setOf("any"))
+            body = "<html>Upgrade</html>"
+            runCatching { ask(session) }
+            assertFalse("$what: a page", stands())
+            body = """{"message":"Update HushOS to keep using it.","code":"unsupported"}"""
+            runCatching { ask(session) }
+            assertTrue(what, stands())
         }
     }
 
@@ -141,14 +161,21 @@ class StatusHeardTest {
         val noes = StandingNoes.of(session)
         val families = GroupsApi(session)
         val keys = """{"ed25519PublicKey":"a","mlDsaPublicKey":"b"}"""
-        class Way(val whose: String, val broken: String, val good: String, val ask: () -> Any?)
+        val person = UUID.randomUUID().toString()
+        // `passed`: read, but for a row this app can't read, which it leaves out.
+        class Way(val whose: String, val broken: String, val good: String, vararg val passed: String, val ask: () -> Any?)
         for (way in listOf(
-            Way(ws, """{"changes":[{}],"nextCursor":1,"hasMore":false,"resync":false}""", """{"changes":[],"nextCursor":1,"hasMore":false,"resync":false}""") { DriveApi(session).changes(ws, 0) },
-            Way(StandingNoes.FAMILIES, """{"groups":[{}]}""", """{"groups":[]}""") { families.listGroups() },
-            Way(StandingNoes.FAMILIES, """{"spaces":[{}]}""", """{"spaces":[]}""") { families.spaces() },
-            Way(group, """{"members":[{}]}""", """{"members":[]}""") { families.group(group) },
-            Way(group, """{"rosters":[{}],"successions":[],"firstKeys":$keys,"signerKeys":{}}""", """{"rosters":[],"successions":[],"firstKeys":$keys,"signerKeys":{},"next":null}""") { families.rosters(group, 0) },
-            Way(group, """{"identities":"none"}""", """{"identities":[],"next":null}""") { families.identities(group, null) },
+            Way(ws, """{"changes":[{}],"nextCursor":1,"hasMore":false,"resync":false}""", """{"changes":[],"nextCursor":1,"hasMore":false,"resync":false}""",
+                """{"changes":[{"kind":"node","changeSeq":1}],"nextCursor":1,"hasMore":false,"resync":false}""") { DriveApi(session).changes(ws, 0) },
+            Way(StandingNoes.FAMILIES, """{"groups":[{}]}""", """{"groups":[]}""", """{"groups":["a family"]}""") { families.listGroups() },
+            Way(StandingNoes.FAMILIES, """{"spaces":[{}]}""", """{"spaces":[{"space":{"kind":"personal"}},{"space":{"kind":"group","groupId":"$group"},"areas":[]}]}""",
+                """{"spaces":["a family"]}""", """{"spaces":[{"space":{"kind":"group"},"areas":[]}]}""", """{"spaces":[{"space":{"groupId":"$group"},"areas":[]}]}""",
+                """{"spaces":[{"space":{"kind":"group","groupId":"$group"},"areas":["a folder"]}]}""") { families.spaces() },
+            Way(group, """{"members":[{}]}""", """{"members":[]}""", """{"members":["somebody"]}""") { families.group(group) },
+            Way(group, """{"rosters":[{}],"successions":[],"firstKeys":$keys,"signerKeys":{}}""", """{"rosters":[],"successions":[],"firstKeys":$keys,"signerKeys":{},"next":null}""",
+                """{"rosters":["a list"],"successions":[],"firstKeys":$keys,"signerKeys":{},"next":null}""", """{"rosters":[],"successions":["a key"],"firstKeys":$keys,"signerKeys":{},"next":null}""") { families.rosters(group, 0) },
+            Way(group, """{"identities":"none"}""", """{"identities":[{"userId":"$person","identity":null}],"next":null}""",
+                """{"identities":[{}],"next":null}""", """{"identities":["somebody"],"next":null}""", """{"identities":[{"userId":"$person"}],"next":null}""") { families.identities(group, null) },
         )) {
             fun stands() = noes.stands(setOf(way.whose))
             status = 423
@@ -159,9 +186,36 @@ class StatusHeardTest {
             body = way.broken
             assertTrue(way.broken, runCatching(way.ask).isFailure)
             assertTrue("taken back by ${way.broken}", stands())
+            for (page in way.passed) {
+                body = page
+                way.ask()
+                assertTrue("taken back by $page", stands())
+            }
             body = way.good
             way.ask()
             assertFalse(way.good, stands())
         }
+    }
+
+    /* An answer its reader can make nothing of: the server gave one, so nothing stays open by it, and work that waits asks again. */
+    @Test
+    fun anAnswerNobodyCanReadIsAskedForAgainAndKeepsNothingOpen() {
+        val session = session()
+        for ((said, ask) in listOf<Pair<String, () -> Any?>>(
+            """{"groups":[{}]}""" to { GroupsApi(session).listGroups() },
+            """{"rosters":[{"statement":"*","signature":{"ed25519":"*","mlDsa":"*"},"signerSignature":"*"}],"firstKeys":{}}""" to { GroupsApi(session).rosters(group, 0) },
+            """{"changes":[{}],"nextCursor":1,"hasMore":false,"resync":false}""" to { DriveApi(session).changes(ws, 0) },
+            """{"folder":{}}""" to { DriveApi(session).children(group, ws, null) },
+            """{"nodes":[]}""" to { DriveApi(session).rotationWork(ws, group, null) },
+            """{"nodes":[{}]}""" to { DriveApi(session).rotationItems(ws, group, listOf(group)) },
+            """{"id":1}""" to { GroupsApi(session).areaRoot(group, ws) },
+            """{"pending":[{}]}""" to { GroupsApi(session).pending(group) },
+        )) {
+            body = said
+            val error = runCatching(ask).exceptionOrNull()!!
+            assertTrue("$said: ${error.javaClass}", FamilySync.mayPass(error))
+            assertFalse(said, FamilySync.transient(error))
+        }
+        assertFalse("something here that doesn't read", FamilySync.mayPass(org.json.JSONException("a record of this phone's")))
     }
 }

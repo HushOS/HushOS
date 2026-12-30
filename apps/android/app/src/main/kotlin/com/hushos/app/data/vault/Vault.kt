@@ -3395,13 +3395,27 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /*
+     * The address of the version of `item` this phone listed, for a file that goes to another app, with what the server says of the file as
+     * it gives it: whether it still is that version, in that folder. Null where it is another by now, which is looked at anew; thrown where
+     * it is in the Trash.
+     */
+    internal fun asServed(item: Opened): String? {
+        val version = item.node.currentVersion?.id ?: return null
+        val served = api.versionServed(version, item.node.workspaceId)
+        val now = served.node
+        if (now.trashedAt != null) throw java.io.FileNotFoundException("This item no longer exists.")
+        return served.url.takeIf { now.id.equals(item.id, ignoreCase = true) && now.currentVersion?.id.equals(version, ignoreCase = true) && now.parentId.equals(item.node.parentId, ignoreCase = true) }
+    }
+
+    /*
      * Downloads and decrypts a file's version into `destination`, chunk by chunk, resuming a `.part` an earlier try left.
      * Every chunk is fetched, the padding of a suite 3 object included, so the store never learns where the file ends;
      * the core returns only the file's own bytes. `sealed`: the object as the server has it instead, thumbnail and all, each
-     * piece opened before it is written, left at the `.part` this names for the kept store to look at.
+     * piece opened before it is written, left at the `.part` this names for the kept store to look at. `forApp`: the file as it was
+     * listed for another app that opens it, which every address of it is held against (`asServed`).
      */
     fun download(id: String, destination: File, version: VersionListView? = null, expectedVersionId: String? = null, workspaceId: String? = null,
-                 familyEpochAt: Long? = null, sweptToo: Boolean = true, sealed: ((Content) -> File)? = null, progress: (Float) -> Unit = {}): OpenedVersion {
+                 familyEpochAt: Long? = null, sweptToo: Boolean = true, sealed: ((Content) -> File)? = null, forApp: Opened? = null, progress: (Float) -> Unit = {}): OpenedVersion {
         // A family file's folder may be let go of while this runs (a removal): what it was before anything is opened. Its
         // read copies may be swept meanwhile too (a cache clean): nothing is written after that either.
         val began = HashMap(familyEpochs)
@@ -3419,7 +3433,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val v = openVersion(item, version)
             // The copy's path is keyed by the version the caller saw: another version never goes there.
             if (expectedVersionId != null && v.versionId != expectedVersionId) throw ReplacedSince()
-            var url = api.versionUrl(v.versionId, item.node.workspaceId)
+            fun address() = if (forApp == null) api.versionUrl(v.versionId, item.node.workspaceId) else asServed(forApp) ?: throw ReplacedSince()
+            var url = address()
             // Its folder made, each chunk written and the file kept only while this vault's session lasts and, for a family
             // file, while its folder stands, under the lock a forget and a session's end take: either they come after a
             // write (and the forget or the account's wipe deletes it), or nothing more is written.
@@ -3428,7 +3443,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             Resumable.download(part?.let { File(it.path.removeSuffix(KeptStore.PART)) } ?: destination, v.layout.chunkCount, if (part == null) chunk else chunk + v.layout.tagBytes.toLong(),
                 finish = part == null, held = { if (part == null) (it.length() / chunk).toULong() else KeptStore.pieces(it, v.content) },
                 online = { Resumable.online(context) }, progress = progress, fileSize = v.content.plaintextSize.toLong(),
-                onExpired = { url = api.versionUrl(v.versionId, item.node.workspaceId) },
+                onExpired = { url = address() },
                 lock = familyCopiesLock,
                 // And only while the account it opened for is still here (the wipe's lock, after the copies lock as
                 // everywhere): an account's wipe before this vault closes (deletion, the device removed) stops it too.

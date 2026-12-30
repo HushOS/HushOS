@@ -44,7 +44,11 @@ object AppUpdate {
 
     /* While an update is owed, whether that still holds: asked at a start and when the app comes to the front. Blocks. */
     fun ask(origin: String) {
-        if (!owed(origin)) keep { it } else if (serves(origin) == true) keep { it - origin }
+        if (!owed(origin)) return keep { it }
+        val since = com.hushos.app.data.drive.ItemsSaid.now()
+        val serves = serves(origin) ?: return
+        com.hushos.app.data.drive.StandingNoes.version(origin, serves, since)
+        if (serves) keep { it - origin }
     }
 
     /*
