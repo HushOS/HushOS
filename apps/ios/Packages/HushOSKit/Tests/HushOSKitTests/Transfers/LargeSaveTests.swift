@@ -107,6 +107,7 @@ extension OnFakeDrive {
     private func ready(_ server: FakeDrive) async throws -> Vault {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let vault = try await RotationTests().readyVault(server)
+        await vault.withoutPauses()
         _ = try await vault.listChildren(of: server.root)
         return vault
     }
