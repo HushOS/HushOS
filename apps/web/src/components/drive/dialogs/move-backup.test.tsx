@@ -226,6 +226,24 @@ test('names that can’t be confirmed at the press move nothing', async () => {
     expect(move).not.toHaveBeenCalled();
 });
 
+test('a record that gave no answer at first is asked for again at the press', async () => {
+    said.mockReset().mockRejectedValueOnce(new Error('Open Drive first.')).mockResolvedValue(SAID);
+    const user = show();
+    await toTrips(user);
+    await waitFor(() => expect(button()).toBeEnabled());
+    expect(seersOf).not.toHaveBeenCalled();
+    await user.click(button());
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Check who can see this folder and try again.',
+    );
+    expect(
+        screen.getByText('Maya’s iPhone backs up here. Sam will see its photos, and new ones.'),
+    ).toBeVisible();
+    expect(move).not.toHaveBeenCalled();
+    await user.click(button());
+    await waitFor(() => expect(moved).toHaveBeenCalledWith([], SAID, [sam]));
+});
+
 test('a move that stopped partway is no yes for the folders that stayed', async () => {
     move.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Offline.'));
     const user = show([winter, summer]);

@@ -134,6 +134,9 @@ export function MoveDialog({
 /* Where the picker is: a folder of one place, or the list of places itself. */
 type At = { folderId: string; workspaceId: string | null } | null;
 
+/* What the backup record said of what moves. */
+type Told = { said: BackupSaid | null };
+
 const placeOf = ({ id, workspaceId }: DriveNode): BackupPlace => ({
     space: workspaceId,
     folder: id,
@@ -232,10 +235,16 @@ function MovePicker({
     // waits for both, as Share does (`soon`). Not readable, or not in time: nothing is said and no yes
     // saved, and the phone asks.
     const [opening] = useState(() => crypto.randomUUID());
+    const mayBackUp = mode === 'move' && !fromShare && nodes.some(({ kind }) => kind === 'folder');
+    const backupKey = ['backup-moves', opening];
+    /* `said` null: none of them is one. No answer, or none in time, is no `Told` at all. */
+    const askBackup = async (): Promise<Told> => ({
+        said: await backupRecord(userId).said(nodes, { moving: true }),
+    });
     const backup = useQuery({
-        queryKey: ['backup-moves', opening],
-        queryFn: () => soon(backupRecord(userId).said(nodes, { moving: true })),
-        enabled: mode === 'move' && !fromShare && nodes.some(({ kind }) => kind === 'folder'),
+        queryKey: backupKey,
+        queryFn: () => soon(askBackup()),
+        enabled: mayBackUp,
         staleTime: Infinity,
         gcTime: 0,
         retry: false,
@@ -248,7 +257,7 @@ function MovePicker({
     const seers = useQuery({
         queryKey: seersKey(destination?.id),
         queryFn: () => soon(seersOf(queryClient, userId, destination!, family)),
-        enabled: Boolean(backup.data) && destination !== undefined && !toShare && !disabled,
+        enabled: Boolean(backup.data?.said) && destination !== undefined && !toShare && !disabled,
         staleTime: Infinity,
         gcTime: 0,
         retry: false,
@@ -295,21 +304,30 @@ function MovePicker({
                     nodes.map((node) => refuseChange(node.workspaceId)).find(Boolean) ??
                     null;
                 if (refused) throw new Error(refused);
-                if (backup.data && !toShare) {
+                if (mayBackUp && !toShare && backup.data?.said !== null) {
                     /*
                      * Asked again right before it moves: somebody may have been let in since the names were
                      * read. Whoever is let in between this answer and the move is not caught: the server holds
                      * a move against nobody's names, and that short moment is accepted. A move to another place
                      * goes on for as long as its files take, and isn't asked about again. Either way the yes
                      * names only those of this answer, so the phone asks about anybody later.
+                     *
+                     * The record too, where it gave no answer when this was opened; in the same two seconds.
                      */
                     asking = true;
-                    const now = await soon(seersOf(queryClient, userId, destination, family)).catch(
-                        () => null,
-                    );
+                    const answer = await soon(
+                        (async () => {
+                            const told = backup.data ?? (await askBackup());
+                            const now = told.said
+                                ? await seersOf(queryClient, userId, destination, family)
+                                : [];
+                            return { told, now };
+                        })(),
+                    ).catch(() => null);
                     if (!here()) return onOpenChange(false);
-                    if (now && somebodyNew(seers.data ?? [], now)) {
-                        queryClient.setQueryData(seersKey(destination.id), now);
+                    if (answer && somebodyNew(seers.data ?? [], answer.now)) {
+                        queryClient.setQueryData(seersKey(destination.id), answer.now);
+                        queryClient.setQueryData(backupKey, answer.told);
                         // The folder it is about, wherever the person has gone in the picker meanwhile.
                         setAt({ folderId: destination.id, workspaceId: destination.workspaceId });
                         throw new Error(
@@ -319,12 +337,12 @@ function MovePicker({
                         );
                     }
                     // Never on names that couldn't be confirmed. With none said, the phone asks, as ever.
-                    if (!now && seers.data?.length)
+                    if (!answer && seers.data?.length)
                         throw new Error(
                             `Couldn’t check who can open ${displayName(destination)}. Try again in a moment.`,
                         );
                     asking = false;
-                    if (now) [said, open] = [backup.data, now];
+                    if (answer) [said, open] = [answer.told.said, answer.now];
                 }
                 if (across) {
                     const { moveAcross } = await import('@/lib/drive/move-across');
@@ -533,10 +551,10 @@ function MovePicker({
                         });
                     })()}
             </div>
-            {backup.data && seers.data?.length ? (
+            {backup.data?.said && seers.data?.length ? (
                 <p className="text-[13px] text-foreground wrap-anywhere">
-                    {backsUp(backup.data.folders)} {seen(seers.data, firstName)} will see{' '}
-                    {backup.data.folders.length === 1 ? 'its' : 'their'} photos, and new ones.
+                    {backsUp(backup.data.said.folders)} {seen(seers.data, firstName)} will see{' '}
+                    {backup.data.said.folders.length === 1 ? 'its' : 'their'} photos, and new ones.
                 </p>
             ) : null}
             {across && (
