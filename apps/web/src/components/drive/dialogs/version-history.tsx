@@ -654,7 +654,9 @@ function Details({
 }) {
     const { writer } = said;
     const [issue] = said.issues;
-    const sent = version.byLink ? sentWords(sentOf(node) ?? { name: null }) : null;
+    // The name they typed is kept on the file, for the version it was made with: another came from somebody else.
+    const made = version.createdAt === node.createdAt ? sentOf(node) : null;
+    const sent = version.byLink ? sentWords(made ?? { name: null }) : null;
     return (
         <>
             <DialogHeader>
