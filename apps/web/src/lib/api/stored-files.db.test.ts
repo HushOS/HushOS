@@ -91,14 +91,24 @@ test('to whoever’s they are', async () => {
     const { who, folder, versions, get, post } = await files();
     const { workspaceId } = who;
     const of = `workspaceId=${workspaceId}`;
-    expect(bySuite(await get(`/drive/nodes/${folder.id}/children?${of}`))).toMatchInlineSnapshot();
+    expect(bySuite(await get(`/drive/nodes/${folder.id}/children?${of}`))).toMatchInlineSnapshot(
+        `"{"folder":{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"folder","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":2,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":null,"metadataSigner":{"id":"an id"},"metadataSignature":"64 bytes","metadataRekey":null,"metadataOriginDropped":null},"ancestors":[{"id":"an id","workspaceId":"an id","parentId":null,"kind":"folder","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":1,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":null,"metadataSigner":{"id":"an id"},"metadataSignature":"64 bytes","metadataRekey":null,"metadataOriginDropped":null}],"nextCursor":null,"children":[{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"file","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":3,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":{"id":"an id","objectId":"an id","contentKeyEnvelope":"72 bytes","status":"ready","objectStatus":"ready","contentSuite":1,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":"1048560","ciphertextSize":"1048576","readyAt":"a time","createdAt":"a time","signer":{"id":"an id"},"signature":"64 bytes","rekey":null,"originDropped":null},"metadataSigner":{"id":"an id"},"metadataSignature":"64 bytes","metadataRekey":null,"metadataOriginDropped":null},{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"file","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":4,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","status":"ready","objectStatus":"ready","contentSuite":2,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":null,"ciphertextSize":"1048576","readyAt":"a time","createdAt":"a time","signer":{"id":"an id"},"signature":"64 bytes","rekey":null,"originDropped":null},"metadataSigner":{"id":"an id"},"metadataSignature":"64 bytes","metadataRekey":null,"metadataOriginDropped":null},{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"file","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":5,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","status":"ready","objectStatus":"ready","contentSuite":3,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":null,"ciphertextSize":"1048576","readyAt":"a time","createdAt":"a time","signer":{"id":"an id"},"signature":"64 bytes","rekey":null,"originDropped":null},"metadataSigner":{"id":"an id"},"metadataSignature":"64 bytes","metadataRekey":null,"metadataOriginDropped":null}]}"`,
+    );
     const each = [];
     for (const id of versions) each.push(await get(`/drive/versions/${id}/url?${of}`));
-    expect(each.join('\n')).toMatchInlineSnapshot();
+    expect(each.join('\n')).toMatchInlineSnapshot(`
+      "{"url":"https://store.test/get?for=3600","urlExpiresAt":"a time","node":{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"file","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":3,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":{"id":"an id","objectId":"an id","contentKeyEnvelope":"72 bytes","status":"ready","objectStatus":"ready","contentSuite":1,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":"1048560","ciphertextSize":"1048576","readyAt":"a time","createdAt":"a time","signer":{"id":"an id"},"signature":"64 bytes","rekey":null,"originDropped":null},"metadataSigner":{"id":"an id"},"metadataSignature":"64 bytes","metadataRekey":null,"metadataOriginDropped":null},"version":{"id":"an id","objectId":"an id","contentKeyEnvelope":"72 bytes","status":"ready","objectStatus":"ready","contentSuite":1,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":"1048560","ciphertextSize":"1048576","readyAt":"a time","createdAt":"a time","signer":{"id":"an id"},"signature":"64 bytes","rekey":null,"originDropped":null}}
+      {"url":"https://store.test/get?for=3600","urlExpiresAt":"a time","node":{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"file","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":4,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","status":"ready","objectStatus":"ready","contentSuite":2,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":null,"ciphertextSize":"1048576","readyAt":"a time","createdAt":"a time","signer":{"id":"an id"},"signature":"64 bytes","rekey":null,"originDropped":null},"metadataSigner":{"id":"an id"},"metadataSignature":"64 bytes","metadataRekey":null,"metadataOriginDropped":null},"version":{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","status":"ready","objectStatus":"ready","contentSuite":2,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":null,"ciphertextSize":"1048576","readyAt":"a time","createdAt":"a time","signer":{"id":"an id"},"signature":"64 bytes","rekey":null,"originDropped":null}}
+      {"url":"https://store.test/get?for=3600","urlExpiresAt":"a time","node":{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"file","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":5,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","status":"ready","objectStatus":"ready","contentSuite":3,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":null,"ciphertextSize":"1048576","readyAt":"a time","createdAt":"a time","signer":{"id":"an id"},"signature":"64 bytes","rekey":null,"originDropped":null},"metadataSigner":{"id":"an id"},"metadataSignature":"64 bytes","metadataRekey":null,"metadataOriginDropped":null},"version":{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","status":"ready","objectStatus":"ready","contentSuite":3,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":null,"ciphertextSize":"1048576","readyAt":"a time","createdAt":"a time","signer":{"id":"an id"},"signature":"64 bytes","rekey":null,"originDropped":null}}"
+    `);
     const many = { workspaceId, versionIds: versions };
-    expect(await post('/drive/versions/urls', many)).toMatchInlineSnapshot();
+    expect(await post('/drive/versions/urls', many)).toMatchInlineSnapshot(
+        `"{"urls":[{"versionId":"an id","url":"https://store.test/get?for=3600"},{"versionId":"an id","url":"https://store.test/get?for=3600"},{"versionId":"an id","url":"https://store.test/get?for=3600"}],"urlExpiresAt":"a time"}"`,
+    );
     const thumbnails = await get(`/drive/thumbnails?${of}&versions=${versions.join()}`);
-    expect(thumbnails).toMatchInlineSnapshot();
+    expect(thumbnails).toMatchInlineSnapshot(
+        `"{"urls":[{"versionId":"an id","url":"https://store.test/get?for=3600"},{"versionId":"an id","url":"https://store.test/get?for=3600"},{"versionId":"an id","url":"https://store.test/get?for=3600"}],"urlExpiresAt":"a time"}"`,
+    );
 });
 
 test('to somebody they are shared with, and to a link’s visitor', async () => {
@@ -107,21 +117,33 @@ test('to somebody they are shared with, and to a link’s visitor', async () => 
     const guest = await signedIn(edge);
     await fixtures.share(owner, folder, { ...guest, email: '' }, 'viewer');
     const shared = asks(guest.cookie);
-    expect(await shared.get(`/drive/versions/${versions[2]}/url?${of}`)).toMatchInlineSnapshot();
+    expect(await shared.get(`/drive/versions/${versions[2]}/url?${of}`)).toMatchInlineSnapshot(
+        `"{"url":"https://store.test/get?for=900","urlExpiresAt":"a time","node":{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"file","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":null,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","status":"ready","objectStatus":"ready","contentSuite":3,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":null,"ciphertextSize":"1048576","readyAt":"a time","createdAt":"a time","signer":{"id":"an id"},"signature":"64 bytes","rekey":null,"originDropped":null},"metadataSigner":{"id":"an id"},"metadataSignature":"64 bytes","metadataRekey":null,"metadataOriginDropped":null},"version":{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","status":"ready","objectStatus":"ready","contentSuite":3,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":null,"ciphertextSize":"1048576","readyAt":"a time","createdAt":"a time","signer":{"id":"an id"},"signature":"64 bytes","rekey":null,"originDropped":null}}"`,
+    );
     const many = { workspaceId: who.workspaceId, versionIds: versions };
-    expect(await shared.post('/drive/versions/urls', many)).toMatchInlineSnapshot();
+    expect(await shared.post('/drive/versions/urls', many)).toMatchInlineSnapshot(
+        `"{"urls":[{"versionId":"an id","url":"https://store.test/get?for=900"},{"versionId":"an id","url":"https://store.test/get?for=900"},{"versionId":"an id","url":"https://store.test/get?for=900"}],"urlExpiresAt":"a time"}"`,
+    );
 
     const visitor = asks(null, { 'x-link-token': await fixtures.link(owner, folder) });
     expect(
         bySuite(await visitor.get(`/drive/links/nodes/${folder.id}/children`)),
-    ).toMatchInlineSnapshot();
-    expect(await visitor.get(`/drive/links/versions/${versions[2]}/url`)).toMatchInlineSnapshot();
+    ).toMatchInlineSnapshot(
+        `"{"folder":{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"folder","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":null,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":null},"ancestors":[],"nextCursor":null,"children":[{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"file","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":null,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":{"id":"an id","objectId":"an id","contentKeyEnvelope":"72 bytes","status":"ready","objectStatus":"ready","contentSuite":1,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":"1048560","ciphertextSize":"1048576","readyAt":"a time"}},{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"file","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":null,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","status":"ready","objectStatus":"ready","contentSuite":2,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":null,"ciphertextSize":"1048576","readyAt":"a time"}},{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"file","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":null,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","status":"ready","objectStatus":"ready","contentSuite":3,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":null,"ciphertextSize":"1048576","readyAt":"a time"}}]}"`,
+    );
+    expect(await visitor.get(`/drive/links/versions/${versions[2]}/url`)).toMatchInlineSnapshot(
+        `"{"url":"https://store.test/get?for=900","urlExpiresAt":"a time","node":{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"file","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":null,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","status":"ready","objectStatus":"ready","contentSuite":3,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":null,"ciphertextSize":"1048576","readyAt":"a time"}},"version":{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","status":"ready","objectStatus":"ready","contentSuite":3,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":null,"ciphertextSize":"1048576","readyAt":"a time"}}"`,
+    );
     expect(
         await visitor.post('/drive/links/versions/urls', { versionIds: versions }),
-    ).toMatchInlineSnapshot();
+    ).toMatchInlineSnapshot(
+        `"{"urls":[{"versionId":"an id","url":"https://store.test/get?for=900"},{"versionId":"an id","url":"https://store.test/get?for=900"},{"versionId":"an id","url":"https://store.test/get?for=900"}],"urlExpiresAt":"a time"}"`,
+    );
     expect(
         await visitor.get(`/drive/links/thumbnails?versions=${versions.join()}`),
-    ).toMatchInlineSnapshot();
+    ).toMatchInlineSnapshot(
+        `"{"urls":[{"versionId":"an id","url":"https://store.test/get?for=900"},{"versionId":"an id","url":"https://store.test/get?for=900"},{"versionId":"an id","url":"https://store.test/get?for=900"}],"urlExpiresAt":"a time"}"`,
+    );
 });
 
 test('to an operator who looks into a report', async () => {
@@ -147,10 +169,18 @@ test('to an operator who looks into a report', async () => {
     expect(made.status).toBe('ok');
     const { get, post } = asks(operator.cookie);
     const at = `/admin/reports/${id}`;
-    expect(bySuite(await get(`${at}/nodes/${folder.id}/children`))).toMatchInlineSnapshot();
-    expect(await get(`${at}/versions/${versions[2]}/url`)).toMatchInlineSnapshot();
-    expect(await post(`${at}/versions/urls`, { versionIds: versions })).toMatchInlineSnapshot();
-    expect(await get(`${at}/thumbnails?versions=${versions.join()}`)).toMatchInlineSnapshot();
+    expect(bySuite(await get(`${at}/nodes/${folder.id}/children`))).toMatchInlineSnapshot(
+        `"{"folder":{"id":"an id","workspaceId":"an id","parentId":null,"kind":"folder","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":null,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":null,"metadataSigner":{"id":"an id"},"metadataSignature":"64 bytes","metadataRekey":null,"metadataOriginDropped":null},"ancestors":[],"nextCursor":null,"children":[{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"file","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":null,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":{"id":"an id","objectId":"an id","contentKeyEnvelope":"72 bytes","status":"ready","objectStatus":"ready","contentSuite":1,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":"1048560","ciphertextSize":"1048576","readyAt":null,"signer":{"id":"an id"},"signature":"64 bytes","rekey":null,"originDropped":null},"metadataSigner":{"id":"an id"},"metadataSignature":"64 bytes","metadataRekey":null,"metadataOriginDropped":null},{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"file","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":null,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","status":"ready","objectStatus":"ready","contentSuite":2,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":null,"ciphertextSize":"1048576","readyAt":null,"signer":{"id":"an id"},"signature":"64 bytes","rekey":null,"originDropped":null},"metadataSigner":{"id":"an id"},"metadataSignature":"64 bytes","metadataRekey":null,"metadataOriginDropped":null},{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"file","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":null,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","status":"ready","objectStatus":"ready","contentSuite":3,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":null,"ciphertextSize":"1048576","readyAt":null,"signer":{"id":"an id"},"signature":"64 bytes","rekey":null,"originDropped":null},"metadataSigner":{"id":"an id"},"metadataSignature":"64 bytes","metadataRekey":null,"metadataOriginDropped":null}]}"`,
+    );
+    expect(await get(`${at}/versions/${versions[2]}/url`)).toMatchInlineSnapshot(
+        `"{"url":"https://store.test/get?for=900","urlExpiresAt":"a time","node":{"id":"an id","workspaceId":"an id","parentId":"an id","kind":"file","keyEpoch":1,"parentKeyEpoch":1,"keyEnvelope":"72 bytes","prevKeyEnvelope":null,"prevKeyEpoch":null,"prevParentKeyEpoch":null,"metadataVersion":1,"metadataEnvelope":"100 bytes","trashedAt":null,"changeSeq":null,"createdAt":"a time","updatedAt":"a time","envelopeSuite":1,"currentVersion":{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","status":"ready","objectStatus":"ready","contentSuite":3,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":null,"ciphertextSize":"1048576","readyAt":null,"signer":{"id":"an id"},"signature":"64 bytes","rekey":null,"originDropped":null},"metadataSigner":{"id":"an id"},"metadataSignature":"64 bytes","metadataRekey":null,"metadataOriginDropped":null},"version":{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","status":"ready","objectStatus":"ready","contentSuite":3,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","plaintextSize":null,"ciphertextSize":"1048576","readyAt":null,"signer":{"id":"an id"},"signature":"64 bytes","rekey":null,"originDropped":null}}"`,
+    );
+    expect(await post(`${at}/versions/urls`, { versionIds: versions })).toMatchInlineSnapshot(
+        `"{"urls":[{"versionId":"an id","url":"https://store.test/get?for=900"},{"versionId":"an id","url":"https://store.test/get?for=900"},{"versionId":"an id","url":"https://store.test/get?for=900"}],"urlExpiresAt":"a time"}"`,
+    );
+    expect(await get(`${at}/thumbnails?versions=${versions.join()}`)).toMatchInlineSnapshot(
+        `"{"urls":[{"versionId":"an id","url":"https://store.test/get?for=900"},{"versionId":"an id","url":"https://store.test/get?for=900"},{"versionId":"an id","url":"https://store.test/get?for=900"}],"urlExpiresAt":"a time"}"`,
+    );
 });
 
 test('while it waits to be taken in, in a key change, and in what is kept of it', async () => {
@@ -165,7 +195,9 @@ test('while it waits to be taken in, in a key change, and in what is kept of it'
     const started = await sent.startReceiving(input.visit, input.id);
     if (started.status !== 'ok') throw new Error(started.status);
     await sent.finishReceiving(started.row, input.object.ciphertextSize);
-    expect(await get('/drive/add-links/waiting')).toMatchInlineSnapshot();
+    expect(await get('/drive/add-links/waiting')).toMatchInlineSnapshot(
+        `"{"links":[{"id":"an id","workspaceId":"an id","nodeId":"an id","generation":1,"record":"200 bytes","ended":false,"path":["an id","an id"],"trashed":[]}],"files":[{"id":"an id","linkId":"an id","objectId":"an id","keyEnvelope":"1704 bytes","body":"340 bytes","contentSuite":3,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","ciphertextSize":"1048576","receivedAt":"a time","url":"https://store.test/get?for=3600","urlExpiresAt":"a time"}],"after":null}"`,
+    );
 
     const { nodes } = (
         await edge.db.$client.query(
@@ -180,10 +212,14 @@ test('while it waits to be taken in, in a key change, and in what is kept of it'
         JSON.stringify(
             items.flatMap((item) => item.versions).sort((a, b) => a.contentSuite - b.contentSuite),
         );
-    expect(versionsOf(look.items)).toMatchInlineSnapshot();
+    expect(versionsOf(look.items)).toMatchInlineSnapshot(
+        `"[{"id":"an id","objectId":"an id","contentSuite":1,"contentKeyEnvelope":"72 bytes","origin":null},{"id":"an id","objectId":"an id","contentSuite":2,"contentKeyEnvelope":"84 bytes","origin":null},{"id":"an id","objectId":"an id","contentSuite":3,"contentKeyEnvelope":"84 bytes","origin":null}]"`,
+    );
     await post(`/drive/nodes/${folder.id}/rotation`, { workspaceId });
     const work = JSON.parse(
         await get(`/drive/nodes/${folder.id}/rotation/work?workspaceId=${workspaceId}`),
     );
-    expect(versionsOf(work.nodes)).toMatchInlineSnapshot();
+    expect(versionsOf(work.nodes)).toMatchInlineSnapshot(
+        `"[{"id":"an id","objectId":"an id","contentKeyEnvelope":"72 bytes","contentSuite":1,"plaintextSize":"1048560","signer":{"id":"an id"},"signature":"64 bytes","rekey":null},{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","contentSuite":2,"plaintextSize":null,"signer":{"id":"an id"},"signature":"64 bytes","rekey":null},{"id":"an id","objectId":"an id","contentKeyEnvelope":"84 bytes","contentSuite":3,"plaintextSize":null,"signer":{"id":"an id"},"signature":"64 bytes","rekey":null}]"`,
+    );
 });
