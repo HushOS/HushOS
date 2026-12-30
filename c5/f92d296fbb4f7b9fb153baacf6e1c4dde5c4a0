@@ -1,0 +1,21 @@
+apps/web/src/lib/api/admin.db.test.ts
+  s_4677cab5ae2f49::t_9e539c4eb1f2dd 158
+packages/db/src/admin.ts
+  s_4677cab5ae2f49::t_450b370ae40759 61,63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c5f92d296fbb4f7b9fb153baacf6e1c4dde5c4a0",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
