@@ -682,6 +682,8 @@ public actor FamilySync: FamilyJudge {
         public var filesGeneration: UInt64? = nil
         /* Why a `.failed` sync failed; nil for any other state. */
         public var cause: FailureCause? { if case .failed(_, let cause) = state { cause } else { nil } }
+        /* Nobody said anything of the family (`Offline.unanswered`): less than `.noAnswer`, which is also a check that was cancelled. */
+        var unanswered = false
 
         public init(state: FamilyState, revision: UInt64, filesGeneration: UInt64? = nil) {
             self.state = state
@@ -703,8 +705,11 @@ public actor FamilySync: FamilyJudge {
 
     /* `run` in the family's turn, with its revision. */
     func revisedRun(_ summary: GroupSummary, observed: UInt64? = nil) async -> Revised {
+        failedUnanswered.remove(summary.id)
         let state = await run(summary)
-        return Revised(state: state, revision: Self.revise(), filesGeneration: observed)
+        var revised = Revised(state: state, revision: Self.revise(), filesGeneration: observed)
+        revised.unanswered = state.unanswered && failedUnanswered.contains(summary.id)
+        return revised
     }
 
     /*
@@ -723,6 +728,9 @@ public actor FamilySync: FamilyJudge {
         /* The server said this account isn't in the family, but this phone couldn't let go of it yet (its guard not stored). */
         case removal
     }
+
+    /* The families whose last sync failed because nobody said anything, for its `Revised` (set and read in the family's turn). */
+    private var failedUnanswered = Set<String>()
 
     public static func cause(of error: Error) -> FailureCause {
         if FamilyFilesSource.endsSession(error) { return .session }
@@ -876,6 +884,7 @@ public actor FamilySync: FamilyJudge {
         if cause == .refusal { await refuse(groupId) }
         // A 401: kept for the app (takeEnded), which asks whether the session ended.
         if endsSession(error) { endedBy = error }
+        if Offline.unanswered(error) { failedUnanswered.insert(groupId) }
         return .failed(FamilyWords.error(error), cause)
     }
 

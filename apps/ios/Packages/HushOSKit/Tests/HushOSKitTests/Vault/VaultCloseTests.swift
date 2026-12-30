@@ -487,8 +487,7 @@ extension OnFakeDrive {
 }
 }
 
-/* Answers whole, and ends the session before whoever asked hears of it. */
-/* Answers in full. */
+/* Answers in full, and not before whoever asked waits for it: one that is quicker is gone on with at once, and the session isn't ended between (`EndsBeforeItGoesOn`). */
 private final class AnswersAtOnce: URLProtocol {
     static let answered = Mutex(false)
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -498,8 +497,11 @@ private final class AnswersAtOnce: URLProtocol {
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: request.value(forHTTPHeaderField: "Range") == nil ? 200 : 206, httpVersion: nil,
                                                               headerFields: ["ETag": "\"part\"", "Content-Length": "\(body.count)"])!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body)
-        Self.answered.withLock { $0 = true }
-        client?.urlProtocolDidFinishLoading(self)
+        Thread.detachNewThread {
+            Thread.sleep(forTimeInterval: 0.05)
+            Self.answered.withLock { $0 = true }
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
     }
     override func stopLoading() {}
 }
