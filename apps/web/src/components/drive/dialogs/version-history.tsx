@@ -1,6 +1,6 @@
 import type { HistoryPage } from '@hushos/drive/api';
 import type { DriveClient, DriveNode } from '@hushos/drive/client';
-import { recordIssues, type IntegrityIssue } from '@hushos/drive/trust';
+import { PENDING, recordIssues, type IntegrityIssue } from '@hushos/drive/trust';
 import {
     useInfiniteQuery,
     useQueries,
@@ -9,7 +9,7 @@ import {
     type QueryClient,
 } from '@tanstack/react-query';
 import { DownloadIcon, EyeIcon, InfoIcon, RotateCcwIcon, Trash2Icon } from 'lucide-react';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { Fact } from '@/components/drive/fact';
 import { NodeMoreMenu, type MenuEntry } from '@/components/drive/node-actions';
 import { firstName } from '@/components/drive/sharing/add-someone';
@@ -59,7 +59,7 @@ import {
     whenExactly,
     whenListed,
 } from '@/lib/drive/version-words';
-import { noAnswer } from '@/lib/platform/no-answer';
+import { goesWhenRefused, noAnswer, unreadable } from '@/lib/platform/no-answer';
 import { cue } from '@/lib/platform/sounds';
 import {
     changedByLabel,
@@ -72,28 +72,54 @@ import {
  * A file's versions where the server keeps more than one (docs/version-history-design.md 7): newest first under their
  * days, a page at a time as it is scrolled. A row says who wrote it once that is checked, and nothing before. Restore
  * makes a new version on top, so nothing is lost by it and it asks nothing.
+ *
+ * What the person sees and what is read meanwhile are kept apart:
+ * - Pinned at the press: the version open in the viewer, its bytes, and which version was the file then; a menu's
+ *   entries, as they stood when it opened; what a question named, with the server's figures. An act goes by these
+ *   alone, so whatever changed since is refused, never put aside unseen.
+ * - Following the server, read again on every change here, on focus and while a version is open: the rows, their
+ *   checks, the figures, and so whether the open one is the file, when it was replaced and whether it is there.
  */
 
 type Page = Awaited<ReturnType<DriveClient['versionsPage']>>;
 type Version = Page['versions'][number];
-/* By `recordOf`. */
+/* By each version's `checkedOf`: a verdict is for that alone. */
 type Checks = Awaited<ReturnType<DriveClient['checkVersions']>>;
 
 const cameAt = (version: Version) => version.readyAt ?? version.createdAt;
-/* The file as of one version: its content (size, thumbnail) is that version's. */
-const asOf = (node: DriveNode, version: Version): DriveNode => ({
-    ...node,
-    currentVersion: version,
-    content: version.content,
-});
+/*
+ * The file as of one version, for the viewer and a download: its bytes, and its own check, never the one of the row
+ * in the folder. Not checked yet until that is in.
+ */
+function asOf(node: DriveNode, version: Version, check: ReturnType<Checks['get']>): DriveNode {
+    const { integrity } = node;
+    return {
+        ...node,
+        currentVersion: version,
+        content: version.content,
+        integrity: !integrity
+            ? null
+            : integrity === PENDING || !check
+              ? PENDING
+              : {
+                    metadata: integrity.metadata,
+                    version: check.integrity,
+                    rekeyed: {
+                        metadata: integrity.rekeyed?.metadata ?? null,
+                        version: check.rekeyed,
+                    },
+                },
+    };
+}
 const sizeOf = ({ content }: Version) =>
     content ? formatBytes(content.plaintextSize) : 'Size unknown';
 
-/* What a check was of: the same version signed again is another. */
-const recordOf = ({ id, signature }: Pick<Version, 'id' | 'signature'>) => `${id}.${signature}`;
-/* Of all pages, by record. */
+/* Of all pages. */
 const together = (pages: { data?: Checks | undefined }[]): Checks =>
     new Map(pages.flatMap(({ data }) => (data ? [...data] : [])));
+
+/* A version open in the viewer, and which one was the file when it was opened: Restore puts back over that alone. */
+type Viewing = { version: Version; over: string | undefined };
 
 /* Counts the dialog's openings, each with its own list. */
 let openings = 0;
@@ -117,9 +143,9 @@ export function VersionHistory({
     const [openedAt] = useState(() => Date.now());
     const [opening] = useState(() => ++openings);
     const [pending, setPending] = useState<'restore' | 'delete' | null>(null);
-    const [viewing, setViewing] = useState<Version | null>(null);
+    const [viewing, setViewing] = useState<Viewing | null>(null);
     const [lost, setLost] = useState(false);
-    const [detailed, setDetailed] = useState<Version | null>(null);
+    const [detailed, setDetailed] = useState({ id: '', open: false });
     const [asking, setAsking] = useState<Asked | null>(null);
     const key = [...driveKeys.versions(node.id), 'history', opening];
     const list = useInfiniteQuery({
@@ -131,15 +157,16 @@ export function VersionHistory({
         staleTime: 0,
         gcTime: 0,
         refetchInterval: viewing ? LOOK_AGAIN_MS : false,
+        ...goesWhenRefused,
     });
     const pages = list.data?.pages ?? [];
     const answers = useQueries({
         queries: pages.map((page) => ({
-            queryKey: [...key, 'checks', page.keyEpoch, page.versions.map(recordOf).join()],
+            queryKey: [...key, 'checks', page.versions.map((version) => version.checkedOf).join()],
             queryFn: async (): Promise<Checks> => {
                 const found = await clientFor(node.workspaceId).checkVersions(page);
                 return new Map(
-                    page.versions.map((version) => [recordOf(version), found.get(version.id)!]),
+                    page.versions.map((version) => [version.checkedOf, found.get(version.id)!]),
                 );
             },
             staleTime: 0,
@@ -147,36 +174,40 @@ export function VersionHistory({
         })),
         combine: together,
     });
-    // One more or less moves every page, which is then checked again: a record says what it said until that is in.
+    // One more or less moves every page, which is then checked again: one with the same `checkedOf` says what it said till then.
     const [checked, setChecked] = useState<Checks>(new Map());
-    const news = [...answers].filter(([record, check]) => checked.get(record) !== check);
+    const news = [...answers].filter(([of, check]) => checked.get(of) !== check);
     if (news.length) setChecked(new Map([...checked, ...news]));
     // Whose drive this isn't isn't told how long it keeps them.
     const time = useQuery({
         queryKey: driveKeys.versionTime(node.workspaceId),
         queryFn: () => driveApi.versionTime(node.workspaceId),
-        retry: false,
+        ...goesWhenRefused,
     }).data;
 
-    // A list that failed to be read again isn't acted on: what it shows may be gone. Nor is one after a refusal.
-    const stale = list.isRefetchError && !noAnswer(list.error);
-    const rows = stale ? [] : pages.flatMap(({ versions }) => versions);
-    const present = rows.find((version) => version.current);
+    // Nothing is left of them after a refusal (`goesWhenRefused`); without an answer they stay.
+    const rows = pages.flatMap(({ versions }) => versions);
     const [first] = pages;
-    const all = stale ? undefined : first?.earlier;
+    const all = first?.earlier;
+    const present = all?.currentVersionId;
+    // False once this account is told of the present version alone: one that isn't listed may well be there.
+    const whole = pages.length > 0 && pages.every((page) => page.whole);
 
     // The open version was deleted somewhere else, or this account may not see it any more: the viewer closes. Only
     // an answer says so, and one with the page it would be on by now.
     const { isFetching, hasNextPage, fetchNextPage, isError, error } = list;
-    const unseen = viewing !== null && !isFetching && !rows.some(({ id }) => id === viewing.id);
+    const rowOf = (id: string) => rows.find((version) => version.id === id);
+    const unseen = viewing !== null && !isFetching && !rowOf(viewing.version.id);
     const lookOn = unseen && !isError && hasNextPage;
     if (unseen && !lookOn && !(isError && noAnswer(error))) {
         setViewing(null);
-        setLost(!isError);
+        setLost(!isError && whole);
     }
     useEffect(() => {
         if (lookOn) void fetchNextPage();
     }, [lookOn, fetchNextPage]);
+    const shown = viewing && (rowOf(viewing.version.id) ?? viewing.version);
+    const detail = rowOf(detailed.id);
 
     async function refresh() {
         settleAfterWrite(queryClient);
@@ -187,21 +218,24 @@ export function VersionHistory({
     }
     // Both are held to the session they begin in: once a sign-out starts, in any tab, or the device locks, nothing is
     // sent and an answer still on its way says nothing.
-    async function restore(version: Version) {
+    async function restore(version: Version, over: string) {
         const stands = sessionNow();
-        if (!stands() || !present) return;
+        if (!stands()) return;
         setPending('restore');
         try {
             const made = await writableClientFor(node.workspaceId).restoreVersion(
-                asOf(node, present),
+                node,
                 version.id,
+                over,
             );
             if (!stands()) return;
             cue('success');
-            sayRestored(queryClient, made, present.id, `Restored ${versionFrom(cameAt(version))}`);
+            sayRestored(queryClient, made, over, `Restored ${versionFrom(cameAt(version))}`);
             onOpenChange(false);
         } catch (error) {
             if (!stands()) return;
+            // Another is the file by now: they look at the list first.
+            if ((error as { code?: unknown }).code === 'stale') setViewing(null);
             cue('error');
             toast.add({
                 type: 'error',
@@ -217,21 +251,22 @@ export function VersionHistory({
         const stands = sessionNow();
         if (!stands()) return;
         setPending('delete');
-        const client = writableClientFor(node.workspaceId);
-        const said = () => {
+        const done = () => {
             cue('close');
             const many = asked.kind === 'all' && asked.versions !== 1;
             toast.add({ type: 'success', title: many ? 'Versions deleted' : 'Version deleted' });
         };
         try {
+            // Refused here already where the folder can't be written any more.
+            const client = writableClientFor(node.workspaceId);
             if (asked.kind === 'one') await client.discardVersion(node, asked.version.id);
             else await client.discardHistory(node, asked.currentId, asked);
-            if (stands()) said();
+            if (stands()) done();
         } catch (error) {
             // It may have been done and only its answer lost: what is there now says so.
-            const done = noAnswer(error) && stands() && (await isGone(client, node, asked));
+            const gone = noAnswer(error) && stands() && (await isGone(node, asked));
             if (!stands()) return;
-            if (done) return said();
+            if (gone) return done();
             cue('error');
             toast.add({
                 type: 'error',
@@ -244,26 +279,29 @@ export function VersionHistory({
         }
     }
 
-    const said = (version: Version) => saidOf(version, checked.get(recordOf(version)), names);
+    const said = (version: Version) => saidOf(version, checked.get(version.checkedOf), names);
     const view = (version: Version) => {
         setLost(false);
-        setViewing(version);
+        setViewing({ version, over: present });
     };
-    const download = (version: Version) => void downloadAsShown(asOf(node, version), { ask: true });
+    const fileAsOf = (version: Version) => asOf(node, version, checked.get(version.checkedOf));
+    const download = (version: Version) => void downloadAsShown(fileAsOf(version), { ask: true });
     const entriesFor = (version: Version): MenuEntry[][] => {
         const there = version.objectStatus === 'ready';
-        const mayRestore = there && writable && !version.current && pending === null;
         const open = { label: 'Open', icon: EyeIcon, onSelect: () => view(version) };
-        const back = {
-            label: 'Restore',
-            icon: RotateCcwIcon,
-            onSelect: () => void restore(version),
-        };
+        const back =
+            there && writable && present && !version.current && pending === null
+                ? {
+                      label: 'Restore',
+                      icon: RotateCcwIcon,
+                      onSelect: () => void restore(version, present),
+                  }
+                : null;
         const save = { label: 'Download', icon: DownloadIcon, onSelect: () => download(version) };
         const details = {
             label: 'Details',
             icon: InfoIcon,
-            onSelect: () => setDetailed(version),
+            onSelect: () => setDetailed({ id: version.id, open: true }),
         };
         const away = {
             label: 'Delete',
@@ -273,7 +311,7 @@ export function VersionHistory({
         };
         const mayDelete = writable && !version.current && version.mayDelete && pending === null;
         return [
-            [...(there ? [open] : []), ...(mayRestore ? [back] : []), ...(there ? [save] : [])],
+            [...(there ? [open] : []), ...(back ? [back] : []), ...(there ? [save] : [])],
             [details],
             mayDelete ? [away] : [],
         ].filter(({ length }) => length > 0);
@@ -293,7 +331,7 @@ export function VersionHistory({
                               if (pending !== null) return;
                               setAsking({
                                   kind: 'all',
-                                  currentId: present.id,
+                                  currentId: present,
                                   versions: all.versions,
                                   versionChanges: changes,
                               });
@@ -302,7 +340,7 @@ export function VersionHistory({
                   ],
               ]
             : [];
-    const kept = !hasNextPage && !stale ? keptWords(time) : null;
+    const kept = keptWords(time);
     return (
         <>
             <DialogHeader>
@@ -313,7 +351,7 @@ export function VersionHistory({
             {away.length > 0 && (
                 // Beside the button that closes the dialog.
                 <div className="absolute top-3.5 right-13 pointer-coarse:top-2.5 pointer-coarse:right-14 sm:top-4.5 sm:right-14 sm:pointer-coarse:top-3.5 sm:pointer-coarse:right-15">
-                    <NodeMoreMenu name="these versions" entries={away} />
+                    <PinnedMenu name="these versions" entries={away} />
                 </div>
             )}
             {lost && (
@@ -327,7 +365,7 @@ export function VersionHistory({
                         <Spinner />
                     </div>
                 )}
-                {(list.isLoadingError || stale) && (
+                {unreadable(list) && (
                     <p className="px-3 py-5 text-sm text-destructive">{driveError(list.error)}</p>
                 )}
                 <ul className="flex flex-col">
@@ -355,14 +393,14 @@ export function VersionHistory({
                         );
                     })}
                 </ul>
-                {hasNextPage && !stale && (
+                {hasNextPage && (
                     <More
                         failed={list.isFetchNextPageError}
                         busy={isFetching}
                         onMore={fetchNextPage}
                     />
                 )}
-                {present && !hasNextPage && (
+                {whole && !hasNextPage && (
                     <p className="px-3 pt-4 pb-1 text-[13px] text-muted-foreground">
                         {rows.length === 1 && 'No earlier versions yet. '}
                         {kept}
@@ -376,40 +414,43 @@ export function VersionHistory({
             </DialogFooter>
             <Preview
                 files={[]}
-                current={viewing ? asOf(node, viewing) : null}
+                current={shown && fileAsOf(shown)}
                 onChange={(next) => !next && setViewing(null)}
                 onDownload={(shown) => void downloadAsShown(shown, { ask: true })}
                 version={
-                    viewing && !viewing.current
+                    viewing && shown && !shown.current
                         ? {
                               meta: [
-                                  whenExactly(cameAt(viewing)),
-                                  said(viewing).writer?.name,
-                                  sizeOf(viewing),
+                                  whenExactly(cameAt(shown)),
+                                  said(shown).writer?.name,
+                                  sizeOf(shown),
                               ]
                                   .filter(Boolean)
                                   .join(' · '),
-                              banner: viewing.supersededAt
-                                  ? `Replaced ${whenExactly(viewing.supersededAt, { lower: true })}.`
+                              banner: shown.supersededAt
+                                  ? `Replaced ${whenExactly(shown.supersededAt, { lower: true })}.`
                                   : '',
                               restoring: pending === 'restore',
-                              onRestore: writable ? () => void restore(viewing) : undefined,
+                              onRestore:
+                                  writable && viewing.over
+                                      ? () => void restore(viewing.version, viewing.over!)
+                                      : undefined,
                           }
                         : undefined
                 }
             />
             <Dialog
-                open={detailed !== null && rows.some(({ id }) => id === detailed.id)}
-                onOpenChange={(open) => !open && setDetailed(null)}
+                open={detailed.open && detail !== undefined}
+                onOpenChange={(open) => !open && setDetailed({ ...detailed, open })}
             >
                 <DialogContent className="sm:max-w-[420px]">
-                    {detailed && (
+                    {detail && (
                         <Details
                             node={node}
-                            version={detailed}
-                            said={said(detailed)}
+                            version={detail}
+                            said={said(detail)}
                             names={names}
-                            stays={staysWords(detailed.stays, time)}
+                            stays={staysWords(detail.stays)}
                         />
                     )}
                 </DialogContent>
@@ -434,7 +475,8 @@ type Asked =
       };
 
 /* Whether what was to be deleted is, by the server's own list. */
-async function isGone(client: DriveClient, node: DriveNode, asked: Asked) {
+async function isGone(node: DriveNode, asked: Asked) {
+    const client = clientFor(node.workspaceId);
     const now =
         asked.kind === 'one'
             ? await client.versionsNow(node).catch(() => null)
@@ -499,6 +541,17 @@ function saidOf(version: Version, check: ReturnType<Checks['get']>, names: Signe
     return { issues, writer: issues.length ? null : versionWriter(version, check, names) };
 }
 
+/* What is chosen in it is done to the list as it stood when it opened. */
+function PinnedMenu({ name, entries }: { name: string; entries: MenuEntry[][] }) {
+    const [held, setHeld] = useState<MenuEntry[][] | null>(null);
+    const drawn = useRef(entries);
+    useEffect(() => {
+        drawn.current = entries;
+    });
+    const onOpenChange = useCallback((open: boolean) => setHeld(open ? drawn.current : null), []);
+    return <NodeMoreMenu name={name} entries={held ?? entries} onOpenChange={onOpenChange} />;
+}
+
 function Row({
     version,
     at,
@@ -549,7 +602,7 @@ function Row({
                 </span>
             </span>
             <span className="relative">
-                <NodeMoreMenu name={versionFrom(cameAt(version))} entries={entries} />
+                <PinnedMenu name={versionFrom(cameAt(version))} entries={entries} />
             </span>
         </li>
     );

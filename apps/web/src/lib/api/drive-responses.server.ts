@@ -391,7 +391,9 @@ export const historyResponse = t.Object({
     nextCursor: t.Nullable(t.String()),
     whole: t.Boolean(),
     versionChanges: t.Nullable(t.Integer()),
-    earlier: t.Optional(t.Object({ versions: t.Integer(), mayDelete: t.Boolean() })),
+    earlier: t.Optional(
+        t.Object({ versions: t.Integer(), mayDelete: t.Boolean(), currentVersionId: t.String() }),
+    ),
 });
 
 /* GET /drive/nodes/:id/shares. */

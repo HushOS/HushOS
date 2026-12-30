@@ -6,34 +6,28 @@ import { formatDay, formatTime, formatWhen } from '@/lib/drive/drive';
 
 const DAY_MS = 86_400_000;
 
-/*
- * What is kept, by the drive's time as it counts now: null where that can't be told. Without a plan age alone counts,
- * and nothing goes for space.
- */
+/* What is kept, by the drive's time as it counts now: null where that can't be told. */
 export function keptWords(time: VersionTimeView | undefined): string | null {
     if (!time?.now) return null;
     const rule = (keep: VersionTime) =>
-        `every version is kept for 30 days${keep === '30 days' ? '' : `, then one a month for ${keep}`}`;
-    if (time.goesAt) return `From ${formatDay(time.goesAt)}, ${rule('30 days')}.`;
-    if (time.changesAt)
-        return `From ${formatDay(time.changesAt)}, ${rule(time.chosen)}, while there’s room.`;
-    return `E${rule(time.now).slice(1)}${byAgeAlone(time) ? '' : ', while there’s room'}.`;
+        `ersions are kept for 30 days${keep === '30 days' ? '' : `, then one a month for ${keep}`}, while there’s room.`;
+    if (time.goesAt) return `From ${formatDay(time.goesAt)}, v${rule('30 days')}`;
+    if (time.changesAt) return `From ${formatDay(time.changesAt)}, v${rule(time.chosen)}`;
+    return `V${rule(time.now)}`;
 }
-/* Something longer was chosen than counts: there is no plan. */
-export const byAgeAlone = ({ now, chosen, changesAt }: VersionTimeView) =>
-    now === '30 days' && chosen !== '30 days' && changesAt === null;
 
 type Stays = { until: string; atLeast: boolean } | null | undefined;
 /* For a version's details. Null where nobody can say. */
-export function staysWords(stays: Stays, time: VersionTimeView | undefined) {
-    if (!stays) return null;
-    const until = `${stays.atLeast ? 'At least until' : 'Until'} ${formatDay(stays.until)}`;
-    return time && byAgeAlone(time) ? until : `${until}, while there’s room`;
-}
+export const staysWords = (stays: Stays) =>
+    stays
+        ? `${stays.atLeast ? 'At least until' : 'Until'} ${formatDay(stays.until)}, while there’s room`
+        : null;
+const dayMonth = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
 /* On its row only in its last week, and only where that is the day. */
 export function goesWords(stays: Stays, now: number) {
     if (!stays || stays.atLeast) return null;
-    return Date.parse(stays.until) - now < 7 * DAY_MS ? `Goes ${formatDay(stays.until)}` : null;
+    const until = new Date(stays.until);
+    return until.getTime() - now < 7 * DAY_MS ? `Goes ${dayMonth.format(until)}` : null;
 }
 
 const month = new Intl.DateTimeFormat('en-GB', { month: 'long' });

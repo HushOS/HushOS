@@ -1524,7 +1524,10 @@ export async function listHistory(
         nextCursor: page.nextCursor,
         whole: page.whole,
         versionChanges: page.versionChanges,
-        ...(page.earlier && { earlier: page.earlier }),
+        ...(page.earlier &&
+            page.currentVersionId && {
+                earlier: { ...page.earlier, currentVersionId: page.currentVersionId },
+            }),
     } satisfies HistoryPage;
 }
 

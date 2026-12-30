@@ -896,6 +896,15 @@ function familyGrant(grant: { record?: ShareRecordView | null; recordDigest?: st
     return Boolean(grant.record || grant.recordDigest);
 }
 
+/*
+ * All that a check of a version goes by, and whom it can name, as one digest: what was said of one is never said of
+ * a record the server words differently later.
+ */
+async function checkedOf(keyEpoch: number, version: ListedVersion) {
+    const all = JSON.stringify([keyEpoch, signedVersionOf(version), version.signer, version.rekey]);
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(all));
+    return btoa(String.fromCharCode(...new Uint8Array(hash)));
+}
 /* SHA-256 of a record's statement (Base64url in, Base64url out): what a family folder's list holds. */
 async function recordDigest(statement: string) {
     const bytes = Uint8Array.from(
@@ -5306,17 +5315,21 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const read = await api.history(now.workspaceId, now.id, after, false);
             return { ...read, listed: withPastKeys(read, new Map()) };
         });
-        const { nextCursor, versionChanges, earlier, listed } = page;
+        const { nextCursor, whole, versionChanges, earlier, listed } = page;
         return {
             node,
             keyEpoch,
             nextCursor,
+            whole,
             versionChanges,
             earlier,
-            versions: listed.map((version, index) => ({
-                ...version,
-                content: contentOf(opened[index]!),
-            })),
+            versions: await Promise.all(
+                listed.map(async (version, index) => ({
+                    ...version,
+                    content: contentOf(opened[index]!),
+                    checkedOf: await checkedOf(keyEpoch, version),
+                })),
+            ),
         };
     }
     /* By each version's id. One that couldn't be checked says so. */
@@ -5349,14 +5362,19 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * sealed again under the file's present key. After a key change that came between, the file is read again and it
      * goes once more, as long as the version it takes the place of is the one the person saw.
      */
-    async function restoreVersion(node: DriveNode, versionId: string) {
+    async function restoreVersion(
+        node: DriveNode,
+        versionId: string,
+        /* The version that was the file when they looked: refused as `stale` once another is. */
+        over = node.currentVersion?.id,
+    ) {
         const startedIn = session;
         const { id, seed } = await newId('version', node.workspaceId);
         const wait = newWait();
         for (let again = true; ; again = false) {
             await pastKeyChange(node.workspaceId, startedIn);
             try {
-                return await restoreOnce(node, versionId, { id, seed }, startedIn, wait);
+                return await restoreOnce(node, versionId, over, { id, seed }, startedIn, wait);
             } catch (error) {
                 if (!again || !keyMoved(error)) throw error;
             }
@@ -5365,6 +5383,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function restoreOnce(
         node: DriveNode,
         versionId: string,
+        over: string | undefined,
         made: { id: string; seed: string },
         startedIn: number,
         wait: ActWait,
@@ -5373,8 +5392,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         await ready(ws);
         const now = await lookAgain(node);
         const present = now?.currentVersion?.id;
-        if (!present || present !== node.currentVersion?.id)
-            throw new DriveApiError(FILE_CHANGED, 'stale', 409);
+        if (!present || present !== over) throw new DriveApiError(FILE_CHANGED, 'stale', 409);
         // One shared by itself opens by its share: no folder's key here opens the row's.
         const alone = inOthersDrive(ws) && (await sharedAlone(now.id));
         const from = await lastBeforeSeal(ws, startedIn, async () =>
