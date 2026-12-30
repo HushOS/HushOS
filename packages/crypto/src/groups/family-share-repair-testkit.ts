@@ -9,13 +9,18 @@ import {
     ONLY_MANAGERS_REPAIR,
     UNLINKED_LIST,
     checkMark,
+    endsFamilyEntry,
     markAfterRead,
     repairFamilyShares,
     replaceFamilyShares,
     rostersOnChain,
     verifyFamilyShares,
+    writeFamilyShares,
+    type FamilyEnd,
+    type FamilyListEntry,
     type FamilySharesDocument,
     type FamilySharesMark,
+    type VerifiedFamilyShares,
 } from './family-shares';
 
 /*
@@ -46,7 +51,7 @@ export type RepairCase = { name: string } & (
           documentVersion: number;
           mark: FamilySharesMark | null;
           live: string[];
-          ended: { nodeId: string; grantee: string }[];
+          ended: FamilyEnd[];
           expected:
               | { refused: Refusal }
               | { none: true }
@@ -70,6 +75,23 @@ export type RepairFixtures = {
     };
     head: number;
     cases: RepairCase[];
+    /* Whether an end takes an entry off (endsFamilyEntry), which the edit, a later try and the repair go by. */
+    ends: { name: string; end: FamilyEnd; entry: FamilyListEntry; taken: boolean }[];
+    sequences: ListSequence[];
+};
+/*
+ * One list, edited one after another, each by any client: `ends` off the entries as read and `add`
+ * on, signed as the next version, or nothing written where that changes nothing. After each, the
+ * entries with the version each was added at, and the statement's digest, the same in both languages.
+ */
+export type ListSequence = {
+    name: string;
+    steps: {
+        by: string;
+        ends: FamilyEnd[];
+        add: FamilyListEntry | null;
+        expected: { listVersion: number; digest: string; entries: [string, number][] };
+    }[];
 };
 
 const REFUSALS: Record<string, Refusal> = {
@@ -196,4 +218,39 @@ export async function judgeCase(fixtures: RepairFixtures, each: RepairCase) {
     const got = JSON.stringify(await outcome(fixtures, each));
     if (got !== JSON.stringify(each.expected))
         throw new Error(`${each.name}: expected ${JSON.stringify(each.expected)}, got ${got}`);
+}
+
+/* The list after each step of `sequence`, in the fixtures' terms. */
+export async function listAfter(
+    fixtures: RepairFixtures,
+    steps: Omit<ListSequence['steps'][number], 'expected'>[],
+) {
+    const chain = await headOf(fixtures);
+    const who = await person(1);
+    let current: VerifiedFamilyShares | null = null;
+    const after: ListSequence['steps'][number]['expected'][] = [];
+    for (const { ends, add } of steps) {
+        const read: FamilyListEntry[] = current?.list.entries ?? [];
+        const kept = read.filter(
+            (at) => at.digest !== add?.digest && !ends.some((end) => endsFamilyEntry(end, at)),
+        );
+        if (add || kept.length < read.length)
+            current = (
+                await writeFamilyShares({
+                    chain,
+                    workspaceId: fixtures.area,
+                    current,
+                    entries: add ? [...kept, add] : kept,
+                    writerUserId: who.userId,
+                    signer: who.signer,
+                    signerMlDsaPublicKey: who.mlDsaPublicKey,
+                })
+            ).verified;
+        after.push({
+            listVersion: current?.list.listVersion ?? 0,
+            digest: current?.digest ?? '',
+            entries: (current?.list.entries ?? []).map((at) => [at.digest, at.addedAt]),
+        });
+    }
+    return after;
 }

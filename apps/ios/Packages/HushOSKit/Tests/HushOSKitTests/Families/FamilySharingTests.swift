@@ -703,7 +703,7 @@ extension OnFakeDrive {
             #expect(parsed.granterUserId == m.me.lowercased())
             // The list on the server, opened and checked as any device reads it, names the link's record.
             let listed = try await m.phone.vault.checkList(m.family.workspaceId, read: try await m.phone.vault.readList(m.family.workspaceId))
-            #expect(listed == [FamilyListEntry(digest: try shareRecordDigest(record: record), nodeId: file.id.lowercased(), grantee: try linkGrantee(linkId: made.link.id))])
+            #expect(listed == [FamilyListEntry(digest: try shareRecordDigest(record: record), nodeId: file.id.lowercased(), grantee: try linkGrantee(linkId: made.link.id), addedAt: 1)])
         }
 
         /*
@@ -2865,7 +2865,7 @@ extension OnFakeDrive {
             let linkId = post["linkId"] as? String
             let grantee = asLink ? try linkGrantee(linkId: try #require(linkId)) : m.grace.userId.lowercased()
             let entries = try await vault.checkList(m.family.workspaceId, read: try await vault.readList(m.family.workspaceId))
-            #expect(entries == [FamilyListEntry(digest: try shareRecordDigest(record: record.signed), nodeId: cleaned.item.id, grantee: grantee)])
+            #expect(entries == [FamilyListEntry(digest: try shareRecordDigest(record: record.signed), nodeId: cleaned.item.id, grantee: grantee, addedAt: 1)])
 
             // New keys for the copy: what it is shared with is sealed again, not ended.
             let epoch = try #require(m.server.node(cleaned.item.id)).keyEpoch + 1

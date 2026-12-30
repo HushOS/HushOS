@@ -252,6 +252,36 @@ describe('a list of shares that doesn’t follow the one a device saw', () => {
     });
 });
 
+describe('a share ended while its list could not be written', () => {
+    test('is taken off later, and the very same one its maker shares again since is carried by the next key change', async () => {
+        const { f, a, m, three, ws } = await shared();
+        const share = async () =>
+            m.client.share(await nodeOn(m, three.id), contact(f.dave), 'viewer');
+        expect((await share()).listed).toBe(true);
+        const onThree = async () =>
+            (await listOf(f.a, ws)).entries.filter((at) => at.nodeId === three.id);
+        const [before] = await onThree();
+        const put = f.a.driveApi.putDocument.bind(f.a.driveApi);
+        f.a.driveApi.putDocument = async () => {
+            throw new Error('offline');
+        };
+        const [served] = (await f.a.driveApi.nodeShares(ws, three.id)).shares;
+        expect(await a.client.revokeShare(await nodeOn(a, three.id), served!)).toEqual({
+            listed: false,
+        });
+        f.a.driveApi.putDocument = put;
+        expect(await sharesOf(f.a, ws, three.id)).toBe(0);
+        expect((await share()).listed).toBe(true);
+        expect(await a.client.retryFamilyRemovals(ws)).toBe(0);
+        const after = await onThree();
+        // The same record, at the version it was listed at again.
+        expect(after).toEqual([{ ...before!, addedAt: expect.any(Number) }]);
+        expect(after[0]!.addedAt!).toBeGreaterThan(before!.addedAt!);
+        expect(await a.client.rekeyItem(ws, three.id)).toBe('rekeyed');
+        expect(await sharesOf(f.a, ws, three.id)).toBe(1);
+    });
+});
+
 describe('a member who wrote versions nobody saw, then is removed', () => {
     test('the removal lands; a member’s walk gives new keys to all but the shared items, which wait for the manager’s device', async () => {
         const { f, ws } = await shared();

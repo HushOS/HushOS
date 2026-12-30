@@ -3,7 +3,8 @@
 //! `packages/crypto/scripts/family-share-repair-fixtures.ts`), decided here the same way. Each case
 //! is a check of a served list against a device's mark (`family_shares_check`), a repair of it by
 //! someone in the family (`family_shares_repair`), or a list put in place of one that didn't read
-//! (`family_shares_replace`). Regenerate with `bun run fixtures:groups`.
+//! (`family_shares_replace`). With them, what an end takes off the list (`ends_family_entry`), and
+//! lists edited one after another by the web and the phones. Regenerate with `bun run fixtures:groups`.
 
 mod common;
 
@@ -80,6 +81,30 @@ fn refusal(error: &str) -> &'static str {
     }
 }
 
+fn end_of(value: &Value) -> FamilyEnd {
+    let text = |field: &str| value[field].as_str().map(str::to_string);
+    FamilyEnd {
+        node_id: s(value, "nodeId"),
+        grantee: s(value, "grantee"),
+        digest: text("digest"),
+        added_at: value["addedAt"].as_u64(),
+        except: text("except"),
+    }
+}
+
+fn ends_of(value: &Value) -> Vec<FamilyEnd> {
+    value.as_array().unwrap().iter().map(end_of).collect()
+}
+
+fn entry_of(value: &Value) -> FamilyListEntry {
+    FamilyListEntry {
+        digest: s(value, "digest"),
+        node_id: s(value, "nodeId"),
+        grantee: s(value, "grantee"),
+        added_at: value["addedAt"].as_u64().unwrap_or(0),
+    }
+}
+
 /* What the case comes to here, in the fixtures' terms. */
 fn outcome(fixture: &Value, chain: &AcceptedRosters, rosters: &BTreeMap<u64, Roster>, case: &Value) -> Value {
     let area = s(fixture, "area");
@@ -130,16 +155,7 @@ fn outcome(fixture: &Value, chain: &AcceptedRosters, rosters: &BTreeMap<u64, Ros
             let who = person(case["writer"].as_u64().unwrap() as u8);
             let live: HashSet<String> =
                 case["live"].as_array().unwrap().iter().map(|at| at.as_str().unwrap().to_string()).collect();
-            let ended: Vec<FamilyListEntry> = case["ended"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|at| FamilyListEntry {
-                    digest: String::new(),
-                    node_id: s(at, "nodeId"),
-                    grantee: s(at, "grantee"),
-                })
-                .collect();
+            let ended = ends_of(&case["ended"]);
             match repair_family_shares(
                 chain,
                 &area,
@@ -193,8 +209,68 @@ fn every_shared_case_comes_out_as_the_web_decided_it() {
             .collect::<Vec<_>>(),
     );
     let cases = fixture["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 29);
+    assert_eq!(cases.len(), 30);
     for case in cases {
         assert_eq!(outcome(&fixture, &chain, &rosters, case), case["expected"], "{}", s(case, "name"));
+    }
+}
+
+#[test]
+fn an_end_takes_off_what_the_web_decided_it_does() {
+    let fixture = fixture();
+    let ends = fixture["ends"].as_array().unwrap();
+    assert_eq!(ends.len(), 14);
+    for each in ends {
+        let taken = ends_family_entry(&end_of(&each["end"]), &entry_of(&each["entry"]));
+        assert_eq!(Value::Bool(taken), each["taken"], "{}", s(each, "name"));
+    }
+}
+
+#[test]
+fn a_list_edited_by_the_web_and_the_phones_comes_out_the_same_here() {
+    let fixture = fixture();
+    let chain = head(&fixture);
+    let area = s(&fixture, "area");
+    let me = person(1);
+    let sequences = fixture["sequences"].as_array().unwrap();
+    assert_eq!(sequences.len(), 4);
+    for sequence in sequences {
+        let mut current: Option<VerifiedFamilyShares> = None;
+        for (at, step) in sequence["steps"].as_array().unwrap().iter().enumerate() {
+            let ends = ends_of(&step["ends"]);
+            let add = step["add"].is_object().then(|| entry_of(&step["add"]));
+            let read: Vec<FamilyListEntry> = current
+                .iter()
+                .flat_map(|current| &current.list.entries)
+                .map(|at| FamilyListEntry {
+                    digest: at.digest.clone(),
+                    node_id: at.node_id.clone(),
+                    grantee: at.grantee.clone(),
+                    added_at: at.added_at,
+                })
+                .collect();
+            let mut next: Vec<FamilyListEntry> = read
+                .iter()
+                .filter(|at| {
+                    add.as_ref().is_none_or(|add| add.digest != at.digest)
+                        && !ends.iter().any(|end| ends_family_entry(end, at))
+                })
+                .cloned()
+                .collect();
+            if add.is_some() || next.len() < read.len() {
+                next.extend(add);
+                let (_, verified) =
+                    write_family_shares(&chain, &area, current.as_ref(), &next, &me.user_id, &me.keys)
+                        .unwrap();
+                current = Some(verified);
+            }
+            let list = current.as_ref().unwrap();
+            let after = serde_json::json!({
+                "listVersion": list.list.list_version,
+                "digest": list.digest,
+                "entries": list.list.entries.iter().map(|at| (&at.digest, at.added_at)).collect::<Vec<_>>(),
+            });
+            assert_eq!(after, step["expected"], "{}, step {}", s(sequence, "name"), at + 1);
+        }
     }
 }

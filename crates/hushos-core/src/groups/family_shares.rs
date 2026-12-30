@@ -231,7 +231,12 @@ pub fn grantee_keys_digest(encryption_public_key: Vec<u8>, kem_public_key: Vec<u
 pub fn family_list_entry(record: &SignedShareRecord) -> CoreResult<FamilyListEntry> {
     let statement = decode("statement", &record.statement, None)?;
     let parsed = parse_share_record(&statement)?;
-    Ok(FamilyListEntry { digest: digest(&statement), node_id: parsed.node_id, grantee: parsed.grantee })
+    Ok(FamilyListEntry {
+        digest: digest(&statement),
+        node_id: parsed.node_id,
+        grantee: parsed.grantee,
+        added_at: 0,
+    })
 }
 
 /// SHA-256 of a record's statement, base64url: what a folder's list holds.
@@ -558,16 +563,62 @@ pub struct FamilyShareEntry {
     pub grantee: String,
 }
 
+impl FamilyShareEntry {
+    /* As a caller reads it, and hands it back where it stays. */
+    fn as_read(&self) -> FamilyListEntry {
+        FamilyListEntry {
+            digest: self.digest.clone(),
+            node_id: self.node_id.clone(),
+            grantee: self.grantee.clone(),
+            added_at: self.added_at,
+        }
+    }
+}
+
 /// One live share or link as the apps read and write a folder's list
 /// ([`AreaLedger::family_shares_check`], [`AreaLedger::family_shares_sign`]):
-/// its record's digest, and the item and recipient (a user id, or
-/// `link:<linkId>`) it is for.
+/// its record's digest, the item and recipient (a user id, or
+/// `link:<linkId>`) it is for, and the version it was added at: as read, for
+/// one that stays; 0 for one listed now, which gets the version it goes on at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FamilyListEntry {
     pub digest: String,
     pub node_id: String,
     pub grantee: String,
+    #[cfg_attr(feature = "uniffi", uniffi(default = 0))]
+    pub added_at: u64,
+}
+
+/// What an end, or a share made in place of others, takes off the list (the
+/// web's `FamilyEnd`): the entries of its item and recipient, only the record
+/// `digest` where it names one, and only those added up to the version
+/// `added_at` where it names one, never the record `except`. One listed later
+/// stays, whoever listed it, also for the very same record: sharing again
+/// lists it at a new version. With no `added_at` it is closed at the first
+/// version read for it, by whoever keeps it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct FamilyEnd {
+    pub node_id: String,
+    pub grantee: String,
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub digest: Option<String>,
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub added_at: Option<u64>,
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub except: Option<String>,
+}
+
+/// Whether `end` takes `entry` off the list (the web's `endsFamilyEntry`).
+/// An entry with no version (0) stays, unless the end asks for none.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn ends_family_entry(end: &FamilyEnd, entry: &FamilyListEntry) -> bool {
+    end.node_id == entry.node_id
+        && end.grantee == entry.grantee
+        && end.except.as_ref() != Some(&entry.digest)
+        && end.digest.as_ref().is_none_or(|digest| *digest == entry.digest)
+        && end.added_at.is_none_or(|through| entry.added_at >= 1 && entry.added_at <= through)
 }
 
 /* A recipient as the list names one: a user id, or `link:<linkId>`. */
@@ -702,11 +753,10 @@ pub fn verify_family_shares(
 }
 
 /// The list's next version by `writer_user_id`, signed (the web's
-/// `writeFamilyShares`): `entries` as the caller wants them
-/// ([`family_shares_merge`] on a conflict), each digest once (the same one for
-/// two items or recipients is refused), each new digest added at this version
-/// and each kept one at the version that added it, following `current` (none
-/// for the first). Signed only by a member active at the chain's head, under
+/// `writeFamilyShares`): `entries` as the caller wants them, each digest once
+/// (the same one for two items or recipients is refused): one that names the
+/// version `current` has it at keeps it, and any other is listed now, at this
+/// version, following `current` (none for the first). Signed only by a member active at the chain's head, under
 /// the keys their entry names. The document as JSON text, and what it verifies
 /// as. Not exported to the apps.
 #[doc(hidden)]
@@ -748,7 +798,10 @@ pub fn write_family_shares(
             .into_values()
             .map(|at| FamilyShareEntry {
                 digest: at.digest.clone(),
-                added_at: before.get(at.digest.as_str()).copied().unwrap_or(version),
+                added_at: match before.get(at.digest.as_str()) {
+                    Some(&added) if added == at.added_at => added,
+                    _ => version,
+                },
                 node_id: at.node_id.clone(),
                 grantee: at.grantee.clone(),
             })
@@ -766,40 +819,6 @@ pub fn write_family_shares(
         Some(current) => current.document_version.map(|number| number + 1),
     };
     Ok((document.to_string(), VerifiedFamilyShares { list, digest: digest(&statement), document_version }))
-}
-
-/// Three ways, as the tag list merges (design 3), on entries by digest: what
-/// the other writer holds (`theirs`), with what this one added since `base`
-/// and without what it removed. Sorted by digest.
-///
-/// ```
-/// use hushos_core::{family_shares_merge, FamilyListEntry};
-/// let at = |d: &str| FamilyListEntry { digest: d.into(), node_id: "n".into(), grantee: "g".into() };
-/// let s = |list: &[&str]| list.iter().map(|d| at(d)).collect::<Vec<_>>();
-/// // This device added c and removed a; the other writer added d.
-/// assert_eq!(family_shares_merge(s(&["a", "b"]), s(&["b", "c"]), s(&["a", "b", "d"])), s(&["b", "c", "d"]));
-/// ```
-#[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn family_shares_merge(
-    base: Vec<FamilyListEntry>,
-    mine: Vec<FamilyListEntry>,
-    theirs: Vec<FamilyListEntry>,
-) -> Vec<FamilyListEntry> {
-    let was: HashSet<&str> = base.iter().map(|at| at.digest.as_str()).collect();
-    let now: HashSet<&str> = mine.iter().map(|at| at.digest.as_str()).collect();
-    let mut out: BTreeMap<String, FamilyListEntry> =
-        theirs.into_iter().map(|at| (at.digest.clone(), at)).collect();
-    for at in &mine {
-        if !was.contains(at.digest.as_str()) {
-            out.insert(at.digest.clone(), at.clone());
-        }
-    }
-    for at in &base {
-        if !now.contains(at.digest.as_str()) {
-            out.remove(&at.digest);
-        }
-    }
-    out.into_values().collect()
 }
 
 /// A folder's list as a key change reads it (the web's `FamilyListRead`):
@@ -1162,8 +1181,8 @@ pub fn mark_after_read(
 /// goes on (the web's `repairFamilyShares`). An entry stays only when the served list holds it, the
 /// newest list this device saw held it (by the mark's record digests; a device that never saw one
 /// takes the served list's), and `live` (the record digests of the folder's shares and links the
-/// server lists now) holds it, less what this device ended and still owes the list (`ended`, item
-/// and recipient). Its version is one past the largest of the document's number, the newest
+/// server lists now) holds it, less what this device ended and still owes the list (`ended`,
+/// by [`ends_family_entry`]). Its version is one past the largest of the document's number, the newest
 /// version seen and the served list's, the last two only where in reach of that number, so it is
 /// in reach of its own; it names the served list as its previous (the newest seen, where it is that
 /// one's very next). None when the list is fine as it is, or the mark kept no record digests; one an
@@ -1177,7 +1196,7 @@ pub fn repair_family_shares(
     served: &VerifiedFamilyShares,
     mark: Option<&FamilySharesMark>,
     live: &HashSet<String>,
-    ended: &[FamilyListEntry],
+    ended: &[FamilyEnd],
     writer_user_id: &str,
     signer: &IdentityKeys,
 ) -> CoreResult<Option<(String, VerifiedFamilyShares, FamilySharesMark)>> {
@@ -1210,15 +1229,10 @@ pub fn repair_family_shares(
         .entries
         .iter()
         .filter(|at| {
-            held.as_ref().is_none_or(|held| held.contains(at.digest.as_str()))
-                && live.contains(&at.digest)
-                && !ended.iter().any(|pair| pair.node_id == at.node_id && pair.grantee == at.grantee)
+            held.as_ref().is_none_or(|held| held.contains(at.digest.as_str())) && live.contains(&at.digest)
         })
-        .map(|at| FamilyListEntry {
-            digest: at.digest.clone(),
-            node_id: at.node_id.clone(),
-            grantee: at.grantee.clone(),
-        })
+        .map(FamilyShareEntry::as_read)
+        .filter(|at| !ended.iter().any(|end| ends_family_entry(end, at)))
         .collect();
     let at = served.document_version;
     let reachable = rows_in_reach(mark, at);
@@ -1675,12 +1689,7 @@ impl AreaLedger {
         Ok(FamilySharesChecked {
             list: carry.list.map(|verified| FamilySharesView {
                 list_version: verified.list.list_version,
-                entries: verified
-                    .list
-                    .entries
-                    .into_iter()
-                    .map(|at| FamilyListEntry { digest: at.digest, node_id: at.node_id, grantee: at.grantee })
-                    .collect(),
+                entries: verified.list.entries.into_iter().map(|at| at.as_read()).collect(),
                 digest: verified.digest,
             }),
             mark,
@@ -1791,6 +1800,10 @@ impl AreaLedger {
         )?;
         let served = carry.readable()?.ok_or_else(|| input(FAMILY_SHARES_UNCHECKED))?;
         let live: HashSet<String> = live.into_iter().collect();
+        let ended: Vec<FamilyEnd> = ended
+            .into_iter()
+            .map(|at| FamilyEnd { node_id: at.node_id, grantee: at.grantee, ..Default::default() })
+            .collect();
         let repaired = repair_family_shares(
             &chain,
             &workspace_id,
@@ -2598,21 +2611,5 @@ mod tests {
         // Someone outside the family keeps no list.
         let outsider = write_family_shares(&chain, AREA, None, &[], &f.outsider.user_id, &f.outsider.keys);
         assert_eq!(outsider.unwrap_err().to_string(), ONLY_MEMBERS);
-    }
-
-    #[test]
-    fn the_list_merges_three_ways() {
-        let at = |d: &str| FamilyListEntry { digest: d.into(), node_id: NODE.into(), grantee: "g".into() };
-        let s = |list: &[&str]| list.iter().map(|d| at(d)).collect::<Vec<_>>();
-        assert_eq!(
-            family_shares_merge(s(&["a", "b"]), s(&["b", "c"]), s(&["a", "b", "d"])),
-            s(&["b", "c", "d"])
-        );
-        // Their removal stands when this writer kept it untouched.
-        assert_eq!(family_shares_merge(s(&["a"]), s(&["a"]), s(&[])), s(&[]));
-        // Their entry for a digest stands; one this writer added comes with its own item.
-        let linked =
-            FamilyListEntry { digest: "e".into(), node_id: OTHER_NODE.into(), grantee: "link:x".into() };
-        assert_eq!(family_shares_merge(vec![], vec![linked.clone()], s(&["b"])), vec![at("b"), linked]);
     }
 }
