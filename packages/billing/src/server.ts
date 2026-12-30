@@ -36,6 +36,7 @@ import {
     type CatalogueProduct,
     type FamilyCatalogueProduct,
 } from './provider';
+import { noteRefundEvent } from './refunds';
 import {
     GROUP_CUSTOMER_PREFIX,
     familyPlaces,
@@ -1120,6 +1121,7 @@ function ownerOf(event: webhooks.WebhookPayload) {
  * customer it concerns. A failure after verification is a 503 so Polar retries.
  */
 export async function handleWebhook(request: Request): Promise<Response> {
+    const cameAt = Date.now();
     if (!billingEnabled() || !billingEnv.POLAR_WEBHOOK_SECRET)
         return Response.json({ message: 'Billing is not enabled.' }, { status: 404 });
     if (Number(request.headers.get('content-length') ?? 0) > WEBHOOK_MAX_BYTES)
@@ -1165,6 +1167,9 @@ export async function handleWebhook(request: Request): Promise<Response> {
         // A refund HushOS made that failed after it succeeded: its plan's refunds are placed again.
         if (event.type === 'refund.updated')
             await noteRefundUpdated(event.data as Parameters<typeof noteRefundUpdated>[0]);
+        // What went back of an order comes off the commissions on it.
+        if (event.type === 'order.refunded' || event.type.startsWith('refund.'))
+            await noteRefundEvent(event, cameAt);
         if (event.type === 'order.paid') {
             // A payment for a lapsed plan HushOS revoked is refunded whole, so it earns no
             // commission and no referral reward. (A pooled member's renewal refunded by the

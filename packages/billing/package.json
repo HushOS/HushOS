@@ -10,7 +10,8 @@
         "./api": "./src/api.ts",
         "./growth": "./src/growth.ts",
         "./affiliate-own": "./src/affiliate-own.ts",
-        "./affiliate-invitations": "./src/affiliate-invitations.ts"
+        "./affiliate-invitations": "./src/affiliate-invitations.ts",
+        "./refunds": "./src/refunds.ts"
     },
     "scripts": {
         "typecheck": "tsc --noEmit",

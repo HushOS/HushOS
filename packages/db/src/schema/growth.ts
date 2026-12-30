@@ -213,6 +213,8 @@ export type AffiliateChangeValue = {
     on?: boolean;
     /* What was paid out, by currency, in its smallest unit. */
     paid?: Record<string, number>;
+    /* What came off in it for orders refunded since they were paid out. */
+    off?: Record<string, number>;
 };
 
 /*
@@ -339,9 +341,17 @@ export const affiliateEarnings = pgTable(
         // Null on one paid out before payouts were written down.
         payoutId: bigint('payout_id', { mode: 'number' }).references(() => affiliateChanges.id),
         /*
-         * Its order was refunded whole after this commission was paid out (a second family plan,
-         * a deleted family's): for an operator to settle with the affiliate. Set once, so it is
-         * logged once.
+         * What was paid out of it, up to the last payout that took it in: that is less than the
+         * commission where part of the order had gone back, and less again after a payout that a later
+         * refund came off. Null on one paid out: all of it (from before this was kept).
+         */
+        paidAmount: integer('paid_amount'),
+        // That last payout, where it was a later one than `paid_at`.
+        settledAt: timestamp('settled_at', { withTimezone: true }),
+        /*
+         * Written by versions before refunds came off commissions by themselves: its order was
+         * refunded whole after this was paid out, and an operator was told to settle it with the
+         * affiliate. Such a one counts as settled (affiliate-due.ts).
          */
         orderRefundedAt: timestamp('order_refunded_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
@@ -353,6 +363,10 @@ export const affiliateEarnings = pgTable(
         check(
             'affiliate_earnings_part',
             sql`${table.depth} between 0 and 2 and ${table.commissionAmount} >= 0`,
+        ),
+        check(
+            'affiliate_earnings_paid',
+            sql`${table.paidAmount} between 0 and ${table.commissionAmount} and (${table.paidAt} is not null or (${table.paidAmount} is null and ${table.settledAt} is null))`,
         ),
     ],
 );

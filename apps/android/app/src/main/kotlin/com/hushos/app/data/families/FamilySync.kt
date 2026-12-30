@@ -295,6 +295,8 @@ class FamilySync(
     internal val unlinkedKeys = ConcurrentHashMap<String, Map<String, String?>>()
     /* How many folder keys one call may bring; a test needs fewer. */
     internal var grantsPerCall = MAX_GRANTS_PER_CALL
+    /* How a kept call waits before it is sent again, in milliseconds, so that a server in trouble isn't asked without end; a test's may take no time. */
+    internal var resendPause: (Long) -> Unit = { Thread.sleep(it) }
     /* The versions of each family's list that name none of this account's keys, judged with those the server has now (accept). */
     private val wrongAsServed = ConcurrentHashMap<String, List<ULong>>()
 

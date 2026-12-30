@@ -729,7 +729,7 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
             OutboxStep.RESEND -> {
                 // The same bytes again, a few times now, then at the next open.
                 if (++resends >= RESENDS) return CallEnd.Pending(callWords(answer, first, summary.name))
-                Thread.sleep(RESEND_DELAY_MS * resends)
+                resendPause(RESEND_DELAY_MS * resends)
             }
             OutboxStep.REBUILD -> {
                 // A folder the call rotates moved (a walk running, an epoch overtaken, its top folder or a document changed):

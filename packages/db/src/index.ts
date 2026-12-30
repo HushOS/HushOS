@@ -36,6 +36,7 @@ export { RequestHalves } from './record-signatures';
 export * as growthRepository from './growth';
 export * as ownAffiliateRepository from './affiliate-own';
 export * as affiliateInvitationsRepository from './affiliate-invitations';
+export * as orderRefundsRepository from './affiliate-refunds';
 export { keyedHash, serverHashKey } from './hash-key';
 export { madeFor, scopedId, type GroupIdKind, type IdKind } from './ids';
 export * as groupsRepository from './groups';

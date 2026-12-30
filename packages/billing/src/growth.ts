@@ -362,7 +362,7 @@ export async function listAffiliateOrders(id: string, offset = 0): Promise<Affil
             orderPaidAt: order.orderPaidAt.toISOString(),
             readyAt: order.readyAt.toISOString(),
             paidAt: order.paidAt?.toISOString() ?? null,
-            orderRefundedAt: order.orderRefundedAt?.toISOString() ?? null,
+            settledAt: order.settledAt?.toISOString() ?? null,
         })),
     };
 }

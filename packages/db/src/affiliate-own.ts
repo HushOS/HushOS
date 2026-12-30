@@ -11,6 +11,7 @@ import {
     sql,
 } from 'drizzle-orm';
 import { alias, union } from 'drizzle-orm/pg-core';
+import { earned, orderGone, refundsOfOrder } from './affiliate-due';
 import { invitationsBy } from './affiliate-invitations';
 import { db } from './client';
 import {
@@ -20,7 +21,14 @@ import {
     linkPendingAffiliates,
     live,
 } from './growth';
-import { affiliateCustomers, affiliateEarnings, affiliates, referrals, users } from './schema';
+import {
+    affiliateCustomers,
+    affiliateEarnings,
+    affiliateOrderRefunds,
+    affiliates,
+    referrals,
+    users,
+} from './schema';
 
 /*
  * What an affiliate sees on their own page: their places, whoever is below each, and what both
@@ -69,8 +77,8 @@ const within = (at: typeof users.createdAt | typeof affiliateEarnings.orderPaidA
     ) as Record<FigurePeriod, ReturnType<typeof sql>>;
 
 /*
- * What these places earned, by place and by who sold it. An order counts by when it was paid; one
- * refunded whole doesn't. A row from before its seller was kept is of whoever has the order's part
+ * What these places earned, by place and by who sold it. An order counts by when it was paid, with
+ * what is left of it after refunds; one with nothing left doesn't. A row from before its seller was kept is of whoever has the order's part
  * of depth 0.
  */
 async function earnedBySeller(placeIds: string[], asOf: Date, tx: Executor) {
@@ -80,9 +88,9 @@ async function earnedBySeller(placeIds: string[], asOf: Date, tx: Executor) {
     >`coalesce(${affiliateEarnings.sellerId}, ${first.affiliateId})`;
     const paid = within(affiliateEarnings.orderPaidAt, asOf);
     const orders = (period: FigurePeriod) =>
-        sql<number>`(count(*) filter (where ${paid[period]}))::int`;
+        sql<number>`(count(*) filter (where not ${orderGone} and ${paid[period]}))::int`;
     const amount = (period: FigurePeriod) =>
-        sql<string>`coalesce(sum(${affiliateEarnings.commissionAmount}) filter (where ${paid[period]}), 0)`;
+        sql<string>`coalesce(sum(${earned}) filter (where ${paid[period]}), 0)`;
     const rows = await tx
         .select({
             placeId: affiliateEarnings.affiliateId,
@@ -104,12 +112,8 @@ async function earnedBySeller(placeIds: string[], asOf: Date, tx: Executor) {
                 eq(first.depth, 0),
             ),
         )
-        .where(
-            and(
-                inArray(affiliateEarnings.affiliateId, placeIds),
-                isNull(affiliateEarnings.orderRefundedAt),
-            ),
-        )
+        .leftJoin(affiliateOrderRefunds, refundsOfOrder)
+        .where(inArray(affiliateEarnings.affiliateId, placeIds))
         .groupBy(affiliateEarnings.affiliateId, seller, affiliateEarnings.currency)
         .orderBy(asc(affiliateEarnings.currency));
     const byPlace = new Map<string, Map<string | null, PeriodFigures>>();

@@ -23,7 +23,14 @@ import {
     treeRows,
 } from '@/lib/admin/affiliate-tree';
 import { describeCommission } from '@/lib/billing/growth';
-import { amountsOf, NOTHING, sumEarnings, waitingAmounts } from '@/lib/billing/earnings';
+import {
+    amountsOf,
+    COMES_OFF,
+    comesOffAll,
+    NOTHING,
+    sumEarnings,
+    waitingAmounts,
+} from '@/lib/billing/earnings';
 
 /*
  * Affiliates as the tree they are: one table on a wide screen. On a narrower one the same cells lie
@@ -86,7 +93,9 @@ export function AffiliateTable({
     all: AffiliateView[];
     actions: AffiliateActions;
 }) {
-    const sum = sumEarnings(of.map(({ stats }) => stats.earnings));
+    const each = of.map(({ stats }) => stats.earnings);
+    const sum = sumEarnings(each);
+    const off = comesOffAll(each);
     const tree = rows.some(({ below }) => below > 0);
     return (
         <OperatorTable>
@@ -144,7 +153,13 @@ export function AffiliateTable({
                             label="Waiting"
                             className="border-0"
                         />
-                        <Amounts earnings={sum} side="ready" label="Ready" className="border-0" />
+                        <Amounts
+                            earnings={sum}
+                            side="ready"
+                            label="Ready"
+                            off={off === NOTHING ? undefined : `${off} comes off later payouts`}
+                            className="border-0"
+                        />
                         <Amounts earnings={sum} side="paid" label="Paid out" className="border-0" />
                     </tr>
                 </tfoot>
@@ -333,11 +348,14 @@ function Amounts({
     earnings,
     side,
     label,
+    off,
     className,
 }: {
     earnings: Earnings;
     side: 'waiting' | 'ready' | 'paid';
     label: string;
+    /* In a sum of several: what comes off for some of them. */
+    off?: string;
     className?: string;
 }) {
     const amounts = amountsOf(earnings, side);
@@ -353,22 +371,28 @@ function Amounts({
                     ready: 'max-xl:row-start-3',
                     paid: 'max-xl:row-start-5',
                 }[side],
-                amounts.length === 0 && wide,
+                amounts.length === 0 && !off && wide,
                 className,
             )}
         >
             <span className={said}>{label} </span>
             {amounts.length === 0 && NOTHING}
             <span>
-                {amounts.map(({ currency, amount }) => (
+                {amounts.map(({ currency, amount, totals }) => (
                     <span
                         key={currency}
                         className="max-xl:not-first:before:content-['_·_'] xl:block"
                     >
                         {amount}
+                        {totals[side] < 0 && (
+                            <span className="text-xs font-normal text-muted-foreground max-xl:before:content-['_'] xl:block">
+                                {COMES_OFF}
+                            </span>
+                        )}
                     </span>
                 ))}
             </span>
+            {off && <span className="block text-xs font-normal text-muted-foreground">{off}</span>}
         </td>
     );
 }

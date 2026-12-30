@@ -4,7 +4,9 @@ import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import { registered, signedIn } from '../test/accounts';
 import { behindRow, closeDatabase, createTestAccount, resetDatabase } from '../test/helpers';
 import { hasPlace, ownPlaces } from './affiliate-own';
+import { noteRefunds } from './affiliate-refunds';
 import { deleteAccount } from './auth';
+import { readingStamp } from './billing';
 import { db } from './client';
 import * as growth from './growth';
 import { affiliateChanges, affiliateEarnings, affiliates, users } from './schema';
@@ -122,7 +124,7 @@ describe('what they see', () => {
         expect((await placeOf(cleo.userId)).people).toEqual([]);
     });
 
-    test('keeps the seller of an order whose own earning had ended, and leaves out one refunded whole', async () => {
+    test('keeps the seller of an order whose own earning had ended, and counts what refunds left', async () => {
         const { ada, ben } = await three();
         await growth.endAffiliate(ben.id, operator, { stopEarning: true });
         await sold(ben.id);
@@ -131,17 +133,20 @@ describe('what they see', () => {
             .update(affiliateEarnings)
             .set({ paidAt: new Date() })
             .where(eq(affiliateEarnings.orderId, refunded));
-        expect(await growth.withdrawEarning(refunded)).toBe('paid');
+        await growth.withdrawEarning(refunded);
+        // Part of another went back: it is an order still, and earns on what is left.
+        const partly = await sold(ben.id);
+        await noteRefunds(new Map([[partly, { usd: 400 }]]), await readingStamp());
         const place = await placeOf(ada.userId);
         const removed = place.people.find(({ name }) => name === 'ben')!;
-        expect([removed.ended, usd(removed.figures.all)]).toEqual([true, [1, 100]]);
+        expect([removed.ended, usd(removed.figures.all)]).toEqual([true, [2, 160]]);
         expect(place.elsewhere).toBeNull();
         // From before an order said who sold it: whoever has its first part.
         await sold(ada.id);
         await db.update(affiliateEarnings).set({ sellerId: null });
         const before = await placeOf(ada.userId);
         expect(usd(before.own.all)).toEqual([1, 300]);
-        expect(usd(before.total.all)).toEqual([2, 400]);
+        expect(usd(before.total.all)).toEqual([3, 460]);
     });
 
     test('says what came through people moved elsewhere, and drops a removed one who brought nothing', async () => {

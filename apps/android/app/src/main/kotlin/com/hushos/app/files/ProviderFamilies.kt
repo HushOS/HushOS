@@ -116,8 +116,13 @@ class ProviderFamilies internal constructor(
 ) {
     constructor(vault: Vault) : this(vault, FamilySync(vault, sweeps = false, tellsFiles = false), { android.os.SystemClock.elapsedRealtime() })
 
-    /* `unheard`: the families the server said nothing of at that load, in lowercase; null: of none, not even which there are. */
-    private class Snapshot(val roots: List<FamilyRoot>, val at: Long, val signal: Long, val failed: Boolean, val unheard: Set<String>? = emptySet())
+    /*
+     * `unheard`: the families the server said nothing of at that load, in lowercase; null: of none, not even which there are.
+     * `letGo`: the families this phone let go of, which stay refused until a load accepts them.
+     */
+    private class Snapshot(
+        val roots: List<FamilyRoot>, val at: Long, val signal: Long, val failed: Boolean, val unheard: Set<String>? = emptySet(), val letGo: Set<String> = emptySet(),
+    )
 
     @Volatile private var snapshot: Snapshot? = null
     private val loadLock = Any()
@@ -125,10 +130,10 @@ class ProviderFamilies internal constructor(
     /* The roots as last loaded: none before the first load. */
     val roots: List<FamilyRoot> get() = snapshot?.roots.orEmpty()
 
-    /* Never loaded, a family appeared or went elsewhere since (FamilyRootsSignal), or the last load is old. */
+    /* Never loaded, a family appeared or went elsewhere since (FamilyRootsSignal) or was let go of, or the last load is old. */
     fun due(): Boolean {
         val held = snapshot ?: return true
-        if (held.signal != FamilyRootsSignal.now()) return true
+        if (held.signal != FamilyRootsSignal.now() || held.roots.any { root -> root.folders.any(::revoked) }) return true
         return clock() - held.at >= if (held.failed) RETRY_MS else TTL_MS
     }
 
@@ -148,7 +153,7 @@ class ProviderFamilies internal constructor(
         loadHeld()
     }
 
-    private fun old() { snapshot?.let { snapshot = Snapshot(it.roots, Long.MIN_VALUE / 4, it.signal, it.failed, it.unheard) } }
+    private fun old() { snapshot?.let { snapshot = Snapshot(it.roots, Long.MIN_VALUE / 4, it.signal, it.failed, it.unheard, it.letGo) } }
 
     /* Whether the last load got no answer about the family: nothing is said of it then, neither that it is there nor that it isn't. */
     private fun unheard(groupId: String): Boolean = snapshot?.let { it.unheard == null || groupId.lowercase() in it.unheard } == true
@@ -159,6 +164,7 @@ class ProviderFamilies internal constructor(
         val signal = FamilyRootsSignal.now()
         val before = snapshot?.roots
         val kept = before.orEmpty().associateBy { it.groupId.lowercase() }
+        val letGo = snapshot?.letGo.orEmpty() + kept.filterValues { it.folders.isNotEmpty() && it.folders.all(::revoked) }.keys
         val gone: List<FamilySync.Revised>
         val listed = try {
             sync.listReconciling().also { gone = it.second }.first
@@ -169,7 +175,7 @@ class ProviderFamilies internal constructor(
             // it was accepted. Refused, none is shown until a list comes again, as after a family's own check.
             val silent = FamilySync.transient(error)
             val kept = if (silent) before.orEmpty().mapNotNull { unrevoked(it)?.readOnly() } else emptyList()
-            snapshot = Snapshot(kept, clock(), signal, failed = true, unheard = if (silent) null else emptySet())
+            snapshot = Snapshot(kept, clock(), signal, failed = true, unheard = if (silent) null else emptySet(), letGo = letGo)
             tell(before, kept)
             return kept
         }
@@ -203,14 +209,16 @@ class ProviderFamilies internal constructor(
         val pending = before.orEmpty().filter { it.groupId.lowercase() !in shown && it.groupId.lowercase() !in removed }.mapNotNull { unrevoked(it)?.readOnly() }
         if (pending.isNotEmpty()) failed = true
         val roots = next + pending
-        snapshot = Snapshot(roots, clock(), signal, failed, unheard)
+        snapshot = Snapshot(roots, clock(), signal, failed, unheard, letGo - next.map { it.groupId.lowercase() }.toSet())
         tell(before, roots)
         return roots
     }
 
     /* A root kept from an earlier load, with only the folders not revoked since it was accepted; none if all were. */
     private fun unrevoked(root: FamilyRoot): FamilyRoot? =
-        root.copy(folders = root.folders.filter { it.epoch == vault.familyEpoch(it.workspaceId) }).takeIf { it.folders.isNotEmpty() }
+        root.copy(folders = root.folders.filterNot(::revoked)).takeIf { it.folders.isNotEmpty() }
+
+    private fun revoked(folder: FamilyRoot.Folder): Boolean = folder.epoch != vault.familyEpoch(folder.workspaceId)
 
     /* A removed family's transfers ended (TransferQueue.endFamily), only while this session is still the one signed in. */
     private fun endTransfers(groupId: String) {
@@ -238,24 +246,26 @@ class ProviderFamilies internal constructor(
      * The family's root, checked again first whenever the roots are due (a family appeared or went elsewhere since the
      * last load, or the last load is old): never answered from a family this phone let go of, and a root kept read only
      * after no answer turns writable again once a load accepts it, even when Files reopens a document it remembered
-     * without asking for roots or a listing. Refused once the session ended. One the last load heard nothing of is asked about
-     * again now, unless the server has only just said nothing: a file kept on this phone may open on no answer alone.
+     * without asking for roots or a listing. Refused once the session ended. One the last load has no root of because something
+     * went unanswered or the list was refused is asked about again now, unless the server has only just said nothing: a file kept
+     * on this phone may open on no answer alone. One this phone let go of doesn't: no answer leaves it refused.
      */
     fun require(groupId: String): FamilyRoot {
         if (vault.closed) throw SessionEnded()
         fun root() = roots.firstOrNull { it.groupId.equals(groupId, ignoreCase = true) }
         if (due()) load()
-        else if (root() == null && unheard(groupId) && !Silence.stands(vault.context)) snapshot.let { seen ->
+        else if (root() == null && snapshot?.failed == true && !Silence.stands(vault.context)) snapshot.let { seen ->
             synchronized(loadLock) { if (snapshot === seen) { old(); loadHeld() } }
         }
-        return root() ?: throw if (unheard(groupId)) NobodyAnswered() else FileNotFoundException(FamilyWords.NOT_IN_FAMILY)
+        return root() ?: throw if (!unheard(groupId)) FileNotFoundException(FamilyWords.NOT_IN_FAMILY)
+            else if (snapshot?.letGo?.contains(groupId.lowercase()) == true) FileNotFoundException(FamilyWords.OPEN_AGAIN) else NobodyAnswered()
     }
 
     private fun folderOf(doc: FamilyDoc.Node): Pair<FamilyRoot, FamilyRoot.Folder> {
         val root = require(doc.groupId)
         val folder = root.folder(doc.workspaceId) ?: throw FileNotFoundException(FamilyWords.NOT_IN_FAMILY)
         // Revoked since the family was accepted (another vault found a refusal or a fork): refused until a load accepts it again.
-        if (folder.epoch != vault.familyEpoch(folder.workspaceId)) throw FileNotFoundException(vault.familyWordsSince(folder.workspaceId, folder.epoch) ?: FamilyWords.OPEN_AGAIN)
+        if (revoked(folder)) throw FileNotFoundException(vault.familyWordsSince(folder.workspaceId, folder.epoch) ?: FamilyWords.OPEN_AGAIN)
         return root to folder
     }
 
