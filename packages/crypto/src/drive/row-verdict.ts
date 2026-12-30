@@ -1,8 +1,7 @@
 import { CryptoError } from '../primitives/errors';
 import { copyOf, decode } from '../primitives/keys';
 import { proofCopy, sameWriter, type BatchProof } from '../primitives/signature-batch';
-import type { Integrity } from '../primitives/signatures';
-import { SIZES } from '../primitives/sizes';
+import { isLonger, type Integrity } from '../primitives/signatures';
 import { halfIdOf, isHalfOver, isPlace } from './half-id';
 import type { HeldHalves } from './held-halves';
 import { readRecordSignature, rowWriter } from './record-signature';
@@ -20,12 +19,6 @@ import {
  */
 export type RowVerdict = Integrity | 'newer-app';
 
-/*
- * Whether a row's signature, as it is served, is more than version 1's, which is Ed25519 alone. One cut short is
- * no longer than that, and is read as version 1, where it can't hold.
- */
-export const isLonger = (signature: Uint8Array) => signature.length > SIZES.writerSignature[1];
-
 /* A row's signature where it is more than that; null for one in version 1, none, or one that isn't readable. */
 export function longerSignature(signature: string | null) {
     const bytes = signature ? bytesOf(signature) : null;
@@ -35,6 +28,7 @@ export function longerSignature(signature: string | null) {
 /* The lattice half that goes with the 64 bytes of an Ed25519 one; null where it isn't here. */
 export type ProofOf = (signature: Uint8Array) => BatchProof | null;
 export { edHalf } from './half-id';
+export { isLonger } from '../primitives/signatures';
 
 /*
  * The lattice halves as the server hands them out (POST /drive/workspaces/:id/signature-halves). `id` is the SHA-256

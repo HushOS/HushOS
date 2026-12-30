@@ -27,6 +27,7 @@ use crate::drive::drive::{
     metadata_context, origin_key_context, version_context, version_envelope_len, MetadataContext,
     OriginKeyContext, OriginRecord, VersionContext, KEY_ENVELOPE_BYTES, METADATA_ENVELOPE_MAX_BYTES,
 };
+use crate::drive::signature_halves::is_longer;
 use crate::primitives::bytes::{decode, encode, expect_len, KEY_BYTES};
 use crate::primitives::envelope::{context, open, open_key, open_with_opening_key};
 use crate::primitives::error::{input, upgrade_first, CoreError, CoreResult};
@@ -330,7 +331,8 @@ pub(crate) struct Messages {
 
 /*
  * The verdict, as packages/crypto's integrityOf gives it: no signature is
- * Unsigned; no trusted keys for the signer is UnknownSigner; then the
+ * Unsigned; one in version 2, which counts with its other half alone, is
+ * Unchecked; no trusted keys for the signer is UnknownSigner; then the
  * ordinary, saved and re-sealed statements under the current key (Verified,
  * SavedFromLink, Resealed); then any of them under a replaced key
  * (RetiredKey); else BadSignature, a record no statement can be built over
@@ -344,6 +346,9 @@ fn integrity(
     let Some(signature) = signature else {
         return Integrity::Unsigned;
     };
+    if is_longer(&signature) {
+        return Integrity::Unchecked;
+    }
     let Some(trusted) = trusted else {
         return Integrity::UnknownSigner;
     };
@@ -1482,6 +1487,9 @@ pub(crate) fn version_origin_carry_with(
 /// succession chain vouches for); `None` for anyone else. Only the current
 /// key can verify; a match under a retired key is `RetiredKey`, a valid saved
 /// signature is `SavedFromLink`, and a valid re-sealed one is `Resealed`.
+/// A signature in version 2 is `Unchecked`, whoever is named beside it, as it
+/// says nothing without its other half: [`crate::drive_record_verdicts`] judges
+/// those.
 ///
 /// ```
 /// use hushos_core::{metadata_integrity, metadata_sign, random_bytes, signing_public_key, Integrity, MetadataStatement, NodeKind, TrustedKeys};
@@ -2567,6 +2575,31 @@ mod tests {
     }
 
     /* The server names the suite. The signatures hold, and what such a file needs signed can't be known here. */
+    /* Fails if one is called bad, which accuses its writer, or if a stranger's can be signed again as if it had been looked at. */
+    #[test]
+    fn a_version_2_signature_is_unchecked_without_its_other_half() {
+        let [seed, envelope] = [random(32), random(120)];
+        let me = TrustedKeys {
+            current: signing_public_key(seed.clone()).unwrap(),
+            retired: vec![],
+            seen: false,
+            only_version2: vec![],
+        };
+        let half = |message: Vec<u8>| [random(12), sign(&seed, &message).unwrap()].concat();
+        let name = half(metadata_message(&statement(), &envelope).unwrap());
+        let content = half(version_message(&version(), &envelope).unwrap());
+        let read = |trusted: Option<TrustedKeys>| {
+            (
+                metadata_integrity(trusted.clone(), statement(), envelope.clone(), Some(name.clone())),
+                version_integrity(trusted, version(), envelope.clone(), Some(content.clone())),
+            )
+        };
+        for trusted in [Some(me), None] {
+            assert_eq!(read(trusted), (Integrity::Unchecked, Integrity::Unchecked));
+        }
+        assert!(metadata_copy_sign(seed, read(None).0, false, statement(), envelope.clone()).is_err());
+    }
+
     #[test]
     fn a_version_1_signature_says_nothing_of_a_file_in_a_later_suite() {
         let [seed, envelope, key_envelope] = [random(32), random(120), random(72)];

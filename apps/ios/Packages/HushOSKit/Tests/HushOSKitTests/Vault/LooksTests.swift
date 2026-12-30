@@ -301,6 +301,34 @@ extension OnFakeDrive {
             #expect(b.shelf.isEmpty)
         }
 
+        /*
+         * A file whose name and version are signed in version 2: nobody here has the other half, so they read as not checked, and the
+         * change signs them re-sealed and ends. Fails if it stops at them, or if they are called bad.
+         */
+        @Test func aRecordInVersionTwoGoesOnReSealed() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            try server.inVersionTwo(server.f)
+            let reader = try server.ownerTrusts()
+            let served = try #require(server.nodes[server.f])
+            #expect(reader.metadata(of: served) == .unchecked)
+            #expect(try reader.version(#require(served.currentVersion), of: served) == .unchecked)
+            try await changeKeys(b)
+            #expect(server.nodes[server.f]?.keyEpoch == 2 && server.running.isEmpty)
+            #expect(server.statements[server.f] == "resealed" && server.statements["version:" + server.fVersion] == "resealed")
+        }
+
+        /* The same of the name that goes back in a change. Fails if the change stops for want of who wrote it. */
+        @Test func aKeptNameInVersionTwoGoesBackReSealed() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            try server.inVersionTwo(server.f)
+            try server.renamedBy(Self.carol, server.f, to: nil)
+            try await changeKeys(b)
+            #expect(try server.record(server.f) == "f.txt")
+            #expect(server.statements[server.f] == "resealed" && server.running.isEmpty)
+        }
+
         /* Told there were too many looks: a rest, and the same ones again. Fails if the item is passed over. */
         @Test func tooManyLooksIsARestAndNotAnEnd() async throws {
             let b = try await kept.bench()

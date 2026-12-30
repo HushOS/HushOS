@@ -517,6 +517,16 @@ data class Prior(val metadata: Integrity, val version: Integrity, val fromLink: 
 }
 
 /*
+ * What a key change signs a record in version 2 as, which it seals again: re-sealed, whoever wrote it. Such a one is judged
+ * with its other half alone, which nobody here has asked for, and no record may hold up a key change (the core's
+ * key_change_priors). Null for every other, which goes by its verdict.
+ */
+fun unjudgedPrior(signature: String?): Integrity? = Integrity.RESEALED.takeIf { (signatureBytes(signature)?.size ?: 0) > 64 }
+
+/* The same of an item's name. One whose signature can't be read back just now goes by its verdict, which says so. */
+fun unjudgedPrior(node: NodeView): Integrity? = unjudgedPrior(runCatching { node.sealed.parts.metadataSignature }.getOrNull())
+
+/*
  * The signature a write sends over a metadata envelope. `prior` null: this person wrote it (a new folder, a rename, an
  * upload) and signs the ordinary statement. Otherwise the envelope re-seals a record that existed before (a rotation,
  * a new version keeping a name), and `prior` is its verdict as it was: `Verified` keeps the ordinary statement,

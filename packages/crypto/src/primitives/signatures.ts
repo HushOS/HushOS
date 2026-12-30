@@ -643,9 +643,17 @@ export async function verifyStatement(
 }
 
 /*
+ * Whether a row's signature, as it is served, is more than version 1's, which is Ed25519 alone. One cut short is
+ * no longer than that, and is read as version 1, where it can't hold.
+ */
+export const isLonger = (signature: Uint8Array) => signature.length > SIZES.writerSignature[1];
+
+/*
  * What a reader shows for one record (see Integrity):
  * - no signature is `unsigned`;
  * - one over a file in suite 4 or later, which version 1 doesn't cover, is `unchecked`;
+ * - one in version 2, which counts with its other half alone, is `unchecked`
+ *   (row-verdict.ts judges those);
  * - a signature by someone the reader holds no trusted key for is `unknown-signer`;
  * - otherwise the ordinary statement, then the saved one, then the re-sealed
  *   one, under the signer's current key: `verified`, `saved-from-link`,
@@ -663,6 +671,7 @@ export async function integrityOf(
     if (!stored) return 'unsigned';
     const signature = copyOf(stored);
     const trusted = known ? signerCopy(known) : null;
+    if (isLonger(signature)) return 'unchecked';
     let forms: StatementForms;
     try {
         forms = await statements();

@@ -10,8 +10,12 @@ import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.freshMirror
+import com.hushos.app.data.inVersionTwo
 import com.hushos.app.data.movedBy
 import com.hushos.app.data.renamedBy
+import com.hushos.app.data.trust.metadataVerdict
+import com.hushos.app.data.trust.versionVerdict
+import com.hushos.core.Integrity
 import com.hushos.core.VersionContext
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
@@ -69,6 +73,7 @@ class LooksTest {
     }
     private fun noise(size: Int) = base64urlEncode(randomBytes(size.toUInt()))
     private fun row(id: String) = NodeView.from(server.node(id).json())
+    private fun verdicts(id: String) = vault.trust().let { metadataVerdict(row(id), it) to versionVerdict(row(id), it) }
     private fun nothingOwed() = PendingRotations.of(context).all().isEmpty()
 
     /*
@@ -417,6 +422,31 @@ class LooksTest {
         assertEquals(server.node(a).keyEpoch, server.node(f).keyEpoch)
         assertFalse(server.running(a))
         assertTrue(shelf.names[f].orEmpty().isNotEmpty())
+    }
+
+    /*
+     * A file whose name and version are signed in version 2: nobody here has the other half, so they read as not checked, and the
+     * change signs them re-sealed and ends. Fails if it stops at them, or if they are called bad.
+     */
+    @Test
+    fun aRecordInVersionTwoGoesOnReSealed() {
+        server.inVersionTwo(f)
+        assertEquals(Integrity.UNCHECKED to Integrity.UNCHECKED, verdicts(f))
+        changeKeys()
+        assertEquals(server.node(a).keyEpoch, server.node(f).keyEpoch)
+        assertFalse(server.running(a))
+        assertEquals(Integrity.RESEALED to Integrity.RESEALED, verdicts(f))
+    }
+
+    /* The same of the name that goes back in a change. Fails if the change stops for want of who wrote it. */
+    @Test
+    fun aKeptNameInVersionTwoGoesBackReSealed() {
+        server.inVersionTwo(f)
+        server.renamedBy(carol, f, null)
+        changeKeys()
+        assertEquals("f.txt", server.record(f).name)
+        assertFalse(server.running(a))
+        assertEquals(Integrity.RESEALED, verdicts(f).first)
     }
 
     /*

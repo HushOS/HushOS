@@ -705,7 +705,7 @@ extension Vault {
         }
         let source = version == item.node.metadataVersion ? item.node
             : item.names.first { $0.metadataVersion == version && $0.keyEpoch == item.node.keyEpoch }.map(item.node.named) ?? item.node
-        let prior = try await priorMetadata(of: source, family: family)
+        let prior = try await priorOfKept(source, family: family)
         let next = node.metadataVersion + 1
         let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: ws, nodeId: node.id, metadataVersion: next), nodeKey: key, metadata: metadata)
         let signature = try await signMetadata(workspaceId: ws, nodeId: node.id, kind: node.isFolder ? .folder : .file, version: next, envelope: sealed,
