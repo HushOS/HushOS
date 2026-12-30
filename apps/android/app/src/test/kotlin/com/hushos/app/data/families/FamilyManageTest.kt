@@ -298,8 +298,8 @@ class FamilyManageTest {
         // Every send names this app, resends included: the server never buys a place for a phone's admission.
         assertEquals(List(3) { true }, admitClients().map { it?.startsWith("android/") == true })
         // And the family-write number that lets the server take an invitation's roles from it (426 `unsupported` without).
-        assertEquals(List(3) { "4" }, server.groupWrites.filter { (request, _) -> request.startsWith("POST") && request.endsWith("/admit") }.map { it.second })
-        assertTrue("a group read went without it", server.groupWrites.filter { it.first.startsWith("GET /api/groups") }.let { it.isNotEmpty() && it.all { (_, value) -> value == "4" } })
+        assertEquals(List(3) { "5" }, server.groupWrites.filter { (request, _) -> request.startsWith("POST") && request.endsWith("/admit") }.map { it.second })
+        assertTrue("a group read went without it", server.groupWrites.filter { it.first.startsWith("GET /api/groups") }.let { it.isNotEmpty() && it.all { (_, value) -> value == "5" } })
     }
 
     /*

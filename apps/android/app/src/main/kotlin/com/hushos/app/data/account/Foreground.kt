@@ -22,7 +22,8 @@ class Foreground {
 
     fun stands(stay: Stay): Boolean = stay.number != null && stay.number == front.value
 
-    fun entered() { front.value = number }
+    /* Whether it came on screen: false when it was there already (a rotation). */
+    fun entered(): Boolean = (front.value == null).also { front.value = number }
 
     /* The app left the screen: the stay is over before anything that was under way hears of it. */
     fun left() {

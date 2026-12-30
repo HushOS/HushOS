@@ -2335,6 +2335,28 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* The session's family sync tells this model when anyone found a removal: shown on the families' scope. */
     private fun listenForRemovals(s: FamilySession) {
         s.owner.families.onRemovals = { model.familyScope.launch { applyRemovals(s) } }
+        val lists = s.owner.familyState.lists
+        if (heardIn !== lists) { heardIn?.drop(looked); heardIn = lists }
+        lists.listen(looked)
+        model.here.follow(s.owner.families) { groupId -> model.familyScope.launch { readTakeoverAgain(groupId) } }
+    }
+    /* What "I'm here" goes by moved, whoever moved it. */
+    private val looked: () -> Unit = { model.familyScope.launch { model.here.look() } }
+    private var heardIn: com.hushos.app.data.families.NewestList? = null
+
+    /*
+     * After a stop, or news of a take-over (the lists asked for before were outdated): the list and the family are read again
+     * and say themselves what is so. A read already on its way ends first, since somebody may wait for it.
+     */
+    private suspend fun readTakeoverAgain(groupId: String) {
+        val s = begin() ?: return
+        while (gate.current(s)) (listRun?.done ?: break).join()
+        if (!gate.current(s)) return
+        // Without an answer now, the next tick asks.
+        syncedAt = 0L
+        val summary = listFamilies(s)?.firstOrNull { it.id == groupId } ?: return
+        while (gate.current(s)) (syncDone[groupId] ?: break).join()
+        refreshFamily(summary, session = s)
     }
 
     /* A family the server says this account is no longer in, found while it wasn't listed: shown as a sync's Wiped is. */
@@ -2497,6 +2519,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* Sign-out, a lost session: nothing of the last account's families stays drawn. */
     fun reset() {
         gate.reset()
+        model.here.detach()
+        heardIn?.drop(looked); heardIn = null
         // The ended session's pass: nobody waits on it any longer (refreshFamilies), whatever it is still stuck on.
         passRunning?.second?.complete()
         passRunning = null
