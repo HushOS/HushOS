@@ -239,7 +239,8 @@ enum Its: Equatable {
                                name: which == .raw ? its.name : ending.map { "\((name as NSString).deletingPathExtension).\($0.uppercased())" } ?? name,
                                mime: its.kind?.preferredMIMEType, size: its.size, modified: taken,
                                video: !live || which == .raw ? nil : video.map { .beside(mime: files[$0].kind?.preferredMIMEType) } ?? .missing, edited: which == .now && edited,
-                               whole: both, original: which == .now && !edited ? PhotoRef(id: id + ofOriginal) : nil)
+                               whole: both, original: which == .now && !edited ? PhotoRef(id: id + ofOriginal) : nil,
+                               film: [.video, .fullSizeVideo].contains(its.type))
         }
         return [edited && file(types, .original, video: false) != nil ? photo(.original) : nil, photo(.now), photo(.raw)].compactMap { $0 }
     }

@@ -31,6 +31,15 @@ struct PhoneLibraryTests {
         #expect(listed([steps]).isEmpty)
     }
 
+    /* Videos are off. Fails if one goes all the same because iOS has no kind for it, or if a photo stays behind for that. */
+    @Test func aVideoOfNoKnownKindIsAVideo() {
+        func isVideo(_ type: PHAssetResourceType, live: Bool = false) -> [Bool] {
+            Its.photos("A", [Its.File(type: type, name: "IMG_1.XYZ", kind: nil, size: 1)], live: live, taken: nil).map(\.isVideo)
+        }
+        #expect(isVideo(.video) == [true] && isVideo(.fullSizeVideo) == [true])
+        #expect(isVideo(.photo) == [false] && isVideo(.photo, live: true) == [false])
+    }
+
     /* Fails if a half goes with the other's edit, or if a missing video is said to be there. */
     @Test func aLivePhotoIsAPair() {
         let picture = file(.photo, "IMG_1.HEIC", .heic), video = file(.pairedVideo, "IMG_1.MOV", .quickTimeMovie)
