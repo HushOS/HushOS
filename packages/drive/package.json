@@ -41,7 +41,8 @@
         "./jobs": "./src/jobs.ts",
         "./part-check": "./src/part-check.ts",
         "./part-check-watch": "./src/part-check-watch.ts",
-        "./write-gate": "./src/write-gate.ts"
+        "./write-gate": "./src/write-gate.ts",
+        "./making-room": "./src/making-room.ts"
     },
     "scripts": {
         "typecheck": "tsc --noEmit",

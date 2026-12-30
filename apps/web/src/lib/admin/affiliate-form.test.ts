@@ -1,6 +1,7 @@
 import type { AffiliateView } from '@hushos/billing/api';
 import { describe, expect, test } from 'vitest';
 import {
+    draftBelow,
     draftFrom,
     editPatch,
     emptyDraft,
@@ -102,12 +103,44 @@ describe('reading the affiliate form', () => {
         });
     });
 
-    test('an edit with the account field left empty keeps the linked account: it sends no email, not a null one', () => {
-        const kept = editPatch(readDraft(draft({ userEmail: '  ' })).input!);
-        expect(kept).not.toHaveProperty('userEmail');
-        expect(kept).toMatchObject({ name: 'Ada', percentOff: 20, commissionBps: 2000 });
-        expect(editPatch(readDraft(draft({ userEmail: 'new@hushos.test' })).input!)).toMatchObject({
-            userEmail: 'new@hushos.test',
+    test('an edit sends only what was changed in the form, or it would undo what another operator saved since it was opened', () => {
+        const opened = draft({ duration: 'repeating', durationMonths: '6' });
+        const patch = (changes: Partial<AffiliateDraft>) =>
+            editPatch(readDraft({ ...opened, ...changes }).input!, opened);
+        expect(patch({})).toEqual({});
+        expect(patch({ notes: 'IBAN by mail' })).toEqual({ notes: 'IBAN by mail' });
+        expect(patch({ commission: '15', mayBringIn: true })).toEqual({
+            commissionBps: 1500,
+            mayBringIn: true,
+        });
+        // How long the discount lasts is one thing: a kind without its months would be another.
+        expect(patch({ durationMonths: '12' })).toEqual({
+            duration: 'repeating',
+            durationMonths: 12,
+        });
+        expect(patch({ duration: 'forever' })).toEqual({
+            duration: 'forever',
+            durationMonths: null,
+        });
+        // An empty account field keeps the linked account; a null email would unlink it.
+        expect(patch({ userEmail: ' ' })).toEqual({});
+        expect(patch({ userEmail: 'new@hushos.test' })).toEqual({ userEmail: 'new@hushos.test' });
+    });
+
+    test('somebody added below another one takes the top one’s discount as it is when saved, unless it was changed', () => {
+        const top = { percentOff: 15, duration: 'repeating', durationMonths: 6 } as AffiliateView;
+        const opened = draftBelow(top);
+        const patch = (changes: Partial<AffiliateDraft>) =>
+            editPatch(
+                readDraft({ ...opened, name: 'Ben', commission: '10', ...changes }).input!,
+                opened,
+            );
+        // The form opens without a rate; its discount is untouched all the same.
+        expect(patch({})).toEqual({ name: 'Ben', commissionBps: 1000 });
+        expect(patch({ percentOff: '25' })).toEqual({
+            name: 'Ben',
+            commissionBps: 1000,
+            percentOff: 25,
         });
     });
 });

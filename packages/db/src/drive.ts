@@ -3454,6 +3454,9 @@ export type CompletedName = {
  * upload may name one, and only of an upload begun with one. It takes the place of begin's, and it is
  * what starts a refused upload again (kept, in settleCompletion): its object is whole at the store,
  * so nothing is sent twice. One whose keys changed is refused again: it needs new ones (attachUpload).
+ *
+ * `partCount`: how many parts the request lists. Asked before anything is changed: a request that
+ * finishes nothing is no attempt, and gives the upload no more time.
  */
 export async function startCompleting(
     workspaceId: string,
@@ -3462,6 +3465,7 @@ export async function startCompleting(
     name?: CompletedName,
     audience?: Buffer,
     halves?: RequestHalves,
+    partCount?: number,
 ) {
     return db.transaction(async (tx) => {
         if (writer) await requireStillWriter(tx, workspaceId, writer);
@@ -3504,6 +3508,8 @@ export async function startCompleting(
         if (!goesOn && upload.expiresAt.getTime() <= Date.now())
             return { status: 'expired' as const };
         if (!signed) return { status: 'signature-due' as const };
+        if (partCount !== undefined && partCount !== upload.chunkCount)
+            return { status: 'parts-missing' as const };
         if (upload.status === 'open') {
             let checked: CheckedRecord | undefined;
             if (name) {
@@ -3540,6 +3546,12 @@ export async function startCompleting(
                 })
                 .where(eq(driveUploads.id, uploadId));
         }
+        // Asked again: an attempt of its own, which the expiry job leaves alone for its hour.
+        if (upload.status === 'completing')
+            await tx
+                .update(driveUploads)
+                .set({ completingAt: new Date() })
+                .where(eq(driveUploads.id, uploadId));
         // Only once nothing above refused the request: a yes that came with a bad record is none.
         if (audience)
             await tx
@@ -3864,16 +3876,20 @@ async function settleMove(tx: Tx, { id: uploadId, versionId }: UploadRow, move: 
  * none of), in the same transaction: someone who completes another's upload and lost
  * the folder while the store worked learns nothing of what became of it. `released`
  * says the upload was let go of here, its object queued for deletion.
+ *
+ * `attempt`, from the expiry job: when the upload began completing, as it was listed. What the store
+ * answered since counts for that attempt alone, so in any other state nothing is done.
  */
 export async function finishCompleting(
     workspaceId: string,
     uploadId: string,
     storedSize: bigint | null,
     asker?: string,
+    attempt?: Date | null,
 ) {
     const move = await moveOfUpload(workspaceId, uploadId);
     const { outcome, kept } = await settlingPool(() =>
-        finishCompletingOnce(workspaceId, uploadId, storedSize, move, asker),
+        finishCompletingOnce(workspaceId, uploadId, storedSize, move, asker, attempt),
     );
     // What this one was answered is settled already; a failure here leaves too much until the next.
     if (kept)
@@ -3892,6 +3908,7 @@ async function finishCompletingOnce(
     storedSize: bigint | null,
     move: MoveRecord | null,
     asker?: string,
+    attempt?: Date | null,
 ) {
     return db.transaction(async (tx) => {
         const sourceThere = await lockForCompletion(tx, workspaceId, undefined, move);
@@ -3903,6 +3920,14 @@ async function finishCompletingOnce(
             .for('update', { of: driveUploads });
         if (!upload) return { outcome: { status: 'not-found' as const }, kept: false };
         const row = upload as UploadRow;
+        if (
+            attempt &&
+            (row.status !== 'completing' || row.completingAt?.getTime() !== attempt.getTime())
+        )
+            return {
+                outcome: { status: 'not-completing' as const, uploadStatus: row.status },
+                kept: false,
+            };
         const chain = await walk(tx, row.nodeId);
         const asks = asker ? await standing(tx, asker, chain) : null;
         const settled = await settleCompletion(tx, row, chain, storedSize, move, sourceThere);
@@ -4579,13 +4604,14 @@ async function abortRefusal(tx: Tx, row: UploadRow, by: string) {
 
 /*
  * Abort, from the client (`by`, whose right to it is settled here, under the lock) or from
- * expiry. Refuses an upload that is completing. `due`: only while it is past its time, as the
+ * expiry. Refuses an upload that is completing: only what the store says settles that one
+ * (finishCompleting). `due`: only while it is past its time, as the
  * sweep listed it: whoever sends it may have been given more since (extendUpload), or finish it now.
  */
 export async function abortUpload(
     workspaceId: string,
     uploadId: string,
-    options: { force?: boolean; by?: string; due?: boolean } = {},
+    options: { by?: string; due?: boolean } = {},
 ) {
     return db.transaction(async (tx) => {
         const read = () =>
@@ -4626,9 +4652,7 @@ export async function abortUpload(
             // There is none that is due.
             if (!over) return { status: 'not-found' as const };
         }
-        // Only the expiry sweep, which has asked the store what happened, may abort
-        // an upload that is completing.
-        if (row.status === 'completing' && !options.force) return { status: 'completing' as const };
+        if (row.status === 'completing') return { status: 'completing' as const };
         if (row.status === 'completed') return { status: 'completed' as const };
         if (row.status === 'aborted')
             return { status: 'ok' as const, upload: row, alreadyAborted: true };
@@ -4673,18 +4697,29 @@ async function dropOldestKept(uploadId: string) {
     }
 }
 
-/* Uploads past their expiry, for the worker's sweep. Completing ones older than an hour too. */
+/*
+ * For the worker's sweep: uploads past their expiry, and then those that have been completing for over
+ * an hour, up to `limit` of each. The store is asked about the second kind, so they never take the room
+ * of the first, and come in any order: a few it never answers about must not stand before the others.
+ */
 export async function listExpiredUploads(limit = 100) {
-    const rows = await db
-        .select(uploadColumns)
-        .from(driveUploads)
-        .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
-        .where(
-            sql`(${driveUploads.status} in ('open', 'conflicted') and ${driveUploads.expiresAt} <= now()) or (${driveUploads.status} = 'completing' and ${driveUploads.completingAt} <= now() - interval '1 hour')`,
-        )
-        .orderBy(asc(driveUploads.expiresAt))
-        .limit(limit);
-    return rows as UploadRow[];
+    const page = (where: SQL, order: SQL) =>
+        db
+            .select(uploadColumns)
+            .from(driveUploads)
+            .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
+            .where(where)
+            .orderBy(order)
+            .limit(limit);
+    const due = await page(
+        sql`${driveUploads.status} in ('open', 'conflicted') and ${driveUploads.expiresAt} <= now()`,
+        asc(driveUploads.expiresAt),
+    );
+    const stuck = await page(
+        sql`${driveUploads.status} = 'completing' and ${driveUploads.completingAt} <= now() - interval '1 hour'`,
+        sql`random()`,
+    );
+    return [...due, ...stuck] as UploadRow[];
 }
 
 /*

@@ -9,6 +9,7 @@ import {
     type DriveNode,
     type NodeKind,
 } from '@hushos/drive/client';
+import { notCancelled, type RoomWait } from '@hushos/drive/making-room';
 import { ROOT_LABEL } from '@hushos/drive/protocol';
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useSyncExternalStore } from 'react';
@@ -605,6 +606,8 @@ export async function copyInto(
     onProgress?: (done: number) => void,
     rowOf: (node: DriveNode) => Promise<DriveNode> = fileNow,
     checked?: Awaited<ReturnType<DriveClient['checkAhead']>>,
+    /* Whoever waits where the drive has no room yet (making-room.ts). */
+    room?: RoomWait,
 ) {
     // A family folder this device may not write, or one a key change has not reached yet.
     const refused = refuseWrite(destination);
@@ -622,10 +625,19 @@ export async function copyInto(
     if (checked) rows.push(...nodes);
     else for (const node of nodes) rows.push(await rowOf(node));
     const ahead = checked ?? (await client.checkAhead(rows));
+    const waits = room && {
+        ...room,
+        async still() {
+            const now = refuseWrite(destination);
+            if (now) throw new Error(now);
+            await room.still?.();
+        },
+    };
     let done = 0;
     try {
         for (const [at, node] of rows.entries()) {
             const before = done;
+            notCancelled(room);
             await client.copyTree(
                 await rowOf(node),
                 destination,
@@ -635,6 +647,7 @@ export async function copyInto(
                     onProgress?.(done);
                 },
                 ahead,
+                waits,
             );
         }
     } catch (error) {

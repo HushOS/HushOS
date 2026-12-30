@@ -6,7 +6,7 @@ import { formatMoney } from '@/lib/platform/format';
 
 export const NOTHING = '–';
 
-const amountsOf = (earnings: EarningTotals, side: 'waiting' | 'ready' | 'paid') =>
+export const amountsOf = (earnings: EarningTotals, side: 'waiting' | 'ready' | 'paid') =>
     Object.entries(earnings)
         .filter(([, totals]) => totals[side] > 0)
         .map(([currency, totals]) => ({
@@ -42,3 +42,26 @@ export const readyAmounts = (earnings: EarningTotals) =>
             .filter(([, totals]) => totals.ready > 0)
             .map(([currency, totals]) => [currency, totals.ready]),
     );
+
+/* What is owed in all, waiting or ready: "$4 · €6", or a dash when nothing. */
+export const owed = (earnings: EarningTotals) =>
+    Object.entries(earnings)
+        .filter(([, { waiting, ready }]) => waiting + ready > 0)
+        .map(([currency, { waiting, ready }]) => formatMoney(waiting + ready, currency))
+        .join(' · ') || NOTHING;
+
+/* Several affiliates' earnings together. */
+export function sumEarnings(all: EarningTotals[]): EarningTotals {
+    const sum: EarningTotals = {};
+    for (const [currency, totals] of all.flatMap((earnings) => Object.entries(earnings))) {
+        const so = sum[currency] ?? { waiting: 0, nextReadyAt: null, ready: 0, paid: 0 };
+        const days = [so.nextReadyAt, totals.nextReadyAt].filter((day) => day !== null).sort();
+        sum[currency] = {
+            waiting: so.waiting + totals.waiting,
+            nextReadyAt: days[0] ?? null,
+            ready: so.ready + totals.ready,
+            paid: so.paid + totals.paid,
+        };
+    }
+    return Object.fromEntries(Object.entries(sum).sort(([a], [b]) => a.localeCompare(b)));
+}
