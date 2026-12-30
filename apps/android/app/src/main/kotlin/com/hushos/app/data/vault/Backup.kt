@@ -396,8 +396,8 @@ class Backup internal constructor(private val vault: Vault) {
             if (id in path) throw gone
         }
         val noted = noted(space)
-        // Where they can't be read everybody is shown by the address.
-        val contacts = try { vault.settingsToLook().first.contacts.values.associate { it.userId.lowercase() to it.name } } catch (error: Exception) { error.rethrowIfCancelled(); emptyMap() }
+        // Where they can't be read, somebody only this phone's list has is somebody.
+        val contacts = try { vault.settingsToLook().first.contacts.values.associate { it.userId.lowercase() to it.email } } catch (error: Exception) { error.rethrowIfCancelled(); emptyMap() }
         return FolderSharing(path, known, shares, links, noted, vault.familyOf(space), contacts)
     }
 

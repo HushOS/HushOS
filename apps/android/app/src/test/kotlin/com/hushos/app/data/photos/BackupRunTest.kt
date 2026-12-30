@@ -1062,6 +1062,14 @@ class BackupRunTest {
         onStore = { method -> if (method == "PUT" && puts.size == 5) on = false; null }
         BackupRun(vault, gallery, place, phone, now = { clock }).run({ gallery.listed().filter { it.photo.id == "large" } }, videosToo = { on })
         assertEquals("the large one stops, and goes", emptySet<String>() to emptyList<BackupSent>(), server.uploadsHeld to vault.largeBackups())
+        // With its last part on the way, too: it is none yet.
+        on = true
+        val from = puts.size
+        onStore = { method -> if (method == "PUT" && puts.size == from + 9) on = false; null }
+        val files = server.children(camera).size
+        BackupRun(vault, gallery, place, phone, now = { clock }).run({ gallery.listed().filter { it.photo.id == "large" } }, videosToo = { on })
+        assertEquals("all its parts", from + 9 to false, puts.size to on)
+        assertEquals("none of it stays", Triple(files, emptySet<String>(), emptyList<BackupSent>()), Triple(server.children(camera).size, server.uploadsHeld, vault.largeBackups()))
     }
 
     /*
@@ -1086,7 +1094,8 @@ class BackupRunTest {
 
     /*
      * One choice got no answer, and another device moved the folder to a third place. Fails if anything that was left out in
-     * either goes up there, if "ask me" takes the place of "leave it out", or if one the first choice was about stays for ever.
+     * either goes up there, if "ask me" takes the place of "leave it out", or if one the first choice was about stays once the
+     * person has chosen again.
      */
     @Test
     fun whatWasLeftOutInEitherStaysOut() {
@@ -1102,17 +1111,51 @@ class BackupRunTest {
         assertEquals(mapOf(one to true, two to true) to mapOf(two to false, three to false), list.older(at("a")) to list.older(at("b")))
         assertTrue(list.follows(at("c"), list.goesTo()))
         assertEquals(mapOf(one to true, two to true, three to false), list.older(at("c")))
-        assertEquals(none to none, list.older(at("a")) to list.older(at("b")))
+        assertEquals(none, list.older(at("a")))
         // Another choice takes the place of one that never came to be.
         list.keepOlder(at("b"), listOf(one), off = false)
         list.keepOlder(at("d"), listOf(two), off = false)
         assertEquals(none, list.older(at("b")))
         list.chose(at("c"))
         assertEquals(none to 3, list.older(at("d")) to list.older(at("c")).size)
-        // Off, there is none.
-        list.keepOlder(at("d"), listOf(two), off = false)
-        list.turnsOff()
-        assertEquals(none, list.older(at("d")))
+    }
+
+    /*
+     * The person chooses another folder, and before the answer comes another device moves the first one twice. Fails if the choice
+     * comes to be without what it was about, or if one that she said yes to since is asked about again.
+     */
+    @Test
+    fun aChoiceOnItsWayKeepsItsList() {
+        fun at(folder: String) = PhotoTarget(place.space, folder, open = false)
+        val list = PhotoList(app, vault.mirror, server.userId)
+        val (one, two) = listOf("1", "2").map { PhotoRef(it) }
+        list.keepOlder(at("a"), listOf(one), off = true)
+        list.chose(at("a"))
+        list.keepOlder(at("b"), listOf(one, two), off = false)
+        assertTrue(list.follows(at("c"), list.goesTo()))
+        assertEquals(mapOf(one to true, two to false), list.older(at("c")))
+        list.notOlder(at("c"), listOf(two))
+        assertTrue(list.follows(at("e"), list.goesTo()))
+        assertEquals(mapOf(one to true), list.older(at("e")))
+        list.chose(at("b"))
+        assertEquals(mapOf(one to false, two to false) to "${place.space.lowercase()} b", list.older(at("b")) to list.goesTo())
+    }
+
+    /*
+     * The folder is moved to one that was chosen here before. Fails if a photo that was switched off is only asked about there, for
+     * "Back up all" would take it; or if one that list doesn't name, and may have had a yes, is left out without a word.
+     */
+    @Test
+    fun whatIsSwitchedOffStaysOffWhereItIsMovedTo() {
+        fun at(folder: String) = PhotoTarget(place.space, folder, open = false)
+        val list = PhotoList(app, vault.mirror, server.userId)
+        val (one, two) = listOf("1", "2").map { PhotoRef(it) }
+        list.keepOlder(at("c"), listOf(one), off = false)
+        list.chose(at("c"))
+        list.keepOlder(at("a"), listOf(one, two), off = true)
+        list.chose(at("a"))
+        assertTrue(list.follows(at("c"), list.goesTo()))
+        assertEquals(mapOf(one to true, two to false), list.older(at("c")))
     }
 
     /*
@@ -1207,6 +1250,44 @@ class BackupRunTest {
             locked = false
         }
         assertEquals(0, server.begins.size)
+    }
+
+    /*
+     * The person takes it back in the middle of reading a video, to compare it or to copy it. Fails if it is read to its end, or if a
+     * picture beside it stays behind because videos are off.
+     */
+    @Test
+    fun nothingIsReadOnOnceItMayNotBe() {
+        for (no in listOf("off", "mobile data", "videos")) for (piece in listOf(2, 10)) {
+            val how = "$no at $piece"
+            // Seven pieces to compare it, and seven more to copy it; an end each.
+            film(how, ByteArray(6 shl 20) { (it * 7 + (it ushr 9) + piece + no.length).toByte() }, 2)
+            phone.state = phone.state.copy(costly = true)
+            phone.mobileData = true
+            var on = true
+            var read = 0
+            gallery.pieces = 0
+            gallery.given = {
+                if (gallery.asked.last() == how) read++
+                if (read == piece && gallery.asked.last() == how) when (no) {
+                    "off" -> launched().let { other -> for (some in listOf(emptyList(), listOf(place))) assertEquals(BackupSaved.Saved, other.backup.choose("Phone") { some }) }
+                    "mobile data" -> phone.mobileData = false
+                    else -> on = false
+                }
+            }
+            gallery.take("beside $how", "a photo, $how", 1)
+            val begins = server.begins.size
+            val ran = BackupRun(vault, gallery, place, phone, now = { clock }).run({ gallery.listed() }, videosToo = { on })!!
+            assertTrue("$how: $read", read in piece..piece + 1)
+            when (no) {
+                "off" -> assertEquals(how, BackupEnds.Stopped(BackupStop.LATER) to begins, ran.ends to server.begins.size)
+                "mobile data" -> assertEquals(how, BackupEnds.Held(BackupHold.COSTLY) to begins, ran.ends to server.begins.size)
+                else -> assertEquals(how, BackupEnds.Through to mapOf(PhotoRef("beside $how") to BackupStands.IN_HUSHOS), ran.ends to ran.photos)
+            }
+            gallery.given = {}
+            gallery.photos.clear()
+            vault = launched()
+        }
     }
 
     // Large videos: sent in parts, straight from the phone's library.

@@ -84,22 +84,20 @@ class BackupSeenTest {
         }
     }
 
-    /* Who can see the photos. Fails if two people are said as one, if the count of those nobody can name is lost, if a name is shown with hidden signs in it, or if anybody but a contact goes by a name. */
+    /* Who can see the photos. Fails if two people are said as one, if the count of those without an address is lost, or if an address is shown with hidden signs in it. */
     @Test
     fun noTwoPeopleAreSaidAsOne() {
-        fun person(id: String, name: String?, email: String? = null) = BackupOpener("person:$id", contact = name, email = email)
-        val sams = listOf(person("1", "Sam", "sam@one.test"), person("2", "Sam", "sam@two.test"))
-        assertEquals("You, sam@one.test and sam@two.test", BackupWords.who(sams))
-        assertEquals("You, Sam and Maya", BackupWords.who(listOf(sams[0], sams[0], person("3", "Maya", "sam@one.test"))))
-        assertEquals("You and 2 people called Sam", BackupWords.who(listOf(person("1", "Sam"), person("2", "Sam"))))
+        fun person(id: String, email: String?) = BackupOpener("person:$id", email = email)
+        val (sam, other) = person("1", "sam@one.test") to person("2", "sam@two.test")
+        assertEquals("You, sam@one.test and sam@two.test", BackupWords.who(listOf(sam, sam, other)))
         assertEquals("You and 2 people", BackupWords.who(listOf(person("1", null), person("2", null))))
-        assertEquals(listOf("Sam@one.test", "Sam@two.test"), BackupWords.people(sams, null).map { it.name })
+        assertEquals("You and somebody", BackupWords.who(listOf(person("1", null))))
+        assertEquals(listOf("sam@one.test", "sam@two.test"), BackupWords.people(listOf(sam, other), null).map { it.name })
         assertEquals("You and anyone with the link", BackupWords.who(listOf(BackupOpener("link:1"), BackupOpener("link:2"))))
-        assertEquals("turned round by a hidden sign", "You and Sam", BackupWords.who(listOf(person("1", "S\u202Eam"))))
-        assertEquals("no contact", "You and sam@one.test", BackupWords.who(listOf(person("1", null, "sam@one.test"))))
+        assertEquals("turned round by a hidden sign", "You and sam@one.test", BackupWords.who(listOf(person("1", "s\u202Eam@one.test"))))
         val family = BackupOpener("family:1")
-        assertEquals(listOf("Sam, and everyone in Lindqvist, now or later, will see new photos, with location and time.", "Anyone in the family can delete them."), BackupWords.consent(listOf(person("1", "Sam"), family), "Lindqvist"))
-        assertEquals(listOf("Sam will see new photos, with location and time."), BackupWords.consent(listOf(person("1", "Sam")), null))
+        assertEquals(listOf("sam@one.test, and everyone in Lindqvist, now or later, will see new photos, with location and time.", "Anyone in the family can delete them."), BackupWords.consent(listOf(sam, family), "Lindqvist"))
+        assertEquals(listOf("sam@one.test will see new photos, with location and time."), BackupWords.consent(listOf(sam), null))
     }
 
     /* A video is partly there, and its app leaves the file out for now. Fails if that is called all backed up. */

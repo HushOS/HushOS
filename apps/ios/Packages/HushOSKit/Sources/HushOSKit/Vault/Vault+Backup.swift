@@ -412,8 +412,8 @@ extension Vault {
             } catch DriveAPIError.notFound {}
         }
         let noted = try await notedSharing(space)
-        // Where they can't be read everybody is shown by the address.
-        let contacts = (try? await settingsToLook().contacts.values.map { ($0.userId.lowercased(), $0.name) }) ?? []
+        // Where they can't be read, somebody only this phone's list has is somebody.
+        let contacts = (try? await settingsToLook().contacts.values.map { ($0.userId.lowercased(), $0.email) }) ?? []
         return FolderSharing(path: path, known: known, shares: shares, links: links, noted: noted, family: familyGroup(of: space), contacts: Dictionary(contacts) { one, _ in one })
     }
 

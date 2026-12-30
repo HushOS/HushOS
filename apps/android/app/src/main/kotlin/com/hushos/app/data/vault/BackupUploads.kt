@@ -333,7 +333,7 @@ internal class UploadOver : Exception()
  * stops it (`before`, asked by its place as `sendParts` does) costs no more than one. The answer is the row as it waits to be finished.
  * `urls`: what the server gave as it was begun; asked for again, they give the upload more time.
  */
-internal fun Vault.sendLarge(row: BackupSent, plain: Plain, urls: MutableMap<Int, String>, before: (Int) -> Unit): BackupSent {
+internal fun Vault.sendLarge(row: BackupSent, plain: Plain, urls: MutableMap<Int, String>, whole: () -> Unit, before: (Int) -> Unit): BackupSent {
     val large = row.large ?: return row
     val list = waitingPhotos()
     val video = try {
@@ -356,6 +356,8 @@ internal fun Vault.sendLarge(row: BackupSent, plain: Plain, urls: MutableMap<Int
                 list.wait(now)
             }
         }
+        // From here on it is finished like any other that is whole at the server.
+        whole()
         now.copy(large = null).also(list::wait)
     }
 }

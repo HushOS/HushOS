@@ -165,6 +165,29 @@ class BackupDeskTest {
     }
 
     /*
+     * Two choices at once, as where the page is left and opened again while the first waits for its answer. Fails if the later one
+     * comes to be without its list: what was left out would go up.
+     */
+    @Test
+    fun oneChoiceWaitsForTheOther() {
+        take("one")
+        val (first, other) = desk.photosFolder() to BackupPlace(server.workspace, server.folder(server.root, "Other"))
+        var second: Thread? = null
+        server.beforeAnswer = { _, path ->
+            if (path.endsWith("documents/backup") && second == null) {
+                second = kotlin.concurrent.thread { desk.choose(choice, other, null, null, fromToday = true) }
+                // Long enough for it to write its list down, if it didn't wait.
+                Thread.sleep(500)
+            }
+        }
+        assertEquals(BackupSaved.Saved, desk.choose(choice, first, null, null, fromToday = true))
+        second!!.join()
+        val vault = launched()
+        assertEquals(listOf(other), vault.backup.lastPlaces())
+        assertEquals(listOf(true), PhotoList(app, vault.mirror, server.userId).older(PhotoTarget(other.space, other.folder, open = false)).values.toList())
+    }
+
+    /*
      * A second phone. Fails if it is offered a folder of its own beside the first one's, one that was thrown away, or if asking makes
      * one; or if it isn't told which other phone uses it.
      */

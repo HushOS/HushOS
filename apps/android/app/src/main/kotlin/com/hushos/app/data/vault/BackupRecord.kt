@@ -27,17 +27,14 @@ data class BackupSpot(val place: BackupPlace, val into: String = place.folder)
 /*
  * Someone who can open a folder, or may be able to: the server's list and this phone's own, together. `who`: as the server's
  * audience spells them (`person:<account>`, `link:<link>`, `family:<group>`). `shares`: a person's live ones, as the server
- * names them. `email`: by the server's word. `served`: the server lets them in as well, so an upload has to name them.
+ * names them. `email`: by the server's word; of somebody only this phone's list has, the one the account keeps of its contact. No
+ * name goes with it, a contact's neither: that is what they call themselves, and it may be another's address. `served`: the
+ * server lets them in as well, so an upload has to name them.
  */
 data class BackupOpener(
     val who: String, val shares: List<String> = emptyList(), val email: String? = null, val served: Boolean = false,
     /* One of this account's devices let them in: its own sealed list has them. */
     val noted: Boolean = false,
-    /*
-     * The name this account keeps of them, where they are its contact. What somebody calls themselves is never said: it would
-     * read like a contact's, and it may be another's address.
-     */
-    val contact: String? = null,
 ) {
     internal val viewer get() = BackupViewer(who, shares)
 
@@ -100,7 +97,7 @@ class BackupFolderAway(val place: BackupPlace, val why: BackupStop, said: Except
 internal class FolderSharing(
     private val path: List<String>, private val known: List<String>, private val shares: Map<String, List<OwnedShare>>,
     private val links: Map<String, List<LinkView>>, private val noted: List<Noted>, private val family: String?,
-    /* The account's contacts, each by the name it keeps of them. */
+    /* The addresses of the account's contacts, by their ids. */
     private val contacts: Map<String, String> = emptyMap(),
 ) {
     /* Somebody this phone's own sealed list has an item shared with: an account's id, or `link:<id>`. */
@@ -129,7 +126,7 @@ internal class FolderSharing(
             val grantee = entry.grantee.lowercase()
             add(if (grantee.startsWith("link:")) grantee else "person:$grantee") { it.copy(noted = true) }
         }
-        return found.values.map { if (it.who.startsWith("person:")) it.copy(contact = contacts[it.who.removePrefix("person:")]) else it }
+        return found.values.map { if (it.who.startsWith("person:")) it.copy(email = it.email ?: contacts[it.who.removePrefix("person:")]) else it }
     }
 
     companion object {

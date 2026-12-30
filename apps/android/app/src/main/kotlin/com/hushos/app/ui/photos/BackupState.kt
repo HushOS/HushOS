@@ -10,7 +10,6 @@ import com.hushos.app.ui.drive.formatBytes
 import com.hushos.core.BackupHold
 import com.hushos.core.PhotoLoss
 import com.hushos.core.shownAddress
-import com.hushos.core.shownName
 import java.text.NumberFormat
 
 /*
@@ -188,7 +187,7 @@ object BackupWords {
     fun named(all: List<BackupOpener>, family: String?): String {
         val (whole, one) = all.partition { it.who.startsWith("family:") }
         val people = joined(each(one, "").map { it.second })
-        return listOfNotNull(people.ifEmpty { null }, "everyone in ${family ?: "the family"}, now or later".takeIf { whole.isNotEmpty() }).joinToString(", and ").replaceFirstChar(Char::uppercase)
+        return listOfNotNull(people.ifEmpty { null }, "everyone in ${family ?: "the family"}, now or later".takeIf { whole.isNotEmpty() }).joinToString(", and ").let(::begins)
     }
     /* What the person says yes to with a folder others can open: who will see what goes there, by name. */
     fun consent(all: List<BackupOpener>, family: String?): List<String> {
@@ -198,25 +197,25 @@ object BackupWords {
     }
     /* Each on a row of their own. What a person may do there isn't in what the phone knows of them. */
     fun people(all: List<BackupOpener>, family: String?): List<BackupPerson> =
-        each(all, "").map { (one, name) -> BackupPerson(if (one.who.startsWith("family:")) family ?: "Your family" else name.replaceFirstChar(Char::uppercase), "Can view".takeIf { one.who.startsWith("link:") }) }
+        each(all, "").map { (one, name) -> BackupPerson(if (one.who.startsWith("family:")) family ?: "Your family" else begins(name), "Can view".takeIf { one.who.startsWith("link:") }) }
     /*
-     * Everybody who can open it, no two people as one: of the same name they are told apart by their addresses, and those nobody can
-     * name are counted. Links are all the same to whoever reads this.
+     * Everybody who can open it, no two people as one: by their addresses, and those of whom there is none are counted. Links are
+     * all the same to whoever reads this.
      */
     private fun each(all: List<BackupOpener>, family: String): List<Pair<BackupOpener, String>> {
         val once = all.distinctBy { it.who }.map { it to opener(it, family) }
-        val names = once.groupingBy { it.second }.eachCount()
-        val apart = once.map { (one, name) -> one to if (one.who.startsWith("person:") && names.getValue(name) > 1) one.email?.let(::shownAddress) ?: name else name }
-        return apart.groupBy { it.second }.map { (name, its) ->
+        return once.groupBy { it.second }.map { (name, its) ->
             its.first().first to if (its.size == 1 || !its.first().first.who.startsWith("person:")) name else if (name == SOMEBODY) "${its.size} people" else "${its.size} people called $name"
         }
     }
+    /* As a line begins; an address stays as it is. */
+    private fun begins(words: String) = if ('@' in words.substringBefore(' ')) words else words.replaceFirstChar(Char::uppercase)
     private const val SOMEBODY = "somebody"
     private fun opener(one: BackupOpener, family: String) = when {
         one.who.startsWith("family:") -> "everyone in $family"
         one.who.startsWith("link:") -> "anyone with the link"
-        // By the name the person keeps of them, and nobody else by one: as the web says it (`calledBy`).
-        else -> one.contact?.let(::shownName) ?: one.email?.let(::shownAddress) ?: SOMEBODY
+        // By the address, never by a name: nobody but they themselves ever gave one.
+        else -> one.email?.let(::shownAddress) ?: SOMEBODY
     }
     private fun joined(all: List<String>) = if (all.size < 2) all.joinToString("") else all.dropLast(1).joinToString(", ") + " and " + all.last()
 

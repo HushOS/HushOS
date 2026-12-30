@@ -26,13 +26,11 @@ public struct BackupOpener: Hashable, Sendable {
     public let who: String
     /* A person's live shares, as the server names them; none for somebody only this phone's list has. */
     public var shares: [String] = []
-    /* A person's address, by the server's word; nil for somebody only this phone's list has. */
-    public var email: String?
     /*
-     * The name this account keeps of them, where they are its contact. What somebody calls themselves is never said: it would
-     * read like a contact's, and it may be another's address.
+     * A person's address, by the server's word; of somebody only this phone's list has, the one the account keeps of its contact.
+     * No name goes with it, a contact's neither: that is what they call themselves, and it may be another's address.
      */
-    public var contact: String?
+    public var email: String?
     /* The server lets them in as well, so an upload has to name them. */
     public var served = false
     /* One of this account's devices let them in: its own sealed list has them. */
@@ -119,7 +117,7 @@ struct FolderSharing: Sendable {
     let noted: [Noted]
     /* The family whose folder it is. */
     let family: String?
-    /* The account's contacts, each by the name it keeps of them. */
+    /* The addresses of the account's contacts, by their ids. */
     var contacts: [String: String] = [:]
 
     /*
@@ -170,7 +168,7 @@ struct FolderSharing: Sendable {
             let grantee = entry.grantee.lowercased()
             add(grantee.hasPrefix("link:") ? grantee : "person:\(grantee)") { $0.noted = true }
         }
-        for (id, name) in contacts { found["person:\(id)"]?.contact = name }
+        for (who, one) in found where one.email == nil && who.hasPrefix("person:") { found[who]?.email = contacts[String(who.dropFirst("person:".count))] }
         return order.compactMap { found[$0] }
     }
 }

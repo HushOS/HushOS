@@ -265,21 +265,16 @@ enum BackupWords {
         each(all, "").map { one, name in BackupPerson(name: one.isFamily ? family ?? "Your family" : capital(name), can: one.isLink ? "Can view" : nil) }
     }
     /*
-     * Everybody who can open it, no two people as one: of the same name they are told apart by their addresses, and those nobody can
-     * name are counted. Links are all the same to whoever reads this.
+     * Everybody who can open it, no two people as one: by their addresses, and those of whom there is none are counted. Links are
+     * all the same to whoever reads this.
      */
     private static func each(_ all: [BackupOpener], _ family: String) -> [(one: BackupOpener, name: String)] {
         var seen: Set<String> = []
         let once = all.filter { seen.insert($0.who).inserted }.map { (one: $0, name: opener($0, family)) }
         func isPerson(_ one: BackupOpener) -> Bool { !one.isFamily && !one.isLink }
-        let names = Dictionary(grouping: once, by: \.name)
-        let apart = once.map { its in
-            let same = isPerson(its.one) && names[its.name]!.count > 1
-            return (one: its.one, name: same ? its.one.email.flatMap { shownAddress(address: $0) } ?? its.name : its.name)
-        }
-        let left = Dictionary(grouping: apart, by: \.name)
+        let left = Dictionary(grouping: once, by: \.name)
         var said: Set<String> = []
-        return apart.filter { said.insert($0.name).inserted }.map { its in
+        return once.filter { said.insert($0.name).inserted }.map { its in
             let count = left[its.name]!.count
             return count == 1 || !isPerson(its.one) ? its : (its.one, its.name == somebody ? "\(count) people" : "\(count) people called \(its.name)")
         }
@@ -288,11 +283,12 @@ enum BackupWords {
     private static func opener(_ one: BackupOpener, _ family: String) -> String {
         if one.isFamily { return "everyone in \(family)" }
         if one.isLink { return "anyone with the link" }
-        // By the name the person keeps of them, and nobody else by one: as the web says it (`calledBy`).
-        return one.contact.flatMap { shownName(name: $0) } ?? one.email.flatMap { shownAddress(address: $0) } ?? somebody
+        // By the address, never by a name: nobody but they themselves ever gave one.
+        return one.email.flatMap { shownAddress(address: $0) } ?? somebody
     }
     private static func joined(_ all: [String]) -> String { all.count < 2 ? all.joined() : all.dropLast().joined(separator: ", ") + " and " + all.last! }
-    private static func capital(_ words: String) -> String { words.prefix(1).uppercased() + words.dropFirst() }
+    /* As a line begins; an address stays as it is. */
+    private static func capital(_ words: String) -> String { words.prefix { $0 != " " }.contains("@") ? words : words.prefix(1).uppercased() + words.dropFirst() }
 
     private static let waiting = "New photos are waiting."
 

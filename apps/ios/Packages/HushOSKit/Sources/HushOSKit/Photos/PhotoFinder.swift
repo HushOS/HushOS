@@ -2,6 +2,9 @@ import CryptoKit
 import Foundation
 import HushOSCore
 
+/* The end of a whole look, thrown by whoever is asked whether a photo may be read: it says nothing of that photo. */
+protocol EndsPhotoLook: Error {}
+
 /* What is to be done about one photo now. */
 public enum PhotoFound: Sendable, Equatable {
     /* Backed up, or deleted in HushOS by the person. */
@@ -835,7 +838,7 @@ extension Vault {
     /* The session is over, or the server asks for a newer app: no look gets further, and the person has to hear of it. */
     static func endsPhotoLook(_ error: any Error) -> Bool {
         switch error {
-        case DriveAPIError.notAuthenticated, DriveAPIError.server(426, _), is SessionOver: true
+        case DriveAPIError.notAuthenticated, DriveAPIError.server(426, _), is SessionOver, is EndsPhotoLook: true
         default: false
         }
     }

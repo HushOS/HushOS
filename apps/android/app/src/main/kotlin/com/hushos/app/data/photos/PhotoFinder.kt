@@ -179,8 +179,9 @@ class PhotoFinder internal constructor(
                     // It may come back under the mark it had, and nobody read it.
                     if (compareAll) due(photo)
                     found[photo] = PhotoFound.Gone(photo)
-                } catch (_: IOException) {
-                    // The phone couldn't read it now: that says nothing of what it is.
+                } catch (error: Exception) {
+                    if (error !is IOException && error !is VideosOff) throw error
+                    // It couldn't be read now, or may not be: that says nothing of what it is.
                     if (compareAll) due(photo)
                     found[photo] = PhotoFound.Waits(photo)
                 }

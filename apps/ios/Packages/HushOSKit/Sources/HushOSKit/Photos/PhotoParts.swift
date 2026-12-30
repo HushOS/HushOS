@@ -11,10 +11,10 @@ enum PhotoParts {
 
     /*
      * `parts`: none past the end of its `size` bytes. `each` gets less than a part where the library has less of it by now; with
-     * more of it, the photo is another (SourceChanged). What `each` throws is thrown on. `asking`: before each part is read
-     * (`BackupMay`), and not only before it is sealed, for the one before may have taken a while.
+     * more of it, the photo is another (SourceChanged). What `each` throws is thrown on. `asking`: before each part is read, and
+     * each piece the library hands over (`BackupMay`), and not only before one is sealed: what comes before it may take a while.
      */
-    static func read(_ photo: PhotoRef, of library: any PhotoLibrary, _ parts: Range<Int>, size: UInt64, asking: @Sendable () throws -> Void, _ each: @escaping @Sendable (Int, Data) throws -> Void) async throws {
+    static func read(_ photo: PhotoRef, of library: any PhotoLibrary, _ parts: Range<Int>, size: UInt64, asking: @escaping @Sendable () throws -> Void, _ each: @escaping @Sendable (Int, Data) throws -> Void) async throws {
         if parts.isEmpty { return }
         if let file = try await library.file(of: photo), let handle = try? FileHandle(forReadingFrom: file.url) {
             defer { try? handle.close() }
@@ -36,7 +36,10 @@ enum PhotoParts {
             return
         }
         let cut = Cut(parts, size, each)
-        do { try await library.read(photo) { try cut.take($0) } } catch { if cut.ended == nil { throw error } }
+        do { try await library.read(photo) {
+            try asking()
+            try cut.take($0)
+        } } catch { if cut.ended == nil { throw error } }
         switch cut.ended {
         case nil: try cut.end()
         case is Cut.Through: return

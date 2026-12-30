@@ -21,6 +21,8 @@ import com.hushos.core.BackupHold
 import com.hushos.core.BackupPlace
 import com.hushos.core.BackupState
 import com.hushos.core.backupHeld
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /* Who can open the folder photos go to. Never "nobody" where it couldn't be read. */
 sealed interface BackupAudience {
@@ -189,9 +191,11 @@ class BackupDesk internal constructor(
     /*
      * Turned on, or another folder chosen: `fromToday` sends only what comes from now on. The older photos are asked about
      * where HushOS may have had them before, on another phone, before a reinstall or in another folder: they go only once the
-     * person says so. `answering`: what `question` gave, as it was shown.
+     * person says so. `answering`: what `question` gave, as it was shown. One choice at a time: until its answer is in, the list
+     * of the older photos is its own.
      */
-    fun choose(choice: BackupChoice, place: BackupPlace, group: String?, answering: BackupQuestion?, fromToday: Boolean): BackupSaved {
+    fun choose(choice: BackupChoice, place: BackupPlace, group: String?, answering: BackupQuestion?, fromToday: Boolean): BackupSaved = CHOICES.withLock { chooses(choice, place, group, answering, fromToday) }
+    private fun chooses(choice: BackupChoice, place: BackupPlace, group: String?, answering: BackupQuestion?, fromToday: Boolean): BackupSaved {
         val vault = open(place, group)
         val user = vault.api.session.userId
         val list = list(vault)
@@ -226,7 +230,7 @@ class BackupDesk internal constructor(
         val own = own() ?: return
         val user = own.api.session.userId
         // Noted first: whatever stops this, a job tells the record.
-        list(own).turnsOff()
+        list(own).owes(true)
         keep(user, null)
         try { PhotoBackup.leaveRecord(own, list(own)) { choice(user) == null } } catch (error: Exception) { error.rethrowIfCancelled() }
     }
@@ -286,5 +290,8 @@ class BackupDesk internal constructor(
         if (group == null) vaultFor(false) ?: throw PhotosClosed()
         else (vaultFor(true) ?: throw PhotosClosed()).also { FamilyUploads.open(it, group, place.space, place.folder) }
 
-    companion object { const val PHOTOS = "Photos" }
+    companion object {
+        const val PHOTOS = "Photos"
+        private val CHOICES = ReentrantLock()
+    }
 }

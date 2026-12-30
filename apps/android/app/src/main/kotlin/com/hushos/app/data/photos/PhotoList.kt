@@ -260,6 +260,7 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
     fun keepOlder(place: PhotoTarget, photos: Collection<PhotoRef>, off: Boolean) = mirror.photoRows { db ->
         notNext(db, but = named(place))
         say(db, NEXT, named(place))
+        put(db, ALONG, null)
         db.delete("photos_older", "space = ? AND folder = ?", arrayOf(place.space.lowercase(), place.folder.lowercase()))
         for (one in photos) keepOlder(db, place, one, off)
         say(db, olderAt(named(place)), "1")
@@ -283,20 +284,22 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         if (last != was) return@photoRows false
         // A choice that is on its way there stays what it was.
         if (last == now) return@photoRows true
-        // Another device moved it. What was left out, or is still asked about, comes along, of a choice nobody heard the end of too.
+        /*
+         * Another device moved it. What was left out, or is still asked about, comes along. So does what a choice is about that
+         * nobody heard the end of, once: the record may have had it before it was moved. But its list stays its own as well,
+         * until its answer is in or the person chooses again, for that may be any moment now.
+         */
         if (next != now) {
             // Chosen here once, it has answers of its own, and what they don't name may have had a yes: asked, and not left out.
             val answered = said(db, olderAt(now)) != null
-            for (from in listOfNotNull(last, next)) {
-                for ((photo, off) in older(db, target(from))) {
-                    val before = older(db, place, photo)
-                    keepOlder(db, place, photo, before == true || off && (before != null || !answered))
-                }
-                forgetOlder(db, from)
-            }
+            val before = older(db, place)
+            val along = HashMap<PhotoRef, Boolean>()
+            for (from in listOfNotNull(last, next.takeIf { said(db, ALONG) == null })) for ((photo, off) in older(db, target(from))) along[photo] = off || along[photo] == true
+            for ((photo, off) in along) keepOlder(db, place, photo, before[photo] == true || off && (photo in before || !answered))
+            if (last != null && last != next) forgetOlder(db, last)
+            if (next != null) say(db, ALONG, "1")
             say(db, olderAt(now), "1")
-        }
-        put(db, NEXT, null)
+        } else put(db, NEXT, null)
         say(db, GOES_TO, now)
         true
     }
@@ -307,12 +310,6 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         put(db, NEXT, null)
         say(db, GOES_TO, named(place))
         put(db, OWES, null)
-    }
-    /* Backup is turned off: the record has to hear of it, and a choice that was never through is over with it. */
-    fun turnsOff() = mirror.photoRows { db ->
-        notNext(db, but = null)
-        put(db, NEXT, null)
-        say(db, OWES, "1")
     }
     private fun notNext(db: SQLiteDatabase, but: String?) { said(db, NEXT)?.takeIf { it != but && it != said(db, GOES_TO) }?.let { forgetOlder(db, it) } }
     private fun forgetOlder(db: SQLiteDatabase, place: String) {
@@ -477,6 +474,8 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         /* The place the last pass went to, or the last choice; and the one the person chose, until the record is known to say so. */
         private const val GOES_TO = "goes to"
         private const val NEXT = "goes to next"
+        /* What that is about went along already with where the record was moved to. */
+        private const val ALONG = "goes to next along"
 
         /* The uploads of `waiting` that are still to be finished, whoever asks; throws where the phone can't say. */
         fun waitingUploads(context: Context): Set<String> = Mirror.shared(context).photosRead { db ->

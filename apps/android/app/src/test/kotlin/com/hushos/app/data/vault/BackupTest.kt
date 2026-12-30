@@ -357,16 +357,17 @@ class BackupTest {
     }
 
     /*
-     * Who can open the folder is named before the yes. Fails if somebody goes by a name that they gave themselves, which may be
-     * another's address, or if the account's own contact isn't called what the person calls them.
+     * Who can open the folder is named before the yes, by the address. Fails if it is another than the server's, or if a contact
+     * only this account's own list has goes without the one it keeps.
      */
     @Test
-    fun onlyAContactGoesByAName() {
+    fun whoCanOpenItIsNamedByTheAddress() {
         chosen()
+        vault.updateSettings { it.pin(com.hushos.app.data.trust.ContactPin(maya, "kept@example.org", "Maya from work", "enc", "sig", "f", "2026-10-01T00:00:00Z", null, null)) }
+        vault.updateSettings { it.json.put("sharing", JSONObject().put("shares", JSONObject().put(a, JSONArray(listOf(maya)))).put("links", JSONObject())) }
+        assertEquals(listOf("kept@example.org" to false), question()!!.folders.single().who.map { it.email to it.served })
         share(a, one)
-        share(a, two, erik)
-        vault.updateSettings { it.pin(com.hushos.app.data.trust.ContactPin(maya, "maya@example.org", "Maya from work", "enc", "sig", "f", "2026-10-01T00:00:00Z", null, null)) }
-        assertEquals(listOf("Maya from work", null), question()!!.folders.single().who.sortedBy { it.who != who }.map { it.contact })
+        assertEquals(listOf("maya@example.org" to true), question()!!.folders.single().who.map { it.email to it.served })
     }
 
     /* The folder was moved on the web, which wrote `moved`. Fails if this phone puts the old one back, or goes on there. */

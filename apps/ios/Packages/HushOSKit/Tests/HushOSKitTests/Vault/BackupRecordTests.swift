@@ -435,16 +435,18 @@ extension OnFakeDrive {
     }
 
     /*
-     * Who can open the folder is named before the yes. Fails if somebody goes by a name that they gave themselves, which may be
-     * another's address, or if the account's own contact isn't called what the person calls them.
+     * Who can open the folder is named before the yes, by the address. Fails if it is another than the server's, or if a contact
+     * only this account's own list has goes without the one it keeps.
      */
-    @Test(arguments: [true, false]) func onlyAContactGoesByAName(contact: Bool) async throws {
+    @Test(arguments: [true, false]) func whoCanOpenItIsNamedByTheAddress(served: Bool) async throws {
         defer { done() }
         let phone = try await phone()
-        let who = contact ? phone.account.maya : Self.erik
-        phone.served.share(phone.drive.a, with: who, id: "33333333-0000-4000-8000-000000000001", email: "theirs@example.com")
+        let maya = phone.account.maya.lowercased()
+        if served { phone.served.share(phone.drive.a, with: maya, id: "33333333-0000-4000-8000-000000000001", email: "theirs@example.com") }
+        try phone.noted([maya])
         let one = try #require(try await phone.question()?.folders.first?.who.first)
-        #expect(one.contact == (contact ? "Maya Lind" : nil) && one.email == "theirs@example.com")
+        #expect(one.who == "person:\(maya)" && one.served == served)
+        #expect(one.email == (served ? "theirs@example.com" : "maya@example.com"))
     }
 
     /*

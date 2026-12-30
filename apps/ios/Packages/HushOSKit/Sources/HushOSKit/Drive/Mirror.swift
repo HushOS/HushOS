@@ -368,11 +368,10 @@ final class Mirror: AccountDatabase {
     func photosChosen() throws -> String? { try photoState("chosen") }
     func putPhotosChosen(_ value: String?, gate: FamilyCopyGate) throws {
         // Off: nothing that waits is finished any more, whatever is chosen next. In one step, for the app may end right after it.
-        let place = try value == nil ? photoState("goes to") : nil, next = try value == nil ? photoState(Self.next) : nil
+        let place = try value == nil ? photoState("goes to") : nil
         try keepingPhotos(gate) {
             guard value == nil else { return says("chosen", value!) }
-            // A choice that was never through is over with it.
-            if let next, !(run("DELETE FROM photos_state WHERE name = ?", bind: [Self.next]) && (next == place || forgetsOlder(next))) { return false }
+            // The list of a choice that is still on its way stays until the next one.
             return run("DELETE FROM photos_state WHERE name = 'chosen'", bind: [])
                 && exec("UPDATE photos_waiting SET record = json_set(record, '$.left', json('true')) WHERE json_valid(record)") && (place.map(chosenAnew) ?? true)
         }
@@ -392,7 +391,7 @@ final class Mirror: AccountDatabase {
     func putPhotosOlder(_ all: [PhotoRef], off: Bool, at place: PhotoTarget, gate: FamilyCopyGate) throws {
         let now = Self.named(place), last = try photoState("goes to"), next = try photoState(Self.next)
         try keepingPhotos(gate) {
-            (next == nil || next == now || next == last || forgetsOlder(next!)) && says(Self.next, now) && run("DELETE FROM photos_older WHERE space = ? AND folder = ?", bind: [place.space, place.folder])
+            (next == nil || next == now || next == last || forgetsOlder(next!)) && says(Self.next, now) && run("DELETE FROM photos_state WHERE name = ?", bind: [Self.along]) && run("DELETE FROM photos_older WHERE space = ? AND folder = ?", bind: [place.space, place.folder])
                 && all.allSatisfy { run("INSERT OR REPLACE INTO photos_older (space, folder, photo, role, off) VALUES (?, ?, ?, ?, ?)", bind: Self.one($0, place) + [off ? 1 : 0]) }
                 && says(Self.olderAt(place), "1")
         }
@@ -401,6 +400,8 @@ final class Mirror: AccountDatabase {
     private static func olderAt(_ place: PhotoTarget) -> String { "older \(named(place))" }
     /* The place the person chose, until the record is known to say so. */
     private static let next = "goes to next"
+    /* What that is about went along already with where the record was moved to. */
+    private static let along = "goes to next along"
     private func forgetsOlder(_ place: String) -> Bool {
         run("DELETE FROM photos_older WHERE space || ' ' || folder = ?", bind: [place]) && run("DELETE FROM photos_state WHERE name = ?", bind: ["older \(place)"])
     }
@@ -420,24 +421,28 @@ final class Mirror: AccountDatabase {
         var stands = false
         try keepingPhotos(gate) {
             // Read here: another pass's own connection writes between two steps, and never within one.
-            guard let states = checkedQuery("SELECT name, value FROM photos_state WHERE name IN ('goes to', ?, ?)", bind: [Self.next, Self.olderAt(place)], row: { (text($0, 0), text($0, 1)) }) else { return false }
+            guard let states = checkedQuery("SELECT name, value FROM photos_state WHERE name IN ('goes to', ?, ?, ?)", bind: [Self.next, Self.along, Self.olderAt(place)], row: { (text($0, 0), text($0, 1)) }) else { return false }
             let all = Dictionary(uniqueKeysWithValues: states), last = all["goes to"], next = all[Self.next]
             stands = last == was
             // A choice that is on its way there stays what it was.
             if !stands || last == now { return true }
-            // Another device moved it. What was left out, or is still asked about, comes along, of a choice nobody heard the end of too.
+            /*
+             * Another device moved it. What was left out, or is still asked about, comes along. So does what a choice is about that
+             * nobody heard the end of, once: the record may have had it before it was moved. But its list stays its own as well,
+             * until its answer is in or the person chooses again, for that may be any moment now.
+             */
             if next != now {
                 // Chosen here once, it has answers of its own, and what they don't name may have had a yes: asked, and not left out.
-                let answered = all[Self.olderAt(place)] != nil
-                for from in [last, next].compactMap(\.self) {
-                    guard run("""
-                        INSERT INTO photos_older (space, folder, photo, role, off) SELECT ?1, ?2, photo, role, CASE WHEN ?3 THEN 0 ELSE off END FROM photos_older WHERE space || ' ' || folder = ?4
-                        ON CONFLICT (space, folder, photo, role) DO UPDATE SET off = max(off, excluded.off)
-                        """, bind: [place.space, place.folder, answered ? 1 : 0, from]), forgetsOlder(from) else { return false }
-                }
-                guard says(Self.olderAt(place), "1") else { return false }
-            }
-            return run("DELETE FROM photos_state WHERE name = ?", bind: [Self.next]) && says("goes to", now)
+                let answered = all[Self.olderAt(place)] != nil, along = all[Self.along] == nil ? next : nil
+                guard run("""
+                    INSERT INTO photos_older (space, folder, photo, role, off)
+                    SELECT ?1, ?2, photo, role, CASE WHEN ?3 AND NOT EXISTS (SELECT 1 FROM photos_older own WHERE own.space = ?1 AND own.folder = ?2 AND own.photo = its.photo AND own.role = its.role) THEN 0 ELSE max(off) END
+                    FROM photos_older its WHERE space || ' ' || folder IN (?4, ?5) GROUP BY photo, role
+                    ON CONFLICT (space, folder, photo, role) DO UPDATE SET off = max(off, excluded.off)
+                    """, bind: [place.space, place.folder, answered ? 1 : 0, last ?? "", along ?? ""]), last == nil || last == next || forgetsOlder(last!) else { return false }
+                guard next == nil || says(Self.along, "1"), says(Self.olderAt(place), "1") else { return false }
+            } else if !run("DELETE FROM photos_state WHERE name = ?", bind: [Self.next]) { return false }
+            return says("goes to", now)
         }
         return stands
     }
