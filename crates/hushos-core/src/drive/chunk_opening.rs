@@ -8,16 +8,25 @@
 //! against it. Then the app reads them back and `open`s them. What it reads
 //! back is proven once more, and the chunk's last piece is given out only
 //! after that: bytes that changed in between never make a whole chunk.
+//!
+//! In content suite 4 the first time through also hashes every byte of the part,
+//! the thumbnail behind the last chunk with it, and `prove` holds that to the
+//! file's list before it looks at the tag. The second time the tag is enough: it
+//! says whether these are the bytes that were just proven.
 
+use crate::drive::content_reading::list_of;
+use crate::drive::content_root::CHUNK_HASH_BYTES;
+use crate::drive::content_v4::{signed_chunk_context, SIGNED_CONTENT_SUITE};
 use crate::drive::drive::{
     chunk_context, chunk_length, chunk_nonce, chunk_plaintext_len, layout_of, Content,
 };
 use crate::primitives::bytes::{KEY_BYTES, NONCE_BYTES, TAG_BYTES};
-use crate::primitives::error::{input, CoreError, CoreResult};
+use crate::primitives::error::{changed, input, CoreError, CoreResult};
 use chacha20::cipher::{KeyIvInit as _, StreamCipher as _, StreamCipherSeek as _};
 use chacha20::XChaCha20;
 use poly1305::universal_hash::{KeyInit as _, UniversalHash as _};
 use poly1305::Poly1305;
+use sha2_chunks::{Digest as _, Sha256};
 use std::sync::{Arc, Mutex, MutexGuard};
 use zeroize::Zeroizing;
 
@@ -89,6 +98,8 @@ pub(crate) fn key_stream(
     (cipher, tag)
 }
 
+type Hash = [u8; CHUNK_HASH_BYTES];
+
 /* One time through the sealed bytes, in order, in pieces of any size. */
 struct Pass {
     cipher: XChaCha20,
@@ -100,6 +111,9 @@ struct Pass {
     /* Only the last chunk may have something behind it: the thumbnail. */
     last: bool,
     surplus: bool,
+    /* Suite 4: the hash of the chunk with its tag, and of the part, once the thumbnail behind them began. */
+    chunk: Option<Sha256>,
+    part: Option<Sha256>,
 }
 
 impl Pass {
@@ -109,9 +123,12 @@ impl Pass {
         context: &[u8],
         length: u64,
         last: bool,
+        listed: bool,
     ) -> Pass {
         let (cipher, sum) = key_stream(key, nonce, context);
-        Pass { cipher, sum, length, taken: 0, tag: Vec::with_capacity(TAG_BYTES), last, surplus: false }
+        let tag = Vec::with_capacity(TAG_BYTES);
+        let chunk = listed.then(Sha256::new);
+        Pass { cipher, sum, length, taken: 0, tag, last, surplus: false, chunk, part: None }
     }
 
     /* The piece's bytes of ciphertext; the tag's are kept, and what is behind it is passed over. */
@@ -121,8 +138,25 @@ impl Pass {
         self.sum.update(sealed);
         let missing = (TAG_BYTES - self.tag.len()).min(rest.len());
         self.tag.extend_from_slice(&rest[..missing]);
-        self.surplus |= rest.len() > missing;
+        let behind = &rest[missing..];
+        self.surplus |= !behind.is_empty();
+        if let Some(chunk) = &mut self.chunk {
+            chunk.update(sealed);
+            chunk.update(&rest[..missing]);
+            if !behind.is_empty() {
+                self.part.get_or_insert_with(|| chunk.clone()).update(behind);
+            }
+        }
         sealed
+    }
+
+    fn chunk_hash(&self) -> Option<Hash> {
+        self.chunk.clone().map(|chunk| chunk.finalize().into())
+    }
+
+    /* With whatever came behind the chunk: what the file's list has. */
+    fn part_hash(&self) -> Option<Hash> {
+        self.part.clone().map(|part| part.finalize().into()).or_else(|| self.chunk_hash())
     }
 
     fn prove(&self) -> CoreResult<()> {
@@ -139,9 +173,12 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 }
 
 enum State {
-    Taking(Pass),
-    /* `held`: the file's last bytes in the chunk, until the tag behind them (and any padding) proves them again. */
-    Opening { pass: Pass, held: Zeroizing<Vec<u8>> },
+    Taking { pass: Pass },
+    /*
+     * `held`: the file's last bytes in the chunk, until the tag behind them (and any padding) proves them again.
+     * `chunk`: suite 4's hash of what was proven. The tag alone would take other bytes sealed under the same key.
+     */
+    Opening { pass: Pass, held: Zeroizing<Vec<u8>>, chunk: Option<Hash> },
     Ended,
 }
 
@@ -156,12 +193,14 @@ pub struct ChunkOpener {
     length: u64,
     file: u64,
     last: bool,
+    /* Suite 4: the part's hash in the file's list. */
+    listed: Option<Hash>,
     state: Mutex<State>,
 }
 
 impl ChunkOpener {
     fn pass(&self) -> Pass {
-        Pass::new(&self.key, &self.nonce, &self.context, self.length, self.last)
+        Pass::new(&self.key, &self.nonce, &self.context, self.length, self.last, self.listed.is_some())
     }
 }
 
@@ -176,12 +215,18 @@ impl ChunkOpener {
         let nonce = chunk_nonce(&content, index)?;
         let mut key = Zeroizing::new([0u8; KEY_BYTES]);
         key.copy_from_slice(&content.key);
-        let context = chunk_context(&content, index, layout.chunk_count);
+        let (context, listed) = if content.suite == SIGNED_CONTENT_SUITE {
+            let listed = *list_of(&content)?.at(index).ok_or_else(changed)?;
+            (signed_chunk_context(&content, index, layout.chunk_count)?, Some(listed))
+        } else {
+            (chunk_context(&content, index, layout.chunk_count), None)
+        };
         let length = chunk_plaintext_len(layout.content_length, index);
         let last = index + 1 == layout.chunk_count;
-        let state = Mutex::new(State::Taking(Pass::new(&key, &nonce, &context, length, last)));
+        let pass = Pass::new(&key, &nonce, &context, length, last, listed.is_some());
+        let state = Mutex::new(State::Taking { pass });
         let file = chunk_length(content.plaintext_size, index);
-        Ok(Arc::new(ChunkOpener { key, nonce, context, length, file, last, state }))
+        Ok(Arc::new(ChunkOpener { key, nonce, context, length, file, last, listed, state }))
     }
 
     /// How many of the chunk's stored bytes are read back to `open`: the
@@ -193,7 +238,7 @@ impl ChunkOpener {
     /// The next piece as it came from the store.
     pub fn take(&self, piece: Vec<u8>) -> CoreResult<()> {
         match &mut *lock(&self.state) {
-            State::Taking(pass) => {
+            State::Taking { pass } => {
                 pass.take(&piece);
                 Ok(())
             }
@@ -204,11 +249,15 @@ impl ChunkOpener {
     /// Every piece came: refused unless they are the chunk that was sealed.
     pub fn prove(&self) -> CoreResult<()> {
         let mut state = lock(&self.state);
-        let State::Taking(pass) = std::mem::replace(&mut *state, State::Ended) else {
+        let State::Taking { pass } = std::mem::replace(&mut *state, State::Ended) else {
             return Err(input("The chunk was proven already."));
         };
+        if pass.part_hash() != self.listed {
+            return Err(changed());
+        }
         pass.prove()?;
-        *state = State::Opening { pass: self.pass(), held: Zeroizing::new(vec![]) };
+        let chunk = pass.chunk_hash();
+        *state = State::Opening { pass: self.pass(), held: Zeroizing::new(vec![]), chunk };
         Ok(())
     }
 
@@ -216,7 +265,7 @@ impl ChunkOpener {
     /// for padding, nor for the chunk's last bytes before its tag came again.
     pub fn open(&self, piece: Vec<u8>) -> CoreResult<Vec<u8>> {
         let mut state = lock(&self.state);
-        let State::Opening { pass, held } = &mut *state else {
+        let State::Opening { pass, held, chunk } = &mut *state else {
             return Err(input("The chunk isn't proven."));
         };
         let start = pass.taken;
@@ -230,7 +279,8 @@ impl ChunkOpener {
         if pass.tag.len() < TAG_BYTES {
             return Ok(vec![]);
         }
-        let proven = pass.prove().map(|()| std::mem::take(&mut **held));
+        let proven = if pass.chunk_hash() == *chunk { pass.prove() } else { Err(changed()) };
+        let proven = proven.map(|()| std::mem::take(&mut **held));
         *state = State::Ended;
         proven
     }
@@ -251,6 +301,8 @@ mod tests {
             nonce: random(16),
             plaintext_size: size,
             thumbnail_bytes: 0,
+            thumbnail_hash: None,
+            hashes: None,
         }
     }
 
@@ -363,6 +415,49 @@ mod tests {
             let (out, end) = open_all(&opener, &changed, 100);
             assert!(end.is_err() && out.len() < plain.len());
         }
+    }
+
+    #[test]
+    fn a_chunk_that_isnt_the_listed_one_opens_nothing_though_its_tag_holds() {
+        use crate::drive::content_reading::content_checked;
+        use crate::drive::content_reading::tests::{signed, CHUNK};
+        let file = signed(CHUNK as u64 + 70_000, 500);
+        let checked = content_checked(file.content.clone(), file.list.clone(), file.root.clone()).unwrap();
+        let mut out = vec![];
+        for (index, part) in file.parts.iter().enumerate() {
+            let opener = ChunkOpener::new(checked.clone(), index as u64).unwrap();
+            take_all(&opener, part, 100_003).unwrap();
+            let (opened, end) = open_all(&opener, part, 256 << 10);
+            end.unwrap();
+            out.extend(opened);
+        }
+        assert!(out == file.plain);
+
+        let refused = |bytes: &[u8]| {
+            let opener = ChunkOpener::new(checked.clone(), 1).unwrap();
+            assert!(matches!(take_all(&opener, bytes, 1000), Err(CoreError::Changed(_))));
+            assert!(opener.open(bytes[..16].to_vec()).is_err());
+        };
+        // Sealed under the file's own key, so the tag says yes: another chunk, and the same one with another thumbnail.
+        let last = &file.parts[1];
+        let sealed = last.len() - 516;
+        let other = crate::signed_chunk_encrypt(file.content.clone(), 1, vec![1; 70_000]).unwrap();
+        refused(&[&other[..], &last[sealed..]].concat());
+        let thumbnail = crate::signed_thumbnail_encrypt(file.content.clone(), vec![8; 500]).unwrap();
+        refused(&[&last[..sealed], &thumbnail.sealed].concat());
+        refused(&last[..sealed]);
+        refused(&file.parts[0]);
+
+        // Proven, and then read back as the other chunk: with the thumbnail behind it or without.
+        for (bytes, from) in
+            [(&last[..], &other[..]), (&last[..], &[&other[..], &last[sealed..]].concat()[..])]
+        {
+            let opener = ChunkOpener::new(checked.clone(), 1).unwrap();
+            take_all(&opener, bytes, 100_003).unwrap();
+            let (out, end) = open_all(&opener, from, 1000);
+            assert!(matches!(end, Err(CoreError::Changed(_))) && out.len() < 70_000);
+        }
+        assert!(matches!(ChunkOpener::new(file.content.clone(), 0), Err(CoreError::UnknownSuite(_))));
     }
 
     fn opener_length(content: &Content) -> usize {

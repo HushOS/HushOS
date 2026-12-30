@@ -2145,6 +2145,45 @@
                 "carried": true
             },
             {
+                "name": "version in suite 4",
+                "input": {
+                    "record": "version",
+                    "statement": {
+                        "workspaceId": "a3ec2617-68ba-47b4-ba56-5078bc79a924",
+                        "nodeId": "746a8ee5-011b-4b60-a7e7-6ce66fb46818",
+                        "versionId": "1231a1f6-79b5-4c1a-ab8e-c2422d276f04",
+                        "objectId": "5293e146-7766-42f6-a268-b0d80db6968d",
+                        "contentSuite": 4
+                    },
+                    "keyEpoch": 10,
+                    "envelope": "TmkbneU89afrKF6aThxPTeZSplp8CUASFIWHeoY0vXR7wfBCMBV3z27gPaP64ncpDDPUwLdtpPkWwQ8DzwPbDPX8q7-kxD-MvkSoFzx8D6ajX-f5",
+                    "origin": {
+                        "envelope": "5AGUN-28cQ1yQgIu09cMBjhxdY4XjVchkIKbAj2XXgv3dFmpY_t207XA1XN5vbowNvqChnCZyr0ZACsdVjj4Ssm5uJjD-wLznd1-OjovlXW-8OBT",
+                        "signerId": "0C789C76-5892-4AE1-B588-45FA81C9AD9B",
+                        "signature": "5_z7C4v_TLFC-_1_pknWGadukptCnwsOjC54ZcdT06UX37ti2kpj13rp9MXTjkbW9ELt2G089_ziA0WM-HtoBw",
+                        "keyEnvelope": "hBd7eCDiMS4-bg5TKVzCXLtiMBwV1BYWgM_ld-SUnJynMVBB4eBFvYwF2rGBBPFU9XcWnyu0B6ZBp7v8ZRGvgp36jI7vsOzo"
+                    },
+                    "rekeySignature": "S9-aK3B3zLH3b29jOJ5avJthND67dlDg8SdgKNls4k6QcjsxhoxeQuysjm826H418OVBCV-8ZsMsNCxDUxm6Dg",
+                    "nodeKey": "ALekReph1szpVhwhR4mVmxL_hJ-6w7D8CVI02CJ2iu8",
+                    "trust": {
+                        "origin": {
+                            "current": "8N9uZCbEQibctaTL5GnMvyvXmP-MIwNWlnK1mBWA9wA",
+                            "retired": []
+                        },
+                        "rekeyer": {
+                            "current": "IIZ8kuHoZtfsiByS7imRXcUyfG5cg1Y0wDsr_lfRuvc",
+                            "retired": []
+                        }
+                    }
+                },
+                "expected": {
+                    "origin": "unchecked",
+                    "rekeyer": "unchecked",
+                    "bound": null
+                },
+                "carried": false
+            },
+            {
                 "name": "family writer left",
                 "input": {
                     "record": "metadata",
@@ -3005,6 +3044,63 @@
                     "bound": true
                 },
                 "carried": true
+            },
+            {
+                "name": "family version in suite 4",
+                "input": {
+                    "record": "version",
+                    "statement": {
+                        "workspaceId": "a3ec2617-68ba-47b4-ba56-5078bc79a924",
+                        "nodeId": "746a8ee5-011b-4b60-a7e7-6ce66fb46818",
+                        "versionId": "1231a1f6-79b5-4c1a-ab8e-c2422d276f04",
+                        "objectId": "5293e146-7766-42f6-a268-b0d80db6968d",
+                        "contentSuite": 4
+                    },
+                    "keyEpoch": 10,
+                    "envelope": "TmkbneU89afrKF6aThxPTeZSplp8CUASFIWHeoY0vXR7wfBCMBV3z27gPaP64ncpDDPUwLdtpPkWwQ8DzwPbDPX8q7-kxD-MvkSoFzx8D6ajX-f5",
+                    "origin": {
+                        "envelope": "5AGUN-28cQ1yQgIu09cMBjhxdY4XjVchkIKbAj2XXgv3dFmpY_t207XA1XN5vbowNvqChnCZyr0ZACsdVjj4Ssm5uJjD-wLznd1-OjovlXW-8OBT",
+                        "signerId": "0C789C76-5892-4AE1-B588-45FA81C9AD9B",
+                        "signature": "5_z7C4v_TLFC-_1_pknWGadukptCnwsOjC54ZcdT06UX37ti2kpj13rp9MXTjkbW9ELt2G089_ziA0WM-HtoBw",
+                        "keyEnvelope": "hBd7eCDiMS4-bg5TKVzCXLtiMBwV1BYWgM_ld-SUnJynMVBB4eBFvYwF2rGBBPFU9XcWnyu0B6ZBp7v8ZRGvgp36jI7vsOzo"
+                    },
+                    "rekeySignature": "S9-aK3B3zLH3b29jOJ5avJthND67dlDg8SdgKNls4k6QcjsxhoxeQuysjm826H418OVBCV-8ZsMsNCxDUxm6Dg",
+                    "nodeKey": "ALekReph1szpVhwhR4mVmxL_hJ-6w7D8CVI02CJ2iu8",
+                    "group": {
+                        "origin": {
+                            "trust": "roster",
+                            "signer": {
+                                "current": "8N9uZCbEQibctaTL5GnMvyvXmP-MIwNWlnK1mBWA9wA",
+                                "retired": []
+                            },
+                            "via": "f78539e7-fd63-49d3-b040-f7b6c739d549",
+                            "linksLoaded": true
+                        },
+                        "originPersonal": null,
+                        "rekeyer": {
+                            "trust": "roster",
+                            "signer": {
+                                "current": "IIZ8kuHoZtfsiByS7imRXcUyfG5cg1Y0wDsr_lfRuvc",
+                                "retired": []
+                            },
+                            "via": "f78539e7-fd63-49d3-b040-f7b6c739d549",
+                            "linksLoaded": true
+                        },
+                        "rekeyerPersonal": null
+                    }
+                },
+                "expected": {
+                    "origin": {
+                        "integrity": "unchecked",
+                        "via": null
+                    },
+                    "rekeyer": {
+                        "integrity": "unchecked",
+                        "via": null
+                    },
+                    "bound": null
+                },
+                "carried": false
             },
             {
                 "name": "family writer gone, an unknown key",

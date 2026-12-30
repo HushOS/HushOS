@@ -237,22 +237,60 @@ describe('after a sign-out', () => {
         const sharing = familySharing(USER, 'g1');
         deviceSession.signedOut();
         sharing.writeMark!(WS, { seen: [row(2, 5)] }, true);
-        sharing.writePending!(WS, [{ nodeId: 'n1', grantee: 'grace' }]);
+        sharing.writePending!(WS, [{ nodeId: 'n1', grantee: 'grace', digest: 'd', addedAt: 2 }]);
         signedInAgain();
         sharing.writeMark!(WS, { seen: [row(2, 5)] }, true);
-        sharing.writePending!(WS, [{ nodeId: 'n1', grantee: 'grace' }]);
+        sharing.writePending!(WS, [{ nodeId: 'n1', grantee: 'grace', digest: 'd', addedAt: 2 }]);
         expect(localStorage.length).toBe(0);
     });
 
     test('in another tab, what this one wrote since the storage was cleared goes too', () => {
         // The other tab cleared the storage, and this one wrote before it heard.
         writeMark(USER, WS, { seen: [row(2, 5)] }, true);
-        writePending(USER, WS, [{ nodeId: 'n1', grantee: 'grace' }]);
+        writePending(USER, WS, [{ nodeId: 'n1', grantee: 'grace', digest: 'd', addedAt: 2 }]);
         localStorage.setItem('theme', 'dark');
         signedOutElsewhere();
         expect(stored()).toBeNull();
         expect(readPending(USER, WS)).toEqual([]);
         expect(localStorage.getItem('theme')).toBe('dark');
+    });
+});
+
+describe('what this browser still owes a folder’s list', () => {
+    const keep = (rows: unknown) =>
+        localStorage.setItem(`hushos.family-shares-pending:${USER}:${WS}`, JSON.stringify(rows));
+    const at = { nodeId: 'n1', grantee: 'grace' };
+
+    test('is read back as it was kept', () => {
+        const ends = [
+            { ...at, digest: 'd' },
+            { ...at, addedAt: 7, except: 'e' },
+        ];
+        writePending(USER, WS, ends);
+        expect(readPending(USER, WS)).toEqual(ends);
+    });
+
+    test('is by item and person where an earlier release kept it, also once written back beside another', () => {
+        keep([at]);
+        const other = { nodeId: 'n2', grantee: 'grace', addedAt: 2 };
+        writePending(USER, WS, [...readPending(USER, WS), other]);
+        expect(readPending(USER, WS)).toEqual([at, other]);
+    });
+
+    test('is never by item and person because a field doesn’t read', () => {
+        const other = { ...at, addedAt: 2 };
+        for (const damaged of [
+            { digest: 5 },
+            { digest: '' },
+            { digest: null },
+            { addedAt: 0 },
+            { addedAt: 1.5 },
+            { digest: 'd', addedAt: 'x' },
+            { addedAt: 2, except: 5 },
+        ]) {
+            keep([{ ...at, ...damaged }, other]);
+            expect(readPending(USER, WS)).toEqual([other]);
+        }
     });
 });
 

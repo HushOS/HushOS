@@ -13,14 +13,14 @@
 
 use crate::drive::drive::{
     metadata_read, metadata_words_open, node_open_checked, node_wrap_checked, previous_root_key_open,
-    version_open, version_rekey_with, ContentKey, MetadataContext, MetadataRead, NodeKeyContext,
-    NodeMetadata, VersionContext,
+    version_envelope_len, version_open, version_rekey_with, ContentKey, MetadataContext, MetadataRead,
+    NodeKeyContext, NodeMetadata, VersionContext,
 };
 use crate::drive::links::{link_secret_open, LinkContext, LinkSecret};
 use crate::drive::ring::HeldKey;
 use crate::primitives::bytes::{decode, expect_len, SecretBytes, KEY_BYTES};
 use crate::primitives::canonical::uuid;
-use crate::primitives::error::{input, CoreResult};
+use crate::primitives::error::{input, CoreError, CoreResult};
 use crate::primitives::sizes::KEY_ENVELOPE;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -1153,6 +1153,8 @@ impl KeptKeys {
         envelope: Vec<u8>,
         row_size: Option<u64>,
     ) -> CoreResult<ContentKey> {
+        // Before any key is looked for: that this release doesn't know the suite is so whether there is one or not.
+        version_envelope_len(suite)?;
         self.with_each(&ctx.node_id, key_epoch, |key| {
             version_open(ctx.clone(), suite, key, envelope.clone(), row_size)
         })
@@ -1170,6 +1172,8 @@ impl KeptKeys {
         envelope: Vec<u8>,
     ) -> CoreResult<Vec<u8>> {
         let new_key = Zeroizing::new(new_key);
+        // Of a suite only a later release knows, no key can be said not to open it.
+        version_envelope_len(suite)?;
         self.had(&ctx.node_id, key_epoch)
             .find_map(|key| version_rekey_with(&ctx, suite, key, &new_key, &envelope).ok())
             .ok_or_else(|| input(NOTHING_OPENS))
@@ -1190,9 +1194,16 @@ impl KeptKeys {
         key_epoch: u64,
         open: impl Fn(Vec<u8>) -> CoreResult<T>,
     ) -> CoreResult<T> {
-        self.had(node_id, key_epoch)
-            .find_map(|key| open(key.to_vec()).ok())
-            .ok_or_else(|| input(NOTHING_OPENS))
+        let mut refusal = input(NOTHING_OPENS);
+        for key in self.had(node_id, key_epoch) {
+            match open(key.to_vec()) {
+                Ok(opened) => return Ok(opened),
+                // Not that it doesn't open: that this release can't say.
+                Err(unknown @ CoreError::UnknownSuite(_)) => refusal = unknown,
+                Err(_) => {}
+            }
+        }
+        Err(refusal)
     }
 }
 
@@ -1302,7 +1313,10 @@ mod tests {
                 kept.open_version(version.clone(), 1, 3, envelope.clone(), None).unwrap().key,
                 content
             );
-            assert!(kept.open_version(version.clone(), 2, 3, envelope.clone(), None).is_err());
+            // With no key at that epoch, and by a suite nobody knows yet for what it is.
+            let refused = |suite| kept.open_version(version.clone(), 2, suite, envelope.clone(), None);
+            assert!(matches!(refused(3), Err(CoreError::Input(_))));
+            assert!(matches!(refused(5), Err(CoreError::UnknownSuite(_))));
             let fresh = random(32);
             let sealed = kept.rekey_version(version.clone(), 1, 3, fresh.clone(), envelope.clone()).unwrap();
             assert_eq!(version_open(version.clone(), 3, fresh.clone(), sealed, None).unwrap().key, content);

@@ -185,6 +185,9 @@ public actor Vault {
     var familyGuardOwed: Set<String> { Set(familyGuardDebts.keys.map(\.groupId)) }
     /* How long a write waits so, before it is refused as late; a test's may be shorter. */
     var guardWait = Duration.seconds(10)
+    /* How an upload waits, in seconds, before a part, or its completion, is sent again. The app's own wait keeps a server in
+       trouble from being asked without end (RetryPauseTests); a test's may be shorter. */
+    var retryPause: @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     /* How a batch of photos waits before it is asked about again; a test doesn't. */
     var backupPause: @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     /* Each family folder route 25 named this session, lowercased, to its family. */
@@ -1038,7 +1041,7 @@ public actor Vault {
             if let openingIdentity {
                 task = openingIdentity
             } else {
-                task = Task { try await self.openIdentity(generation: generation) }
+                task = BackupTurn.apart { Task { try await self.openIdentity(generation: generation) } }
                 openingIdentity = task
             }
             let result = await task.result
