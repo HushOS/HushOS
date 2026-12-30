@@ -171,6 +171,7 @@ function versionRow(overrides: Partial<VersionRow> = {}): VersionRow {
         chunkCount: 1,
         contentNonce: bytes(16, 2),
         contentSuite: 3,
+        contentRoot: null,
         objectStatus: 'ready',
         createdAt: at(8),
         readyAt: at(9),
@@ -229,6 +230,18 @@ const rows = {
         heightBound: 0,
         currentVersionId: versionId,
         currentVersion: versionRow(),
+    }),
+    // Content suite 4: its writer signed the root over the stored file.
+    file4: nodeRow({
+        id: fileId,
+        kind: 'file',
+        heightBound: 0,
+        currentVersionId: versionId,
+        currentVersion: versionRow({
+            contentKeyEnvelope: bytes(120),
+            contentSuite: 4,
+            contentRoot: bytes(32, 13),
+        }),
     }),
     // Written before signatures: no signer anywhere, and suite 1 content with its plaintext size.
     legacyFile: nodeRow({
@@ -292,6 +305,13 @@ const rows = {
 const nodes = Object.fromEntries(
     Object.entries(rows).map(([name, row]) => [name, nodeView(row)]),
 ) as Record<keyof typeof rows, drive.NodeView>;
+
+/* A suite 4 file of three pieces: more than the server makes so far, and as many as a schema has to let through. */
+const pieces = [
+    { url: 'https://store.example/a?sig=1', from: '0', bytes: '4194320' },
+    { url: 'https://store.example/a?sig=2', from: '4194320', bytes: '4194320' },
+    { url: 'https://store.example/a?sig=3', from: '8388640', bytes: '98' },
+];
 
 /* What a link visitor is served (visitorView in the Drive package): no signer, no sequence, no time an upload began. */
 function visitor(node: drive.NodeView): drive.VisitorNodeView {
@@ -429,6 +449,7 @@ const workRow: rotationsRepository.RotationWorkNode = {
             objectId,
             contentKeyEnvelope: bytes(84),
             contentSuite: 3,
+            contentRoot: null,
             plaintextSize: null,
             signer: { id: editor },
             signature: null,
@@ -444,6 +465,7 @@ const workRow: rotationsRepository.RotationWorkNode = {
             objectId: linkId,
             contentKeyEnvelope: bytes(72),
             contentSuite: 1,
+            contentRoot: null,
             plaintextSize: 5n,
             signer: null,
             signature: null,
@@ -1720,10 +1742,22 @@ const cases: Record<string, Case> = {
                 ],
                 urlExpiresAt: iso(10),
             } satisfies ObjectUrlsReply,
+            // Suite 4, in as many pieces as there are, with its list, and why another has none.
+            pieces: {
+                urls: [
+                    { versionId, pieces, hashes: b64(96) },
+                    { versionId: shareId, pieces: pieces.slice(0, 1), hashesLeftOut: 'ask-alone' },
+                    { versionId: folderId, pieces, hashesLeftOut: 'none' },
+                ],
+                urlExpiresAt: iso(10),
+            } satisfies ObjectUrlsReply,
             // A link that no longer resolves, or nothing readable among the ids.
             none: { urls: [], urlExpiresAt: iso(9) } satisfies ObjectUrlsReply,
         },
-        stray: (v) => v.urls,
+        stray: (v) => [
+            ...v.urls,
+            ...v.urls.flatMap((each: { pieces?: object[] }) => each.pieces ?? []),
+        ],
         required: ['urls', (v) => delete v.urls[1].versionId],
     },
     'GET /drive/versions/:id/url': {
@@ -1740,6 +1774,13 @@ const cases: Record<string, Case> = {
                 urlExpiresAt: iso(9),
                 node: granteeView(nodes.legacyFile),
                 version: nodes.legacyFile.currentVersion!,
+            } satisfies Reply<typeof drive.downloadUrl>,
+            pieces: {
+                pieces,
+                hashes: b64(96),
+                urlExpiresAt: iso(10),
+                node: nodes.file4,
+                version: nodes.file4.currentVersion!,
             } satisfies Reply<typeof drive.downloadUrl>,
         },
         stray: (v) => [v.node, v.version, v.version.rekey].filter(Boolean),
