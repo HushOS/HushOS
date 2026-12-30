@@ -16,14 +16,11 @@ import {
     folderBreakdownQueryOptions,
     removableVersions,
     removeEarlierVersions,
+    removeWords,
     type Emptied,
 } from '@/lib/billing/storage';
 import { driveError, formatBytes } from '@/lib/drive/drive';
 import { cue } from '@/lib/platform/sounds';
-
-/* How much goes. A server that can't tell all of it has only the least it is (removableVersions). */
-export const goingWords = ({ bytes, all }: { bytes: bigint; all: boolean }) =>
-    bytes === 0n ? 'every earlier version' : `${all ? '' : 'at least '}${formatBytes(bytes)}`;
 
 /* Remove, and its question: `children` says what goes. `drives` as they were shown is what goes, once that is pressed. */
 export function RemoveVersions({
@@ -146,7 +143,7 @@ export function FamilyVersions({
             action={
                 drives.length > 0 && (
                     <RemoveVersions userId={userId} drives={drives}>
-                        This deletes {goingWords({ bytes, all })} in {family} and can’t be undone.
+                        {removeWords({ bytes, all }, { family })}
                     </RemoveVersions>
                 )
             }

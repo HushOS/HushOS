@@ -54,6 +54,7 @@ import {
 import { sentOf, sentWords } from '@/lib/drive/sent-by';
 import { downloadAsShown } from '@/lib/drive/transfers/downloads';
 import {
+    deleteAllWords,
     goesWords,
     keptWords,
     staysWords,
@@ -749,11 +750,7 @@ function Question({
             <AlertDialogContent>
                 <AlertDialogHeader>
                     <AlertDialogTitle>
-                        {one
-                            ? `Delete ${versionFrom(cameAt(one))}?`
-                            : versions === 1
-                              ? 'Delete the earlier version?'
-                              : `Delete ${versions.toLocaleString('en-US')} earlier versions?`}
+                        {one ? `Delete ${versionFrom(cameAt(one))}?` : deleteAllWords(versions)}
                     </AlertDialogTitle>
                     <AlertDialogDescription>This can’t be undone.</AlertDialogDescription>
                 </AlertDialogHeader>
