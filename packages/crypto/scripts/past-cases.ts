@@ -474,6 +474,16 @@ ring(
     { named: [{ versionId: lost.id, key: null }] },
 );
 ring(
+    'but not one said to be in suite 4 with another suite’s record',
+    { history: { unnamed: [{ ...v2, contentSuite: 4 }] } },
+    REFUSED,
+);
+ring(
+    'nor one in a suite nobody knows yet, however long its record',
+    { history: { unnamed: [{ ...legacy, contentSuite: 5 }] } },
+    REFUSED,
+);
+ring(
     'one under a key kept of a move makes that a past key as well',
     {
         history: { open: [ends(own, [v1])], unnamed: [v3] },

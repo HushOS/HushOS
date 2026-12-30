@@ -26,7 +26,7 @@ Out, or `refused`: the name of the new key; for each past key its entry, here as
 1. An entry opens only with a key that the file had at the entry's epoch, and says itself which key it holds. It goes along with all that is in it. One that nothing opens goes along without an envelope, and is never left out.
 2. A key ends once: one served twice, or the key that ends served as one that is closed already, refuses the change (`goesBack` allows the second).
 3. Every key that ends gets a list, signed by whoever makes the change, and an entry that names it. Where the versions under it are as the server says, its digest is signed as it is; where one was found or left, the list is made anew.
-4. A version without a name gets that of the first key here that opens it, or none. It is never put on a list that is closed.
+4. A version without a name gets that of the first key here that opens it, or none. It is never put on a list that is closed. One in a suite the reader doesn't know refuses the change, and so does one in suite 4 whose record hasn't that suite's length: no key is said not to open what wasn't understood.
 5. A key that was closed without being there gets its entry once it is here, with the list of then if somebody signed that who may. While that can't be told, it stays as it is.
 6. An epoch that no version says is read as the file's own.
 7. Only a file has past keys: a folder is refused, whatever its `history` says.

@@ -100,6 +100,31 @@ function statementsOf(served: Json[]) {
 }
 
 export function documents(target: Target): Uint8Array[] {
+    const made = documentsOf(target);
+    return SUITE_READERS.includes(target) ? [...made, ...made.flatMap(inOtherSuites)] : made;
+}
+
+/*
+ * What says which suite a file's content is in, changed alone: the two languages once told records that hadn't the
+ * suite's own form apart, and an edit seldom lands on the one number.
+ */
+const SUITE_READERS: Target[] = ['record_integrity', 'ring', 'past', 'replaced', 'statements'];
+function inOtherSuites(document: Uint8Array): Uint8Array[] {
+    const said = new TextDecoder().decode(document);
+    const places = [...said.matchAll(/"contentSuite":\d+/g)];
+    return [1, 2, 3, 4, 5].flatMap((suite) => {
+        const number = `"contentSuite":${suite}`;
+        return places
+            .filter(([was]) => was !== number)
+            .map(({ 0: was, index }) =>
+                new TextEncoder().encode(
+                    said.slice(0, index) + number + said.slice(index + was.length),
+                ),
+            );
+    });
+}
+
+function documentsOf(target: Target): Uint8Array[] {
     const c = core();
     const g = groups();
     const w = web();

@@ -711,7 +711,9 @@ pub(crate) fn metadata_reseal_sign_with(
 }
 
 /// How a rotation or a rename signs a content-key envelope it sealed again;
-/// see [`metadata_reseal_sign`]. `prior` is the old version's verdict.
+/// see [`metadata_reseal_sign`]. `prior` is the old version's verdict. A file
+/// in content suite 4 is signed re-sealed when that is `Unchecked`: there a
+/// version 1 signature is never anything else ([`version_integrity`]).
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn version_reseal_sign(
     signing_seed: Vec<u8>,
@@ -719,7 +721,12 @@ pub fn version_reseal_sign(
     statement: VersionStatement,
     content_key_envelope: Vec<u8>,
 ) -> CoreResult<Vec<u8>> {
-    sign_version_as(reseal_form(prior)?, &signing_seed, &statement, &content_key_envelope)
+    let form = match prior {
+        // Not a check that couldn't run, which trying again would mend: a key change would never get past the file.
+        Integrity::Unchecked if statement.content_suite == SIGNED_CONTENT_SUITE => Form::Resealed,
+        _ => reseal_form(prior)?,
+    };
+    sign_version_as(form, &signing_seed, &statement, &content_key_envelope)
 }
 
 /// How a copy ("Save a copy", or a copy within a drive) signs the new
@@ -1930,7 +1937,16 @@ mod tests {
             Integrity::Verified
         );
         assert!(version_reseal_sign(seed.clone(), Integrity::Unchecked, version(), envelope.clone()).is_err());
-        assert!(metadata_reseal_sign(seed, Integrity::Unchecked, statement(), envelope).is_err());
+        assert!(
+            metadata_reseal_sign(seed.clone(), Integrity::Unchecked, statement(), envelope.clone()).is_err()
+        );
+
+        // In suite 4 every version 1 verdict is Unchecked: the key change goes on, and vouches for nobody.
+        let signed = VersionStatement { content_suite: SIGNED_CONTENT_SUITE, ..version() };
+        let signature =
+            version_reseal_sign(seed.clone(), Integrity::Unchecked, signed.clone(), envelope.clone())
+                .unwrap();
+        assert!(version_resealed_verify(key(&seed), signed, envelope, signature));
     }
 
     #[test]

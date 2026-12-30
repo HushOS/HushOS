@@ -1012,6 +1012,41 @@ mod tests {
     use crate::drive::share_form::{share_granter_keys, share_open_with_any};
     use crate::primitives::bytes::{decode, random};
 
+    /* Nothing signed in version 1 says whose it is, and the change goes on all the same, its writer's record kept. */
+    #[test]
+    fn a_file_in_suite_4_is_locked_again_with_its_writer_s_record() {
+        let [old, fresh, seed, key] = [random(32), random(32), random(32), random(32)];
+        let id = |n: u8| format!("{n:08x}-1111-4111-8111-111111111111");
+        let statement = VersionStatement {
+            workspace_id: id(1),
+            node_id: id(2),
+            version_id: id(3),
+            object_id: id(4),
+            content_suite: 4,
+        };
+        let place =
+            VersionContext { workspace_id: id(1), node_id: id(2), version_id: id(3), object_id: id(4) };
+        let content = crate::ContentKey {
+            key: key.clone().into(),
+            plaintext_size: 5,
+            thumbnail_bytes: 0,
+            thumbnail_hash: None,
+        };
+        let envelope = crate::version_reseal(place.clone(), 4, old.clone(), content).unwrap();
+        let [writer, signature] = [id(5), "a".repeat(64)];
+        let served = Served {
+            statement: Statement::Version(&statement),
+            envelope: &envelope,
+            signer: Some(&writer),
+            signature: Some(signature.as_bytes()),
+            rekey: None,
+            key_epoch: 1,
+        };
+        let record = rekey_record(&served, &old, &fresh, 2, &seed).unwrap();
+        assert!(record.rekey.is_some() && record.signature.is_none() && !record.carried);
+        assert_eq!(crate::version_open(place, 4, fresh, record.envelope, None).unwrap().key, key);
+    }
+
     /*
      * Somebody a folder is shared with moved to version 3 keys: the walk seals to those, in the form
      * the server takes from a walker on version 2, and names the version, without which it seals nothing.

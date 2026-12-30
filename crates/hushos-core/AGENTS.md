@@ -290,7 +290,7 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
     - **Its file is never replaced while any card exists, whatever opening it answered**, an error included, and a new key is made only where there is neither a file nor a card. `kept_file_key_renew`'s file may be written: it holds the same key.
     - `kept_file_key_open` has four answers. `NeedsSettingsKey` (the account key changed) asks the server for the envelope and goes to `kept_file_key_renew`. `DoesNotOpen` is a kept key that isn't under the settings key beside it: damaged, or sealed under a first settings key the server didn't keep, and nobody can tell which. `Newer` is a later app's file.
     - It stays in the core.
-- A card of a file in content suite 4 has its root, and the thumbnail's hash in its content. The list of hashes lies beside the object as the server gave it, and is held to that root each time.
+- The card of a file in content suite 4 is of version 2: an app that doesn't read the suite answers `Newer` and leaves it, and a card whose version isn't its suite's is refused. It has the file's root, and the thumbnail's hash in its content. The list of hashes lies beside the object as the server gave it, and is held to that root each time.
 - A **card** opens only for its account, drive, item and version. `seal_card` refuses what could not open its object, since the readable copy goes afterwards.
 - The **list** (`seal_list`, `open_list`) is the app's own bytes, sealed for the account. An error or `Newer` is "can't tell what is kept", never "nothing is": nothing is deleted for it and nothing written over it. An older list put back is not noticed, and no claim may say that it is.
 - `content_new` is for one file, sealed once. Never seal a local copy with the content its version came with: one changed byte would put two contents under one key and nonce.
@@ -426,7 +426,7 @@ Design: docs/identity-pq-design.md.
     - Sign ordinary only when the prior verdict is `Verified` (or `Seen`, treated as `Verified`).
     - Keep `SavedFromLink` as saved.
     - Re-seal anything else that did not verify.
-    - Refuse `Unchecked`.
+    - Refuse `Unchecked`. Of a version in content suite 4 it is re-sealed instead: there a version 1 verdict is never anything else, so a refusal would stop every key change at the file.
     - `*_reseal_sign` is still used for renames, copies, and rotations until the apps move.
 - `metadata_copy_sign`/`version_copy_sign(seed, prior, from_link, …)` sign a copy by its source:
     - `from_link`: saved, whatever `prior`.

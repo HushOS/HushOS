@@ -227,7 +227,7 @@ pub fn signed_thumbnail_encrypt(content: Content, thumbnail: Vec<u8>) -> CoreRes
 }
 
 /// The thumbnail at the end of `fetched`, held to `thumbnail_hash` (the one in the version's envelope) before it is
-/// opened: whoever has the file's key could seal another.
+/// opened: whoever has the file's key could seal another. Fewer bytes than it has aren't it either.
 pub fn signed_thumbnail_decrypt(
     content: Content,
     thumbnail_hash: Vec<u8>,
@@ -235,10 +235,10 @@ pub fn signed_thumbnail_decrypt(
 ) -> CoreResult<Vec<u8>> {
     let damaged = || CoreError::Sealed("This thumbnail could not be decrypted. It may be damaged.".into());
     let trailer = trailer_len(content.thumbnail_bytes)? as usize;
-    if trailer == 0 || fetched.len() < trailer {
+    if trailer == 0 {
         return Err(damaged());
     }
-    let sealed = &fetched[fetched.len() - trailer..];
+    let sealed = fetched.len().checked_sub(trailer).map(|at| &fetched[at..]).ok_or_else(changed)?;
     if hash(sealed)[..] != thumbnail_hash[..] {
         return Err(changed());
     }
@@ -386,7 +386,8 @@ mod tests {
         let other = signed_thumbnail_encrypt(content.clone(), vec![8; 500]).unwrap();
         assert!(signed_thumbnail_decrypt(content.clone(), hash.unwrap(), other.sealed.clone()).is_err());
         assert!(signed_thumbnail_decrypt(content.clone(), other.hash.clone(), other.sealed).is_ok());
-        assert!(signed_thumbnail_decrypt(content.clone(), other.hash, vec![0; 100]).is_err());
+        let short = signed_thumbnail_decrypt(content.clone(), other.hash, vec![0; 100]);
+        assert!(matches!(short, Err(CoreError::Changed(_))));
         for length in [0, 499, 501] {
             assert!(signed_thumbnail_encrypt(content.clone(), vec![9; length]).is_err());
         }

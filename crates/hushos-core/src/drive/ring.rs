@@ -13,6 +13,7 @@
 //! folder it is part of [`crate::AreaLedger::rotate_node`].
 
 use crate::account::identity::IdentityKeys;
+use crate::drive::content_v4::SIGNED_CONTENT_SUITE;
 use crate::drive::drive::{version_context, version_envelope_len, VersionContext};
 use crate::drive::history::{
     history_entry_open, history_entry_seal, history_listed_version, history_sign_list, key_id_of, list_by,
@@ -277,8 +278,13 @@ impl FileAt<'_> {
         };
         let suite = version.content_suite;
         // One of a suite this release doesn't know is refused: it would be put down as under no key the file has had.
+        // So is a record in suite 4 with another suite's length, as the web refuses the suite.
         if version.envelope.len() != version_envelope_len(suite)? {
-            return Ok(false);
+            return if suite == SIGNED_CONTENT_SUITE {
+                Err(input("Invalid file record."))
+            } else {
+                Ok(false)
+            };
         }
         let aad = version_context(&context, suite)?;
         Ok(open(key, &version.envelope, &aad).map(Zeroizing::new).is_ok())

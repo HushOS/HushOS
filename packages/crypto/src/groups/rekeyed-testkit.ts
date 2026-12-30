@@ -758,6 +758,9 @@ export async function rekeyedCases(m: CaseMaterial): Promise<{
         { origin: W, rekeyer: W },
         verdict('verified', 'verified', true),
     );
+    // Said to be in suite 4: version 1 signatures don't cover such a file, the re-keyer's no more than the writer's.
+    const signedFile: Built = { ...version, statement: { ...vs, contentSuite: 4 } };
+    personal('version in suite 4', signedFile, both, verdict('unchecked', 'unchecked', null));
 
     // In a family's area: the origin judged as the group judges its signer.
     const bothRoster = {
@@ -872,6 +875,11 @@ export async function rekeyedCases(m: CaseMaterial): Promise<{
         { ...bothRoster, origin: { trust: 'key-conflict' }, originPersonal: W },
         { origin: side('key-conflict'), rekeyer: side('verified', m.group), bound: true },
     );
+    family('family version in suite 4', signedFile, bothRoster, {
+        origin: side('unchecked'),
+        rekeyer: side('unchecked'),
+        bound: null,
+    });
     // Gone, and nothing is kept of them: no writer is accused, and whoever changed the keys keeps the mark.
     const nothingKept = { ...roster(m.stranger), nothingKept: true };
     const leftAndGone = {

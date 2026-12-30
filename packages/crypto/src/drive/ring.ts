@@ -1,13 +1,7 @@
 import { CryptoError } from '../primitives/errors';
 import { decode, encode } from '../primitives/keys';
 import type { DriveVersionEnvelope } from '../session';
-import {
-    contentKeyContext,
-    KEY_ENVELOPE_BYTES,
-    LEGACY_CONTENT_SUITE,
-    openEnvelopeBytes,
-    VERSION_ENVELOPE_BYTES,
-} from './drive';
+import { contentKeyContext, openEnvelopeBytes, versionEnvelopeBytes } from './drive';
 import {
     historyKeyId,
     historyListBy,
@@ -297,7 +291,10 @@ export async function rekeyRing(input: {
     }
 }
 
-/* Whether a version's record opens under this key of its file. */
+/*
+ * Whether a version's record opens under this key of its file. One of a suite this app doesn't know is refused: it
+ * would be put down as under no key the file has had.
+ */
 export async function opensUnder(
     at: { workspaceId: string; nodeId: string },
     version: DriveVersionEnvelope,
@@ -305,8 +302,7 @@ export async function opensUnder(
 ) {
     const suite = version.contentSuite;
     const envelope = decode(version.contentKeyEnvelope);
-    const length = suite === LEGACY_CONTENT_SUITE ? KEY_ENVELOPE_BYTES : VERSION_ENVELOPE_BYTES;
-    if (envelope.length !== length) return false;
+    if (envelope.length !== versionEnvelopeBytes(suite)) return false;
     const aad = contentKeyContext({
         ...at,
         versionId: version.id,

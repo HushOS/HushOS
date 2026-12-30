@@ -1153,6 +1153,8 @@ impl KeptKeys {
         envelope: Vec<u8>,
         row_size: Option<u64>,
     ) -> CoreResult<ContentKey> {
+        // Before any key is looked for: that this release doesn't know the suite is so whether there is one or not.
+        version_envelope_len(suite)?;
         self.with_each(&ctx.node_id, key_epoch, |key| {
             version_open(ctx.clone(), suite, key, envelope.clone(), row_size)
         })
@@ -1311,7 +1313,10 @@ mod tests {
                 kept.open_version(version.clone(), 1, 3, envelope.clone(), None).unwrap().key,
                 content
             );
-            assert!(kept.open_version(version.clone(), 2, 3, envelope.clone(), None).is_err());
+            // With no key at that epoch, and by a suite nobody knows yet for what it is.
+            let refused = |suite| kept.open_version(version.clone(), 2, suite, envelope.clone(), None);
+            assert!(matches!(refused(3), Err(CoreError::Input(_))));
+            assert!(matches!(refused(5), Err(CoreError::UnknownSuite(_))));
             let fresh = random(32);
             let sealed = kept.rekey_version(version.clone(), 1, 3, fresh.clone(), envelope.clone()).unwrap();
             assert_eq!(version_open(version.clone(), 3, fresh.clone(), sealed, None).unwrap().key, content);

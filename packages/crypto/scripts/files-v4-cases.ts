@@ -36,7 +36,9 @@ import {
     metadataStatements,
     signStatement,
     versionRekeyedStatement,
-    versionStatements,
+    versionResealedStatement,
+    versionSavedStatement,
+    versionStatement,
 } from '../src/primitives/signatures';
 import { IDENTITY_V3_SIGNATURE_CONTEXT } from '../src/primitives/signatures-v3';
 
@@ -607,11 +609,16 @@ async function row(of: keyof typeof kinds, changes: Changes = {}) {
     let signature: Uint8Array;
     let proof: BatchProof | null = null;
     if (changes.versionOne) {
-        const forms =
+        // One by one: together they are refused for a file in suite 4, which is what such a row is there to show.
+        const versionForms = {
+            ordinary: versionStatement,
+            saved: versionSavedStatement,
+            resealed: versionResealedStatement,
+        };
+        const message =
             own.record === 'version'
-                ? await versionStatements(own.statement, own.envelope)
-                : await metadataStatements(own.statement, own.envelope);
-        const message = forms[changes.versionOne];
+                ? await versionForms[changes.versionOne](own.statement, own.envelope)
+                : (await metadataStatements(own.statement, own.envelope))[changes.versionOne];
         signature = await signStatement(message, keys[by].signingKey);
     } else {
         const refused = by === 'link' && own.record === 'version' && own.bytes === 'unread';

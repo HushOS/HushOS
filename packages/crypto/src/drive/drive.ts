@@ -30,6 +30,8 @@ export const DRIVE_ENVELOPE_SUITE = 1;
 export const CONTENT_SUITE = 3;
 export const UNPADDED_CONTENT_SUITE = 2;
 export const LEGACY_CONTENT_SUITE = 1;
+/* What only content-v4.ts reads, and here so that signatures.ts can name it without that. */
+export const SIGNED_CONTENT_SUITE = 4;
 export const READABLE_CONTENT_SUITES: readonly number[] = [
     LEGACY_CONTENT_SUITE,
     UNPADDED_CONTENT_SUITE,
