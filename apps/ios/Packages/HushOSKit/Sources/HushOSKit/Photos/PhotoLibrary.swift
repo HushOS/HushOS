@@ -76,12 +76,14 @@ public struct PickedPhoto: Sendable {
     let whole: UInt64?
     /* What its original will be called once it is edited, where the library lists that beside it then. */
     let original: PhotoRef?
-    public init(photo: PhotoRef, name: String, mime: String?, size: UInt64?, modified: Date?, video: PickedVideo? = nil, edited: Bool = false, whole: UInt64? = nil, original: PhotoRef? = nil) {
+    /* The library says that it is a video, also one of a kind that has no name here. */
+    let film: Bool
+    public init(photo: PhotoRef, name: String, mime: String?, size: UInt64?, modified: Date?, video: PickedVideo? = nil, edited: Bool = false, whole: UInt64? = nil, original: PhotoRef? = nil, film: Bool = false) {
         (self.photo, self.name, self.mime, self.size, self.modified, self.video, self.edited) = (photo, name, mime, size, modified, video, edited)
-        (self.whole, self.original) = (whole ?? size, original)
+        (self.whole, self.original, self.film) = (whole ?? size, original, film)
     }
     /* A Live Photo is a photo. */
-    var isVideo: Bool { mime?.lowercased().hasPrefix("video/") == true || ItemKind.file(name: name, mime: mime) == .video }
+    var isVideo: Bool { film || mime?.lowercased().hasPrefix("video/") == true || ItemKind.file(name: name, mime: mime) == .video }
     /* Its files: one, or both halves of a Live Photo, the picture first. */
     var files: [PhotoRef] {
         if case .beside = video { [photo, PhotoRef(id: photo.id, role: PhotoRef.video)] } else { [photo] }

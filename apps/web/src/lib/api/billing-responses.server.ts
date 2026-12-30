@@ -321,11 +321,18 @@ export const affiliateOrdersResponse = t.Object({
             currency: t.String(),
             netAmount: t.Integer(),
             amount: t.Integer(),
-            state: t.Union([t.Literal('waiting'), t.Literal('ready'), t.Literal('paid')]),
+            state: t.Union([
+                t.Literal('waiting'),
+                t.Literal('ready'),
+                t.Literal('disputed'),
+                t.Literal('paid'),
+            ]),
+            due: t.Integer(),
+            refunded: t.Nullable(t.Union([t.Literal('whole'), t.Literal('part')])),
             orderPaidAt: t.String(),
             readyAt: t.String(),
             paidAt: t.Nullable(t.String()),
-            orderRefundedAt: t.Nullable(t.String()),
+            settledAt: t.Nullable(t.String()),
             parts: t.Array(
                 t.Object({
                     affiliateId: t.String(),
@@ -346,6 +353,7 @@ const changeValue = t.Nullable(
         parent: t.Optional(t.Nullable(t.Object({ id: t.String(), name: t.Nullable(t.String()) }))),
         on: t.Optional(t.Boolean()),
         paid: t.Optional(amounts),
+        off: t.Optional(amounts),
     }),
 );
 

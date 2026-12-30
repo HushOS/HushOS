@@ -2739,6 +2739,7 @@ async function startCompletion({
         },
         audience,
         halves,
+        parts.length,
     );
     switch (started.status) {
         case 'not-found':
@@ -2755,6 +2756,8 @@ async function startCompletion({
             throw new DriveError('conflict', 'This upload was cancelled.', 409);
         case 'expired':
             throw uploadExpired();
+        case 'parts-missing':
+            throw new DriveError('invalid', 'Every part must be listed exactly once.');
         case 'completed':
             return completed(started);
         case 'conflicted':
@@ -2762,10 +2765,7 @@ async function startCompletion({
                 conflicted: true,
             });
     }
-    const row = live(started.upload);
-    if (parts.length !== row.chunkCount)
-        throw new DriveError('invalid', 'Every part must be listed exactly once.');
-    return { row };
+    return { row: live(started.upload) };
 }
 
 /* Step two, at the store: the object whole, also when an earlier request made it so. */

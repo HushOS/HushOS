@@ -787,7 +787,7 @@ class FamilyFixture(val server: FakeDrive) {
               now: () -> java.time.Instant = { java.time.Instant.now() }): Phone {
         val context: Context = RuntimeEnvironment.getApplication()
         val vault = Vault(context, DriveApi(Shared.session(context)!!))
-        return Phone(vault, FamilySync(vault, GroupsApi(vault.api.session), FamilyRecords(records), now), records)
+        return Phone(vault, FamilySync(vault, GroupsApi(vault.api.session), FamilyRecords(records), now).apply { resendPause = {} }, records)
     }
 
     class Phone(val vault: Vault, val sync: FamilySync, val folder: File) {

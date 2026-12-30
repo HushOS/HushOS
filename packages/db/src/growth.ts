@@ -10,6 +10,7 @@ import {
     inArray,
     isNotNull,
     isNull,
+    lte,
     ne,
     notLike,
     or,
@@ -18,6 +19,18 @@ import {
     sql,
 } from 'drizzle-orm';
 import { unionAll } from 'drizzle-orm/pg-core';
+import {
+    disputed,
+    due,
+    dueNow,
+    earned,
+    leftOf,
+    orderGone,
+    orderPartlyGone,
+    paidOut,
+    refundsOfOrder,
+} from './affiliate-due';
+import { noteRefundedWhole } from './affiliate-refunds';
 import { db } from './client';
 import {
     accountEnrollments,
@@ -25,7 +38,9 @@ import {
     type AffiliateChangeKind,
     type AffiliateChangeValue,
     affiliateChanges,
+    affiliateCustomers,
     affiliateEarnings,
+    affiliateOrderRefunds,
     affiliatePastDiscounts,
     affiliateWithdrawnOrders,
     affiliates,
@@ -993,8 +1008,10 @@ export async function forgetPaidNames(executor: Executor = db, ids?: string[]) {
                     isNotNull(affiliates.accountDeletedAt),
                     or(ne(affiliates.name, GONE_AFFILIATE), isNotNull(affiliates.notes)),
                     sql`not exists (
-                        select 1 from ${affiliateEarnings} e
-                        where e.affiliate_id = ${affiliates.id} and e.paid_at is null and e.commission_amount > 0
+                        select 1 from ${affiliateEarnings}
+                        left join ${affiliateOrderRefunds} on ${refundsOfOrder}
+                        where ${affiliateEarnings.affiliateId} = ${affiliates.id}
+                        group by ${affiliateEarnings.currency} having sum(${due}) > 0
                     )`,
                 ),
             )
@@ -1015,15 +1032,16 @@ export async function forgetPaidNames(executor: Executor = db, ids?: string[]) {
 
 /*
  * Whether anything hangs on an affiliate: they earned, also from an order refunded since, somebody
- * signed up through them, or somebody was below them once. Such a place is ended and stays; only one
- * that never came to anything goes. An order that earned nothing (a whole month off) is known to the
- * provider alone, which counts who used the discount; of an earlier discount nobody can ask it any
- * more, so having had one is enough.
+ * signed up through them or paid an order with their code, or somebody was below them once. Such a
+ * place is ended and stays; only one that never came to anything goes. An order that earned nothing
+ * (a whole month off) from before those were kept is known to the provider alone, which counts who
+ * used the discount; of an earlier discount nobody can ask it any more, so having had one is enough.
  */
 // A change without a place above is an unknown among them: no is then unknown too, and means no.
 const inBooks = (id: SQL) => sql<boolean>`coalesce(${id} in (
     select affiliate_id from ${affiliateEarnings}
     union all select affiliate_id from ${referrals}
+    union all select affiliate_id from ${affiliateCustomers}
     union all select unnest(affiliate_ids) from ${affiliateWithdrawnOrders}
     union all select affiliate_id from ${affiliatePastDiscounts}
     union all select (before ->> 'parentId')::uuid from ${affiliateChanges}
@@ -1316,6 +1334,67 @@ export async function findAffiliateForCustomer(userId: string) {
 }
 
 /*
+ * Keeps that a customer used an affiliate's code for this order (`affiliate_customers`), whatever it
+ * pays and whoever paid it: somebody in the affiliate's own chain earns nobody anything on a later
+ * order either. Once: an order delivered again keeps the time it had. An account or an affiliate
+ * gone by now leaves nothing to keep.
+ *
+ * Locks: the account before the affiliate, as an account's deletion takes them (lockForDeletion, then
+ * endAffiliatesOf) and as recordEarning does; a removal takes only the affiliate's tree.
+ */
+export async function rememberCustomer({
+    affiliateId,
+    userId,
+    orderId,
+    paidAt,
+}: {
+    affiliateId: string;
+    userId: string;
+    orderId: string;
+    paidAt?: Date | null;
+}) {
+    await db.transaction(async (tx) => {
+        for (const [table, id] of [
+            [users, userId],
+            [affiliates, affiliateId],
+        ] as const) {
+            const there = await tx
+                .select({ id: table.id })
+                .from(table)
+                .where(eq(table.id, id))
+                .for('key share');
+            if (!there.length) return;
+        }
+        const orderPaidAt = paidAt ? sql`${paidAt.toISOString()}::timestamptz` : await clockNow(tx);
+        await tx
+            .insert(affiliateCustomers)
+            .values({ orderId, userId, affiliateId, orderPaidAt })
+            .onConflictDoNothing();
+    });
+}
+
+/*
+ * The affiliate whose code this customer used last, for an order paid at `paidAt` that says nothing
+ * of one: not somebody whose code they used only after it.
+ */
+export async function findAffiliateByLastCode(userId: string, paidAt: Date | null = null) {
+    const [row] = await db
+        .select({ affiliate: affiliates })
+        .from(affiliateCustomers)
+        .innerJoin(affiliates, eq(affiliates.id, affiliateCustomers.affiliateId))
+        .where(
+            and(
+                eq(affiliateCustomers.userId, userId),
+                paidAt ? lte(affiliateCustomers.orderPaidAt, paidAt) : undefined,
+            ),
+        )
+        // Of two paid in one moment always the same one.
+        .orderBy(desc(affiliateCustomers.orderPaidAt), desc(affiliateCustomers.orderId))
+        .limit(1);
+    return row?.affiliate ?? null;
+}
+
+/*
  * A commission is paid out only once its order can't be refunded any more: this long after the
  * customer paid it (`order_paid_at`; for one from before that was kept, when it was recorded). Hours,
  * so that no time zone's change of clocks makes a day of it longer.
@@ -1324,6 +1403,8 @@ export const COMMISSION_HOLD_DAYS = 30;
 const hold = sql.raw(`interval '${COMMISSION_HOLD_DAYS * 24} hours'`);
 const readyBy = (at: Date) =>
     sql`${affiliateEarnings.orderPaidAt} <= ${at.toISOString()}::timestamptz - ${hold}`;
+/* What counts in a payout made by what was so then: affiliate-due.ts has the sums and the refunds. */
+const countsBy = (at: Date) => dueNow(readyBy(at));
 
 /* Now by the database's clock, in whole milliseconds, so that it comes back from a page as it left. */
 export async function earningsAsOf(executor: Executor = db) {
@@ -1333,7 +1414,10 @@ export async function earningsAsOf(executor: Executor = db) {
     return new Date(rows[0]!.at);
 }
 
-/* By currency, in its smallest unit. `nextReadyAt`: when the first of what waits is ready. */
+/*
+ * By currency, in its smallest unit. `ready` is below zero where more comes off for refunds than there
+ * is to pay. `nextReadyAt`: when the first of what waits is ready, unless it waits for a dispute.
+ */
 export type EarningTotals = Record<
     string,
     { waiting: number; nextReadyAt: Date | null; ready: number; paid: number }
@@ -1357,22 +1441,23 @@ export async function affiliatesStats(
         .where(ids ? inArray(referrals.affiliateId, ids) : isNotNull(referrals.affiliateId))
         .groupBy(referrals.affiliateId);
     for (const row of signups) of(row.id!).signups = row.value;
-    const { paidAt, commissionAmount, depth, orderPaidAt } = affiliateEarnings;
-    const waits = sql`${paidAt} is null and not (${readyBy(asOf)})`;
+    const { depth, orderPaidAt } = affiliateEarnings;
+    const now = countsBy(asOf);
     const rows = await executor
         .select({
             id: affiliateEarnings.affiliateId,
             currency: affiliateEarnings.currency,
             // Their own sales: what they earn from a sale further down counts as that one's order.
-            orders: sql<number>`(count(*) filter (where ${depth} = 0))::int`,
-            waiting: sql<string>`coalesce(sum(${commissionAmount}) filter (where ${waits}), 0)`,
-            ready: sql<string>`coalesce(sum(${commissionAmount}) filter (where ${paidAt} is null and ${readyBy(asOf)}), 0)`,
-            paid: sql<string>`coalesce(sum(${commissionAmount}) filter (where ${paidAt} is not null), 0)`,
+            orders: sql<number>`(count(*) filter (where ${depth} = 0 and not ${orderGone}))::int`,
+            waiting: sql<string>`coalesce(sum(${due}) filter (where not ${now}), 0)`,
+            ready: sql<string>`coalesce(sum(${due}) filter (where ${now}), 0)`,
+            paid: sql<string>`coalesce(sum(${paidOut}), 0)`,
             next: sql<
                 string | null
-            >`extract(epoch from min(${orderPaidAt}) filter (where ${waits} and ${commissionAmount} > 0) + ${hold}) * 1000`,
+            >`extract(epoch from min(${orderPaidAt}) filter (where not ${now} and not ${disputed} and ${due} > 0) + ${hold}) * 1000`,
         })
         .from(affiliateEarnings)
+        .leftJoin(affiliateOrderRefunds, refundsOfOrder)
         .where(ids ? inArray(affiliateEarnings.affiliateId, ids) : undefined)
         .groupBy(affiliateEarnings.affiliateId, affiliateEarnings.currency)
         // The same order each time, wherever they are listed.
@@ -1380,6 +1465,8 @@ export async function affiliatesStats(
     for (const row of rows) {
         const one = of(row.id);
         one.orders += row.orders;
+        // Nothing but orders refunded whole.
+        if (![row.waiting, row.ready, row.paid].some(Number)) continue;
         one.earnings[row.currency] = {
             waiting: Number(row.waiting),
             nextReadyAt: row.next === null ? null : new Date(Math.ceil(Number(row.next))),
@@ -1390,11 +1477,16 @@ export async function affiliatesStats(
     return of;
 }
 
-/* These earnings and no others: their ids, in order, as one short text. */
-const digestOf = (ids: string[]) => createHash('sha256').update(ids.join(',')).digest('hex');
 /*
- * Which earnings are ready as of `asOf`, by affiliate, as "Mark as paid" sends them back: two sets of
- * the same sum are not the same earnings.
+ * These earnings with these sums, and no others: in the order of their ids, as one short text. Each
+ * with the payout that took it in last, since the same sum can be due of it again after one.
+ */
+const inDigest = sql<string>`concat_ws(':', ${affiliateEarnings.id}, ${due}, extract(epoch from coalesce(${affiliateEarnings.settledAt}, ${affiliateEarnings.paidAt})))`;
+const digestOf = (all: string[]) => createHash('sha256').update(all.join(',')).digest('hex');
+const inPayout = (at: Date) => and(countsBy(at), ne(due, 0));
+/*
+ * What counts in a payout as of `asOf`, by affiliate, as "Mark as paid" sends it back: each earning
+ * and what is due of it, below zero too. Two sets of the same sum are not the same earnings.
  */
 export async function readyDigests(
     ids: string[] | null,
@@ -1404,20 +1496,13 @@ export async function readyDigests(
     const rows = await executor
         .select({
             affiliateId: affiliateEarnings.affiliateId,
-            ids: sql<
-                string[]
-            >`array_agg(${affiliateEarnings.id}::text order by ${affiliateEarnings.id})`,
+            all: sql<string[]>`array_agg(${inDigest} order by ${affiliateEarnings.id})`,
         })
         .from(affiliateEarnings)
-        .where(
-            and(
-                ids ? inArray(affiliateEarnings.affiliateId, ids) : undefined,
-                isNull(affiliateEarnings.paidAt),
-                readyBy(asOf),
-            ),
-        )
+        .leftJoin(affiliateOrderRefunds, refundsOfOrder)
+        .where(and(ids ? inArray(affiliateEarnings.affiliateId, ids) : undefined, inPayout(asOf)))
         .groupBy(affiliateEarnings.affiliateId);
-    const digests = new Map(rows.map((row) => [row.affiliateId, digestOf(row.ids)]));
+    const digests = new Map(rows.map((row) => [row.affiliateId, digestOf(row.all)]));
     return (id) => digests.get(id) ?? null;
 }
 
@@ -1466,7 +1551,8 @@ export const getAffiliateWithStats = async (id: string) =>
 
 /*
  * The orders an affiliate earned from, their own sales and those of whoever is below, the last paid
- * first: what each one in the chain got of it, and where this one's part stands. No customer.
+ * first: what each one in the chain has of it by now, and where this one's part stands. One refunded
+ * whole stays in the list, at nothing. No customer.
  */
 export async function listAffiliateOrders(
     affiliateId: string,
@@ -1478,11 +1564,17 @@ export async function listAffiliateOrders(
     const rows = await db
         .select({
             earning: affiliateEarnings,
+            amount: earned,
+            due,
             state: sql<
-                'waiting' | 'ready' | 'paid'
-            >`case when ${affiliateEarnings.paidAt} is not null then 'paid' when ${readyBy(asOf)} then 'ready' else 'waiting' end`,
+                'waiting' | 'ready' | 'disputed' | 'paid'
+            >`case when ${disputed} then 'disputed' when ${affiliateEarnings.paidAt} is not null then 'paid' when ${readyBy(asOf)} then 'ready' else 'waiting' end`,
+            refunded: sql<
+                'whole' | 'part' | null
+            >`case when ${orderGone} then 'whole' when ${orderPartlyGone} then 'part' end`,
         })
         .from(affiliateEarnings)
+        .leftJoin(affiliateOrderRefunds, refundsOfOrder)
         .where(mine)
         .orderBy(desc(affiliateEarnings.orderPaidAt), asc(affiliateEarnings.id))
         .limit(limit)
@@ -1494,9 +1586,10 @@ export async function listAffiliateOrders(
                   affiliateId: affiliateEarnings.affiliateId,
                   name: affiliates.name,
                   rateBps: affiliateEarnings.rateBps,
-                  amount: affiliateEarnings.commissionAmount,
+                  amount: earned,
               })
               .from(affiliateEarnings)
+              .leftJoin(affiliateOrderRefunds, refundsOfOrder)
               .innerJoin(affiliates, eq(affiliates.id, affiliateEarnings.affiliateId))
               .where(
                   inArray(
@@ -1508,16 +1601,18 @@ export async function listAffiliateOrders(
         : [];
     return {
         total: total!.value,
-        orders: rows.map(({ earning, state }) => ({
+        orders: rows.map(({ earning, amount, due, state, refunded }) => ({
             orderId: earning.orderId,
             currency: earning.currency,
             netAmount: earning.netAmount,
-            amount: earning.commissionAmount,
+            amount,
+            due,
             state,
+            refunded,
             orderPaidAt: earning.orderPaidAt,
             readyAt: new Date(earning.orderPaidAt.getTime() + COMMISSION_HOLD_DAYS * DAY_MS),
             paidAt: earning.paidAt,
-            orderRefundedAt: earning.orderRefundedAt,
+            settledAt: earning.settledAt,
             parts: parts
                 .filter((part) => part.orderId === earning.orderId)
                 .map(({ affiliateId, name, rateBps, amount }) => ({
@@ -1588,7 +1683,6 @@ export class AffiliateGoneError extends Error {
 }
 
 const EARNING_AFFILIATE_KEY = 'affiliate_earnings_affiliate_id_affiliates_id_fkey';
-const EARNING_ACCOUNT_KEY = 'affiliate_earnings_user_id_users_id_fkey';
 
 /* The driver's error with this code, within a few causes. */
 function driverError(error: unknown, code: string) {
@@ -1710,12 +1804,13 @@ async function chainOf(tx: Tx, sellerId: string, at: SQL): Promise<ChainLink[]> 
  * is kept the same way, so it pays nobody after they are linked to no affiliate any more either.
  * An account deleted while the order was on its way leaves the earning with no account, as
  * `on delete set null` leaves every earlier one: commission is owed whether or not the buyer still
- * has an account.
+ * has an account. The account is held first, before the affiliates, as its deletion takes them.
  *
  * Of a seller removed meanwhile nothing is recorded for anybody: `byHand` says what the order owes
  * whom, for an operator to pay, and it is kept as settled that way, so no later delivery pays for
  * it, whichever affiliate that finds. Said before it is kept: a crash in between says it twice and
- * never not at all. Without `byHand`, AffiliateGoneError, and nothing is kept.
+ * never not at all. What went back of the order by then is off the amounts, and of one refunded whole
+ * nothing is said. Without `byHand`, AffiliateGoneError, and nothing is kept.
  */
 export async function recordEarning(
     input: {
@@ -1736,6 +1831,14 @@ export async function recordEarning(
         const at = input.paidAt
             ? sql`${input.paidAt.toISOString()}::timestamptz`
             : await clockNow(order);
+        // Here to the end, or deleted already: nobody is named then.
+        const [account] = input.userId
+            ? await order
+                  .select({ id: users.id })
+                  .from(users)
+                  .where(eq(users.id, input.userId))
+                  .for('key share')
+            : [];
         // Held over every try below, so no other delivery comes in between two of them.
         await lockOrder(order, input.orderId);
         // Refunded before it was delivered, the order says only now whose it was (`hasBooks`).
@@ -1754,7 +1857,8 @@ export async function recordEarning(
             .where(eq(affiliateEarnings.orderId, input.orderId))
             .limit(1);
         if (already) return [];
-        const write = (userId: string | null) =>
+        const userId = account?.id ?? null;
+        const write = () =>
             order.transaction(async (tx) => {
                 const chain = await chainOf(tx, input.affiliateId, at);
                 if (chain.length > 1 && userId && chain.some((link) => link.userId === userId)) {
@@ -1765,20 +1869,30 @@ export async function recordEarning(
                     });
                     return [];
                 }
-                const earned = splitCommission(input.netAmount, chain).filter((part) => part.earns);
+                const earning = splitCommission(input.netAmount, chain).filter(
+                    (part) => part.earns,
+                );
                 // The seller, unlike somebody above them, has to be there.
                 if (!chain.length || chain[0]!.removed) {
-                    const owed = earned.map(({ id, amount }) => ({ affiliate: id, amount }));
+                    const left = await leftOf(
+                        input,
+                        earning.map(({ amount }) => amount),
+                        tx,
+                    );
+                    const owed = earning.map(({ id }, index) => ({
+                        affiliate: id,
+                        amount: left.amounts[index]!,
+                    }));
                     if (!byHand) throw new AffiliateGoneError(owed);
-                    byHand(owed);
+                    if (!left.gone) byHand(owed);
                     await tx.insert(affiliateWithdrawnOrders).values({
                         orderId: input.orderId,
-                        reason: 'by-hand',
+                        reason: left.gone ? 'refunded' : 'by-hand',
                         affiliateIds: chain.map(({ id }) => id),
                     });
                     return [];
                 }
-                const parts = earned.filter((part) => !part.removed);
+                const parts = earning.filter((part) => !part.removed);
                 if (!parts.length) return [];
                 const rows = await tx
                     .insert(affiliateEarnings)
@@ -1788,6 +1902,7 @@ export async function recordEarning(
                             affiliateId: part.id,
                             orderId: input.orderId,
                             depth: part.depth,
+                            sellerId: input.affiliateId,
                             userId,
                             currency: input.currency,
                             netAmount: input.netAmount,
@@ -1799,60 +1914,53 @@ export async function recordEarning(
                     .returning();
                 return rows.sort((a, b) => a.depth - b.depth);
             });
-        let userId = input.userId;
         for (let turn = 1; ; turn++) {
             try {
-                return await write(userId);
+                return await write();
             } catch (error) {
-                // Told apart by the constraint's name. The customer deleted their account since paying (a
-                // late delivery): the commission is still the affiliate's, recorded with nobody named, as a
-                // deletion leaves an earning already recorded. An affiliate removed meanwhile: the chain is
+                // Told apart by the constraint's name. An affiliate removed meanwhile: the chain is
                 // read again, as their removal left it, and it ends there if they were the seller. Each
-                // of the three can go once and the account once: a fifth refusal, whichever it is, is
-                // something else, and the order is delivered again.
-                const key = violatedForeignKey(error);
-                if (turn >= 5) throw error;
-                if (key === EARNING_ACCOUNT_KEY && userId) userId = null;
-                else if (key !== EARNING_AFFILIATE_KEY) throw error;
+                // of the three can go once: a fourth refusal is something else, and the order is
+                // delivered again.
+                if (turn >= 4 || violatedForeignKey(error) !== EARNING_AFFILIATE_KEY) throw error;
             }
         }
     });
 }
 
 /*
- * An order HushOS refunds whole (a payment on a plan nothing could be given for): its affiliate's
- * commission is taken back while it is unpaid, and the order kept (affiliate_withdrawn_orders) so
- * no later delivery records one. Each part is taken by itself, since the affiliates of one order are
- * paid out one by one. `paid`: some part had already been paid out, so it stays, marked
- * (`order_refunded_at`) for an operator to settle with the affiliate; said once, the first time,
- * and `none` on every later call.
+ * An order HushOS refunds whole (a payment on a plan nothing could be given for): nothing of it earns
+ * any more. The commissions on record stay there and come to nothing (affiliate-due.ts), so what was
+ * paid out of them comes off each affiliate's next payout. An order without any is kept
+ * (affiliate_withdrawn_orders), so no later delivery records one. Every later call changes nothing.
  */
-export async function withdrawEarning(orderId: string) {
-    return db.transaction(async (tx) => {
+export async function withdrawEarning(orderId: string, byHand?: () => void) {
+    await db.transaction(async (tx) => {
         await lockOrder(tx, orderId);
+        await noteRefundedWhole(orderId, tx);
+        await endByHand(tx, orderId, byHand);
         await tx.insert(affiliateWithdrawnOrders).values({ orderId }).onConflictDoNothing();
-        const removed = await tx
-            .delete(affiliateEarnings)
-            .where(and(eq(affiliateEarnings.orderId, orderId), isNull(affiliateEarnings.paidAt)))
-            .returning({ affiliateId: affiliateEarnings.affiliateId });
-        if (removed.length)
-            await tx
-                .update(affiliateWithdrawnOrders)
-                .set({ affiliateIds: removed.map(({ affiliateId }) => affiliateId) })
-                .where(eq(affiliateWithdrawnOrders.orderId, orderId));
-        const marked = await tx
-            .update(affiliateEarnings)
-            .set({ orderRefundedAt: new Date() })
-            .where(
-                and(
-                    eq(affiliateEarnings.orderId, orderId),
-                    isNull(affiliateEarnings.orderRefundedAt),
-                ),
-            )
-            .returning({ id: affiliateEarnings.id });
-        if (marked.length) return 'paid' as const;
-        return removed.length ? ('withdrawn' as const) : ('none' as const);
     });
+}
+
+/*
+ * An order whose commission an operator was told to pay by hand was refunded whole: `say` says so,
+ * once. Said before it is kept, as recordEarning does, and under the order's lock, so of two that
+ * find it at once one says it.
+ */
+export const byHandRefunded = (orderId: string, say: () => void) =>
+    db.transaction(async (tx) => {
+        await lockOrder(tx, orderId);
+        await endByHand(tx, orderId, say);
+    });
+async function endByHand(tx: Tx, orderId: string, say?: () => void) {
+    const byHand = and(
+        eq(affiliateWithdrawnOrders.orderId, orderId),
+        eq(affiliateWithdrawnOrders.reason, 'by-hand'),
+    );
+    if (!say || !(await tx.$count(affiliateWithdrawnOrders, byHand))) return;
+    say();
+    await tx.update(affiliateWithdrawnOrders).set({ reason: 'refunded' }).where(byHand);
 }
 
 export async function listEarnings(affiliateId: string, limit = 100) {
@@ -1864,7 +1972,7 @@ export async function listEarnings(affiliateId: string, limit = 100) {
         .limit(limit);
 }
 
-/* What was ready isn't what the operator was shown: another payout, a refund, or a later order. */
+/* What is due isn't what the operator was shown: another payout, a refund, or a later order. */
 export class PayoutChangedError extends Error {
     constructor() {
         super('What is ready to be paid out has changed.');
@@ -1874,10 +1982,15 @@ export class PayoutChangedError extends Error {
 
 /*
  * An operator has paid the affiliate what they were shown as ready: `ready` by currency, as of
- * `asOf`, of the earnings `digest` names. Exactly those are marked, or nothing: the rows are held
- * first, so of two operators at once, or one pressing twice, the second finds them paid and is told,
- * also where an order of the same amount came in late. The record of changes keeps the sum and who
- * it was, and each earning the payout it was part of.
+ * `asOf`, of the earnings and sums `digest` names. Exactly those are marked, or nothing. The rows are
+ * held first and what is due of them is read after, so of two operators at once, or one pressing
+ * twice, the second finds them settled and is told, also where an order of the same amount came in
+ * late. A refund that isn't on the page is refused where it is seen here, and else comes off the next
+ * payout.
+ *
+ * What comes off for refunds is settled with it. A currency with nothing to pay in all is left as it
+ * is, until there is. The record of changes keeps the sum, what came off in it and who it was; each
+ * earning the first payout it was part of, and when the last one took it in.
  */
 export async function markEarningsPaid(
     affiliateId: string,
@@ -1890,44 +2003,65 @@ export async function markEarningsPaid(
             .from(affiliates)
             .where(eq(affiliates.id, affiliateId));
         if (!affiliate) return null;
-        const rows = await tx
-            .select({
-                id: affiliateEarnings.id,
-                currency: affiliateEarnings.currency,
-                amount: affiliateEarnings.commissionAmount,
-            })
+        const { id, currency, orderPaidAt, paidAt } = affiliateEarnings;
+        const inThis = and(
+            inPayout(shown.asOf),
+            // A page can't be ahead of the clock.
+            dueNow(sql`${orderPaidAt} <= clock_timestamp() - ${hold}`),
+        );
+        const held = await tx
+            .select({ id })
             .from(affiliateEarnings)
-            .where(
-                and(
-                    eq(affiliateEarnings.affiliateId, affiliateId),
-                    isNull(affiliateEarnings.paidAt),
-                    readyBy(shown.asOf),
-                    // A page can't be ahead of the clock.
-                    sql`${affiliateEarnings.orderPaidAt} <= clock_timestamp() - ${hold}`,
-                ),
-            )
-            .orderBy(asc(affiliateEarnings.id))
-            .for('update');
-        const paid: Record<string, number> = {};
-        for (const { currency, amount } of rows)
-            if (amount) paid[currency] = (paid[currency] ?? 0) + amount;
+            .leftJoin(affiliateOrderRefunds, refundsOfOrder)
+            .where(and(eq(affiliateEarnings.affiliateId, affiliateId), inThis))
+            .orderBy(asc(id))
+            .for('update', { of: affiliateEarnings });
+        // As one parameter: a payout can take in more rows than a statement takes parameters.
+        const ids = (some: { id: string }[]) => sql.param(some.map((row) => row.id));
+        // A statement of its own, which sees what another payout wrote while this one waited for it.
+        const rows = await tx
+            .select({ id, currency, due, earned, inDigest })
+            .from(affiliateEarnings)
+            .leftJoin(affiliateOrderRefunds, refundsOfOrder)
+            .where(and(sql`${id} = any(${ids(held)}::uuid[])`, inThis))
+            .orderBy(asc(id));
+        const sumOf = (some: typeof rows) => {
+            const sum: Record<string, number> = {};
+            for (const row of some) sum[row.currency] = (sum[row.currency] ?? 0) + row.due;
+            return sum;
+        };
+        const paid = Object.fromEntries(Object.entries(sumOf(rows)).filter(([, sum]) => sum > 0));
         const asked = Object.entries(shown.ready).filter(([, amount]) => amount !== 0);
         if (
             !asked.length ||
-            digestOf(rows.map(({ id }) => id)) !== shown.digest ||
+            digestOf(rows.map((row) => row.inDigest)) !== shown.digest ||
             asked.length !== Object.keys(paid).length ||
             asked.some(([currency, amount]) => paid[currency] !== amount)
         )
             throw new PayoutChangedError();
+        const settled = rows.filter((row) => row.currency in paid);
+        const back = Object.entries(sumOf(settled.filter((row) => row.due < 0)));
+        const off = Object.fromEntries(back.map(([currency, sum]) => [currency, -sum]));
         const change = await changeNow(tx, by);
-        const payoutId = await record(tx, affiliate, change, 'paid', null, { paid });
+        const payoutId = await record(tx, affiliate, change, 'paid', null, {
+            paid,
+            ...(back.length && { off }),
+        });
+        const { at } = change;
+        const first = sql`${paidAt} is null`;
         await tx
             .update(affiliateEarnings)
-            .set({ paidAt: change.at, payoutId })
-            // As one parameter: a payout can take in more rows than a statement takes parameters.
-            .where(
-                sql`${affiliateEarnings.id} = any(${sql.param(rows.map(({ id }) => id))}::uuid[])`,
-            );
+            .set({
+                paidAmount: sql`settled.amount`,
+                paidAt: sql`coalesce(${paidAt}, ${at})`,
+                payoutId: sql`case when ${first} then ${payoutId}::bigint else ${affiliateEarnings.payoutId} end`,
+                settledAt: sql`case when ${first} then null else ${at} end`,
+            })
+            // What was read above, never a sum worked out again: that is what the operator paid.
+            .from(
+                sql`unnest(${ids(settled)}::uuid[], ${sql.param(settled.map((row) => row.earned))}::int[]) as settled(id, amount)`,
+            )
+            .where(eq(id, sql`settled.id`));
         await forgetPaidNames(tx, [affiliateId]);
         return { payoutId, paid };
     });

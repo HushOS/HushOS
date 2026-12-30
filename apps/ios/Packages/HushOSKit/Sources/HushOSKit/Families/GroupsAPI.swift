@@ -352,10 +352,11 @@ public final class GroupsAPI: Sendable {
     }
 
     private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], as type: T.Type) async throws -> T {
+        let (request, asked) = (try drive.apiRequest(path, query: query), drive.standing.now)
         let status: Int
         let data: Data
         do {
-            (status, data) = try await drive.send(try drive.apiRequest(path, query: query))
+            (status, data) = try await drive.send(request)
         } catch DriveAPIError.transport {
             throw GroupsAPIError(status: 0, code: nil, message: GroupsAPIError.noAnswer)
         }
@@ -367,7 +368,11 @@ public final class GroupsAPI: Sendable {
             throw DriveAPIError.server(426, AppUpdate.words)
         }
         guard (200 ..< 300).contains(status) else { throw GroupsAPIError.refusal(status: status, body: data) }
-        do { return try JSONDecoder().decode(type, from: data) } catch is DecodingError where (try? JSONSerialization.jsonObject(with: data)) == nil {
+        do {
+            let answer = try JSONDecoder().decode(type, from: data)
+            drive.standing.good(request, asked: asked)
+            return answer
+        } catch is DecodingError where (try? JSONSerialization.jsonObject(with: data)) == nil {
             // Every route answers with JSON. A page in its place (a Wi-Fi sign-in), or nothing, is no answer.
             throw GroupsAPIError(status: 0, code: nil, message: GroupsAPIError.noAnswer)
         }

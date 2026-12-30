@@ -100,13 +100,16 @@ export async function recordWebhookEvent(input: { id: string; provider: string; 
         .insert(billingWebhookEvents)
         .values(input)
         .onConflictDoNothing()
-        .returning({ id: billingWebhookEvents.id });
-    if (row) return { pending: true };
+        .returning({ receivedAt: billingWebhookEvents.receivedAt });
+    if (row) return { pending: true, receivedAt: row.receivedAt };
     const [existing] = await db
-        .select({ processedAt: billingWebhookEvents.processedAt })
+        .select({
+            processedAt: billingWebhookEvents.processedAt,
+            receivedAt: billingWebhookEvents.receivedAt,
+        })
         .from(billingWebhookEvents)
         .where(eq(billingWebhookEvents.id, input.id));
-    return { pending: !existing?.processedAt };
+    return { pending: !existing?.processedAt, receivedAt: existing?.receivedAt ?? null };
 }
 
 export async function markWebhookProcessed(id: string) {

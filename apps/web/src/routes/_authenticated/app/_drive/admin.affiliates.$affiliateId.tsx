@@ -15,7 +15,7 @@ import { OperatorHeader, OperatorTable, td, th } from '@/components/app/operator
 import { CopyValue } from '@/components/shared/copy-value';
 import { allBelow, chainAbove, inSight, keeps, stateWords } from '@/lib/admin/affiliate-tree';
 import { describeCommission, describeDiscount } from '@/lib/billing/growth';
-import { NOTHING } from '@/lib/billing/earnings';
+import { COMES_OFF, NOTHING } from '@/lib/billing/earnings';
 import { formatDay } from '@/lib/drive/drive';
 import { formatMoney } from '@/lib/platform/format';
 
@@ -245,6 +245,11 @@ function Money({ affiliate }: { affiliate: AffiliateView }) {
                                 </td>
                                 <td className={`${td} py-2 font-semibold ${amount}`}>
                                     {ready ? formatMoney(ready, currency) : NOTHING}
+                                    {ready < 0 && (
+                                        <span className="block text-xs font-normal text-muted-foreground">
+                                            {COMES_OFF}
+                                        </span>
+                                    )}
                                 </td>
                                 <td className={`${td} py-2 ${amount}`}>
                                     {paid ? formatMoney(paid, currency) : NOTHING}

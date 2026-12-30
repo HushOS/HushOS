@@ -27,7 +27,6 @@ import {
     granteeKeysDigest,
     linkGrantee,
     markAfterRead,
-    mergeFamilyShares,
     repairFamilyShares,
     replaceFamilyShares,
     parseShareRecord,
@@ -39,6 +38,7 @@ import {
     verifyShareRecord,
     writeFamilyShares,
     type CarryItem,
+    type FamilyEnd,
     type FamilyListEntry,
     type FamilySharesList,
     type FamilySharesMark,
@@ -463,17 +463,6 @@ describe('the folder’s list', () => {
                 document,
             }),
         ).rejects.toThrow('could not be checked');
-    });
-
-    it('merges three ways, keeping both writers’ additions and either’s removals', () => {
-        const at = (digest: string) => ({ digest, nodeId: NODE, grantee: outsider.userId });
-        const merged = (base: string[], mine: string[], theirs: string[]) =>
-            mergeFamilyShares(base.map(at), mine.map(at), theirs.map(at)).map((e) => e.digest);
-        expect(merged(['a', 'b'], ['a', 'b', 'c'], ['b', 'd'])).toEqual(['b', 'c', 'd']);
-        expect(merged(['a', 'b'], ['a'], ['a', 'b', 'd'])).toEqual(['a', 'd']);
-        // Their entry for a digest stands; one this writer added comes with its own item.
-        const linked = { digest: 'e', nodeId: OTHER_NODE, grantee: linkGrantee(LINK) };
-        expect(mergeFamilyShares([], [linked], [at('b')])).toEqual([at('b'), linked]);
     });
 });
 
@@ -996,7 +985,7 @@ describe('a list written out of turn', () => {
         served: VerifiedFamilyShares,
         mark: FamilySharesMark | null,
         live: string[],
-        options: { by?: Person; ended?: { nodeId: string; grantee: string }[] } = {},
+        options: { by?: Person; ended?: FamilyEnd[] } = {},
     ) =>
         repairFamilyShares({
             chain: head,

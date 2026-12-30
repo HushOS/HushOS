@@ -12,6 +12,7 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.drive.busy
 import com.hushos.app.data.drive.noAnswer
 import com.hushos.app.data.editor.DraftStore
 import com.hushos.app.data.editor.removeDrafts
@@ -204,11 +205,11 @@ sealed interface FamilyState {
      * Couldn't check, in FamilyWords' words, which never decide anything. `transient`: there was no answer (`FamilySync.transient`),
      * so nothing is known that wasn't, and what is open stays. `removal`: the server said this account is not in the family, but
      * this phone couldn't let go of it yet (its guard not stored or read); the family is refused meanwhile. `outdated`: the server
-     * no longer serves this version of the app.
+     * no longer serves this version of the app. `again`: what waits for the check asks again later (`FamilySync.mayPass`).
      */
-    data class Failed(val words: String, val transient: Boolean = false, val removal: Boolean = false, val outdated: Boolean = false) : FamilyState {
+    data class Failed(val words: String, val transient: Boolean = false, val removal: Boolean = false, val outdated: Boolean = false, val again: Boolean = transient) : FamilyState {
         companion object {
-            fun of(error: Throwable) = Failed(FamilyWords.error(error), transient = FamilySync.transient(error), outdated = com.hushos.app.data.platform.Problems.refusedAsOld(error))
+            fun of(error: Throwable) = Failed(FamilyWords.error(error), transient = FamilySync.transient(error), outdated = com.hushos.app.data.platform.Problems.refusedAsOld(error), again = FamilySync.mayPass(error))
         }
     }
 
@@ -294,6 +295,8 @@ class FamilySync(
     internal val unlinkedKeys = ConcurrentHashMap<String, Map<String, String?>>()
     /* How many folder keys one call may bring; a test needs fewer. */
     internal var grantsPerCall = MAX_GRANTS_PER_CALL
+    /* How a kept call waits before it is sent again, in milliseconds, so that a server in trouble isn't asked without end; a test's may take no time. */
+    internal var resendPause: (Long) -> Unit = { Thread.sleep(it) }
     /* The versions of each family's list that name none of this account's keys, judged with those the server has now (accept). */
     private val wrongAsServed = ConcurrentHashMap<String, List<ULong>>()
 
@@ -1310,6 +1313,12 @@ class FamilySync(
          * something in front of it (a proxy, a hotel's sign-in page), and none.
          */
         fun transient(error: Throwable): Boolean = unanswered(error) || noAnswer(error)
+
+        /*
+         * Whether work that waits is tried again: after no answer, and where the app itself could make nothing of one (its own
+         * errors of 500 and up, or its reader's `UnreadAnswer`) or the file store failed. Of what may stay open that says nothing: `transient` does.
+         */
+        fun mayPass(error: Throwable): Boolean = transient(error) || error is com.hushos.app.data.drive.UnreadAnswer || (error is ApiError && busy(error.status))
 
         /* A request that got no answer: nothing was refused, so nothing is taken away. */
         fun unanswered(error: Throwable): Boolean = when (error) {

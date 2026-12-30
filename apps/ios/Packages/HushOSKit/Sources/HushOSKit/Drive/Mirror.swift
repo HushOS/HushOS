@@ -187,6 +187,12 @@ final class Mirror: AccountDatabase {
         }
     }
 
+    /* Every photo of these copies is due for the month's question from now on, whatever was said of it before. */
+    func photosDue(_ copies: Set<PhotoCopy>, gate: FamilyCopyGate) throws {
+        if copies.isEmpty { return }
+        try keepingPhotos(gate) { copies.allSatisfy { run("UPDATE photos_sent SET asked_at = 0 WHERE node_id = ? AND version_id = ?", bind: [$0.id, $0.versionId]) } }
+    }
+
     /* Asked about, and not decided: it stays due, and the others go first. */
     func photoUndecided(_ photo: PhotoRef, at place: PhotoTarget, _ at: Date, gate: FamilyCopyGate) throws {
         try keepingPhotos(gate) { run("UPDATE photos_sent SET tried_at = ? WHERE \(Self.onePhoto)", bind: [Int(at.timeIntervalSince1970)] + Self.one(photo, place)) }
@@ -748,6 +754,98 @@ final class Mirror: AccountDatabase {
         return found
     }
 
+    /*
+     * An item and the folders above it, itself first, as this phone last had them: what a kept file goes by in the Files app while
+     * the server can't be asked (`Vault.keptHere`). Nil on any doubt: rows that couldn't be read or are only part of the drive
+     * (a listing begun anew and not through), one in the trash, one Files was already shown a newer row of, a way up that doesn't
+     * end at the top. `confirmed`: only as an accepted check of the family read them.
+     */
+    func chain(_ workspaceId: String, _ id: String, confirmed: Bool = false) -> [NodeView]? {
+        guard exec("BEGIN") else { return nil }
+        defer { exec("COMMIT") }
+        guard unwiped() == true, let state = state(workspaceId), state.whole, state.fillingFrom == nil, !confirmed || self.confirmed(workspaceId),
+              let shown = shown(workspaceId), shown.all ?? 0 <= state.cursor, shown.refused[Shown.every] == nil else { return nil }
+        let decoder = JSONDecoder()
+        var rows: [NodeView] = []
+        var next: String? = id.lowercased()
+        while let id = next {
+            // Deeper than any drive goes: a folder in itself.
+            guard rows.count < 256, let read = checkedQuery("SELECT change_seq, body FROM feed_rows WHERE workspace_id = ? AND id = ?", bind: [workspaceId, id], row: { statement in
+                (seq: Self.unsigned(statement, 0), body: blob(statement, 1))
+            })?.first, let seq = read.seq, shown.rows[id] ?? 0 <= max(seq, state.cursor), let row = try? decoder.decode(NodeView.self, from: read.body),
+                  row.ref == NodeRef(workspaceId: workspaceId, nodeId: id), row.trashedAt == nil,
+                  shown.refused[id] == nil, row.currentVersion.map({ shown.refused[$0.id.lowercased()] == nil }) ?? true else { return nil }
+            rows.append(row)
+            next = row.parentId?.lowercased()
+        }
+        return rows
+    }
+
+    /*
+     * What the server said to the Files extension that the rows here don't say yet: the extension asks it itself, and the app,
+     * which fills the rows here, may not run for weeks. `rows`: newer ones, by id with the change they stand at, until the rows here
+     * are past it. `refused`: items and versions it said are gone, and when. That names no change, so it is over once the app has
+     * read the feed to its end since (`settle`), and by no answer to Files: a row says nothing of the folders above it, and a
+     * version's address is given of a file in the trash too. A refused version shuts the file only while the row here has that
+     * version. `all`, and `every` of the refused: more than are kept one by one, so every row is in doubt.
+     */
+    struct Shown: Codable, Equatable {
+        static let most = 500, every = "every"
+        var rows: [String: UInt64] = [:]
+        var refused: [String: Date] = [:]
+        var all: UInt64?
+    }
+
+    private static func shownKey(_ workspaceId: String) -> String { "files-shown:\(workspaceId.lowercased())" }
+
+    /* Nil when the disk didn't give it, or it makes no sense. */
+    private func shown(_ workspaceId: String) -> Shown? { shownJSON(workspaceId).flatMap(Self.shown) }
+    private func shownJSON(_ workspaceId: String) -> [Data]? {
+        checkedQuery("SELECT json FROM documents WHERE key = ?", bind: [Self.shownKey(workspaceId)], row: { blob($0, 0) })
+    }
+    private static func shown(_ kept: [Data]) -> Shown? { kept.first.map { try? JSONDecoder().decode(Shown.self, from: $0) } ?? Shown() }
+
+    /* Noted before Files is answered with it (`Vault.note`); whether it is. Nothing is written where the rows here are as new, which is nearly always. */
+    func noteShown(_ workspaceId: String, _ said: ItemsSaid.Of, gate: FamilyCopyGate) throws -> Bool {
+        guard let cursor = state(workspaceId)?.cursor else { return false }
+        guard !said.gone.isEmpty || said.rows.values.contains(where: { $0 > cursor }) else { return true }
+        return try changeShown(workspaceId, gate) { now in
+            now.rows.merge(said.rows, uniquingKeysWith: max)
+            for id in said.gone { now.refused[id] = Date() }
+        }
+    }
+
+    /* The items and versions refused so far; read before the feed is asked, for `settle`. */
+    func refused(_ workspaceId: String) -> [String: Date] { shown(workspaceId)?.refused ?? [:] }
+
+    /*
+     * The feed was read to its end since `refused`, and the rows here are what it says: they say what became of what the server
+     * refused before that, or it is there after all, as when this person's access was gone for a while. One refused again meanwhile stays.
+     */
+    func settle(_ workspaceId: String, _ refused: [String: Date], gate: FamilyCopyGate) {
+        guard !refused.isEmpty else { return }
+        _ = try? changeShown(workspaceId, gate) { now in now.refused = now.refused.filter { refused[$0.key] != $0.value } }
+    }
+
+    private func changeShown(_ workspaceId: String, _ gate: FamilyCopyGate, _ change: (inout Shown) -> Void) throws -> Bool {
+        try gate.perform {
+            try writing {
+                guard let cursor = state(workspaceId)?.cursor, let json = shownJSON(workspaceId) else { return false }
+                let before = Self.shown(json)
+                // One that makes no sense stands for whatever it said.
+                var now = before ?? Shown(refused: [Shown.every: Date()])
+                change(&now)
+                now.rows = now.rows.filter { $0.value > cursor }
+                if now.rows.count > Shown.most { (now.all, now.rows) = (max(now.all ?? 0, now.rows.values.max() ?? 0), [:]) }
+                if now.refused.count > Shown.most { now.refused = [Shown.every: Date()] }
+                if let all = now.all, all <= cursor { now.all = nil }
+                guard now != before else { return true }
+                guard let json = try? JSONEncoder().encode(now) else { return false }
+                return run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [Self.shownKey(workspaceId), json])
+            }
+        }
+    }
+
     /* The one field of a body the mirror reads: when the server last changed the item. */
     private struct Stamp: Decodable { let updatedAt: String? }
 
@@ -892,6 +990,7 @@ final class Mirror: AccountDatabase {
                 guard let before = letGoes(of: id), setCount(Self.letGoesKey(id), before + 1) else { return false }
                 guard rows else { return run("UPDATE feed_states SET confirmed = 0 WHERE workspace_id = ?", bind: [id]) }
                 return run("DELETE FROM feed_rows WHERE workspace_id = ?", bind: [id]) && run("DELETE FROM feed_states WHERE workspace_id = ?", bind: [id])
+                    && run("DELETE FROM documents WHERE key = ?", bind: [Self.shownKey(id)])
             }
         } && pictures
     }

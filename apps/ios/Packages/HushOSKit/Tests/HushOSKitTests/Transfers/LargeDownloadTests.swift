@@ -23,6 +23,50 @@ import Testing
         await #expect(processExitsWith: .success) { try await LargeDownloadTests.measure(family: false) }
     }
 
+    /*
+     * The same out of the copy this phone keeps, as the Files extension opens it, with the server there and without. Fails if a
+     * chunk of the copy is ever whole in memory, or if any of it is fetched.
+     */
+    @Test func aLargeKeptFamilyFileOpensInFilesWithoutAChunkInMemory() async {
+        Self.plainMalloc()
+        await #expect(processExitsWith: .success) { try await LargeDownloadTests.measureKept(.family) }
+    }
+
+    @Test func aLargeKeptFileOfTheirOwnOpensInFilesWithoutAChunkInMemory() async {
+        Self.plainMalloc()
+        await #expect(processExitsWith: .success) { try await LargeDownloadTests.measureKept(.own) }
+    }
+
+    static func measureKept(_ drive: OnFakeDrive.FilesKeptTests.Drive) async throws {
+        try #require(getenv("MallocLargeCache") != nil)
+        let world = try await OnFakeDrive.FilesKeptTests.World(drive)
+        defer { world.done() }
+        let large = try LargeFile(of: world.family, family: drive == .family, chunks: 4, at: world.base.appendingPathComponent("large"))
+        world.server.put(large.node)
+        try await Offline.$home.withValue(world.home) {
+            try world.synced([world.top, large.node])
+            let place = try #require(KeptPlace(workspace: world.workspace, node: large.node.id, version: large.content.version, family: drive == .family ? world.family.groupId : nil))
+            let part = try world.store().partial(place, large.content.content)
+            try FileManager.default.copyItem(at: large.object, to: part)
+            let card = CopyCard(content: large.content.content, name: "Large.raw", mime: nil, modified: nil, sealedHere: false, metadataVersion: large.node.metadataVersion)
+            _ = try world.store().place(card, at: place, try world.storeKey(), RunControl(watchdogMillis: 30_000, clock: nil))
+            for online in [true, false] {
+                if online {
+                    if drive == .own { try await world.phone.vault.open(world.top); try await world.phone.vault.open(large.node) } else { _ = try await world.source.children(of: world.top.ref) }
+                } else { world.offline() }
+                let before = Footprint.now
+                let peak = Footprint.Peak()
+                let file = drive == .own ? try await world.phone.vault.contentsForFiles(large.node.id, in: world.downloads, allowed: {}).file
+                    : try await world.source.download(large.node.ref).file
+                let most = peak.stop()
+                #expect(most - before < Self.most, "\(drive), online \(online): \((most - before) >> 10) KB more at the most")
+                #expect(world.stored == 0)
+                #expect(try LargeFile.matches(file, size: large.size))
+                try FileManager.default.removeItem(at: world.downloads)
+            }
+        }
+    }
+
     /* A Mac's malloc keeps large blocks that were freed, and hands them out again: what the test sealed would hide what the download takes. */
     static func plainMalloc() { setenv("MallocLargeCache", "0", 1) }
 
@@ -69,6 +113,7 @@ struct LargeFile {
     let node: NodeView
     let object: URL
     let size: UInt64
+    let content: (version: String, content: Content)
 
     /* A chunk's plaintext: its bytes say where in the file they are, so two chunks changed over are not the file. */
     static func plain(_ index: UInt64, _ length: Int) -> Data {
@@ -133,6 +178,7 @@ struct LargeFile {
         version.signature = base64urlEncode(bytes: signature)
         node = bare.with(version: version)
         object = url
+        self.content = (versionId, content)
     }
 }
 

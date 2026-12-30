@@ -167,6 +167,8 @@ export type AffiliateChangeValue = {
     on?: boolean;
     /* What was paid out, by currency, in its smallest unit. */
     paid?: Record<string, number>;
+    /* What came off in it for orders refunded since they were paid out. */
+    off?: Record<string, number>;
 };
 
 /*
@@ -272,6 +274,12 @@ export const affiliateEarnings = pgTable(
             .references(() => affiliates.id, { onDelete: 'cascade' }),
         orderId: text('order_id').notNull(),
         depth: integer().notNull().default(0),
+        /*
+         * Who sold the order: whose customer it was. Said on every part, since the seller's own is
+         * not there where their earning had ended. Null on a row from before it was kept: the seller
+         * is whoever has the order's part of depth 0.
+         */
+        sellerId: uuid('seller_id'),
         userId: uuid('user_id').references(() => users.id, { onDelete: 'set null' }),
         currency: text().notNull(),
         // Minor units, as the provider reports them.
@@ -287,9 +295,17 @@ export const affiliateEarnings = pgTable(
         // Null on one paid out before payouts were written down.
         payoutId: bigint('payout_id', { mode: 'number' }).references(() => affiliateChanges.id),
         /*
-         * Its order was refunded whole after this commission was paid out (a second family plan,
-         * a deleted family's): for an operator to settle with the affiliate. Set once, so it is
-         * logged once.
+         * What was paid out of it, up to the last payout that took it in: that is less than the
+         * commission where part of the order had gone back, and less again after a payout that a later
+         * refund came off. Null on one paid out: all of it (from before this was kept).
+         */
+        paidAmount: integer('paid_amount'),
+        // That last payout, where it was a later one than `paid_at`.
+        settledAt: timestamp('settled_at', { withTimezone: true }),
+        /*
+         * Written by versions before refunds came off commissions by themselves: its order was
+         * refunded whole after this was paid out, and an operator was told to settle it with the
+         * affiliate. Such a one counts as settled (affiliate-due.ts).
          */
         orderRefundedAt: timestamp('order_refunded_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
@@ -302,6 +318,37 @@ export const affiliateEarnings = pgTable(
             'affiliate_earnings_part',
             sql`${table.depth} between 0 and 2 and ${table.commissionAmount} >= 0`,
         ),
+        check(
+            'affiliate_earnings_paid',
+            sql`${table.paidAmount} between 0 and ${table.commissionAmount} and (${table.paidAt} is not null or (${table.paidAmount} is null and ${table.settledAt} is null))`,
+        ),
+    ],
+);
+
+/*
+ * Whose code a customer used, and when: a row for each order that carried an affiliate's discount,
+ * one of nothing to pay too, which records no earning. The provider takes a discount that has run
+ * out off the subscription, and the renewals after that say nothing of it: they are of whoever's
+ * code the customer used last before. Read only where neither the order's discount nor a sign-up
+ * names an affiliate. No attribution of a sign-up (`referrals`): it offers no discount at a later
+ * checkout. Written once and never changed; it goes with the account.
+ */
+export const affiliateCustomers = pgTable(
+    'affiliate_customers',
+    {
+        orderId: text('order_id').primaryKey(),
+        userId: uuid('user_id')
+            .notNull()
+            .references(() => users.id, { onDelete: 'cascade' }),
+        affiliateId: uuid('affiliate_id')
+            .notNull()
+            .references(() => affiliates.id, { onDelete: 'cascade' }),
+        // When the customer paid it, as the provider says; else when it was first delivered.
+        orderPaidAt: timestamp('order_paid_at', { withTimezone: true }).notNull(),
+    },
+    (table) => [
+        index('affiliate_customers_user_idx').on(table.userId, table.orderPaidAt),
+        index('affiliate_customers_affiliate_idx').on(table.affiliateId),
     ],
 );
 

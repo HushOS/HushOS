@@ -11,7 +11,7 @@
 //! Under the account key and not one that outlives it: after "Rotate account key" it doesn't open, and
 //! that photo is sent again. It waits three days at most, a large video a week, so few ever are.
 
-use crate::drive::drive::{content_layout, Content, NodeMetadata};
+use crate::drive::drive::{sealing_layout, Content, NodeMetadata};
 use crate::primitives::bytes::{expect_len, KEY_BYTES, NONCE_BYTES, TAG_BYTES};
 use crate::primitives::canonical::{encode_statement, uuid};
 use crate::primitives::envelope::{open, seal};
@@ -195,6 +195,8 @@ pub fn waiting_photo_open(
         nonce: text.nonce,
         plaintext_size: text.size,
         thumbnail_bytes: text.thumbnail_bytes,
+        thumbnail_hash: None,
+        hashes: None,
     };
     check(&content).map_err(|_| refused())?;
     Ok(WaitingPhoto { content, metadata: text.metadata })
@@ -205,6 +207,6 @@ fn check(content: &Content) -> CoreResult<()> {
     uuid(&content.object_id, "object id")?;
     expect_len("key", &content.key, KEY_BYTES)?;
     expect_len("nonce", &content.nonce, CONTENT_NONCE_BYTES)?;
-    content_layout(content.suite, content.plaintext_size, content.thumbnail_bytes)?;
+    sealing_layout(content)?;
     Ok(())
 }
