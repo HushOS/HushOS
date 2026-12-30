@@ -1,0 +1,41 @@
+apps/web/src/components/drive/sharing/share-dialog.test.tsx
+  s_01f69efdba56ca::t_280222f971ab82 8,73-75,248,332-336,652,805-855
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_01f69efdba56ca::t_ff6a1ff7882759 240-241,248,463-464,466,477-479,482-484,495,526,569,571,617-622,632,671-676,696,811,820,1001-1002,1005,1009-1010,1014,1017-1018,1045,1654,1659-1660,1706,1721,1728-1729,1749,1766,1777-1778,1780-1791,1808-1817,1822-1826
+apps/web/src/components/drive/viewers/image-editor.tsx
+  s_01f69efdba56ca::t_13a3dfad96f17a 900,912-917,1054,1152-1153,1167,1174-1175,1881,1998-1999
+apps/web/src/lib/images/clean-copy.test.ts
+  s_01f69efdba56ca::t_373c6672b7d5f1 60-61,93,100-104,110-113,228,242,257,605-614
+apps/web/src/lib/images/clean-copy.ts
+  s_01f69efdba56ca::t_14ddff0f5a6b62 93-97,309-316,332-333,342,355
+apps/web/src/lib/images/edit-save.test.ts
+  s_01f69efdba56ca::t_62c0f9b65f6c51 432,447,488,504,534,549,631,656,677-678,692,694,710,712,716,723-766,779-780,792,808,825,835-837,847,860,863-864
+apps/web/src/lib/images/edit-save.ts
+  s_01f69efdba56ca::t_30306268ec152b 154-157,159,169-173,184,193-195,203
+docs/editing-design.md
+  s_01f69efdba56ca::t_e35e01ab4e3f8a 138
+docs/self-hosting.md
+  s_01f69efdba56ca::t_0a63e139e96d67 764,770
+packages/db/src/reports.ts
+  s_01f69efdba56ca::t_921b9d4f487356 1003-1014
+packages/drive/src/evidence-copies.store.test.ts
+  s_01f69efdba56ca::t_78163857e97490 1-112
+packages/drive/src/jobs.ts
+  s_01f69efdba56ca::t_c54645311bb8d1 813-814,865-867,875-894
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c111a546551bea7e7ca1ce80d47d6d6892b8e8b5",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
