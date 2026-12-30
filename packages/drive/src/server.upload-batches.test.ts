@@ -26,7 +26,7 @@ import {
     type Account,
 } from '../test/fixtures';
 import type { UploadBegunView, UploadLandedView, UploadRefusedView } from './api';
-import { expireUploads } from './jobs';
+import { deleteObjects, expireUploads } from './jobs';
 import * as server from './server';
 import type { ObjectStore } from './storage';
 
@@ -923,6 +923,58 @@ describe('a refused upload', () => {
         expect((await row(id)).expiresAt.getTime()).toBeGreaterThan(Date.now() + 71 * HOUR);
         expect(await storage()).toEqual(RESERVED);
         expect(await complete(id, yes(samToo()))).toMatchObject({ status: 'completed' });
+    });
+
+    describe('its end asked for, and never put together at the store', () => {
+        const cutOff = async (id: string) => {
+            store.broken.add(store.opened.at(-1)!);
+            await complete(id);
+            store.broken.clear();
+            await db.$client.query(
+                `update drive_uploads set completing_at = now() - interval '2 hours' where id = $1`,
+                [id],
+            );
+        };
+
+        test('its phone can end it for as long as it has time, and then it goes', async () => {
+            const id = await sent();
+            await cutOff(id);
+            expect(await run(null)).toMatchObject({ examined: 1, aborted: 0, finalised: 0 });
+            expect(await storage()).toEqual(RESERVED);
+            expect(await complete(id)).toMatchObject({ status: 'completed', published: true });
+            // Put together after the job had asked: the next run finds it.
+            const late = await sent();
+            await cutOff(late);
+            await run(null);
+            expect(await run()).toMatchObject({ finalised: 1 });
+
+            const over = await sent();
+            const key = store.opened.at(-1);
+            await cutOff(over);
+            await db.$client.query(`update drive_uploads set expires_at = now() where id = $1`, [
+                over,
+            ]);
+            expect(await run(null)).toMatchObject({ examined: 1, aborted: 1 });
+            expect(await storage()).toEqual({ used: 2n * MiB, reserved: 0n });
+            // The store may put it together after all: whatever is under its key goes as well.
+            const deleted: string[] = [];
+            const primary = { delete: async (one: string) => void deleted.push(one) };
+            await deleteObjects({ primary: primary as unknown as ObjectStore, replica: null });
+            expect(deleted).toEqual([key]);
+        });
+
+        test('its uploader has left the family since: it goes at once, and its space with it', async () => {
+            const { area, groupId, summer, family } = await summerFolder();
+            const id = await sent(yes(family), summer, area);
+            store.broken.add(store.opened.at(-1)!);
+            await complete(id, yes(family), area);
+            await db.$client.query(
+                `update drive_uploads set completing_at = now() - interval '2 hours' where id = $1`,
+                [id],
+            );
+            await setTestMember({ groupId, userId: owner.userId, state: 'left' });
+            expect(await run(null)).toMatchObject({ examined: 1, aborted: 1 });
+        });
     });
 
     test('its object gone from the store since: the job lets go of it, as it has no parts to go on with', async () => {

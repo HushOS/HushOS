@@ -73,10 +73,10 @@ function failing(counts: Failures) {
 /*
  * Uploads past their expiry are aborted and their reservations released. One
  * stuck completing for an hour is resolved by asking the store: an object present
- * at the reserved size is published as complete's last step would have. With nothing there it is open
- * again while it has time left, and its parts stay; anything else is aborted, but for one that is kept
- * for its uploader (settleCompletion): that waits its time. One the store gives no answer about stays as it is for the next run and holds up no other, and
- * so does one that somebody went on with while the store was asked. A name record an older server left
+ * at the reserved size is published as complete's last step would have; anything else is aborted, but for one that is kept
+ * for its uploader, and one whose phone will ask for its end again (settleCompletion): those wait their time. One the store
+ * gives no answer about stays as it is for the next run and holds up no other, and so does one that somebody went on with
+ * while the store was asked. A name record an older server left
  * on an ended upload goes with the next run.
  */
 export async function expireUploads({ primary }: Stores, limit = 200) {
@@ -124,7 +124,7 @@ export async function expireUploads({ primary }: Stores, limit = 200) {
                 counts.finalised++;
                 continue;
             }
-            // No longer as it was listed, so what the store said is not about it. Or open again, with its parts.
+            // No longer as it was listed, so what the store said is not about it. Or its phone will ask again.
             if (result.status === 'not-completing') continue;
             if ('keptUntil' in result && result.keptUntil.getTime() > Date.now()) continue;
             // Let go of there (nothing at the store, its folder gone, its uploader's access ended, its move's file

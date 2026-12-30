@@ -4042,23 +4042,20 @@ async function settleCompletion(
         .from(workspaces)
         .where(eq(workspaces.id, workspaceId));
     if (space?.deletedAt) return released({ status: 'purged' as const });
-    // The job found nothing at the store: whoever asked for the end was cut off, or the store was away, before it put the
-    // parts together. It is open again for the rest of its time, for its app to ask once more. Not a move, whose file
-    // can't be moved again meanwhile, nor one that was kept: its object was there, and has no parts to go on with.
+    // The job found nothing at the store, for one of a phone's backup: whoever asked for its end was cut off, or the store
+    // was away. Its phone keeps what it sent and asks once more, which may be days later, so it stays as it is for the
+    // rest of its time. No other app does that: they start over. Not one that was kept: its object was there, and it has
+    // no parts to go on with. Nor one its uploader may no longer end, which would only hold the owner's space.
     if (
         fromJob &&
         storedSize === null &&
-        !move &&
+        row.audience &&
         !row.refusedAt &&
-        row.expiresAt.getTime() > Date.now() &&
-        chain &&
-        !chain.purged
+        row.expiresAt.getTime() > Date.now()
     ) {
-        await tx
-            .update(driveUploads)
-            .set({ status: 'open', completingAt: null })
-            .where(eq(driveUploads.id, uploadId));
-        return { status: 'not-completing' as const, uploadStatus: 'open' as const };
+        const { refused } = await standing(tx, await uploaderOf(tx, row.versionId), chain);
+        if (!refused || refused === 'held')
+            return { status: 'not-completing' as const, uploadStatus: row.status };
     }
     if (storedSize === null || row.ciphertextSize === null || storedSize !== row.ciphertextSize)
         return released({ status: 'size-mismatch' as const, storedSize });

@@ -300,11 +300,7 @@ async function changeSeqOf(nodeId: string) {
 
 async function uploadRow(uploadId: string) {
     const [row] = await db
-        .select({
-            status: driveUploads.status,
-            reservedBytes: driveUploads.reservedBytes,
-            completingAt: driveUploads.completingAt,
-        })
+        .select({ status: driveUploads.status, reservedBytes: driveUploads.reservedBytes })
         .from(driveUploads)
         .where(eq(driveUploads.id, uploadId));
     return row ?? null;
@@ -332,25 +328,6 @@ async function lockWaiters(client: Client, count: number) {
 }
 
 describe('moves within one pool', () => {
-    test('one the store never put together is let go of by the job, so that the file can be moved again', async () => {
-        const { ana, area } = await family(4n * GIB);
-        const file = await stored(ana.userId, ana, GIB);
-        const moved = await begin(ana.userId, area, GIB, moveOf(file));
-        if (moved.result.status !== 'ok') throw new Error(moved.result.status);
-        const { uploadId } = moved.result;
-        await drive.startCompleting(area.workspaceId, uploadId);
-        const { completingAt } = (await uploadRow(uploadId))!;
-        const over = await drive.finishCompleting(
-            area.workspaceId,
-            uploadId,
-            null,
-            undefined,
-            completingAt,
-        );
-        expect(over).toMatchObject({ status: 'size-mismatch', released: true });
-        expect((await begin(ana.userId, area, GIB, moveOf(file))).result.status).toBe('ok');
-    });
-
     test('a move into a full pool succeeds and leaves usage unchanged', async () => {
         const { ana, ben, groupId, area } = await family(4n * GIB);
         const file = await stored(ana.userId, ana, GIB);
