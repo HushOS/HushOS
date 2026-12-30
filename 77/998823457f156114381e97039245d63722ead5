@@ -1,0 +1,47 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_307a06e1536ab4 888-889,996,998
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyShares.kt
+  s_4677cab5ae2f49::t_8058a435c31912 211-213,215-216,218-222,234-236,487-488,564-565,624-625,628,647,721-724,1099-1100,1102,1104,1109,1115,1357
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_ce67995fe25899 1283,1326,1680
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharesListTest.kt
+  s_4677cab5ae2f49::t_1a9510f5b798b8 399-416
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharingTest.kt
+  s_4677cab5ae2f49::t_be6c21b961d700 997-1021,1091-1103
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_d082fdfc70e4eb 187-188
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_e2e7c7a1bbd493 434,436
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyPolicies.swift
+  s_4677cab5ae2f49::t_39bde2372cd35e 108,112,116-117
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyShares.swift
+  s_01f69efdba56ca::t_638db7a2be82fd 272-279,282-284,339,341-343,382-384,428,430,480,485-500,502-504,521,524,548,834-835,838,845,851,853,1105,1107-1108,1152,1156-1161,1250,1302,1318
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySharingTests.swift
+  s_4677cab5ae2f49::t_2c8e84d2501f28 147,151-154,156,373-405,1924-1941,2649-2671
+apps/ios/docs/families.md
+  s_4677cab5ae2f49::t_8b55f0760f344c 359-361
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "77998823457f156114381e97039245d63722ead5",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
