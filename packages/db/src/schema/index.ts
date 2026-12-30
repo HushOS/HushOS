@@ -8,5 +8,6 @@ export * from './billing';
 export * from './drive';
 export * from './signatures';
 export * from './growth';
+export * from './affiliate-refunds';
 export * from './notifications';
 export * from './two-step';
