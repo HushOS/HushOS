@@ -1023,7 +1023,7 @@ class FamilySharingTest {
         assertEquals(emptyList<String>(), listed(phone))
     }
 
-    private fun answerEnds(status: Int, code: String, message: String = code, body: () -> Unit) {
+    private fun answerEnds(status: Int, code: String?, message: String? = code, body: () -> Unit) {
         val served = server.extraRoutes
         server.extraRoutes = { method, segments, query, sent ->
             if (method == "DELETE" && segments.take(2) == listOf("drive", "shares")) status to JSONObject().put("code", code).put("message", message)
@@ -1033,7 +1033,7 @@ class FamilySharingTest {
     }
 
     /*
-     * A definite refusal (no such share or no access, an older server; not allowed) ends nothing: the list keeps the entry
+     * A definite refusal (no such share or no access, an older server; not allowed; too many requests) ends nothing: the list keeps the entry
      * and nothing is owed. Fails if any 404 is taken for an end, or a refusal is owed as a lost answer is.
      */
     @Test
@@ -1041,7 +1041,7 @@ class FamilySharingTest {
         val (phone, file, grace) = sharing()
         val shared = phone.vault.share(file, grace, "viewer")
         val before = listed(phone)
-        for ((status, code) in listOf(404 to "not-found", 403 to "forbidden")) answerEnds(status, code) {
+        for ((status, code) in listOf(404 to "not-found", 403 to "forbidden", 429 to "limited")) answerEnds(status, code) {
             assertTrue("$code from the sheet", runCatching { phone.vault.revokeShare(shared.share, file) }.isFailure)
             assertTrue("$code from the managers' list", runCatching { phone.vault.endOutside(outside(shared.share.id)) }.isFailure)
             assertEquals(code, before, listed(phone))
@@ -1049,6 +1049,18 @@ class FamilySharingTest {
         }
         phone.vault.settleOwedRemovals()
         assertEquals(before, listed(phone))
+    }
+
+    /* A timeout, and a page of something in between, say nothing of the end: what it takes off is owed. Fails if either is taken for a refusal. */
+    @Test
+    fun anEndWithNoWordOfTheServersIsOwed() {
+        val (phone, file, grace) = sharing()
+        val shared = phone.vault.share(file, grace, "viewer")
+        for ((status, code) in listOf(408 to "limited", 403 to null, 404 to null)) {
+            answerEnds(status, code) { assertTrue("$status", runCatching { phone.vault.revokeShare(shared.share, file) }.isFailure) }
+            assertTrue("$status", owed().ends.isNotEmpty())
+            assertTrue("$status", phone.vault.settleOwedRemovals())
+        }
     }
 
     /*

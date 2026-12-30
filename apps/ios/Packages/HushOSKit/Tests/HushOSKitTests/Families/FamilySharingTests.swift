@@ -1849,6 +1849,18 @@ extension OnFakeDrive {
             #expect(try await Self.listed(m).isEmpty)
         }
 
+        /* A timeout, and a page of something in between, say nothing of the End: what it takes off is owed. Fails if either is taken for a refusal. */
+        @Test(arguments: [(408, "limited"), (403, nil), (404, nil)] as [(Int, String?)])
+        func anEndWithNoWordOfTheServersIsOwed(status: Int, code: String?) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, _, row) = try await Self.sharedWithGrace(m)
+            let body: [String: String] = if let code { ["code": code, "message": "No."] } else { [:] }
+            m.server.lock.withLock { m.server.manage.endRefusal = (status, body) }
+            await #expect(throws: DriveAPIError.self) { try await m.phone.vault.endFamilyShare(row) }
+            #expect(!FamilySharesPending.shared(for: m.me).of(m.family.workspaceId).ends.isEmpty)
+        }
+
         /*
          * A refused End ended nothing: not found (no access, an id the server never had, an older server), forbidden, too
          * many requests, or shared again since (`conflict`: the share this phone shows is gone, its replacement live). The

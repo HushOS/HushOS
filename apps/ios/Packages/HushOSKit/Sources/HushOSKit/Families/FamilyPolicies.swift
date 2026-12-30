@@ -84,6 +84,15 @@ extension Vault {
     }
 
     /*
+     * The same for an End in a family folder, a page put in HushOS's place included. Never a 429: that comes before anything is
+     * ended.
+     */
+    private static func familyEndMayHaveLanded(_ error: Error) -> Bool {
+        if case DriveAPIError.server(429, _) = error { return false }
+        return endMayHaveLanded(error) || Offline.unanswered(error)
+    }
+
+    /*
      * End a share or link made from a family folder (the share sheet, a link turned off, the managers'
      * list; docs/family-sharing-design.md 4): the server deletes it (only its maker or a manager may)
      * and marks the item due for new keys; what the list held for it (`endsOf`) leaves the folder's
@@ -104,7 +113,7 @@ extension Vault {
         } catch {
             // It may have ended all the same, and its row is then gone at the next look, so nobody can press End again: the
             // removal is owed. A refusal ended nothing, and owes nothing.
-            if Self.endMayHaveLanded(error) { _ = await FamilySharesList.owing(off, in: workspaceId, on: self) }
+            if Self.familyEndMayHaveLanded(error) { _ = await FamilySharesList.owing(off, in: workspaceId, on: self) }
             throw error
         }
         // Owed before the list is asked, so an app stopped in between still takes it off later.

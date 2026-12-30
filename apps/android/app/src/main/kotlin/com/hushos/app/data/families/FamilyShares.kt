@@ -1085,7 +1085,7 @@ internal fun unanswered(error: Exception): Boolean =
  * Ended already (404 `ended`: an earlier end landed and its answer was lost) is done, and goes on the same way. With no
  * definite answer the end may have landed, and its row be gone at the next look with nobody left to press End: its removal
  * from the list is owed before the failure is said, since a server could otherwise present the record again at the next key
- * change. Any other refusal changes nothing and owes nothing.
+ * change. Any other refusal changes nothing and owes nothing, nor does a 429, which comes before anything is ended.
  */
 internal fun Vault.endGrant(workspaceId: String, nodeId: String, grantee: String?, record: SignedShareRecord?, end: () -> Unit): Boolean {
     val ws = workspaceId.lowercase()
@@ -1097,8 +1097,9 @@ internal fun Vault.endGrant(workspaceId: String, nodeId: String, grantee: String
         }
     } catch (_: com.hushos.app.data.drive.AlreadyEnded) {
     } catch (error: Exception) {
-        // One that ran out of time (408) may have ended too, as on the iPhone.
-        if (unanswered(error) || (error is ApiError && error.status == 408)) familyUserIdOrNull()?.let { familyShares.owe(it, ws, off) }
+        // One that ran out of time (408), or met a page of something in between, may have ended too.
+        val early = error is ApiError && error.status == 429
+        if (!early && (unanswered(error) || com.hushos.app.data.drive.noAnswer(error))) familyUserIdOrNull()?.let { familyShares.owe(it, ws, off) }
         throw error
     }
     return grantee != null && unlistFamilyShare(ws, off)
