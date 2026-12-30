@@ -18,6 +18,7 @@ import {
     writeFamilyShares,
     type FamilyEnd,
     type FamilyListEntry,
+    type FamilyShareEntry,
     type FamilySharesDocument,
     type FamilySharesMark,
     type VerifiedFamilyShares,
@@ -56,7 +57,12 @@ export type RepairCase = { name: string } & (
               | { refused: Refusal }
               | { none: true }
               /* `ended`: of the served list, what the repairing device's own ends take off. */
-              | { entries: string[]; listVersion: number; previous: 'served'; ended: string[] };
+              | {
+                    entries: string[];
+                    listVersion: number;
+                    previous: 'served';
+                    ended: FamilyShareEntry[];
+                };
       }
     | {
           kind: 'replace';
@@ -207,7 +213,7 @@ async function outcome(fixtures: RepairFixtures, each: RepairCase): Promise<unkn
             entries: list.entries.map((at) => at.digest),
             listVersion: list.listVersion,
             previous: list.previousDigest === served!.digest ? 'served' : 'other',
-            ended: repaired.ended.map((at) => at.digest),
+            ended: repaired.ended,
         };
     } catch (error) {
         if (!(error instanceof CryptoError) || !REFUSALS[error.message]) throw error;

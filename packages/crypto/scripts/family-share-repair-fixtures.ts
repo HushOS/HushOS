@@ -132,6 +132,13 @@ async function signed(
 const kept = await entryOf(member, NODE);
 const stopped = await entryOf(member, OTHER_NODE);
 const added = await entryOf(member, THIRD_NODE);
+/* An entry as a list holds it, written as it is read from one. */
+const heldAt = (addedAt: number, { digest, nodeId, grantee }: typeof kept) => ({
+    digest,
+    addedAt,
+    nodeId,
+    grantee,
+});
 const v1 = await signed(member, 1, 1, [kept, stopped]);
 const v2 = await signed(member, 2, 2, [kept, stopped], v1.verified);
 const sawSecond = markAfterRead(null, head.roster, v2.verified);
@@ -225,7 +232,7 @@ const cases: RepairCase[] = [
             entries: [kept.digest],
             listVersion: 4,
             previous: 'served',
-            ended: [stopped.digest],
+            ended: [heldAt(3, stopped)],
         },
     },
     {
@@ -244,7 +251,7 @@ const cases: RepairCase[] = [
             entries: [stopped.digest],
             listVersion: 4,
             previous: 'served',
-            ended: [kept.digest],
+            ended: [heldAt(3, kept)],
         },
     },
     {

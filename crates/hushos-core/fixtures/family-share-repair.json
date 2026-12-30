@@ -175,7 +175,14 @@
                 "entries": ["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"],
                 "listVersion": 4,
                 "previous": "served",
-                "ended": ["TZbi5IlYJAYcOsV3TYxeD1Xx2MwT1YZf70s2ocnhp4Y"]
+                "ended": [
+                    {
+                        "digest": "TZbi5IlYJAYcOsV3TYxeD1Xx2MwT1YZf70s2ocnhp4Y",
+                        "addedAt": 3,
+                        "nodeId": "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+                        "grantee": "00000003-abcd-4abc-8abc-abcdefabcdef"
+                    }
+                ]
             }
         },
         {
@@ -224,7 +231,14 @@
                 "entries": ["TZbi5IlYJAYcOsV3TYxeD1Xx2MwT1YZf70s2ocnhp4Y"],
                 "listVersion": 4,
                 "previous": "served",
-                "ended": ["It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE"]
+                "ended": [
+                    {
+                        "digest": "It_vgKf-jhKTDenbI7Kbzhp6k82Np42BVISb4klR7TE",
+                        "addedAt": 3,
+                        "nodeId": "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e0e",
+                        "grantee": "00000003-abcd-4abc-8abc-abcdefabcdef"
+                    }
+                ]
             }
         },
         {

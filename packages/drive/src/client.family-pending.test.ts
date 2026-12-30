@@ -1,5 +1,10 @@
 import type { FamilyEnd, FamilySharesMark } from '@hushos/crypto';
-import { UNLINKED_LIST, endedEntries, shareRecordStatement } from '@hushos/crypto/family-shares';
+import {
+    MAX_FAMILY_SHARES,
+    UNLINKED_LIST,
+    endedEntries,
+    shareRecordStatement,
+} from '@hushos/crypto/family-shares';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { DriveApi } from './api';
 import { DriveApiError } from './api';
@@ -161,6 +166,8 @@ function harness(start: Entry[]) {
                 };
             }
             case 'familySharesSign': {
+                if ((input.entries as Entry[]).length > MAX_FAMILY_SHARES)
+                    throw new Error('Too many shares.');
                 // As writeFamilyShares: an entry as it was read keeps its version, any other is new.
                 const current = input.current as { listVersion: number; entries: Entry[] };
                 const before = new Map(current.entries.map((at) => [at.digest, at.addedAt]));
@@ -329,6 +336,8 @@ function harness(start: Entry[]) {
             others.delete(rec.digest);
             if (row?.record.statement === rec.record.statement) row = null;
         },
+        /* Somebody made it on the server, and hasn't listed it. */
+        made: (rec: Rec) => void others.set(rec.digest, rec.entry),
         /* And the one it stored was written out of turn: only a repair of it is taken. */
         outOfTurn: () => void (outOfTurn = stored.version),
         entries: () => stored.entries,
@@ -1041,6 +1050,89 @@ describe('a share and an end that cross', () => {
         h.checksAnswer(() => ({ shares: [{ grantee: { id: GRANTEE }, record: a.record }] }));
         expect(await h.end()).toEqual({ listed: true });
         expect(h.stored()).toEqual([]);
+    });
+
+    test('one shared again in another tab while this one’s end reads the list stays', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.during('end', () =>
+            h.duringNextRead(() => {
+                // Its own write of the list failed, so the entry from before is the one it has.
+                h.made(a);
+                h.owes([...h.looks(), ...h.pending().map((at) => ({ ...at, except: a.digest }))]);
+            }),
+        );
+        expect(await h.end()).toEqual({ listed: true });
+        expect(h.stored()).toEqual([a.digest]);
+    });
+
+    test('so does one shared again in another tab while this one’s look is on its way', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        h.during('rosters', () => h.gone(a));
+        h.checksAnswer((answer) => {
+            h.checksAnswer((later) => later);
+            h.made(a);
+            h.owes([
+                ...h.looks(),
+                { nodeId: N1, grantee: GRANTEE, except: a.digest, addedAt: 0, look: 'theirs' },
+            ]);
+            return answer;
+        });
+        await h.share(a);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([a.digest]);
+    });
+
+    test('an end isn’t finished while nobody could say whether what is still listed is live', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.during('end', () => {
+            h.replaceList([a.entry]);
+            h.gone(a);
+        });
+        h.checksAnswer(() => ({}));
+        expect(await h.end()).toEqual({ listed: false });
+        h.checksAnswer((whole) => whole);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
+    });
+
+    test('an end never waits for the look another item is owed', async () => {
+        const other = await recordOf('viewer', 2, '99999999-9999-4999-8999-999999999999');
+        const a = await recordOf('viewer');
+        const h = harness([other.entry]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.owes([{ ...other.entry, digest: undefined, addedAt: 0, look: 'one' }]);
+        h.asked.length = 0;
+        expect(await h.end()).toEqual({ listed: true });
+        expect(h.asked).not.toContain('live');
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.asked).toContain('live');
+        expect(h.stored()).toEqual([other.digest]);
+    });
+
+    test('a new role fits on a list that is full', async () => {
+        const [viewer, editor] = [await recordOf('viewer'), await recordOf('editor')];
+        const rest = Array.from({ length: MAX_FAMILY_SHARES - 1 }, (_, n) => ({
+            digest: `d${n}`,
+            nodeId: `n${n}`,
+            grantee: GRANTEE,
+        }));
+        const h = harness([viewer.entry, ...rest]);
+        await h.client.open(USER);
+        h.mark(null);
+        h.during('rosters', () => h.gone(viewer));
+        expect(await h.share(editor)).toMatchObject({ listed: true });
+        expect(h.stored()).toHaveLength(MAX_FAMILY_SHARES);
+        expect(h.stored()).toContain(editor.digest);
+        expect(h.stored()).not.toContain(viewer.digest);
     });
 
     test('a live share the server serves without its record stays', async () => {

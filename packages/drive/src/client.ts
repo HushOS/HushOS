@@ -22,6 +22,7 @@ import { newId } from '@hushos/crypto/ids';
 import type { OpenedPhoto } from '@hushos/crypto/photo';
 import {
     OLDER_LIST,
+    MAX_FAMILY_SHARES,
     REPAIRABLE_LISTS,
     UNREADABLE_LIST,
     byPair,
@@ -795,20 +796,18 @@ type FamilyListAfter = NonNullable<CryptoResults['driveRotateNodes']['familyShar
 /* How long an end waits to read the folder's list first (`endOf`): never held up by it for longer. */
 const END_LOOK_MS = 3_000;
 /*
- * An edit of a family folder's list, besides what is owed: `ends` off, `add` on. `closed` keeps each
- * open end with the version it was closed at, at the first list read for it: an edit made again goes
- * by that, never by a later list, also where the browser's storage took neither.
+ * An edit of a family folder's list: what is owed off it, and `add` on. `ends` are its own only where
+ * the browser's storage took them not: whatever it holds goes by what it says then, which another
+ * tab may have changed. `closed` keeps each open end with the version it was closed at, at the first
+ * list read for it: an edit made again goes by that, never by a later list, also where the storage
+ * took neither. `looks`: those it pays once it is through (`compared`).
  */
 type ListChange = {
     add?: FamilyListEntry;
     ends: FamilyEnd[];
     closed: Map<string, FamilyEnd>;
+    looks: FamilyEnd[];
 };
-const changeOf = (ends: FamilyEnd[], add?: FamilyListEntry): ListChange => ({
-    add,
-    ends,
-    closed: new Map(),
-});
 /*
  * An end at no version takes nothing off. It is owed beside what an end or a share takes off: a look
  * at its item and recipient, paid once the list was compared with what the server serves for them
@@ -821,8 +820,6 @@ const lookAt = (end: FamilyEnd): FamilyEnd => ({
     look: crypto.randomUUID(),
 });
 const isLook = (end: FamilyEnd) => end.look !== undefined;
-/* The list as an edit left it, and the looks owed at it since before the edit read it. */
-type ListedNow = { entries: FamilyListEntry[]; looks: FamilyEnd[] };
 /* Never sent, or answered with a refusal. After any other failure the request may have landed. */
 const refusedOutright = (error: unknown) =>
     isUnsent(error) ||
@@ -5755,8 +5752,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const ends = await endOf(node.workspaceId, { nodeId: node.id, grantee: person }, share);
         // Taken off the ledger only once the write gate has admitted the stop.
         let removed = false;
+        let change: ListChange;
         try {
-            await endOnServer(node.workspaceId, ends, () =>
+            change = await endOnServer(node.workspaceId, ends, () =>
                 sendAdmitted(
                     node.workspaceId,
                     async () => {
@@ -5783,7 +5781,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             throw error;
         }
         // Off the family folder's list too, or owed (unlist).
-        return { listed: await unlist(node.workspaceId, ends) };
+        return { listed: await unlist(node.workspaceId, change) };
     }
     /*
      * A family folder's shares end through that folder's own client, which keeps the folder's list.
@@ -5871,11 +5869,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         } catch (error) {
             if (!(error instanceof DriveApiError && error.code === 'ended')) {
                 // Kept back by the write gate, or answered with a refusal: nothing ended, nothing owed.
-                if (!refusedOutright(error)) pend(ws, (owed) => allEnds(owed, off));
+                if (!refusedOutright(error)) owing(ws, off);
                 throw error;
             }
         }
-        pend(ws, (owed) => allEnds(owed, off));
+        return owing(ws, off);
     }
 
     /*
@@ -5899,10 +5897,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!options.familyShares) throw new Error(FAMILY_FOLDER_CLOSED);
         const grantee = grant.kind === 'link' ? `link:${grant.id}` : (grant.granteeUserId ?? '');
         const ends = grantee ? await endOf(ws, { nodeId: grant.nodeId, grantee }, grant) : [];
-        await endOnServer(ws, ends, () =>
+        const change = await endOnServer(ws, ends, () =>
             grant.kind === 'share' ? api.revokeShare(ws, grant.id) : api.revokeLink(ws, grant.id),
         );
-        const off = await unlist(ws, ends);
+        const off = await unlist(ws, change);
         // New keys for the item, as Stop sharing gives in My files (design 4, as built).
         return { rekey: await rekeyItem(ws, grant.nodeId), listed: off };
     }
@@ -5923,15 +5921,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const replaced = [lookAt(others), ...(before > 0 ? [{ ...others, addedAt: before }] : [])];
         try {
             pend(ws, (owed) =>
-                allEnds(
-                    owed.flatMap((at) => {
-                        if (!samePair(at, add)) return [at];
-                        return at.digest === digest ? [] : [{ ...at, except: digest }];
-                    }),
-                    replaced,
-                ),
+                owed.flatMap((at) => {
+                    if (isLook(at) || !samePair(at, add)) return [at];
+                    return at.digest === digest ? [] : [{ ...at, except: digest }];
+                }),
             );
-            await listed(ws, changeOf(replaced, add));
+            await listed(ws, { ...owing(ws, replaced), add });
             return true;
         } catch {
             return false;
@@ -5942,12 +5937,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * the list is what every key change carries shares by: an entry left on it would let a server
      * that still served the ended row as live have it sealed again. It is owed already
      * (`endOnServer`), so a failed write is tried again at the next write or check of the folder's
-     * list; `false` until then.
+     * list; `false` until then, and where nobody could say whether what the list still holds for the
+     * two is live.
      */
-    async function unlist(ws: string, ends: FamilyEnd[]) {
+    async function unlist(ws: string, change: ListChange) {
         if (!options.familyShares) return true;
         try {
-            await listed(ws, changeOf(ends));
+            await listed(ws, change);
             return true;
         } catch {
             return false;
@@ -5958,8 +5954,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!family?.readPending || !family.writePending) return;
         family.writePending(ws, change(family.readPending(ws)));
     }
-    /* What is owed from here on, in place of `than`. */
-    function oweInstead(ws: string, ends: FamilyEnd[], than: FamilyEnd[]) {
+    /* What is owed from here on, in place of `than`, and the edit that takes it off. */
+    function owing(ws: string, ends: FamilyEnd[], than: FamilyEnd[] = []): ListChange {
         const was = endKeys(than);
         pend(ws, (owed) =>
             allEnds(
@@ -5967,6 +5963,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 ends,
             ),
         );
+        const kept = endKeys(owedTo(ws));
+        return {
+            ends: ends.filter((at) => !isLook(at) && !kept.has(endKey(at))),
+            closed: new Map(),
+            looks: ends.filter(isLook),
+        };
     }
     const owedTo = (ws: string) => options.familyShares?.readPending?.(ws) ?? [];
     /* Of what was owed as a list was read, what still is, unchanged. */
@@ -5985,11 +5987,16 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const own = endKeys(asked.flatMap((at) => [at, ...into(at)]));
         return new Set([...endKeys(owedTo(ws))].filter((key) => own.has(key)));
     }
-    /* What is still owed the folder's list (`endOnServer`), tried again; how many are still kept. */
+    /*
+     * What is still owed the folder's list, tried again, with every look at it: an edit in between
+     * pays only its own. How many are still kept.
+     */
     async function retryFamilyRemovals(ws: string) {
-        const owed = () => options.familyShares?.readPending?.(ws).length ?? 0;
-        if (owed() > 0) await listed(ws, changeOf([])).catch(() => {});
-        return owed();
+        const owed = owedTo(ws);
+        const looks = owed.filter(isLook);
+        if (owed.length > 0)
+            await listed(ws, { ends: [], closed: new Map(), looks }).catch(() => {});
+        return owedTo(ws).length;
     }
     /*
      * New keys for a family folder's item whose share or link ended: a Drive key
@@ -6245,45 +6252,51 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // What a repair on the way left off, told once the edit is through: a share this edit lists
         // is live and not on the list yet, and doesn't end.
         const leftOff: LeftOff[] = [];
-        let now: ListedNow | undefined;
+        let entries: FamilyListEntry[] = [];
         try {
-            now = await listedAgain(ws, change, leftOff);
+            entries = await listedAgain(ws, change, leftOff);
         } catch (error) {
             // Owed again: another tab may have paid them by a list from before this edit.
-            const looks = change.ends.filter(isLook);
-            oweInstead(ws, looks.map(lookAt), looks);
+            owing(ws, change.looks.map(lookAt), change.looks);
             throw error;
         } finally {
-            const on = new Set(now?.entries.map((at) => at.digest));
+            const on = new Set(entries.map((at) => at.digest));
             tellEnding(
                 ws,
                 leftOff.filter(({ digest }) => digest === null || !on.has(digest)),
             );
         }
-        const more = await compared(ws, now);
-        if (more.length === 0) return;
+        const { found, unpaid } = await compared(ws, entries, change.looks);
+        // Not one this browser shared again since, as what it owes for that share says.
+        const own = endKeys(change.looks);
+        const since = byPair(owedTo(ws).filter((at) => !own.has(endKey(at))));
+        const gone = found.filter(
+            (at) => !since.get(pairOf(at))?.some(({ except }) => except === at.digest),
+        );
+        const next = owing(ws, [...unpaid.map(lookAt), ...gone], change.looks);
+        if (unpaid.length === 0) return;
         try {
-            // Listed again behind every one of them: owed to the family's next check from here.
-            if (again === LIST_TRIES) throw new Error(LIST_CHANGING);
-            await listed(ws, changeOf(more), again + 1);
+            // No answer, or listed again behind every edit: owed to the family's next check from here.
+            if (gone.length === 0 || again === LIST_TRIES) throw new Error(LIST_CHANGING);
+            await listed(ws, next, again + 1);
         } catch (error) {
             // A share is listed whatever else is still owed; an end is through only without the rest.
             if (!change.add) throw error;
         }
     }
     /*
-     * Pays the looks owed at the list, and returns the ends of a further edit where they find more:
-     * what the list, read or stored by this device, still holds for their items and recipients and
+     * What looks at the list find, `found`: what it, read or stored by this device just now, still
+     * holds for their items and recipients and
      * the server, asked after that, doesn't serve. A share is listed after the server made it, and
      * off the list after the server ended it, so the two can cross: whoever ended or replaced one
      * read a list that didn't have it yet, or had it listed again since. The one who listed looks as
      * the one who ended does, so whichever comes last finds the entry. It is owed from here, up to
      * the version it was listed at: one listed since stays. A look is paid once it finds nothing;
-     * one the server gave no whole answer to stays owed. The server's word only ever takes off more:
+     * `unpaid` are the others, and those the server gave no whole answer to. The server's word only ever takes off more:
      * what this device ended itself comes off without it.
      */
-    async function compared(ws: string, { entries, looks }: ListedNow) {
-        const gone: FamilyEnd[] = [];
+    async function compared(ws: string, entries: FamilyListEntry[], looks: FamilyEnd[]) {
+        const found: FamilyEnd[] = [];
         const unpaid: FamilyEnd[] = [];
         for (const nodeId of new Set(looks.map((at) => at.nodeId))) {
             const owed = looks.filter((at) => at.nodeId === nodeId);
@@ -6293,11 +6306,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const off = serves ? left.filter((at) => !serves(at)) : [];
             if (!serves || off.length > 0) unpaid.push(...owed);
             for (const { grantee, digest, addedAt } of off)
-                gone.push({ nodeId, grantee, digest, addedAt });
+                found.push({ nodeId, grantee, digest, addedAt });
         }
-        const again = [...unpaid.map(lookAt), ...gone];
-        oweInstead(ws, again, looks);
-        return gone.length > 0 ? again : [];
+        return { found, unpaid };
     }
     /*
      * Which entries of an item the server serves as live. One it serves without its record stands for
@@ -6333,8 +6344,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
     }
     /*
-     * One edit of the list: what this device ended or replaced and still owes it off, with the
-     * edit's own `ends`, and `add` on. What is owed is taken before the list is read (after a repair
+     * One edit of the list: what this device ended or replaced and still owes it off, and `add` on;
+     * what the list holds then. What is owed is taken before the list is read (after a repair
      * on the way), and only that is settled by it: what another tab owes meanwhile may follow a
      * later list. Read, each end is closed at that version, kept so before anything is written, and
      * dropped if it takes nothing off. So neither a failed write, nor one whose answer was lost, nor
@@ -6345,17 +6356,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         ws: string,
         change: ListChange,
         leftOff: LeftOff[],
-    ): Promise<ListedNow> {
+    ): Promise<FamilyListEntry[]> {
         const family = options.familyShares!;
         // Listed now, at the version written, also where the list holds the very same record.
         const add = change.add && { ...change.add, addedAt: 0 };
         for (let tries = 0; tries < 3; tries++) {
-            // An open one that is kept goes by what is kept from here on, as an edit elsewhere leaves
-            // it. One with a version takes nothing listed later, so it stays this edit's own too.
-            const kept = endKeys(owedTo(ws));
-            change.ends = change.ends.filter(
-                (end) => end.addedAt !== undefined || !kept.has(endKey(end)),
-            );
             const current = await familyList(ws, true, leftOff);
             const close = (open: FamilyEnd) => {
                 if (open.addedAt !== undefined) return open;
@@ -6369,26 +6374,27 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const closing = (ends: FamilyEnd[]) =>
                 ends
                     .map(close)
-                    .filter(
-                        (end) =>
-                            isLook(end) ||
-                            listed.get(pairOf(end))?.some((at) => endsFamilyEntry(end, at)),
+                    .filter((end) =>
+                        listed.get(pairOf(end))?.some((at) => endsFamilyEntry(end, at)),
                     );
-            const mine = closing(change.ends);
-            change.ends = mine;
+            change.ends = closing(change.ends);
             // Of what was owed before the read, only what still stands: a tab that settled one, or
             // shared its record again, since then has the say.
-            const owed = stillOwed(ws, current.owed);
-            const ends = allEnds(closing(owed), mine);
-            if (add) pend(ws, (now) => allEnds(now, mine));
-            const given = turn(ws, add ? [...owed, ...mine] : owed, (at) => closing([at]));
+            const owed = stillOwed(ws, current.owed).filter((at) => !isLook(at));
+            const ends = allEnds(closing(owed), change.ends);
+            const given = turn(ws, owed, (at) => closing([at]));
             const off = new Set(endedEntries(ends, current.entries).map((at) => at.digest));
-            const stays = current.entries.filter(
+            let entries = current.entries.filter(
                 (at) => at.digest !== add?.digest && !off.has(at.digest),
             );
-            const entries = add ? [...stays, add] : stays;
-            const looks = ends.filter(isLook);
-            if (!add && off.size === 0) return { entries, looks };
+            if (!add && off.size === 0) return entries;
+            if (add && entries.length >= MAX_FAMILY_SHARES) {
+                // No room for what it replaces beside it: looked at before, not after.
+                const same = entries.filter((at) => samePair(at, add));
+                const serves = same.length > 0 && (await servedOn(ws, add.nodeId, same));
+                if (serves) entries = entries.filter((at) => !samePair(at, add) || serves(at));
+            }
+            if (add) entries.push(add);
             const signed = await rpc('familySharesSign', {
                 workspaceId: ws,
                 current: current.opened,
@@ -6415,12 +6421,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 // The version this device just wrote is the newest it has seen: kept now, the list
                 // before this edit cannot be replayed to the next key change here.
                 family.writeMark(ws, signed.mark);
-                pend(ws, (now) => now.filter((at) => isLook(at) || !given.has(endKey(at))));
+                pend(ws, (now) => now.filter((at) => !given.has(endKey(at))));
                 // `add` is listed at the version written, any other stays as it was.
-                return {
-                    entries: entries.map((at) => ({ ...at, addedAt: at.addedAt || version })),
-                    looks,
-                };
+                return entries.map((at) => ({ ...at, addedAt: at.addedAt || version }));
             } catch (error) {
                 if (!(error instanceof DriveApiError) || error.code !== 'stale') throw error;
                 // Another member wrote first: this change over theirs, tried again.
@@ -6593,8 +6596,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const ends = await endOf(node.workspaceId, pair, link);
         // As for a share: off the ledger only once admitted, and back on it if never sent.
         let removed = false;
+        let change: ListChange;
         try {
-            await endOnServer(node.workspaceId, ends, () =>
+            change = await endOnServer(node.workspaceId, ends, () =>
                 sendAdmitted(
                     node.workspaceId,
                     async () => {
@@ -6611,7 +6615,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             if (held && removed && isUnsent(error)) await options.ledger?.addLink(link.id, node.id);
             throw error;
         }
-        return { listed: await unlist(node.workspaceId, ends) };
+        return { listed: await unlist(node.workspaceId, change) };
     }
     /* `served`: the server's answer to this very opening, if the caller has just asked for it. */
     async function openLink(
