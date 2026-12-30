@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { deviceSession } from '@/lib/account/device-session';
 import { beforeEach, expect, test, vi } from 'vitest';
 
 /* An upload that was refused for lack of room, in a drive with earlier versions and a full Trash. */
@@ -13,10 +14,23 @@ const world = vi.hoisted(() => {
         removableBytes: '700',
         removableUpTo: '2026-12-30T09:00:00.000001Z',
     };
-    return { full: drive, drive, unread: false, lost: { state: 'known' }, sent: [] as string[] };
+    return {
+        unlocked: (_userId: string | null) => {},
+        full: drive,
+        drive,
+        unread: false,
+        held: null as Promise<void> | null,
+        lost: { state: 'known' },
+        sent: [] as string[],
+    };
 });
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => () => {} }));
-vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => true }));
+vi.mock('@/lib/auth/auth-client', async () => {
+    const { createStore } = await import('zustand/vanilla');
+    const store = createStore(() => ({ unlockedUserId: 'me' as string | null }));
+    world.unlocked = (unlockedUserId) => store.setState({ unlockedUserId });
+    return { authClient: { store } };
+});
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
 vi.mock('@/components/ui/toast', () => ({ toast: { add: () => {} } }));
 vi.mock('@/lib/billing/billing', () => ({
@@ -49,6 +63,7 @@ vi.mock('@/lib/drive/drive', () => ({
     stillWanted: () => () => {},
     driveClient: {
         storageBreakdown: async () => {
+            await world.held;
             if (world.unread) throw new Error('No answer.');
             return world.drive;
         },
@@ -72,11 +87,13 @@ vi.mock('@/lib/drive/transfers/transfers', () => ({
     }),
 }));
 const { openStorageFull, StorageFullDialog } = await import('./storage-full-dialog');
+const unlocked = (userId: string | null) => world.unlocked(userId);
 
 beforeEach(() =>
     Object.assign(world, {
         drive: world.full,
         unread: false,
+        held: null,
         lost: { state: 'known', files: 0 },
         sent: [],
     }),
@@ -161,4 +178,60 @@ test('earlier versions that would free nothing aren’t offered', async () => {
     world.drive = { ...world.full, supersededBytes: '0', removableBytes: '0' };
     await opened();
     expect(screen.queryByRole('button', { name: /^Remove earlier versions/ })).toBeNull();
+});
+
+const ways = [
+    [/^Empty trash/, 'Empty Trash'],
+    [/^Remove earlier versions/, 'Remove earlier versions'],
+] as const;
+const ends = [
+    ['a lock', () => unlocked(null)],
+    ['a sign-out', () => deviceSession.signedOut()],
+    ['another account', () => unlocked('else')],
+] as const;
+test.each(ways.flatMap(([way, yes]) => ends.map(([what, end]) => [way, what, yes, end] as const)))(
+    '%s, asked before %s, deletes nothing in the session after it',
+    async (way, _what, yes, end) => {
+        const { user } = await opened();
+        const asked = async () => {
+            await user.click(screen.getByRole('button', { name: way }));
+            const question = within(await screen.findByRole('alertdialog'));
+            const button = question.getByRole('button', { name: yes });
+            await waitFor(() => expect(button).toBeEnabled());
+            return button;
+        };
+        const again = () => {
+            unlocked(null);
+            unlocked('me');
+        };
+        await asked();
+        act(end);
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        act(again);
+        // Pressed in the same moment, before the screen could follow.
+        act(openStorageFull);
+        await screen.findByText('Frees 900 B');
+        const button = await asked();
+        await act(async () => {
+            end();
+            again();
+            button.click();
+        });
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        expect(world.sent).toEqual([]);
+    },
+);
+
+test('a reading of the Trash that comes after Cancel changes no figures', async () => {
+    const { user } = await opened();
+    let arrive = () => {};
+    world.held = new Promise((resolve) => (arrive = resolve));
+    world.drive = { ...world.full, trashBytes: '1' };
+    await user.click(screen.getByRole('button', { name: /^Empty trash/ }));
+    const question = within(await screen.findByRole('alertdialog'));
+    await user.click(question.getByRole('button', { name: 'Cancel' }));
+    await act(async () => arrive());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(screen.getByText('Frees 900 B')).toBeVisible();
 });

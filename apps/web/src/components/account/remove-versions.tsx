@@ -11,6 +11,7 @@ import {
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { useSessionQuestion } from '@/lib/account/session-question';
 import { toast } from '@/components/ui/toast';
 import {
     folderBreakdownQueryOptions,
@@ -77,12 +78,13 @@ export function RemoveVersionsQuestion({
 }) {
     const queryClient = useQueryClient();
     const [removing, setRemoving] = useState(false);
+    const stands = useSessionQuestion(open, () => onOpenChange(false));
 
     async function remove() {
         if (!asked) return;
         setRemoving(true);
         try {
-            const done = await removeEarlierVersions(queryClient, userId, asked.drives);
+            const done = await removeEarlierVersions(queryClient, userId, asked.drives, stands);
             // Signed out or locked meanwhile: nothing more is deleted, and nothing is said.
             if (done === null) return;
             const { purged, failure } = done;

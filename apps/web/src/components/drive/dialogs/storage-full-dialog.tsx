@@ -34,7 +34,7 @@ import { toast } from '@/components/ui/toast';
 import { lapsedPlan, livePlan, planStanding } from '@hushos/billing/protocol';
 import { billingQueryOptions, catalogueQueryOptions } from '@/lib/billing/billing';
 import { driveClient, driveError, formatBytes, invalidateFolders } from '@/lib/drive/drive';
-import { sessionNow } from '@/lib/account/device-session';
+import { useSessionQuestion } from '@/lib/account/session-question';
 import { BREAKDOWN, emptyTrashText, removableVersions, removeWords } from '@/lib/billing/storage';
 import {
     activeFamily,
@@ -74,6 +74,15 @@ export function StorageFullDialog({ userId }: { userId: string }) {
     const [askedVersions, setAskedVersions] = useState<AskedVersions | null>(null);
     const [emptying, setEmptying] = useState(false);
     const queryClient = useQueryClient();
+    const stopAsking = () => {
+        // What it still reads is of no use to anything any more.
+        trashAsked.current++;
+        setAsking(null);
+    };
+    const stands = useSessionQuestion(open, () => {
+        stopAsking();
+        setOpen(false);
+    });
     const state = useTransfers();
     // A tool's results are its run's to report (lib/drive/runs/save-runs.ts): in someone else's share this
     // dialog would show the person's own figures, and a run cancels what it refused, so there is
@@ -156,7 +165,7 @@ export function StorageFullDialog({ userId }: { userId: string }) {
         BigInt(breakdown.data?.trashBytes ?? '0') -
         (makeRoom ? removable.bytes - BigInt(breakdown.data?.supersededBytes ?? '0') : 0n);
 
-    async function retryRefused(stands = sessionNow()) {
+    async function retryRefused() {
         await queryClient.invalidateQueries({ queryKey: storageQueryOptions.queryKey });
         for (const item of refused) {
             if (!stands()) return;
@@ -165,21 +174,19 @@ export function StorageFullDialog({ userId }: { userId: string }) {
     }
 
     async function askTrash() {
-        const stands = sessionNow();
         const turn = ++trashAsked.current;
         setAskedTrash({ reading: true, says: EVERYTHING_GOES });
         setAsking('trash');
         const now = await driveClient.storageBreakdown().catch(() => null);
-        // Closed and opened again meanwhile: that one has its own reading. Signed out: these are nobody's here.
+        // Closed meanwhile, or opened again, which has its own reading. Signed out: these are nobody's here.
         if (turn !== trashAsked.current || !stands()) return;
         if (now) queryClient.setQueryData(BREAKDOWN, now);
         // Emptied elsewhere meanwhile: the dialog says so.
-        if (now?.trashItems === 0) setAsking((was) => (was === 'trash' ? null : was));
+        if (now?.trashItems === 0) stopAsking();
         setAskedTrash({ reading: false, says: now ? emptyTrashText(now) : EVERYTHING_GOES });
     }
 
     async function emptyTrash() {
-        const stands = sessionNow();
         setEmptying(true);
         try {
             // Signed out or locked meanwhile: nothing more is deleted, and nothing is said.
@@ -193,12 +200,12 @@ export function StorageFullDialog({ userId }: { userId: string }) {
             });
             await invalidateFolders(queryClient);
             if (!stands()) return;
-            setAsking(null);
+            stopAsking();
             setOpen(false);
-            await retryRefused(stands);
+            await retryRefused();
         } catch (error) {
             if (!stands()) return;
-            setAsking(null);
+            stopAsking();
             // Part of it may be gone.
             void queryClient.invalidateQueries({ queryKey: storageQueryOptions.queryKey });
             void breakdown.refetch();
@@ -301,7 +308,7 @@ export function StorageFullDialog({ userId }: { userId: string }) {
                 </DialogFooter>
                 <AlertDialog
                     open={asking === 'trash'}
-                    onOpenChange={(value) => !value && !emptying && setAsking(null)}
+                    onOpenChange={(value) => !value && !emptying && stopAsking()}
                 >
                     <AlertDialogContent>
                         <AlertDialogHeader>
@@ -325,7 +332,7 @@ export function StorageFullDialog({ userId }: { userId: string }) {
                     userId={userId}
                     asked={askedVersions}
                     open={asking === 'versions'}
-                    onOpenChange={(value) => !value && setAsking(null)}
+                    onOpenChange={(value) => !value && stopAsking()}
                     next={{
                         says: again,
                         go: () => {

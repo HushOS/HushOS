@@ -131,6 +131,7 @@ export async function removeEarlierVersions(
     drives: readonly Emptied[],
     stands = sessionNow(),
 ) {
+    if (!stands()) return null;
     let purged = 0;
     let failure: { cause: unknown; left: Left | null; unknown: boolean } | null = null;
     try {
@@ -167,7 +168,7 @@ export async function removeEarlierVersions(
 }
 /*
  * Of what was asked to go. `any` and `bytes` are null where that can't be told: with one replaced since, the figures no
- * longer say which of them are older.
+ * longer say which of them are older, and a server from before `removableBytes` has none of those of files in the Trash.
  */
 type Left = { bytes: bigint | null; any: boolean | null };
 async function leftIn(
@@ -185,16 +186,15 @@ async function leftIn(
         );
         const each = now.map((breakdown, at) => {
             const { upTo } = drives[at]!;
+            const now = removableVersions(breakdown);
             // Both are the server's own words for a time, of one length: the later one sorts after.
-            const newer = Boolean(
-                upTo && breakdown.removableUpTo && breakdown.removableUpTo > upTo,
-            );
-            return { ...removableVersions(breakdown), newer };
+            const newer = upTo && breakdown.removableUpTo && breakdown.removableUpTo > upTo;
+            return { ...now, unsure: Boolean(newer) || (!now.all && now.bytes === 0n) };
         });
-        const newer = each.some((drive) => drive.newer);
+        const unsure = each.some((drive) => drive.unsure);
         return {
-            bytes: newer ? null : each.reduce((sum, { bytes }) => sum + bytes, 0n),
-            any: each.some((drive) => drive.any && !drive.newer) || (newer ? null : false),
+            bytes: unsure ? null : each.reduce((sum, { bytes }) => sum + bytes, 0n),
+            any: each.some((drive) => drive.any && !drive.unsure) || (unsure ? null : false),
         };
     } catch {
         return null;

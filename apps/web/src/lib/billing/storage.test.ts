@@ -67,8 +67,10 @@ vi.mock('@/lib/drive/drive-api', () => ({
             if (world.unread) throw new TypeError('Failed to fetch');
             return {
                 supersededBytes: '0',
-                removableBytes: String(world.folders[folder]! * 10),
-                removableUpTo: world.folders[folder] ? world.newest : null,
+                ...(world.says && {
+                    removableBytes: String(world.folders[folder]! * 10),
+                    removableUpTo: world.folders[folder] ? world.newest : null,
+                }),
             };
         },
     },
@@ -159,7 +161,10 @@ test('an answer lost while one more was replaced: what is there now doesn’t sa
     // Nor does anything where the figures can't be read; a refusal is an answer all the same.
     const asked = () =>
         removeEarlierVersions(new QueryClient(), 'me', [{ folder: 'b', upTo: '2' }]);
-    Object.assign(world, { unread: true });
+    // Nor does a server up to 1.16.0, which has no figure for those of files in the Trash.
+    Object.assign(world, { says: false });
+    expect(await asked()).toMatchObject({ failure: { left: { bytes: null }, unknown: true } });
+    Object.assign(world, { says: true, unread: true });
     expect(await asked()).toMatchObject({ failure: { left: null, unknown: true } });
     Object.assign(world, { lost: false });
     expect(await asked()).toMatchObject({ failure: { left: null, unknown: false } });
