@@ -191,6 +191,15 @@ export function writableClientFor(workspaceId: string) {
     if (refused) throw new Error(refused);
     return spaces.clientFor(workspaceId);
 }
+/*
+ * Asked where a request really leaves, which may be a while after it was pressed (a key change, news on its way): the
+ * session it began in still stands, and changes are still taken there.
+ */
+export const stillWanted = (stands: () => boolean, workspaceId: string) => () => {
+    if (!stands()) throw new Error('Unlock your account first.');
+    const refused = spaces.refuseChange(workspaceId);
+    if (refused) throw new Error(refused);
+};
 /* Whether that refusal is only a family folder's key change still on its way to `folder`: adds wait. */
 export const waitsForKeyChange = spaces.waitsForKeyChange;
 /* A family folder's family synced again while an upload waits out its key change. */

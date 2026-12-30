@@ -137,6 +137,8 @@ export type VersionsClient = {
         node: DriveNode,
         currentId: string,
         seen: { versionChanges: number },
+        /* Asked as the request leaves: what it throws keeps it here. */
+        stillWanted: () => void,
     ): Promise<unknown>;
     /* Waits until the file's place takes writes again (DriveClient): its news first, or a key change. */
     admitQueued(workspaceId: string): Promise<void>;
@@ -166,8 +168,8 @@ export type Purged =
  * read again: a delete that landed counts as done, so only `saved` left, and current, is a purge. `stands` is asked
  * before every request (lib/account/device-session.ts `sessionNow`, taken as the save began): a confirmed deletion
  * never goes on into a sign-out, or for whoever signs in next. It waits for the file's place to take writes: news
- * from elsewhere that moment would otherwise leave the original in the history. `stop`, once aborted, ends it before
- * the deletion.
+ * from elsewhere that moment would otherwise leave the original in the history. `stop`, once aborted, ends it for as
+ * long as the deletion hasn't left.
  */
 export async function purgeEarlierVersions(
     client: VersionsClient,
@@ -177,16 +179,18 @@ export async function purgeEarlierVersions(
     stop?: AbortSignal,
 ): Promise<Purged> {
     if (!stands()) return { status: 'over' };
-    await client.admitQueued(file.workspaceId);
-    if (!stands()) return { status: 'over' };
     const now = await client.historyNow(file);
     if (!now) return { status: 'unknown' };
     if (now.currentVersionId !== saved) return { status: 'not-current' };
     if (now.alone) return { status: 'purged' };
-    if (!stands()) return { status: 'over' };
-    if (stop?.aborted) return { status: 'left' };
+    const wanted = () => {
+        if (!stands() || stop?.aborted) throw new Error('Not wanted any more.');
+    };
     try {
-        await client.discardHistory(file, saved, { versionChanges: now.versionChanges });
+        wanted();
+        await client.admitQueued(file.workspaceId);
+        wanted();
+        await client.discardHistory(file, saved, { versionChanges: now.versionChanges }, wanted);
         return { status: 'purged' };
     } catch (error) {
         if (isStale(error)) return { status: 'not-current' };
@@ -194,6 +198,7 @@ export async function purgeEarlierVersions(
         if ((error as { status?: unknown } | null)?.status === 403) return { status: 'not-yours' };
     }
     if (!stands()) return { status: 'over' };
+    if (stop?.aborted) return { status: 'left' };
     // A failure may be a delete that landed and lost its answer: what the history holds now decides.
     const after = await client.historyNow(file).catch(() => null);
     return after?.alone && after.currentVersionId === saved

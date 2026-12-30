@@ -1,7 +1,7 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
-import { expect, test, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, test, vi } from 'vitest';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 
 /*
@@ -14,7 +14,11 @@ vi.mock('@/lib/auth/auth-view', () => ({ useAuthView: () => 'me' }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
 vi.mock('@/lib/drive/transfers/downloads', () => ({ downloadAsShown: () => {} }));
 vi.mock('@/lib/drive/sent-by', () => ({ sentOf: () => null, sentWords: () => '' }));
-vi.mock('@/components/drive/viewers/preview', () => ({ Preview: () => null }));
+/* Says whose record it holds, as the viewer opens its bytes. */
+vi.mock('@/components/drive/viewers/preview', () => ({
+    Preview: ({ current }: { current: { currentVersion: { checkedOf: string } } | null }) =>
+        current && <output>open: {current.currentVersion.checkedOf}</output>,
+}));
 vi.mock('@/components/drive/node-actions', () => ({ NodeMoreMenu: () => null }));
 vi.mock('@/components/drive/sharing/add-someone', () => ({ firstName: (name: string) => name }));
 vi.mock('@/components/drive/sharing/unverified-mark', () => ({
@@ -61,7 +65,9 @@ vi.mock('@/lib/drive/drive', () => {
 });
 const { VersionHistory } = await import('./version-history');
 
-test('a name stands for the record that was checked, not for another under the same signature', async () => {
+afterEach(cleanup);
+
+function show() {
     const queryClient = new QueryClient();
     render(
         <QueryClientProvider client={queryClient}>
@@ -76,6 +82,11 @@ test('a name stands for the record that was checked, not for another under the s
             </Dialog>
         </QueryClientProvider>,
     );
+    return queryClient;
+}
+
+test('a name stands for the record that was checked, not for another under the same signature', async () => {
+    const queryClient = show();
     await screen.findByText(/Tomas/);
     // Read again word for word, its check still out: what was said of it stands.
     world.answer = false;
@@ -85,4 +96,18 @@ test('a name stands for the record that was checked, not for another under the s
     world.checkedOf = 'in other words';
     void queryClient.invalidateQueries({ queryKey: ['versions', 'f'] });
     await waitFor(() => expect(screen.queryByText(/Tomas/)).toBeNull());
+});
+
+test('the viewer closes, and says why, once its version has another record: nothing new is said of the bytes on screen', async () => {
+    Object.assign(world, { checkedOf: 'as it was', answer: true });
+    const queryClient = show();
+    fireEvent.click(await screen.findByRole('button', { name: /^Open/ }));
+    await screen.findByText('open: as it was');
+    // Read again word for word: it stays.
+    await queryClient.invalidateQueries({ queryKey: ['versions', 'f'] });
+    expect(screen.getByText('open: as it was')).toBeDefined();
+    world.checkedOf = 'in other words';
+    await queryClient.invalidateQueries({ queryKey: ['versions', 'f'] });
+    await screen.findByText('This version changed. Open it again.');
+    expect(screen.queryByText(/^open:/)).toBeNull();
 });

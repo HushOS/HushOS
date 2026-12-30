@@ -4748,7 +4748,7 @@ export async function checkCopies(input: {
                         : 'gone';
             return { id, state, placed };
         });
-    }, FEED_SNAPSHOT);
+    }, SNAPSHOT);
 }
 /* Which of these items are frozen themselves (kept.ts, isFrozen). */
 async function frozenAmong(tx: Tx, nodeIds: string[]) {
@@ -4809,7 +4809,7 @@ export async function audienceOf(workspaceId: string, nodeId: string) {
         const chain = await walk(tx, nodeId);
         if (!chain || chain.purged || chain.node.workspace_id !== workspaceId) return null;
         return audienceAt(tx, workspaceId, pathOf(chain));
-    }, FEED_SNAPSHOT);
+    }, SNAPSHOT);
 }
 /*
  * What a client sends of it: SHA-256 over the label and the entries, sorted, each on a line of its
@@ -5137,11 +5137,14 @@ const earlierThan = (nodeId: string) => sql`(
 const earlierOf = (nodeId: string, which: SQL = sql`true`) =>
     sql<number>`(select count(*)::int from file_versions v where ${earlierThan(nodeId)} and ${which})`;
 
+const SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
 /* How many versions a page of a file's history has. */
 export const HISTORY_PAGE = 50;
 /*
  * A page of a file's versions, newest first, with the past keys those are under; `after` is the last version of
  * the page before. Someone who may only view the file is given its present version alone.
+ * All of it is as of one moment: what is done to a version is held to the present one and the number given here, so a
+ * save between two of these reads would let somebody act over one that isn't in their list.
  */
 export async function listHistory(input: {
     workspaceId: string;
@@ -5191,7 +5194,6 @@ export async function listHistory(input: {
                 keyId: fileVersions.keyId,
                 keyEpoch: fileVersions.keyEpoch,
                 restoredFromAt: fileVersions.restoredFromAt,
-                // In the versions' own statement: a save right after it isn't in any of these.
                 versionChanges: driveNodes.versionChanges,
                 earlier: keeps ? earlierOf(nodeId) : sql<number>`0`,
                 others: keeps
@@ -5274,7 +5276,7 @@ export async function listHistory(input: {
                       }
                     : null,
         };
-    });
+    }, SNAPSHOT);
 }
 
 /*
@@ -8158,7 +8160,6 @@ export async function authorizeLinkVersions(tokenHash: Buffer, versionIds: strin
 /* ------------------------------------------------------------------------- */
 
 /* Every read of a page of a feed sees the same moment. It locks nothing and never has to retry. */
-const FEED_SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
 
 export type Change =
     | { kind: 'node'; changeSeq: number; node: NodeRow & { currentVersion: VersionRow | null } }
@@ -8176,7 +8177,7 @@ export type Change =
  * ending between two that did would have the next one, asking for what follows,
  * skip the other.
  *
- * All of it is read from one snapshot (FEED_SNAPSHOT). A tombstone dropped
+ * All of it is read from one snapshot (SNAPSHOT). A tombstone dropped
  * between reading the workspace and its nodes would be in neither: not on the
  * page, and not what `resync` was judged by. Whether `userId` is a member is
  * part of it: asked before the snapshot, someone removed in between would be
@@ -8243,7 +8244,7 @@ export async function listChanges(input: {
             head: workspace?.changeSeq ?? 0,
             droppedThrough: workspace?.dropped ?? 0,
         };
-    }, FEED_SNAPSHOT);
+    }, SNAPSHOT);
 }
 
 /* A change as a grantee sees it: in order, but without the owner's sequence numbers. */
@@ -8413,7 +8414,7 @@ export async function listShareChanges(input: {
             hasMore: more !== undefined,
             resync: since > 0 && since < (workspace?.dropped ?? 0),
         };
-    }, FEED_SNAPSHOT);
+    }, SNAPSHOT);
 }
 
 /*

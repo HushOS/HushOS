@@ -779,6 +779,17 @@ describe('Replace and delete against what the server does', () => {
         expect(b.files.get(id)!.versions).toHaveLength(3);
     });
 
+    test('stopped while it waits for the place to take writes: nothing is asked for', async () => {
+        const { b, id, file } = threeVersions();
+        const stop = new AbortController();
+        b.versions.admitQueued = async () => stop.abort();
+        expect(await purgeEarlierVersions(b.versions, file, 'v-saved', here, stop.signal)).toEqual({
+            status: 'left',
+        });
+        expect(b.versions.asked).toEqual([]);
+        expect(b.files.get(id)!.versions).toHaveLength(3);
+    });
+
     test('nothing is called deleted by somebody who isn’t told of every version', async () => {
         const { b, id, file } = threeVersions();
         b.versions.whole = 0;

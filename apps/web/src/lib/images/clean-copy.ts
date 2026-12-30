@@ -333,7 +333,7 @@ async function purgeEarlier(
     const purged = await purgeEarlierVersions(
         {
             historyNow: (file) => client.historyNow(file),
-            discardHistory: (file, currentId, seen) => client.discardHistory(file, currentId, seen),
+            discardHistory: (...asked) => client.discardHistory(...asked),
             admitQueued: placeTakesWrites,
         },
         node,

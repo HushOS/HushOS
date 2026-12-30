@@ -4,7 +4,7 @@ import {
     driveClient,
     driveOpenQueryOptions,
     invalidateFolders,
-    refuseChange,
+    stillWanted,
 } from '@/lib/drive/drive';
 import { driveApi } from '@/lib/drive/drive-api';
 import { goesWhenRefused, noAnswer } from '@/lib/platform/no-answer';
@@ -59,7 +59,11 @@ export const drainEarlierVersions = (
     folder?: string,
 ) =>
     drainTrash(async (check) => {
-        const done = await driveClient.discardSupersededVersions(check, upTo ?? undefined, folder);
+        const wanted = () => {
+            check();
+            if (folder) stillWanted(stands, folder)();
+        };
+        const done = await driveClient.discardSupersededVersions(wanted, upTo ?? undefined, folder);
         return { purged: done.purged, remaining: done.removable ?? done.remaining };
     }, stands);
 
@@ -84,8 +88,6 @@ export async function removeEarlierVersions(
         await queryClient.fetchQuery(driveOpenQueryOptions(userId));
         for (const { folder, upTo } of drives) {
             try {
-                const refused = folder && refuseChange(folder);
-                if (refused) throw new Error(refused);
                 const went = await drainEarlierVersions(stands, upTo, folder);
                 if (went === null) return null;
                 purged += went;

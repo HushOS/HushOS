@@ -5367,6 +5367,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         versionId: string,
         /* The version that was the file when they looked: refused as `stale` once another is. */
         over = node.currentVersion?.id,
+        stillWanted?: () => void,
     ) {
         const startedIn = session;
         const { id, seed } = await newId('version', node.workspaceId);
@@ -5374,7 +5375,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         for (let again = true; ; again = false) {
             await pastKeyChange(node.workspaceId, startedIn);
             try {
-                return await restoreOnce(node, versionId, over, { id, seed }, startedIn, wait);
+                return await restoreOnce(
+                    node,
+                    versionId,
+                    over,
+                    { id, seed },
+                    startedIn,
+                    wait,
+                    stillWanted,
+                );
             } catch (error) {
                 if (!again || !keyMoved(error)) throw error;
             }
@@ -5387,6 +5396,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         made: { id: string; seed: string },
         startedIn: number,
         wait: ActWait,
+        stillWanted?: () => void,
     ) {
         const ws = node.workspaceId;
         await ready(ws);
@@ -5436,6 +5446,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         };
         const check = () => {
             if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
+            stillWanted?.();
         };
         const send = () => server.restoreVersions(ws, [file]);
         let results;
@@ -5492,20 +5503,26 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         node: Pick<DriveNode, 'id' | 'workspaceId'>,
         currentId: string,
         seen: { versionChanges: number; versions?: number },
+        stillWanted?: () => void,
     ) {
         return sendAdmitted(
             node.workspaceId,
             undefined,
             () => server.discardHistory(node.workspaceId, node.id, currentId, seen),
-            { waits: true },
+            { waits: true, check: stillWanted },
         );
     }
-    async function discardVersion(node: DriveNode, versionId: string, whileCurrent?: string) {
+    async function discardVersion(
+        node: DriveNode,
+        versionId: string,
+        whileCurrent?: string,
+        stillWanted?: () => void,
+    ) {
         await sendAdmitted(
             node.workspaceId,
             undefined,
             () => server.discardVersion(node.workspaceId, versionId, whileCurrent),
-            { waits: true },
+            { waits: true, check: stillWanted },
         );
     }
 

@@ -14,7 +14,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { toast } from '@/components/ui/toast';
 import { sessionNow } from '@/lib/account/device-session';
-import { driveClient, driveError, versionTimeQueryOptions } from '@/lib/drive/drive';
+import { driveClient, driveError, stillWanted, versionTimeQueryOptions } from '@/lib/drive/drive';
 import { driveApi } from '@/lib/drive/drive-api';
 import { keptWords, shorterWords } from '@/lib/drive/version-words';
 import { noAnswer } from '@/lib/platform/no-answer';
@@ -45,9 +45,7 @@ export function VersionTimeSetting({ workspaceId }: { workspaceId: string }) {
 
     async function save(keep: VersionTime) {
         const stands = sessionNow();
-        const check = () => {
-            if (!stands()) throw new Error('Unlock your account first.');
-        };
+        const check = stillWanted(stands, workspaceId);
         setPicked(keep);
         const { queryKey } = versionTimeQueryOptions(workspaceId);
         try {

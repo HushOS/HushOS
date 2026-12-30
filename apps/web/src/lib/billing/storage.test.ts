@@ -28,7 +28,7 @@ vi.mock('@/lib/drive/drive', () => ({
         world.refreshed++;
         world.whileRefreshing();
     },
-    refuseChange: () => undefined,
+    stillWanted: () => () => {},
     driveClient: {
         discardSupersededVersions: async (_check: unknown, upTo?: string, folder?: string) => {
             if (folder) {

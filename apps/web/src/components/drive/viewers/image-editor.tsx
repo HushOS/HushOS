@@ -1040,8 +1040,8 @@ export function ImageEditor({
                     ? await purgeEarlierVersions(
                           {
                               historyNow: (file) => clientFor(file.workspaceId).historyNow(file),
-                              discardHistory: (file, currentId, seen) =>
-                                  clientFor(file.workspaceId).discardHistory(file, currentId, seen),
+                              discardHistory: (file, ...asked) =>
+                                  clientFor(file.workspaceId).discardHistory(file, ...asked),
                               admitQueued: placeTakesWrites,
                           },
                           listed,

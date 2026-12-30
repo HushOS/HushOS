@@ -47,6 +47,7 @@ import {
     formatBytes,
     invalidateFolders,
     settleAfterWrite,
+    stillWanted,
     versionTimeQueryOptions,
     writableClientFor,
 } from '@/lib/drive/drive';
@@ -119,7 +120,10 @@ const sizeOf = ({ content }: Version) =>
 const together = (pages: { data?: Checks | undefined }[]): Checks =>
     new Map(pages.flatMap(({ data }) => (data ? [...data] : [])));
 
-/* A version open in the viewer, and which one was the file when it was opened: Restore puts back over that alone. */
+/*
+ * A version open in the viewer: its record as it was opened, whose bytes are shown, and which one was the file then,
+ * as Restore puts back over that alone.
+ */
 type Viewing = { version: Version; over: string | undefined };
 
 /* Counts the dialog's openings, each with its own list. */
@@ -145,7 +149,8 @@ export function VersionHistory({
     const [opening] = useState(() => ++openings);
     const [pending, setPending] = useState<'restore' | 'delete' | null>(null);
     const [viewing, setViewing] = useState<Viewing | null>(null);
-    const [lost, setLost] = useState(false);
+    /* Why the viewer closed by itself. */
+    const [lost, setLost] = useState<'gone' | 'changed' | null>(null);
     const [detailed, setDetailed] = useState({ id: '', open: false });
     const [asking, setAsking] = useState<Asked | null>(null);
     const key = [...driveKeys.versions(node.id), 'history', opening];
@@ -197,12 +202,22 @@ export function VersionHistory({
     const lookOn = unseen && !isError && hasNextPage;
     if (unseen && !lookOn && !(isError && noAnswer(error))) {
         setViewing(null);
-        setLost(!isError && whole);
+        setLost(!isError && whole ? 'gone' : null);
+    }
+    // The server has another record under its id now (a key change seals one, too): what is said of that isn't of the
+    // bytes on screen.
+    const listed = viewing && rowOf(viewing.version.id);
+    if (viewing && listed && listed.checkedOf !== viewing.version.checkedOf) {
+        setViewing(null);
+        setLost('changed');
     }
     useEffect(() => {
         if (lookOn) void fetchNextPage();
     }, [lookOn, fetchNextPage]);
-    const shown = viewing && (rowOf(viewing.version.id) ?? viewing.version);
+    const shown = viewing && {
+        ...viewing.version,
+        ...(listed && { current: listed.current, supersededAt: listed.supersededAt }),
+    };
     const detail = rowOf(detailed.id);
 
     async function refresh() {
@@ -223,6 +238,7 @@ export function VersionHistory({
                 node,
                 version.id,
                 over,
+                stillWanted(stands, node.workspaceId),
             );
             if (!stands()) return;
             cue('success');
@@ -255,8 +271,10 @@ export function VersionHistory({
         try {
             // Refused here already where the folder can't be written any more.
             const client = writableClientFor(node.workspaceId);
-            if (asked.kind === 'one') await client.discardVersion(node, asked.version.id);
-            else await client.discardHistory(node, asked.currentId, asked);
+            const wanted = stillWanted(stands, node.workspaceId);
+            if (asked.kind === 'one')
+                await client.discardVersion(node, asked.version.id, undefined, wanted);
+            else await client.discardHistory(node, asked.currentId, asked, wanted);
             if (stands()) done();
         } catch (error) {
             // It may have been done and only its answer lost: what is there now says so.
@@ -277,7 +295,7 @@ export function VersionHistory({
 
     const said = (version: Version) => saidOf(node, version, checked.get(version.checkedOf), names);
     const view = (version: Version) => {
-        setLost(false);
+        setLost(null);
         setViewing({ version, over: present });
     };
     const fileAsOf = (version: Version) => asOf(node, version, checked.get(version.checkedOf));
@@ -353,7 +371,9 @@ export function VersionHistory({
             )}
             {lost && (
                 <p role="alert" className="text-sm text-destructive">
-                    This version isn’t there any more.
+                    {lost === 'gone'
+                        ? 'This version isn’t there any more.'
+                        : 'This version changed. Open it again.'}
                 </p>
             )}
             <div className="-mx-3 flex max-h-[min(60dvh,560px)] min-h-[136px] flex-col overflow-y-auto">
@@ -507,7 +527,12 @@ function sayRestored(queryClient: QueryClient, made: DriveNode, before: string, 
         const stands = sessionNow();
         if (!stands()) return;
         try {
-            await writableClientFor(made.workspaceId).restoreVersion(made, before);
+            await writableClientFor(made.workspaceId).restoreVersion(
+                made,
+                before,
+                undefined,
+                stillWanted(stands, made.workspaceId),
+            );
             if (!stands()) return;
             cue('success');
             toast.add({ type: 'success', title: 'Restore undone' });
