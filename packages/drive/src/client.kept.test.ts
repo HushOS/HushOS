@@ -1044,16 +1044,19 @@ describe('what the owner’s own browser sends', () => {
 
 describe('many at once', () => {
     /*
-     * Carol's 2,000 honest moves, made as cheaply as what is asserted allows: keys and names sealed
-     * here rather than through the owner's worker, and the moves sent a few at a time. Only the pass
-     * is the client's, and it is counted, never timed.
+     * Carol's honest moves, made as cheaply as what is asserted allows: keys and names sealed here
+     * rather than through the owner's worker, and the moves sent a few at a time. Only the pass is
+     * the client's, and it is counted, never timed. Two pages and part of a third, or at night
+     * (long-tests.yml) all that one pass may read, 10 pages.
      */
-    test('2,000 honest moves are confirmed in one pass that reads 10 pages and writes nothing else', async () => {
+    const MOVES = process.env.LONG_TESTS === '1' ? 2000 : 450;
+    const PAGES = Math.ceil(MOVES / 200);
+    test(`${MOVES} honest moves are confirmed in one pass that reads ${PAGES} pages and writes nothing else`, async () => {
         const ws = owner.workspaceId;
         const [photosKey, tripsKey] = [await keyOf(photos), await keyOf(trips)];
         const items: (NodeView & { key: Uint8Array })[] = [];
-        for (let at = 0; at < 2000; at += MAX_FOLDER_BATCH) {
-            const count = Math.min(MAX_FOLDER_BATCH, 2000 - at);
+        for (let at = 0; at < MOVES; at += MAX_FOLDER_BATCH) {
+            const count = Math.min(MAX_FOLDER_BATCH, MOVES - at);
             const epochs = (await driveRepository.allocateKeyEpochs(ws, count))!;
             const batch = await Promise.all(
                 Array.from({ length: count }, async (_, n) => {
@@ -1099,11 +1102,11 @@ describe('many at once', () => {
         const { client, requests } = await browser();
         requests.length = 0;
         const done = await pass(client);
-        expect(done).toEqual({ ...settled, confirmed: 2000, rekeyed: 0, restored: 0, items: [] });
-        // A page of 200 at a time: 10 reads and 10 confirms, and the last read says there is no more.
-        expect(requests.filter((what) => what === 'kept')).toHaveLength(10);
-        expect(requests.filter((what) => what === 'confirm')).toHaveLength(10);
-        expect(requests).toHaveLength(20);
+        expect(done).toEqual({ ...settled, confirmed: MOVES, rekeyed: 0, restored: 0, items: [] });
+        // A page of 200 at a time: as many reads as confirms, and the last read says there is no more.
+        expect(requests.filter((what) => what === 'kept')).toHaveLength(PAGES);
+        expect(requests.filter((what) => what === 'confirm')).toHaveLength(PAGES);
+        expect(requests).toHaveLength(2 * PAGES);
         // Nothing in the drive changed: no item, no folder, no number taken.
         expect(await workspaceSeq()).toBe(before);
         expect(await changesKept()).toBe(false);
