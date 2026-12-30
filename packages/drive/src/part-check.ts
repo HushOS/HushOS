@@ -106,15 +106,17 @@ async function holds(store: ObjectStore, check: PartCheck, stop: AbortSignal): P
                 return answerOf(check, reply.status, code);
             });
         if (check === 'off') {
-            if ((await put(right)) !== 'taken') return false;
+            if ((await put(right)) !== 'taken') throw new Unanswered('part-refused', check);
         } else {
             // The very same request each time but for the bytes, so that a refusal can only be about them.
             const first = await put(wrong);
-            if (first === 'taken' || (await put(right)) !== 'taken') return false;
+            if ((await put(right)) !== 'taken') return false;
             const second = await put(wrong);
-            // Something else came between. The same both times is how this store answers, which an app would take for
-            // an address that ran out: no use either.
-            if (second !== first && second !== 'taken') throw new Unanswered('unsteady', check);
+            // Once is enough to say that it doesn't look at every part.
+            if (first === 'taken' || second === 'taken') return false;
+            // Something else came between. The same no both times is how this store answers, and where that is what an
+            // app takes for an address that ran out, the form is no use either.
+            if (second !== first) throw new Unanswered('unsteady', check);
             if (second !== 'refused') return false;
             // Nor may the address be good for other bytes: without the header, or with their own hash in it.
             if ((await put(wrong, [])) === 'taken') return false;
@@ -128,8 +130,10 @@ async function holds(store: ObjectStore, check: PartCheck, stop: AbortSignal): P
         const whole = await ask((signal) => store.completeMultipart(key, id, parts, signal));
         return whole?.size === LENGTH;
     } catch (error) {
-        if (error instanceof S3ServiceException) return false;
-        throw error;
+        if (!(error instanceof S3ServiceException)) throw error;
+        // Without a form, what the store says is why nothing can be sent to it: no such bucket, no right to.
+        if (check === 'off') throw new Unanswered(error.name, check);
+        return false;
     } finally {
         // Not given up with the rest. What is left all the same goes with the sweep.
         const clear = (request: (signal: AbortSignal) => Promise<unknown>) =>
@@ -149,7 +153,7 @@ export async function tryForms(
     stop: AbortSignal,
 ): Promise<StoreForm | 'none' | Unanswered> {
     try {
-        if (!(await holds(store, 'off', stop))) return new Unanswered('refused', 'off');
+        if (!(await holds(store, 'off', stop))) return new Unanswered('not-finished', 'off');
         for (const form of set === 'auto' ? FORMS : [set])
             if (await holds(store, form, stop)) return form;
         return 'none';

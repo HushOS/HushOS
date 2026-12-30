@@ -31,6 +31,19 @@ async function asked(behaviour: Behaviour, set: StoreForm | 'auto' = 'auto') {
     return tryForms(fake.store, set, new AbortController().signal);
 }
 
+/* Says this to the first part whose bytes aren't those of its checksum, and refuses each after it. */
+function once(refusal: Refusal): Behaviour {
+    let said = false;
+    return {
+        part: (part) => {
+            if (!differs('x-amz-checksum-sha256', part)) return undefined;
+            if (said) return wrong;
+            said = true;
+            return refusal;
+        },
+    };
+}
+
 describe('the form that is taken', () => {
     test.each<[string, Behaviour, string]>([
         [
@@ -80,6 +93,7 @@ describe('the form that is taken', () => {
             'md5',
         ],
         ['whatever is sent is taken', {}, 'none'],
+        ['wrong bytes are refused, but not every time', once(undefined), 'none'],
         [
             'the bytes are looked at, but an address is good without its header',
             {
@@ -135,17 +149,6 @@ describe('no answer is never taken for one, nor for a weaker form', () => {
     const says = (refusal: Refusal): Behaviour => ({
         part: (part) => (differs('x-amz-checksum-sha256', part) ? refusal : undefined),
     });
-    const once = (refusal: Refusal): Behaviour => {
-        let said = false;
-        return {
-            part: (part) => {
-                if (!differs('x-amz-checksum-sha256', part)) return undefined;
-                if (said) return wrong;
-                said = true;
-                return refusal;
-            },
-        };
-    };
     test.each<[string, Behaviour]>([
         ['503 to the wrong bytes', says({ status: 503, code: 'SlowDown' })],
         ['429 to the wrong bytes', says({ status: 429 })],
@@ -164,6 +167,11 @@ describe('no answer is never taken for one, nor for a weaker form', () => {
         },
         20_000,
     );
+
+    test('and what the store said is known, as that its bucket isn’t there', async () => {
+        const create = () => ({ status: 404, code: 'NoSuchBucket' });
+        expect(await asked({ create })).toMatchObject({ code: 'NoSuchBucket' });
+    });
 
     test('it is away, or the process stops', async () => {
         const { store, close } = await fakeStore({});
