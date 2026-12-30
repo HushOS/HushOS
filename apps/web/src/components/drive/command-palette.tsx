@@ -35,7 +35,12 @@ import {
     TextQuoteIcon,
 } from 'lucide-react';
 import { useState } from 'react';
-import { contacts, operator, useWorkspacePlaces, type NavItem } from '@/components/app/app-sidebar';
+import {
+    contacts,
+    usePlacesBelow,
+    useWorkspacePlaces,
+    type NavItem,
+} from '@/components/app/app-sidebar';
 import { openDeviceDialog } from '@/components/account/device-control';
 import { Highlight } from '@/components/drive/viewers/highlight';
 import { Kbd } from '@/components/drive/kbd';
@@ -177,6 +182,7 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
     const router = useRouter();
     const queryClient = useQueryClient();
     const billing = useBillingEnabled();
+    const below = usePlacesBelow(user.role === 'admin');
     const workspace = useWorkspacePlaces();
     const { theme, setTheme } = useTheme();
     const unlocked = useAuthView((state) => state.unlockedUserId) === user.id;
@@ -235,7 +241,7 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
             // Where nothing is sold, the page is called what it is.
             item.to === '/app/settings/storage' && !billing ? { ...item, label: 'Storage' } : item,
         ),
-        ...(user.role === 'admin' ? operator.filter((item) => !item.billing || billing) : []),
+        ...below,
     ];
     return (
         <>

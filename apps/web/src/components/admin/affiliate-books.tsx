@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { type ReactNode, useState } from 'react';
 import { failure } from '@/components/admin/affiliate-dialog';
-import { cell, lines, said, wide } from '@/components/admin/affiliate-table';
+import { cell, lines, said, wide } from '@/components/affiliates/affiliate-rows';
 import { OperatorTable, Pager, th } from '@/components/app/operator';
 import { CopyValue } from '@/components/shared/copy-value';
 import { Spinner } from '@/components/shared/motion';
