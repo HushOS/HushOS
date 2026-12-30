@@ -1,0 +1,55 @@
+apps/web/src/components/drive/details-panel.tsx
+  s_4677cab5ae2f49::t_14ccfbc0523943 35,388-390,392,400-401
+apps/web/src/components/drive/dialogs/versions-dialog.tsx
+  s_4677cab5ae2f49::t_64218bfff7fdf7 207,236,315
+apps/web/src/components/drive/file-list.tsx
+  s_4677cab5ae2f49::t_91ef57cbbddf8f 26,544-545
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_531ec99de8a588 123,883-886,1136-1140
+apps/web/src/components/drive/list-actions.tsx
+  s_4677cab5ae2f49::t_87b62167083777 31,233-236
+apps/web/src/components/drive/sharing/unverified-mark.tsx
+  s_4677cab5ae2f49::t_10d37c3b2623cb 8,21,34-35,203-206,209-217,219-225,229-230,232,234,353-356
+apps/web/src/components/drive/viewers/preview.tsx
+  s_4677cab5ae2f49::t_8635ee8ed57537 43-44,142-143,188-189,305-317,576-579,658,821,823-834,837-853,1698,1756,1771
+apps/web/src/dev/demos/app.tsx
+  s_4677cab5ae2f49::t_6449e2cb506306 168,170
+apps/web/src/lib/drive/copy-into.test.ts
+  s_4677cab5ae2f49::t_33a3129d67413d 57-65
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_025e64b9117262 66,135-148,612,642,849
+apps/web/src/lib/drive/forget-space.ts
+  s_4677cab5ae2f49::t_20174ef5cc22db 2,7-8,20
+apps/web/src/lib/drive/runs/copy-run.ts
+  s_4677cab5ae2f49::t_2e52d395375b14 1-67
+apps/web/src/lib/drive/save-copy.ts
+  s_4677cab5ae2f49::t_e41c68cd6a7000 213-214
+apps/web/src/lib/platform/api-client.ts
+  s_4677cab5ae2f49::t_35c6e4e73d0514 23-24,27-29
+apps/web/src/lib/trust/integrity-lines.test.ts
+  s_4677cab5ae2f49::t_e30b05a1de374b 96-100
+apps/web/src/lib/trust/integrity-lines.ts
+  s_4677cab5ae2f49::t_bab41d2359ee0c 363-366,368
+apps/web/src/lib/trust/looked-at.test.ts
+  s_4677cab5ae2f49::t_81d1a1fb393ef5 1-150
+apps/web/src/lib/trust/looked-at.ts
+  s_4677cab5ae2f49::t_1b1d3da957c300 1-253
+apps/web/src/lib/trust/use-looked-at.ts
+  s_4677cab5ae2f49::t_9c24fcfb6b3a79 1-54
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b5a3d41d08e4e658ef16523b7dbeda51c9e5a3db",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
