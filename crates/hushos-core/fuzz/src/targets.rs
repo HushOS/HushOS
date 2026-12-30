@@ -2227,7 +2227,7 @@ pub fn chunk(data: &[u8]) -> Value {
     }
     let whole = chunk_encrypt(content.clone(), 0, plain).expect("a chunk of its length seals");
     assert_eq!(sealed, whole, "sealed in pieces, other bytes than in one go");
-    for change in changes.chunks_exact(3).take(16) {
+    for change in changes.as_chunks::<3>().0.iter().take(16) {
         let at = u16::from_le_bytes([change[1], change[2]]) as usize % sealed.len().max(1);
         match change[0] % 3 {
             0 if !sealed.is_empty() => sealed[at] ^= 1 << (change[0] / 3 % 8),
