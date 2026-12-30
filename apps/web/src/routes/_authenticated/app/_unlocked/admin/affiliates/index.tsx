@@ -16,7 +16,7 @@ import { inSight, removedRows } from '@/lib/admin/affiliate-tree';
 const SHOWN = ['removed', 'changes'] as const;
 type Show = (typeof SHOWN)[number];
 
-export const Route = createFileRoute('/_authenticated/app/admin/affiliates/')({
+export const Route = createFileRoute('/_authenticated/app/_unlocked/admin/affiliates/')({
     validateSearch: (search: Record<string, unknown>): { show?: Show } => {
         const show = SHOWN.find((one) => one === search.show);
         return show ? { show } : {};

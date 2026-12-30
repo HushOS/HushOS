@@ -27,7 +27,7 @@ vi.mock('@/lib/billing/growth-api', () => ({
 }));
 // Behind the server functions of the public pages, which the build strips out of the browser's copy.
 vi.mock('@hushos/billing/growth', () => ({}));
-const { Route } = await import('@/routes/_authenticated/app/admin/affiliates/index');
+const { Route } = await import('@/routes/_authenticated/app/_unlocked/admin/affiliates/index');
 const Page = (Route as unknown as { component: () => ReactNode }).component;
 
 const id = '3e8b3a4f-9d7b-4f74-8d76-5e4c7abc2b43';

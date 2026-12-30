@@ -226,6 +226,11 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
         specs: ['admin-storage', 'reports'],
     },
     { paths: [`${APP}/_drive/admin.`], specs: ['reports'] },
+    // The locked screen of the drive and of the pages beside it.
+    {
+        paths: ['apps/web/src/components/auth/lock-gate'],
+        specs: ['drive', 'palette', 'referrals', 'reports'],
+    },
     { paths: ['apps/web/src/routes/s/'], specs: ['links', 'reports'] },
     { paths: ['apps/web/src/routes/__root', 'apps/web/src/routes/api/'], specs: BROAD },
     {
@@ -280,9 +285,8 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
     { paths: [`${APP}/_drive/contacts`], specs: ['contacts'] },
     {
         paths: [
-            `${APP}/referrals`,
-            // No spec opens an affiliate's own page yet; this one has the menus that lead to it.
-            `${APP}/affiliate/`,
+            `${APP}/_unlocked`,
+            // No spec opens an affiliate's own page yet.
             'apps/web/src/components/affiliates/',
             'apps/web/src/routes/r/',
         ],

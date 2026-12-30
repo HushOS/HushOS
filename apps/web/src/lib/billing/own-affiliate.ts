@@ -1,4 +1,4 @@
-import { queryOptions, useQuery } from '@tanstack/react-query';
+import { type QueryClient, queryOptions, useQuery } from '@tanstack/react-query';
 import { growthApi } from '@/lib/billing/growth-api';
 import { goesWhenRefused } from '@/lib/platform/no-answer';
 
@@ -22,3 +22,13 @@ const isAffiliateQueryOptions = queryOptions({
 });
 /* Whether the account has that page, also where no plans are sold: nobody else is offered it. */
 export const useIsAffiliate = () => useQuery(isAffiliateQueryOptions).data?.affiliate === true;
+
+/*
+ * A lock takes what the affiliates' pages and Invite friends had read, whichever page is open: every
+ * query under `growth`. Only whether there is such a page stays, for the sidebar.
+ */
+export const forgetAffiliates = (client: QueryClient) =>
+    client.removeQueries({
+        queryKey: ['growth'],
+        predicate: ({ queryKey }) => queryKey[1] !== isAffiliateQueryOptions.queryKey[1],
+    });
