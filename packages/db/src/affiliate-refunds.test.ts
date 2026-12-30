@@ -12,7 +12,12 @@ import {
     paidOut,
     refundsOfOrder,
 } from './affiliate-due';
-import { noteDisputes, noteRefundedWhole, noteRefunds } from './affiliate-refunds';
+import {
+    noteDisputes,
+    noteRefundedWhole,
+    noteRefunds,
+    ordersRefundedInAnotherCurrency,
+} from './affiliate-refunds';
 import { readingStamp } from './billing';
 import { db } from './client';
 import * as growth from './growth';
@@ -159,14 +164,18 @@ describe('what is left of a commission', () => {
         expect(await seller('own')).toMatchObject({ earned: 0, gone: true });
     });
 
-    test('takes no notice of a refund in another currency, and says so once', async () => {
+    test('takes no notice of a refund in another currency, which is found whatever came first', async () => {
         const nia = await affiliate(2000);
-        await deliver(nia.id, 'order');
-        expect(await refund('order', 5000, 'eur')).toEqual(['order']);
-        expect(await refund('order', 5000, 'eur')).toEqual([]);
-        expect(await seller('order')).toMatchObject({ earned: 2000, partly: false });
-        expect(await refund('order', 5000)).toEqual([]);
-        expect(await seller('order')).toMatchObject({ earned: 1000, partly: true });
+        await refund('before', 5000, 'eur');
+        // Nobody's commission.
+        await refund('unknown', 5000, 'eur');
+        for (const order of ['before', 'after', 'own']) await deliver(nia.id, order);
+        await refund('after', 5000, 'eur');
+        await refund('own', 5000);
+        for (const order of ['before', 'after'])
+            expect(await seller(order)).toMatchObject({ earned: 2000, partly: false });
+        expect(await seller('own')).toMatchObject({ earned: 1000, partly: true });
+        expect(await ordersRefundedInAnotherCurrency()).toEqual(['after', 'before']);
     });
 });
 

@@ -23,8 +23,7 @@ function* batches<T>(orders: ReadonlyMap<string, T>) {
 
 /*
  * The refunds of these orders that succeeded, added up by currency; an empty sum where every one has
- * failed. Returns the orders with a refund in a currency other than their own, which counts for
- * nothing: once, when that is first found, for the log.
+ * failed. What is in another currency than the order's is kept, and counts for nothing.
  */
 export async function noteRefunds(
     orders: ReadonlyMap<string, Record<string, number>>,
@@ -34,32 +33,28 @@ export async function noteRefunds(
     for (const amount of [...orders.values()].flatMap((refunded) => Object.values(refunded)))
         if (!Number.isSafeInteger(amount) || amount < 0)
             throw new RangeError('A refund’s amount is a whole number of the smallest unit.');
-    const strange: string[] = [];
     for (const batch of batches(orders)) {
         const said = JSON.stringify(batch.map(([order, refunded]) => ({ order, refunded })));
-        // One statement: `before` is what was there when it began.
-        const { rows } = await db.execute<{ order_id: string }>(sql`
-            with said as (
-                select "order", refunded from jsonb_to_recordset(${said}::jsonb) as s("order" text, refunded jsonb)
-            ), before as (
-                select r.order_id, r.refunded from ${affiliateOrderRefunds} r join said on said."order" = r.order_id
-            ), written as (
-                insert into ${affiliateOrderRefunds} as r (order_id, refunded, refunds_read)
-                select "order", refunded, ${read}::bigint from said
-                on conflict (order_id) do update
-                    set refunded = excluded.refunded, refunds_read = excluded.refunds_read
-                    where r.refunds_read is null or r.refunds_read < excluded.refunds_read
-                returning r.order_id, r.refunded
-            )
-            select w.order_id from written w left join before b on b.order_id = w.order_id
-            where w.refunded is distinct from b.refunded and exists (
-                select 1 from ${affiliateEarnings} e, jsonb_each_text(w.refunded) back
-                where e.order_id = w.order_id and back.key <> e.currency and back.value::bigint > 0
-            )
-            order by w.order_id`);
-        strange.push(...rows.map((row) => row.order_id));
+        await db.execute(sql`
+            insert into ${affiliateOrderRefunds} as r (order_id, refunded, refunds_read)
+            select "order", refunded, ${read}::bigint
+            from jsonb_to_recordset(${said}::jsonb) as s("order" text, refunded jsonb)
+            on conflict (order_id) do update
+                set refunded = excluded.refunded, refunds_read = excluded.refunds_read
+                where r.refunds_read is null or r.refunds_read < excluded.refunds_read`);
     }
-    return strange;
+}
+
+/* Orders with a commission and a refund in another currency than theirs: nothing came off for it. */
+export async function ordersRefundedInAnotherCurrency() {
+    const { rows } = await db.execute<{ order_id: string }>(sql`
+        select r.order_id from ${affiliateOrderRefunds} r
+        where exists (
+            select 1 from ${affiliateEarnings} e, jsonb_each_text(r.refunded) back
+            where e.order_id = r.order_id and back.key <> e.currency and back.value::bigint > 0
+        )
+        order by r.order_id`);
+    return rows.map((row) => row.order_id);
 }
 
 /* How the dispute of each of these orders stands: open, lost, or null for one that takes nothing. */
