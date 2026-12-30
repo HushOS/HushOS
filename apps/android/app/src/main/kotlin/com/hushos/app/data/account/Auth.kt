@@ -2,6 +2,7 @@ package com.hushos.app.data.account
 
 import android.content.Context
 import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.busy
 import com.hushos.app.data.drive.CLIENT_HEADER
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
@@ -1142,7 +1143,7 @@ object Auth {
     } catch (_: AuthUnreachable) {
         throw Unreachable()
     } catch (error: AuthFailure) {
-        throw if (error.status == 408 || error.status == 429 || error.status >= 500) ApiError(error.status, error.message.orEmpty()) else error
+        throw if (error.status == 408 || error.status == 429 || error.status >= 500) ApiError(error.status, error.message.orEmpty()).also { it.silent = busy(error.status) } else error
     }
 
     /* The identity envelope the server keeps for this account. A 200 without it (a Wi-Fi sign-in page's) isn't the server's answer. */
