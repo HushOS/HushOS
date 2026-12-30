@@ -1,0 +1,77 @@
+apps/web/src/lib/api/billing-responses.server.ts
+  s_4677cab5ae2f49::t_5dc8a5eef956c6 210,214-222,236,238-244,263-264,286-287,289,295-300,302-378
+apps/web/src/lib/api/billing-responses.test.ts
+  s_4677cab5ae2f49::t_b2627abcb2d081 7-8,10,260,271,273-279,288-291,302,304-307,325-326,529-536,538,541-631,649-653,655,660,760,820-821,823-824
+apps/web/src/lib/api/billing.server.ts
+  s_4677cab5ae2f49::t_aa95fcf57615da 15-16,18,242-250,257-258,292,309-310,313-315,317-318,324-338,343-350,353-385
+apps/web/src/lib/billing/growth-api.ts
+  s_4677cab5ae2f49::t_43185aa4ea2252 12-26
+apps/web/src/routes/_authenticated/app/_drive/admin.affiliates.tsx
+  s_4677cab5ae2f49::t_0b6f60c38c91d0 59,64-65,100-101,109,135,148-149,157,162-164,177,180-185,191,214,222,224,228-229,231,247-249,256,259-268,277-287,292,295,302-324,328,330,332-344,353-355,360-391
+apps/web/src/routes/_authenticated/app/_drive/referrals.tsx
+  s_4677cab5ae2f49::t_dc65be3f2805ca 13,24,445,454,478-480,482
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_d3cff05b62ca2e 113,831-835,844-859,2296-2304,3129-3136
+packages/billing/src/api.ts
+  s_4677cab5ae2f49::t_b71adc82647a44 241-248,260-262,264-275,296,299,316-381,454-463,465-470
+packages/billing/src/growth.ts
+  s_4677cab5ae2f49::t_0bf5a40d4588e7 3,5,7-9,11-12,17,29-30,33,86-97,108,110-117,123,127-134,139,149-150,152,218-221,224,229,337,340-394,441-445,447-448,450-455,460-464,470,474-476,480-488,491-526,576,579-584,588,590-591,595,597,680-681,700-705,710-711,717,721-731,733-736,738-789,792-908
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_bcffd984d605ea 206-207,795,797,1178,1274,2693-2695,2771,2774,2792-2793,2799,2846,2998,3018,3035,3051,3089,3098-3100,3129,3178,3196,3205,3309,3321,3330,3466,3473-3474,3485,3522-3526,3534-3535,3537-3539,3564,3656,3660,3676,3680,3683-3686,3707,3726-3737,3740,3748-3756,3758-4211,4247,4271,4275,4277,4349,4371,4386,4409,4419,4440,4463,4465,4468,4470,4482-4483,6973,7216,7232,7243,7666,8330,8333,8366,9406,9422,9428,9431,9530,9537,9540,10097
+packages/billing/src/server.ts
+  s_4677cab5ae2f49::t_d0502e44f200d8 406,410,421-429,515-518,630-661
+packages/db/src/affiliate-tree.migration.test.ts
+  s_4677cab5ae2f49::t_fa2cbb32e6edb3 8,107-116
+packages/db/src/affiliate-tree.test.ts
+  s_4677cab5ae2f49::t_6e8fddc12ad44a 19,21,127,303-306,470-498,709-710,785,795-801,803-815,818-819,821-835,838-844
+packages/db/src/growth.test.ts
+  s_4677cab5ae2f49::t_5192853e0ac176 475,477-478,480-487,489,491-492
+packages/db/src/growth.ts
+  s_4677cab5ae2f49::t_22f0774e90c141 10,16,22,31,487,523-536,663-665,676,685,697-708,710,738-748,855,914-917,931-934,937-946,948-966,968-970,972-1135,1269-1270,1274,1307-1315,1317-1350,1353,1355-1362,1365-1368,1370-1377,1379,1382-1426,1428-1450,1452-1471,1475-1513,1676-1680,1792-1842,1844-1856
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_a0f90d37cdd3fa 14
+packages/db/src/schema/growth.ts
+  s_4677cab5ae2f49::t_332c18d0fa8128 30-31,45-46,70-78,104-105,159,168-169,173-174,286-288,299
+packages/jobs/src/client.ts
+  s_4677cab5ae2f49::t_9c5c1e19a7d1e1 18,57,237-246
+packages/jobs/src/worker.ts
+  s_4677cab5ae2f49::t_e41312231a3ce3 43,223-236
+apps/web/src/lib/api/affiliates.db.test.ts
+  s_daa25873575ffe::t_2772b883241ccb 1-127
+apps/web/src/lib/billing/earnings.test.ts
+  s_daa25873575ffe::t_eb8314b85cd82c 1-16
+apps/web/src/lib/billing/earnings.ts
+  s_daa25873575ffe::t_7e476f1f2b12f8 1-44
+packages/db/drizzle/20261230013305_affiliate_payouts/migration.sql
+  s_daa25873575ffe::t_691ed26f594b2a 1-30
+packages/db/drizzle/20261230013305_affiliate_payouts/snapshot.json
+  s_daa25873575ffe::t_c967a91beb6af0 1-214
+packages/db/src/affiliate-payouts.test.ts
+  s_daa25873575ffe::t_bfd22d79f5e761 1-365
+packages/jobs/src/jobs/settle-affiliates.ts
+  s_daa25873575ffe::t_eb4a8cc08fa68c 1-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "557996d0ea255384319aba6588978c45a299a84e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_daa25873575ffe": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a01eaca6ce3656710",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
