@@ -789,10 +789,16 @@ mod tests {
             body: encode(&sealed.body_envelope),
             ..good.clone()
         };
-        let later = vec![SentFile { content_suite: 5, ..good.clone() }, next, good.clone()];
+        let bad = SentFile { id: OTHER.into(), ..good.clone() };
+        let later = vec![SentFile { content_suite: 5, ..good.clone() }, bad, next, good.clone()];
         assert!(matches!(
             sent_files_open(link.clone(), key.clone(), later).unwrap()[..],
-            [OpenedSentFile::UnknownSuite, OpenedSentFile::UnknownSuite, OpenedSentFile::Opened { .. }]
+            [
+                OpenedSentFile::UnknownSuite,
+                OpenedSentFile::Damaged,
+                OpenedSentFile::UnknownSuite,
+                OpenedSentFile::Opened { .. }
+            ]
         ));
         // A link whose record doesn't open here says nothing of its files.
         assert!(unopened(sent_files_open(link, random(32), vec![good])));
