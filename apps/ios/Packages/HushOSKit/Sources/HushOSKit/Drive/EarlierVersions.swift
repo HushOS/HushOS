@@ -59,7 +59,7 @@ public enum EarlierVersions {
     public static let asks = "Remove earlier versions?"
     public static func removed(_ count: Int) -> String { count == 1 ? "Earlier version removed" : "Earlier versions removed" }
     public static let notRemoved = "Couldn’t remove the earlier versions."
-    public static let unknown = "Couldn’t check whether the earlier versions were removed."
+    public static let unknown = "Couldn’t check that the earlier versions were removed."
 
     /*
      * What was on the screen when Remove was pressed: its question's words, and how far its requests go. Only figures make one
@@ -91,7 +91,7 @@ public enum EarlierVersions {
     public enum Removed: Sendable {
         /* `count`: as many as were answered for. */
         case all(count: Int)
-        /* Some are still there. `bytes`: how much, once part of it went; nil where that isn't known. `why`: nil where the server just took no more. */
+        /* Some are still there. `bytes`: how much, once part of it went; nil where that isn't known, or newer ones are among them. `why`: nil where the server just took no more. */
         case left(bytes: Int64?, why: (any Error)?)
         /* The last answer was lost, and what is there now doesn't tell whether those asked about are gone. */
         case unknown
@@ -127,7 +127,8 @@ public enum EarlierVersions {
         let left = now?.removable
         guard stands() else { return .over }
         if left?.any == false { return .all(count: gone) }
-        if lost, now.map({ asked.covers($0) }) != true { return .unknown }
-        return .left(bytes: gone > 0 ? left.flatMap { $0.bytes > 0 ? $0.bytes : nil } : nil, why: why)
+        let theirs = now.map { asked.covers($0) } == true
+        if lost, !theirs { return .unknown }
+        return .left(bytes: gone > 0 && theirs ? left.flatMap { $0.bytes > 0 ? $0.bytes : nil } : nil, why: why)
     }
 }

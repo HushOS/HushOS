@@ -88,7 +88,7 @@ import Testing
 
     /*
      * The last answer is lost, and another device saved over a file meanwhile. Fails if that one, which wasn't asked about, reads as
-     * one that couldn't be removed, or if a batch the server refused is said to be unknown.
+     * one that couldn't be removed, if a batch the server refused is said to be unknown, or if its size counts with what is left.
      */
     @Test func whatCameSinceIsNotWhatCouldNotBeRemoved() async throws {
         let lost = Shelf([1, 2])
@@ -97,7 +97,7 @@ import Testing
         #expect(lost.asked.count == 1)
         let refused = Shelf([1, 2, 3])
         refused.after = { shelf, batch in if batch == 2 { shelf.replaced = [3, 9]; throw DriveAPIError.forbidden("No.") } }
-        guard case .left(bytes: 2000, why: _?) = try await refused.remove() else { Issue.record("not left"); return }
+        guard case .left(bytes: nil, why: _?) = try await refused.remove() else { Issue.record("not left"); return }
     }
 
     /* Nothing answers any more after the batch. Fails if they are said to be still there. */

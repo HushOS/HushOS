@@ -226,6 +226,9 @@ import Testing
         #expect(TrashWords.emptying(plan(mixed), in: .mine) == "Everything inside goes too. 2 items this phone couldn’t open go too. This can’t be undone.")
         #expect(TrashWords.emptying(plan(TrashList(rows: [loose], unread: [one])), in: .mine) == "1 item this phone couldn’t open goes too. This can’t be undone.")
         #expect(TrashWords.emptying(plan(TrashList(rows: [loose])), in: .mine) == "This can’t be undone.")
+        // Asked before the list was read. Fails if the question counts nothing, or doesn't say that all of it goes.
+        #expect(TrashWords.emptyTitle(plan(TrashList()), in: .mine) == "Empty the Trash?")
+        #expect(TrashWords.emptying(plan(TrashList()), in: .mine) == "Everything in the Trash is deleted for good. This can’t be undone.")
     }
 
     /*

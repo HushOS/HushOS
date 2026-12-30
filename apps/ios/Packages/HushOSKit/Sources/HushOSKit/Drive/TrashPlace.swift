@@ -317,6 +317,7 @@ public enum TrashWords {
 
     public static func emptyTitle(_ plan: EmptyTrashPlan, in place: TrashPlace) -> String {
         let count = plan.going.count + (place == .mine ? plan.unread.count : 0)
+        if place == .mine, count == 0 { return "Empty the Trash?" }
         if count == 1 { return "Delete this item forever?" }
         if place == .mine { return "Delete all \(count) items forever?" }
         return plan.stays == 0 && !plan.unopened && plan.unread.isEmpty ? "Delete all \(count) items forever?" : "Delete \(count) items forever?"
@@ -324,6 +325,8 @@ public enum TrashWords {
 
     /* What Delete All says: what goes and for whom, and what stays. */
     public static func emptying(_ plan: EmptyTrashPlan, in place: TrashPlace) -> String {
+        // Asked where its list isn't on screen, before it was read.
+        if place == .mine, plan.going.isEmpty, plan.unread.isEmpty { return "Everything in the Trash is deleted for good. This can’t be undone." }
         // My files' is emptied by the server whole, with what this phone can't list.
         if place == .mine, !plan.unread.isEmpty {
             let one = plan.unread.count == 1, shut = "\(items(plan.unread.count)) this phone couldn’t open"

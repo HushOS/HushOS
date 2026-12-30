@@ -3798,17 +3798,11 @@ final class DriveStore {
         await followInfo()
     }
 
-    /* My files' Trash as it is now, for a question asked where it isn't on screen. Nil when it couldn't be read (said), or has nothing. */
+    /* My files' Trash as it is now, for a question asked where it isn't on screen: with nothing in it where it couldn't be read. Nil once the session ended. */
     func trashToEmpty() async -> EmptyTrashPlan? {
         guard let session = beginSession() else { return nil }
         await refreshTrash()
-        guard current(session), let trash = trashes[.mine] else { return nil }
-        guard trash.loaded else {
-            if let problem = trash.problem { notify("The Trash couldn’t be opened. \(problem)") }
-            return nil
-        }
-        let plan = EmptyTrashPlan(trash.list, refused: trashRefused)
-        return TrashWords.empties(plan, in: .mine) ? plan : nil
+        return current(session) ? EmptyTrashPlan(trashes[.mine]?.list ?? TrashList(), refused: trashRefused) : nil
     }
 
     /*

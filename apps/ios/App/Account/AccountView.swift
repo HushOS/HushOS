@@ -546,7 +546,7 @@ struct StorageFullSheet: View {
         .contentShape(Rectangle())
     }
 
-    /* Its list may never have been read here: the question says what is in it now, as the Trash's own does. */
+    /* Its list may never have been read here: the question says what is in it now, as the Trash's own does, and where that can't be read that all of it goes. */
     private func askToEmpty(_ loss: WaitingLoss) {
         let token = emptying.begin(), session = store.sessionKey
         busy = "asking"
@@ -554,7 +554,7 @@ struct StorageFullSheet: View {
             let plan = await store.trashToEmpty()
             busy = nil
             guard session == store.sessionKey else { return }
-            if let plan { emptying.counted((plan, loss), token) } else { breakdown = (try? await store.vault.storageBreakdown()) ?? breakdown }
+            if let plan { emptying.counted((plan, loss), token) }
         }
     }
 
