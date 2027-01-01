@@ -10,6 +10,10 @@ mod common;
 use common::roster_calls::{check, fixture, step_name};
 use hushos_core::outbox_step;
 use serde_json::Value;
+use std::sync::LazyLock;
+
+/* This core's own document, built once for the two that read it. */
+static OWN: LazyLock<Value> = LazyLock::new(fixture);
 
 fn read(name: &str) -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name);
@@ -23,9 +27,8 @@ fn the_web_s_roster_calls_read_here_as_the_web_declared() {
 
 #[test]
 fn this_core_s_roster_calls_say_what_they_declare() {
-    let doc = fixture();
     // And this core reads its own document as it reads the web's.
-    check(&doc);
+    check(&OWN);
 }
 
 /*
@@ -40,12 +43,14 @@ fn the_web_s_removals_read_here_as_the_web_declared() {
 
 #[test]
 fn this_core_s_removals_say_what_they_declare() {
-    let doc = fixture();
-    let removals = common::removal_calls::fixture(&doc);
-    common::removal_calls::check(&removals.as_object().unwrap().iter().fold(doc, |mut doc, (key, value)| {
-        doc[key] = value.clone();
-        doc
-    }));
+    let removals = common::removal_calls::fixture(&OWN);
+    common::removal_calls::check(&removals.as_object().unwrap().iter().fold(
+        OWN.clone(),
+        |mut doc, (key, value)| {
+            doc[key] = value.clone();
+            doc
+        },
+    ));
 }
 
 #[test]
