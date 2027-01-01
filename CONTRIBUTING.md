@@ -710,6 +710,7 @@ GitHub is short of Macs. It cancels a job none took after about a quarter of an 
 
 - It runs on `main` when a push can change the outcome, for the newest such commit: an older run still waiting for a Mac gives way.
 - It also runs by hand (Actions, HushOSKit, Run workflow, with an optional ref), and on a pull request labelled `mac`.
+- HushOSKit is tested on the Rust core the app job built and kept, without the last, slow step of a release build. Every Sunday, and when run by hand, it is tested on the core as a release builds it, which takes about ten minutes more.
 - A failure on `main` opens or updates a `HushOSKit failed on main` issue.
 - On a pull request from a branch of this repository it keeps the simulator app for three days, among the run's artifacts, and `ci.yml` does the same with the Android debug app (arm64). Each is named after the pull request's head commit, and built from it merged with its base.
 
