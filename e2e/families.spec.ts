@@ -3912,15 +3912,6 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         return answer;
     }
 
-    /* Two frames on: what the page already knows is drawn, and a move it was to make has begun. */
-    const drawn = (page: Page) =>
-        page.evaluate(
-            () =>
-                new Promise<void>((done) =>
-                    requestAnimationFrame(() => requestAnimationFrame(() => done())),
-                ),
-        );
-
     /* What the browser does when Back restores the page from its back-forward cache. */
     const restored = (page: Page) =>
         page.evaluate(() =>
@@ -3991,7 +3982,7 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
             );
             await listed;
             await expect(page.locator('[data-family-item]')).toContainText(family);
-            await drawn(page);
+            await page.waitForTimeout(1_000);
             await expect(dialog.getByRole('button', { name: 'Creating…' })).toBeVisible();
             await expect(under(page, from)).toBeVisible();
             await expect(page).toHaveURL(new URL(path, page.url()).href);
@@ -3999,7 +3990,7 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
             // and the dialog with it, still busy, until the browser has left.
             answer(`${path}#checkout`);
             await expect(page).toHaveURL(/#checkout$/);
-            await drawn(page);
+            await page.waitForTimeout(1_000);
             await expect(dialog.getByRole('button', { name: 'Creating…' })).toBeVisible();
             await expect(under(page, from)).toBeVisible();
             // Back from Polar, restored as it was: it goes on to the family's page.
@@ -4064,13 +4055,13 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         // The checkout answers after they've gone: no checkout opens, their page stays.
         answer('/app/settings/storage#checkout');
         await expect(page.getByText(`${family} created`)).toBeVisible({ timeout: 30_000 });
-        await drawn(page);
+        await page.waitForTimeout(2_000);
         await expect(page).toHaveURL(/\/app\/settings\/profile$/);
         // Nothing is left to send Plans to the family's page later.
         await page.getByRole('link', { name: 'Plan and storage' }).first().click();
         await expect(page).toHaveURL(/\/app\/settings\/storage$/);
         await expect(page.locator('[data-family-item]')).toContainText(family);
-        await drawn(page);
+        await page.waitForTimeout(2_000);
         await expect(page).toHaveURL(/\/app\/settings\/storage$/);
     });
 
@@ -4101,7 +4092,7 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         await expect(page).toHaveURL(new RegExp(`&people=${fewer}$`));
         answer(`${address(fewer)}#checkout`);
         await expect(page.getByText(`${family} created`)).toBeVisible({ timeout: 30_000 });
-        await drawn(page);
+        await page.waitForTimeout(2_000);
         await expect(page).not.toHaveURL(/#checkout$/);
         // The family is made, and its plan is chosen on its page.
         await expect(page.locator('[data-choose-plan]')).toBeVisible({ timeout: 60_000 });
