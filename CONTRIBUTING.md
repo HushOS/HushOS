@@ -714,8 +714,12 @@ GitHub is short of Macs. It cancels a job none took after about a quarter of an 
 - It runs on `main` when a push can change the outcome, for the newest such commit: an older run still waiting for a Mac gives way.
 - It also runs by hand (Actions, HushOSKit, Run workflow, with an optional ref), and on a pull request labelled `mac` that is no draft.
 - Each Mac runs several test processes side by side. The step `Test HushOSKit` lists them: a test belongs to the first whose pattern finds its name, and the last takes all that are left, so a new suite runs without being listed.
+- On `main` and on pull requests, HushOSKit is compiled on top of what `main` compiled last (`apps/ios/scripts/kit-build.sh`), and from nothing when that doesn't fit, unpack or compile. No such build goes back more than a day: every day but Sunday, if there was a change, a run on `main` compiles from nothing for the next ones. Only `main` keeps one, after its tests passed. Releases read none.
 - HushOSKit is tested on the Rust core the Mac app's job built and kept, without the last, slow step of a release build. Every Sunday, and when run by hand, it is tested on the core as a release builds it, which takes about ten minutes more.
-- Each of the four is meant to take less than ten minutes. A run takes longer when what the caches hold no longer fits: after a new Xcode or Rust, or once GitHub has dropped them. So can one after a change to the crates.
+- How long each Mac takes, about:
+    - An app: four to eight minutes, and ten when the Rust core has to be built.
+    - HushOSKit after a small change: seven to ten minutes. After one that has most of it compiled again, and in the daily run: 10 to 13.
+    - HushOSKit after a change to the crates, after a new Xcode or Rust, or once GitHub has dropped the caches: 13 to 18.
 - A failure on `main` opens or updates a `HushOSKit failed on main` issue.
 - On a pull request from a branch of this repository it keeps the simulator app for three days, among the run's artifacts, and `ci.yml` does the same with the Android debug app (arm64). Each is named after the pull request's head commit, and built from it merged with its base.
 

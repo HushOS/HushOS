@@ -8,8 +8,11 @@ name: HushOSKit
 # for one. Its kit tests run on a developer's Mac before it merges (apps/ios/AGENTS.md). It runs:
 #   - on main, when a push can change the outcome, for the newest such commit: an older run that
 #     still waits for a Mac gives way (a failure opens or updates an issue, kit-report);
+#   - every day but Sunday on main, if a push in the last day can change the outcome: the tests alone, compiled
+#     from nothing. The runs after it compile on top of what it compiled (kit-build.sh);
 #   - every Sunday on main, the tests alone, with the core built as a release builds it: the other runs
-#     take one built without its slow last step;
+#     take one built without its slow last step. It is no base for them, so the first push after it
+#     is compiled from nothing;
 #   - by hand (workflow_dispatch), as before a release, against main or the ref given, with the release's
 #     core too;
 #   - on a pull request that carries the `mac` label and is no draft, from the moment both are so
@@ -19,7 +22,8 @@ on:
     push:
         branches: [main]
     schedule:
-        # Sundays, at an hour nothing else runs (long-tests.yml is at 03:47, webkit.yml at 00:41).
+        # At an hour nothing else runs (long-tests.yml is at 03:47, webkit.yml at 00:41). `kit` tells the two apart.
+        - cron: '23 5 * * 1-6'
         - cron: '23 5 * * 0'
     workflow_dispatch:
         inputs:
@@ -43,7 +47,7 @@ concurrency:
 jobs:
     changes:
         name: Changed paths (HushOSKit)
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.schedule == '23 5 * * 1-6'
         runs-on: ubuntu-latest
         permissions:
             contents: read
@@ -82,7 +86,7 @@ jobs:
               run: bun scripts/ci-runs.ts tested kit.yml 'Apps on macOS (iPhone)' 'Apps on macOS (Mac)'
             - name: Classify the changed files
               id: paths
-              if: github.event_name == 'push'
+              if: github.event_name != 'workflow_dispatch'
               env:
                   KIT_TESTED: ${{ steps.kit.outputs.tested }}
                   KIT_WAITING: ${{ steps.kit.outputs.waiting }}
@@ -104,6 +108,9 @@ jobs:
                                   if [ "$PART" = kit ]; then return 0; fi
                                   ;;
                               crates/hushos-push/* | crates/hushos-core/fuzz/* | *.md) ;;
+                              apps/ios/scripts/kit-build.sh)
+                                  if [ "$PART" = kit ]; then return 0; fi
+                                  ;;
                               apps/ios/Packages/* | apps/ios/scripts/build-core.sh | .github/actions/ios-toolchain/*) return 0 ;;
                               # The Xcode the job runs with; a release changes the version beside it.
                               apps/ios/project.yml)
@@ -141,10 +148,15 @@ jobs:
                       echo "$PART=$needed" >> "$GITHUB_OUTPUT"
                       echo "$PART on a Mac: $needed"
                   }
+                  # The daily run: whatever a push tested already. Some hours over a day, as GitHub starts it late.
+                  if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+                      needed kit "$(git rev-list -1 --before='30 hours ago' HEAD)" ''
+                      exit 0
+                  fi
                   needed kit "$KIT_TESTED" "$KIT_WAITING"
                   needed apps "$APPS_TESTED" "$APPS_WAITING"
             - name: Take the place of older runs that wait for a Mac
-              if: steps.paths.outputs.kit == 'true' || steps.paths.outputs.apps == 'true'
+              if: github.event_name == 'push' && (steps.paths.outputs.kit == 'true' || steps.paths.outputs.apps == 'true')
               continue-on-error: true
               env:
                   GH_TOKEN: ${{ github.token }}
@@ -164,8 +176,8 @@ jobs:
         needs: changes
         if: >-
             !cancelled() && !(github.run_attempt > 48 && github.triggering_actor == 'github-actions[bot]') &&
-            (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
-            (github.event_name == 'push' && needs.changes.result == 'success' && needs.changes.outputs.kit == 'true') ||
+            (github.event_name == 'workflow_dispatch' || github.event.schedule == '23 5 * * 0' ||
+            ((github.event_name == 'push' || github.event_name == 'schedule') && needs.changes.result == 'success' && needs.changes.outputs.kit == 'true') ||
             (github.event_name == 'pull_request' && github.event.pull_request.state == 'open' && github.event.pull_request.draft != true &&
             contains(github.event.pull_request.labels.*.name, 'mac') &&
             (github.event.action != 'labeled' || github.event.label.name == 'mac')))
@@ -175,9 +187,14 @@ jobs:
             fail-fast: false
             matrix:
                 mac: [1, 2]
+        outputs:
+            # For the job `kept-builds`: what Mac 1 was to save, and what each Mac unpacked.
+            saved: ${{ steps.build.outputs.saved }}
+            read-1: ${{ steps.kept.outputs.read-1 }}
+            read-2: ${{ steps.kept.outputs.read-2 }}
         env:
             # Sundays and by hand: optimised across crates, as what people install.
-            RELEASE_CORE: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+            RELEASE_CORE: ${{ github.event.schedule == '23 5 * * 0' || github.event_name == 'workflow_dispatch' }}
         steps:
             - uses: actions/checkout@v7
               with:
@@ -199,9 +216,43 @@ jobs:
             - name: Build the Rust crates for macOS as a release does
               if: env.RELEASE_CORE == 'true'
               run: apps/ios/scripts/build-core.sh macos
+            # What main compiled last, some 280 MB. A release has no part in this: its workflows read no cache. The
+            # key names the tools, the packages and the script; what else changed is the compiler's to find.
+            - name: What a kept build must fit
+              id: fits
+              if: env.RELEASE_CORE != 'true'
+              run: echo "key=kit-build-xcode-$(xcodebuild -version | awk '/Build/ { print $3 }')-macos-$(sw_vers -buildVersion)-$HASH-" >> "$GITHUB_OUTPUT"
+              env:
+                  HASH: ${{ hashFiles('apps/ios/Packages/HushOSKit/Package.*', 'apps/ios/Packages/HushOSCore/Package.swift', 'apps/ios/scripts/kit-build.sh') }}
+            - name: Restore the kept build
+              id: restore
+              if: github.event_name == 'push' || github.event_name == 'pull_request'
+              continue-on-error: true
+              uses: actions/cache/restore@v6
+              with:
+                  path: apps/ios/Packages/HushOSKit/.build
+                  key: ${{ steps.fits.outputs.key }}newest
+                  restore-keys: ${{ steps.fits.outputs.key }}
+            # The key goes on with when the first compile it stands on began. One that didn't unpack leaves no key,
+            # and perhaps half a folder.
+            - name: Look at what was restored
+              id: kept
+              env:
+                  KEY: ${{ steps.restore.outcome == 'success' && steps.restore.outputs.cache-matched-key || '' }}
+                  FITS: ${{ steps.fits.outputs.key }}
+                  MAC: ${{ matrix.mac }}
+              run: |
+                  if [ -z "$KEY" ]; then
+                      rm -rf apps/ios/Packages/HushOSKit/.build
+                      exit 0
+                  fi
+                  base=${KEY#"$FITS"}
+                  echo "base=${base%%-*}" >> "$GITHUB_OUTPUT"
+                  echo "read-$MAC=$KEY" >> "$GITHUB_OUTPUT"
             # A step of its own, tried three times: one stalled download from GitHub failed the suite before
-            # a test had run, and opened an issue.
+            # a test had run, and opened an issue. A kept build has them in it.
             - name: Fetch the Swift packages
+              if: steps.kept.outputs.base == ''
               working-directory: apps/ios/Packages/HushOSKit
               run: |
                   for try in 1 2 3; do
@@ -211,11 +262,18 @@ jobs:
                   done
                   echo "::error title=HushOSKit not tested::The Swift packages couldn't be fetched in three tries."
                   exit 1
-            # Without debug information, which nobody reads here: about a sixth of the time. A failed expectation names
-            # its file and line all the same.
             - name: Build HushOSKit's tests
-              working-directory: apps/ios/Packages/HushOSKit
-              run: swift build --build-tests -debug-info-format none
+              id: build
+              env:
+                  BASE: ${{ steps.kept.outputs.base }}
+                  FITS: ${{ steps.fits.outputs.key }}
+                  SAVES: ${{ matrix.mac == 1 && env.RELEASE_CORE != 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+              run: |
+                  apps/ios/scripts/kit-build.sh "$BASE"
+                  if [ "$SAVES" = true ]; then
+                      base=$(sed -n 's/^base=//p' "$GITHUB_OUTPUT")
+                      echo "saved=$FITS$base-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+                  fi
             # Several processes side by side on each Mac: the tests on the fake server (OnFakeDrive) go one after
             # another within a process, and mostly wait. A process has folders of its own (AppGroup). A test belongs to
             # the first part below whose pattern finds its name (suite/test), whichever Mac that is on, and the last
@@ -287,6 +345,13 @@ jobs:
                       failed=1
                   fi
                   exit "$failed"
+            # Only from main, from one Mac, and once its tests passed.
+            - name: Keep the build
+              if: steps.build.outputs.saved != ''
+              uses: actions/cache/save@v6
+              with:
+                  path: apps/ios/Packages/HushOSKit/.build
+                  key: ${{ steps.build.outputs.saved }}
             # Which tests ran and how long each took, to share them out anew.
             - name: Keep the reports
               if: ${{ !cancelled() }}
@@ -369,6 +434,41 @@ jobs:
                   overwrite: true
                   compression-level: 0
                   retention-days: 3
+
+    # GitHub's caches share 10 GB, and every push that is tested keeps a build. In a job of its own, which runs
+    # nothing from the repository, as it may delete. What fails here fails nothing.
+    kept-builds:
+        name: Drop older kept builds
+        needs: kit
+        if: ${{ !cancelled() && needs.kit.outputs.saved != '' }}
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        continue-on-error: true
+        permissions:
+            # Lists and deletes caches.
+            actions: write
+        steps:
+            # None before the new one is there, and neither that one nor one this run read.
+            - name: Delete those older than the one just kept
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+                  SAVED: ${{ needs.kit.outputs.saved }}
+                  READ_1: ${{ needs.kit.outputs.read-1 }}
+                  READ_2: ${{ needs.kit.outputs.read-2 }}
+              run: |
+                  gh cache list --ref refs/heads/main --key kit-build- --limit 100 --json id,key,ref,createdAt > kept.json
+                  jq -r '
+                      map(select(.ref == "refs/heads/main" and (.key | startswith("kit-build-"))))
+                      | (map(select(.key == env.SAVED)) | first | .createdAt) as $new
+                      | .[] | select($new != null and .createdAt < $new and (.key | IN(env.SAVED, env.READ_1, env.READ_2) | not))
+                      | "\(.id) \(.createdAt) \(.key)"' kept.json > older.txt
+                  echo "Kept: $SAVED"
+                  echo "To delete:"
+                  cat older.txt
+                  while read -r id _; do
+                      gh cache delete "$id" || echo "::warning title=Kept build not deleted::$id"
+                  done < older.txt
 
     # Nothing waits for these, so a failure on main must not go unseen: one open issue collects
     # them. Only a failure: a job no Mac took says nothing about the code.

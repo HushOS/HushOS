@@ -341,6 +341,18 @@ describe('The Mac jobs on main', () => {
         expect(lastTested([guide, passed], ...kit).tested).toBe('a');
     });
 
+    // What people install is compiled from nothing: a kept build is for kit.yml's tests alone.
+    test('no other workflow or action reads a kept build of the kit', async () => {
+        const named: string[] = [];
+        for await (const path of new Bun.Glob('{workflows,actions}/**/*.yml').scan(
+            new URL('../.github', import.meta.url).pathname,
+        )) {
+            const text = await Bun.file(new URL(`../.github/${path}`, import.meta.url)).text();
+            if (/kit-build-|HushOSKit\/\.build/.test(text)) named.push(path);
+        }
+        expect(named).toEqual(['workflows/kit.yml']);
+    });
+
     // A Mac the question leaves out could fail on main, and the next push would not test it again.
     test('main asks after each of them, by the names kit.yml gives them', async () => {
         const text = await Bun.file(
