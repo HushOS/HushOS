@@ -1,0 +1,44 @@
+apps/web/src/components/families/members.test.tsx
+  s_4677cab5ae2f49::t_72ae8502757af5 89-91
+  s_4677cab5ae2f49::t_7dbf736cab205b 198-205,463,489,519,527,544
+apps/web/src/lib/api/auth-log-routes.test.ts
+  s_4677cab5ae2f49::t_71d5b55ca879af 2,7-8,10-12,14,16-21,24-32
+apps/web/src/lib/api/request-bodies.test.ts
+  s_4677cab5ae2f49::t_e5dc5656b231e2 7-9,13-14,16-25,29,35,37,39,42,45-49,58,63,65-67,72-90,94-96,98-102,111-126,134-135,137-138,140-141,144-145,152-175,177-441
+apps/web/src/lib/api/response-errors.test.ts
+  s_4677cab5ae2f49::t_41d9ff868af898 9-11,13,16-28
+apps/web/src/lib/api/two-step-device.db.test.ts
+  s_4677cab5ae2f49::t_91777267bd56ad 1145
+apps/web/src/lib/api/two-step-keys.db.test.ts
+  s_4677cab5ae2f49::t_9135f1e0d17906 4,43,79,83-84,93,99-102,105,109,116,118-120
+apps/web/src/lib/api/two-step-off.db.test.ts
+  s_4677cab5ae2f49::t_c4983d2ed7ed08 1-2,5-8,42-62,64-79,81-93,95-110
+apps/web/src/lib/api/two-step-passkeys.db.test.ts
+  s_4677cab5ae2f49::t_324b1a47156ed4 119,182,243,345,368,786,792,816,848,877,892
+apps/web/src/lib/api/two-step-reseal.db.test.ts
+  s_4677cab5ae2f49::t_945f5124f36f7b 5,124-126,152,160-165,168,191-192
+apps/web/src/lib/api/two-step.db.test.ts
+  s_4677cab5ae2f49::t_ef776994436d7c 67,185,223,347,373,617,625,632,643,651,662,852,924,1193,1228,1253,1637,1727,1763,1783,1793,1808-1811
+apps/web/src/lib/api/version-time.db.test.ts
+  s_4677cab5ae2f49::t_6a7f7a5a40b9e5 3,20,23,38,50-52,54-75,77-96
+apps/web/src/lib/groups/removal.test.ts
+  s_4677cab5ae2f49::t_aa6e8646521531 725,727-743
+apps/web/src/test/auth-edge.server.ts
+  s_4677cab5ae2f49::t_a8cc3fd119eddc 475-532,591-593
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c4265d1071bcee4db115f0317c486611b7d07286",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
