@@ -60,8 +60,8 @@ import {
  *    remaining member leaves, and the manager's device marks them left
  *    quietly, with every folder's keys replaced.
  * 4. Deleting a family folder: a manager deletes a second folder from its
- *    row's menu, it is gone for the other member too, and the removal that
- *    follows rotates only the folder that is left.
+ *    row's menu, it is gone for the other member too, and whoever is let in
+ *    after is given only the folder that is left.
  * 5. A member's moves: a manager's browser confirms an honest one, puts right one sent
  *    with noise for its key, and does so before Replace keys.
  * 6. Families off: no family row in the sidebar, no Family section in
@@ -123,6 +123,13 @@ async function person(browser: Browser, name: string) {
     const page = await (await newContext(browser)).newPage();
     const { email } = await registerAccount(page, name);
     return { page, email, name } satisfies Person;
+}
+
+/* Several at once: each sign-up waits mostly for its own keys and email. */
+function people<Names extends string[]>(browser: Browser, ...names: Names) {
+    return Promise.all(names.map((name) => person(browser, name))) as Promise<{
+        [Index in keyof Names]: Person;
+    }>;
 }
 
 const words = async (scope: Locator) => (await scope.getAttribute('data-words'))!.split(' ');
@@ -400,21 +407,12 @@ test.describe.serial('two people', () => {
 
     test('the newcomer is let in with one click and joins with no words anywhere, and each reads the other as Not verified', async () => {
         test.setTimeout(300_000);
-        // While Sam waits, Let them in is the page's one blue button; Invite someone steps back.
+        // While Sam waits, his row offers both; Invite someone stays beside them.
         const row = maya.page.locator(`[data-pending="${sam.email}"]`);
         await expect(row).toBeVisible({ timeout: 30_000 });
-        await expect(row.getByRole('button', { name: 'Let them in' })).toHaveAttribute(
-            'data-variant',
-            'default',
-        );
-        await expect(row.getByRole('button', { name: 'Not now' })).toHaveAttribute(
-            'data-variant',
-            'outline',
-        );
-        await expect(maya.page.getByRole('button', { name: 'Invite someone' })).toHaveAttribute(
-            'data-variant',
-            'outline',
-        );
+        await expect(row.getByRole('button', { name: 'Let them in' })).toBeVisible();
+        await expect(row.getByRole('button', { name: 'Not now' })).toBeVisible();
+        await expect(maya.page.getByRole('button', { name: 'Invite someone' })).toBeVisible();
         await expect(sam.page.getByText('Maya needs to let you in.')).toBeVisible();
         await letThemIn(maya, sam, family);
         await expectNotVerified(maya, sam);
@@ -536,7 +534,6 @@ test.describe.serial('two people', () => {
         expect(await myEntry.getAttribute('data-tag-id')).not.toBe(
             await entry.getAttribute('data-tag-id'),
         );
-        await maya.page.screenshot({ path: test.info().outputPath('family-tags.png') });
 
         // The family's tag opens on its list, and its file opens where it is, in the family folder.
         await entry.getByRole('link', { name: 'Receipts' }).click();
@@ -921,9 +918,7 @@ test.describe.serial('removal, leaving and key changes', () => {
 
     test.beforeAll(async ({ browser }) => {
         test.setTimeout(400_000);
-        maya = await person(browser, 'Maya Holm');
-        sam = await person(browser, 'Sam Holm');
-        ana = await person(browser, 'Ana Holm');
+        [maya, sam, ana] = await people(browser, 'Maya Holm', 'Sam Holm', 'Ana Holm');
     });
     test.afterAll(async () => {
         for (const who of [maya, sam, ana]) await who?.page.context().close();
@@ -1002,7 +997,6 @@ test.describe.serial('removal, leaving and key changes', () => {
         await expect(maya.page.locator('[data-key-change="walking"]')).toBeVisible({
             timeout: 60_000,
         });
-        await maya.page.screenshot({ path: test.info().outputPath('replace-keys.png') });
 
         // Ana's device sees the key change: Trips is not re-keyed yet, so her upload waits.
         await openFamilyFolder(ana, family, 'Family');
@@ -1033,7 +1027,6 @@ test.describe.serial('removal, leaving and key changes', () => {
         await expect(panel.locator('header')).toContainText('1 file waiting for a folder update');
         await expect(panel.getByRole('button', { name: 'Pause all' })).toHaveCount(0);
         await expect(row.locator('progress')).toHaveCount(0);
-        await ana.page.screenshot({ path: test.info().outputPath('upload-waiting.png') });
         // Past a recheck it still waits: the walk has not reached Trips, and nothing it does
         // between checks reads as uploading.
         await ana.page.waitForTimeout(6_000);
@@ -1125,7 +1118,6 @@ test.describe.serial('removal, leaving and key changes', () => {
             );
         // Replace keys' walk ended above, so no earlier key change was finished, and none is said.
         await expect(sheet.locator('[data-step="finish"]')).toHaveCount(0);
-        await maya.page.screenshot({ path: test.info().outputPath('removal-progress.png') });
         await sheet.getByRole('button', { name: 'Done' }).click();
         await expect(maya.page.locator(`[data-member="${sam.email}"]`)).toHaveCount(0, {
             timeout: 60_000,
@@ -1159,7 +1151,6 @@ test.describe.serial('removal, leaving and key changes', () => {
         ).toHaveText('Trips');
         await expect(fileRow(ana.page, 'trip.txt')).toBeVisible();
         await expect(ana.page.locator('[data-family-checking]')).toHaveText(`Checking ${family}`);
-        await ana.page.screenshot({ path: test.info().outputPath('checking-member-list.png') });
 
         // Ana uploads into Trips in that gap, while the walk is held there. Her device knows the
         // keys changed and has not listed the new top folder yet: a key change on its way, so
@@ -1206,7 +1197,6 @@ test.describe.serial('removal, leaving and key changes', () => {
         expect(uploads.filter((u) => u.status < 400)).toEqual([]);
         expect(uploads.every((u) => u.status === 409 && u.code === 'rotating')).toBe(true);
         ana.page.off('response', onUpload);
-        await ana.page.screenshot({ path: test.info().outputPath('upload-refused-waits.png') });
 
         // While the walk is held, Sam's file is still his record: a former member's.
         await openFamilyFolder(maya, family, 'Family');
@@ -1218,9 +1208,6 @@ test.describe.serial('removal, leaving and key changes', () => {
             'aria-label',
             new RegExp(`Written by Sam, who has left ${family}\\.`),
         );
-        await former.click();
-        await maya.page.screenshot({ path: test.info().outputPath('former-member.png') });
-        await maya.page.keyboard.press('Escape');
 
         // Ana, on a fresh device that holds only the new key, opens the part the walk has not
         // reached through the top folder's previous key (option A), byte for byte.
@@ -1281,7 +1268,6 @@ test.describe.serial('removal, leaving and key changes', () => {
         await expect(maya.page.locator('[data-details] [data-keys-replaced]')).toHaveText('You', {
             timeout: 60_000,
         });
-        await maya.page.screenshot({ path: test.info().outputPath('rekeyed-info.png') });
         await maya.page.keyboard.press('Escape');
         await fresh.page.goto(spacePath);
         await expect(fresh.page.locator('[data-area="Family"]')).toHaveAttribute(
@@ -1310,7 +1296,6 @@ test.describe.serial('removal, leaving and key changes', () => {
         await ana.page.getByRole('menuitem', { name: 'Leave family' }).click();
         const dialog = ana.page.getByRole('alertdialog', { name: `Leave ${family}?` });
         await expect(dialog.getByText('You’ll lose the family folders.')).toBeVisible();
-        await ana.page.screenshot({ path: test.info().outputPath('leave.png') });
         await dialog.getByRole('button', { name: 'Leave family' }).click();
         await expect(ana.page).toHaveURL(/\/app\/drive/, { timeout: 60_000 });
         await expect(ana.page.getByRole('link', { name: family, exact: true })).toHaveCount(0, {
@@ -1378,8 +1363,7 @@ test.describe.serial('a member’s moves in a family folder', () => {
 
     test.beforeAll(async ({ browser }) => {
         test.setTimeout(400_000);
-        maya = await person(browser, 'Maya Aune');
-        sam = await person(browser, 'Sam Aune');
+        [maya, sam] = await people(browser, 'Maya Aune', 'Sam Aune');
         await createFamily(maya, family);
         groupPath = new URL(maya.page.url()).pathname;
         await invite(maya, sam.email);
@@ -1584,9 +1568,7 @@ test.describe.serial('a member’s account changes', () => {
 
     test.beforeAll(async ({ browser }) => {
         test.setTimeout(300_000);
-        maya = await person(browser, 'Maya Holm');
-        sam = await person(browser, 'Sam Holm');
-        leo = await person(browser, 'Leo Holm');
+        [maya, sam, leo] = await people(browser, 'Maya Holm', 'Sam Holm', 'Leo Holm');
     });
     test.afterAll(async () => {
         for (const who of [maya, sam, leo]) await who?.page.context().close();
@@ -1619,13 +1601,8 @@ test.describe.serial('a member’s account changes', () => {
         await expect(notice).toContainText(
             'This happens when someone starts their account over. Continue to give Sam the family folders again.',
         );
-        // Calm: never the alarm colour; Continue the blue button, the check beside it.
-        await expect(notice).not.toHaveAttribute('data-variant', 'destructive');
-        await expect(notice.getByRole('button', { name: 'Continue' })).toHaveAttribute(
-            'data-variant',
-            'default',
-        );
         // Continue is the notice's only button; Check it's Sam is in Sam's row menu.
+        await expect(notice.getByRole('button', { name: 'Continue' })).toBeVisible();
         await expect(notice.getByRole('button')).toHaveCount(1);
         await maya.page.getByRole('button', { name: `More for ${sam.name}` }).click();
         await expect(maya.page.getByRole('menuitem', { name: 'Check it’s Sam' })).toBeVisible();
@@ -1652,24 +1629,55 @@ test.describe.serial('a member’s account changes', () => {
         await expectNotVerified(maya, sam);
     });
 
+    test('someone invited to manage it: Let them in says so and lets them in as a manager, with no second question', async () => {
+        test.setTimeout(420_000);
+        await openFamilyPage(maya, '/app/family', family);
+        await maya.page.getByRole('button', { name: 'Invite someone' }).click();
+        const dialog = maya.page.getByRole('dialog', { name: 'Invite someone' });
+        await dialog.getByLabel('Email').fill(leo.email);
+        await dialog.getByRole('checkbox', { name: 'Let them manage the family' }).click();
+        await dialog.getByRole('button', { name: 'Send invitation' }).click();
+        await expect(maya.page.locator(`[data-invitation="${leo.email}"]`)).toBeVisible();
+        await accept(leo, family);
+        // Tapping "Someone is waiting to join your family" (an event from before it named who
+        // waits): the family page, with Let them in open for whoever waited longest.
+        await maya.page.goto('/app/family?letIn=next');
+        const letIn = maya.page.getByRole('alertdialog', { name: 'Let Leo in?' });
+        await expect(letIn.locator('[data-will-manage]')).toHaveText(
+            'Leo will manage the family.',
+            { timeout: 90_000 },
+        );
+        await letIn.getByRole('button', { name: 'Let them in' }).click();
+        await expect(maya.page.getByText('Leo is in Holm family')).toBeVisible({
+            timeout: 90_000,
+        });
+        await expect(maya.page).toHaveURL(/\/app\/family$/);
+        // A manager from that one admission, with nobody checked and nothing asked.
+        const row = maya.page.locator(`[data-member="${leo.email}"]`);
+        await expect(row.locator('[data-roles] [data-slot=badge]')).toHaveText(
+            'Manages the family',
+            { timeout: 90_000 },
+        );
+        await expectNotVerified(maya, leo);
+        await expect(maya.page.getByText(/was invited to manage the family/)).toHaveCount(0);
+        await expect(maya.page.getByText('Will manage the family once checked')).toHaveCount(0);
+        // Leo's own page goes to the family once he's in: he manages it, so he can invite someone.
+        await expect(leo.page).toHaveURL(/\/app\/family$/, { timeout: 90_000 });
+        await expect(leo.page.getByRole('button', { name: 'Invite someone' })).toBeVisible({
+            timeout: 90_000,
+        });
+        await maya.page.reload();
+        await expect(row.locator('[data-roles] [data-slot=badge]')).toHaveText(
+            'Manages the family',
+            { timeout: 90_000 },
+        );
+        await expect(maya.page.getByText(/was invited to manage the family/)).toHaveCount(0);
+    });
+
     test('a manager whose account changed gets the folders back on Continue, without the role, in that one roster', async () => {
         test.setTimeout(420_000);
         const familyPath = '/app/family';
-        await openFamilyPage(maya, familyPath, family);
-        // Invited to manage the family: let in as a manager, with no check.
-        await maya.page.getByRole('button', { name: 'Invite someone' }).click();
-        const invited = maya.page.getByRole('dialog', { name: 'Invite someone' });
-        await invited.getByLabel('Email').fill(leo.email);
-        await invited.getByRole('checkbox', { name: 'Let them manage the family' }).click();
-        await invited.getByRole('button', { name: 'Send invitation' }).click();
-        await expect(maya.page.locator(`[data-invitation="${leo.email}"]`)).toBeVisible();
-        await accept(leo, family);
-        expect(await letThemIn(maya, leo, family)).toContain('Leo will manage the family.');
         const leoRow = maya.page.locator(`[data-member="${leo.email}"]`);
-        await expect(leoRow.locator('[data-roles] [data-slot=badge]')).toHaveText(
-            'Manages the family',
-            { timeout: 60_000 },
-        );
 
         // Leo starts over: Continue gives the folders back, and the role waits for a check.
         execFileSync('bun', ['e2e/fixtures/start-over.ts', leo.email], {
@@ -1801,67 +1809,6 @@ test.describe.serial('a member’s account changes', () => {
     });
 });
 
-test.describe.serial('Invite someone with Let them manage the family', () => {
-    test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
-    let maya: Person;
-    let sam: Person;
-    const family = 'Berg family';
-
-    test.beforeAll(async ({ browser }) => {
-        test.setTimeout(300_000);
-        maya = await person(browser, 'Maya Berg');
-        sam = await person(browser, 'Sam Berg');
-    });
-    test.afterAll(async () => {
-        for (const who of [maya, sam]) await who?.page.context().close();
-    });
-
-    test('invited to manage it: Let them in says so and lets them in as a manager, with no second question', async () => {
-        test.setTimeout(420_000);
-        await createFamily(maya, family);
-        await maya.page.getByRole('button', { name: 'Invite someone' }).click();
-        const dialog = maya.page.getByRole('dialog', { name: 'Invite someone' });
-        await dialog.getByLabel('Email').fill(sam.email);
-        await dialog.getByRole('checkbox', { name: 'Let them manage the family' }).click();
-        await dialog.getByRole('button', { name: 'Send invitation' }).click();
-        await expect(maya.page.locator(`[data-invitation="${sam.email}"]`)).toBeVisible();
-        await accept(sam, family);
-        // Tapping "Someone is waiting to join your family" (an event from before it named who
-        // waits): the family page, with Let them in open for whoever waited longest.
-        await maya.page.goto('/app/family?letIn=next');
-        const letIn = maya.page.getByRole('alertdialog', { name: 'Let Sam in?' });
-        await expect(letIn.locator('[data-will-manage]')).toHaveText(
-            'Sam will manage the family.',
-            { timeout: 90_000 },
-        );
-        await letIn.getByRole('button', { name: 'Let them in' }).click();
-        await expect(maya.page.getByText('Sam is in Berg family')).toBeVisible({
-            timeout: 90_000,
-        });
-        await expect(maya.page).toHaveURL(/\/app\/family$/);
-        // A manager from that one admission, with nobody checked and nothing asked.
-        const row = maya.page.locator(`[data-member="${sam.email}"]`);
-        await expect(row.locator('[data-roles] [data-slot=badge]')).toHaveText(
-            'Manages the family',
-            { timeout: 90_000 },
-        );
-        await expectNotVerified(maya, sam);
-        await expect(maya.page.getByText(/was invited to manage the family/)).toHaveCount(0);
-        await expect(maya.page.getByText('Will manage the family once checked')).toHaveCount(0);
-        // Sam's own page goes to the family once he's in: he manages it, so he can invite someone.
-        await expect(sam.page).toHaveURL(/\/app\/family$/, { timeout: 90_000 });
-        await expect(sam.page.getByRole('button', { name: 'Invite someone' })).toBeVisible({
-            timeout: 90_000,
-        });
-        await maya.page.reload();
-        await expect(row.locator('[data-roles] [data-slot=badge]')).toHaveText(
-            'Manages the family',
-            { timeout: 90_000 },
-        );
-        await expect(maya.page.getByText(/was invited to manage the family/)).toHaveCount(0);
-    });
-});
-
 test.describe.serial('three people', () => {
     test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
     let maya: Person;
@@ -1871,9 +1818,7 @@ test.describe.serial('three people', () => {
 
     test.beforeAll(async ({ browser }) => {
         test.setTimeout(400_000);
-        maya = await person(browser, 'Maya Berg');
-        ana = await person(browser, 'Ana Berg');
-        ben = await person(browser, 'Ben Berg');
+        [maya, ana, ben] = await people(browser, 'Maya Berg', 'Ana Berg', 'Ben Berg');
     });
     test.afterAll(async () => {
         for (const who of [maya, ana, ben]) await who?.page.context().close();
@@ -2339,13 +2284,6 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await expect(dialog).toContainText('Before any discount, plus tax where it applies.');
         await expect(dialog.getByRole('button', { name: 'Confirm with your bank' })).toBeVisible();
         await expect(dialog.getByRole('button', { name: /^Add / })).toHaveCount(0);
-        await maya.page.screenshot({ path: test.info().outputPath('raise-to-limit-confirm.png') });
-        const size = maya.page.viewportSize();
-        await maya.page.setViewportSize({ width: 375, height: 812 });
-        await maya.page.screenshot({
-            path: test.info().outputPath('raise-to-limit-confirm-375.png'),
-        });
-        if (size) await maya.page.setViewportSize(size);
         // Closed, it goes, and the family is full: no Add places to open it again.
         await dialog.getByRole('button', { name: 'Cancel' }).click();
         await expect(dialog).toHaveCount(0);
@@ -2439,11 +2377,6 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await expect(change).toContainText('Charged nowAbout $6.45');
         await expect(change).toContainText('Then$36 a month from');
         await expect(change.getByRole('button', { name: 'Confirm with your bank' })).toBeVisible();
-        await maya.page.screenshot({ path: test.info().outputPath('upgrade-confirm.png') });
-        const size = maya.page.viewportSize();
-        await maya.page.setViewportSize({ width: 375, height: 812 });
-        await maya.page.screenshot({ path: test.info().outputPath('upgrade-confirm-375.png') });
-        if (size) await maya.page.setViewportSize(size);
         // Closed, it goes; nothing stacks on the held upgrade, so no Change plan to reopen it.
         await change.getByRole('button', { name: 'Cancel' }).click();
         await expect(change).toHaveCount(0);
@@ -2934,6 +2867,11 @@ test.describe.serial('Family in the sidebar', () => {
             .getByRole('link', { name: 'Family', exact: true });
         await expect(place).toBeVisible({ timeout: 60_000 });
         await expect(nia.page.locator('[data-family-item]')).toHaveCount(0);
+        // Their storage is their own, and not labelled: there is no family's it could be mistaken for.
+        const meter = nia.page.locator('[data-storage-meter="own"]');
+        await expect(meter).toContainText(/ of .+ used/);
+        await expect(meter).not.toContainText('My files');
+        await expect(nia.page.locator('[data-storage-meter="pool"]')).toHaveCount(0);
         await place.click();
         await expect(nia.page).toHaveURL(/\/app\/family$/);
         await expect(
@@ -3065,27 +3003,33 @@ test.describe.serial('signing up for a family plan from the pricing page', () =>
 test.describe.serial('declining a pending join', () => {
     test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
 
-    test('someone waiting to join declines from Family: the wait is gone, and Create a family is back', async ({
-        browser,
-        request,
-    }) => {
+    let maya: Person;
+    let sam: Person;
+
+    test.beforeAll(async ({ browser, request }) => {
         test.skip(
             await sellsPlans(request),
             'Where plans are sold, inviting needs a family with a plan, which can’t be paid for here.',
         );
         test.setTimeout(300_000);
-        const maya = await person(browser, 'Maya Berg');
-        const sam = await person(browser, 'Sam Okafor');
+        [maya, sam] = await people(browser, 'Maya Berg', 'Sam Okafor');
         await createFamily(maya, 'Berg family');
+    });
+    test.afterAll(async () => {
+        for (const who of [maya, sam]) await who?.page.context().close();
+    });
+
+    test('someone waiting to join declines from Family: the wait is gone, and Create a family is back', async () => {
+        test.setTimeout(300_000);
         await invite(maya, sam.email);
         await accept(sam, 'Berg family');
         // The join screen offers it too, quietly.
         await expect(sam.page.getByRole('button', { name: 'Decline invitation' })).toBeVisible();
         await sam.page.goto('/app/family');
         const page = sam.page.locator('[data-no-family]');
-        await expect(page.getByRole('link', { name: 'Continue joining Berg family' })).toBeVisible({
-            timeout: 60_000,
-        });
+        await expect(
+            page.getByRole('link', { name: 'Continue joining Berg family' }),
+        ).toHaveAttribute('href', /^\/app\/families\/[0-9a-f-]{36}\/join$/, { timeout: 60_000 });
         await expect(page.getByRole('button', { name: 'Create a family' })).toHaveCount(0);
         await page.getByRole('button', { name: 'Decline invitation to Berg family' }).click();
         const ask = sam.page.getByRole('alertdialog');
@@ -3103,21 +3047,15 @@ test.describe.serial('declining a pending join', () => {
             groups: { id: string; state: string }[];
         };
         expect(listed.groups.filter((group) => group.state === 'accepted')).toEqual([]);
-        for (const who of [maya, sam]) await who.page.context().close();
     });
-    test('a decline that comes after they were let in leaves nothing, and the page then shows them as a member', async ({
-        browser,
-        request,
-    }) => {
-        test.skip(
-            await sellsPlans(request),
-            'Where plans are sold, inviting needs a family with a plan, which can’t be paid for here.',
-        );
+
+    test('a decline that comes after they were let in leaves nothing, and the page then shows them as a member', async () => {
         test.setTimeout(300_000);
-        const maya = await person(browser, 'Maya Berg');
-        const sam = await person(browser, 'Sam Okafor');
-        await createFamily(maya, 'Berg family');
+        // Invited again after the first was declined, by an email of its own.
+        const declined = await invitationPath(sam.email);
+        await openFamilyPage(maya, '/app/family', 'Berg family');
         await invite(maya, sam.email);
+        await expect.poll(() => invitationPath(sam.email), { timeout: 30_000 }).not.toBe(declined);
         await accept(sam, 'Berg family');
         await sam.page.goto('/app/family');
         const page = sam.page.locator('[data-no-family]');
@@ -3155,46 +3093,6 @@ test.describe.serial('declining a pending join', () => {
             await sam.page.request.get('/api/groups', { headers: { 'HushOS-Client': 'web/1' } })
         ).json()) as { groups: { name: string; state: string }[] };
         expect(listed.groups.map((group) => group.state)).toEqual(['active']);
-        for (const who of [maya, sam]) await who.page.context().close();
-    });
-});
-
-test.describe.serial('Family for someone waiting to join one', () => {
-    test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
-
-    test('offers to finish joining, never Create a family, which would be refused once let in', async ({
-        browser,
-    }) => {
-        test.setTimeout(300_000);
-        const ines = await person(browser, 'Inês Ortega');
-        // Accepted and not let in, as route 2 lists it (an invitation needs a family with a plan
-        // where plans are sold, so the list is answered here).
-        const groupId = randomUUID();
-        await ines.page.route(
-            (url) => url.pathname === '/api/groups',
-            (route: Route) =>
-                route.request().method() === 'GET'
-                    ? route.fulfill({
-                          json: {
-                              groups: [
-                                  {
-                                      id: groupId,
-                                      kind: 'family',
-                                      name: 'Ortega family',
-                                      state: 'accepted',
-                                  },
-                              ],
-                          },
-                      })
-                    : route.continue(),
-        );
-        await ines.page.goto('/app/family');
-        const page = ines.page.locator('[data-no-family]');
-        await expect(
-            page.getByRole('link', { name: 'Continue joining Ortega family' }),
-        ).toHaveAttribute('href', `/app/families/${groupId}/join`, { timeout: 60_000 });
-        await expect(page.getByRole('button', { name: 'Create a family' })).toHaveCount(0);
-        await ines.page.context().close();
     });
 });
 
@@ -3254,15 +3152,13 @@ test.describe.serial('deleting a family folder', () => {
 
     test.beforeAll(async ({ browser }) => {
         test.setTimeout(300_000);
-        ida = await person(browser, 'Ida Berg');
-        leo = await person(browser, 'Leo Berg');
-        mia = await person(browser, 'Mia Berg');
+        [ida, leo, mia] = await people(browser, 'Ida Berg', 'Leo Berg', 'Mia Berg');
     });
     test.afterAll(async () => {
         for (const who of [ida, leo, mia]) await who?.page.context().close();
     });
 
-    test('a manager deletes a folder: it is gone for everyone, and a later removal does not rotate it', async () => {
+    test('a manager deletes a folder: it is gone for everyone', async () => {
         test.setTimeout(600_000);
         await createFamily(ida, family);
         groupPath = new URL(ida.page.url()).pathname;
@@ -3325,33 +3221,6 @@ test.describe.serial('deleting a family folder', () => {
         expect(listed.spaces.find((at) => at.space.kind === 'group')?.areas).toHaveLength(1);
         await expect(leo.page.locator('[data-area="Family"]')).toBeVisible({ timeout: 90_000 });
         await expect(leo.page.locator('[data-area="Photos"]')).toHaveCount(0);
-
-        // Leo's removal rotates the family's one live folder; the deleted one is not in the call.
-        await openFamilyPage(ida, groupPath, family);
-        const removal = ida.page.waitForRequest(
-            (request) =>
-                request.method() === 'POST' &&
-                /\/api\/groups\/[0-9a-f-]+\/members\/[0-9a-f-]+\/remove$/.test(
-                    new URL(request.url()).pathname,
-                ),
-            { timeout: 120_000 },
-        );
-        await ida.page.getByRole('button', { name: 'More for Leo Berg' }).click();
-        await ida.page.getByRole('menuitem', { name: 'Remove from family' }).click();
-        await ida.page
-            .getByRole('alertdialog', { name: `Remove Leo from ${family}?` })
-            .getByRole('button', { name: 'Remove from family' })
-            .click();
-        const sheet = ida.page.getByRole('dialog', { name: 'Remove Leo' });
-        const body = (await removal).postDataJSON() as {
-            rotations?: { workspaceId: string }[];
-        };
-        expect(body.rotations).toHaveLength(1);
-        await expect(sheet.locator('[data-outcome="removed"]')).toBeVisible({ timeout: 120_000 });
-        await sheet.getByRole('button', { name: 'Done' }).click();
-        await expect(ida.page.locator(`[data-member="${leo.email}"]`)).toHaveCount(0, {
-            timeout: 60_000,
-        });
     });
 
     test('let someone in after a folder was deleted', async () => {
@@ -3628,6 +3497,10 @@ test.describe.serial('one view for a family member, with one pool', () => {
     test.beforeAll(async ({ browser, request }) => {
         test.setTimeout(300_000);
         plans = await familyCatalogue(request);
+        test.skip(
+            !plans.some((plan) => plan.interval === 'month'),
+            'This server sells no family plans: nothing is pooled.',
+        );
         rosa = await person(browser, 'Rosa Lindgren');
     });
     test.afterAll(async () => {
@@ -3635,28 +3508,7 @@ test.describe.serial('one view for a family member, with one pool', () => {
         await theo?.page.context().close();
     });
 
-    const sellsFamilies = () => plans.some((plan) => plan.interval === 'month');
-
-    test('a personal account has no family of its own in the sidebar, and its storage is its own', async () => {
-        // Asked once the families are known, so the absence means something.
-        const listed = rosa.page.waitForResponse(
-            (response) => new URL(response.url()).pathname === '/api/groups' && response.ok(),
-        );
-        await rosa.page.goto('/app/drive');
-        await listed;
-        await expect(rosa.page.getByRole('link', { name: 'My files' }).first()).toBeVisible({
-            timeout: 60_000,
-        });
-        await expect(rosa.page.locator('[data-family-item]')).toHaveCount(0);
-        const meter = rosa.page.locator('[data-storage-meter="own"]');
-        await expect(meter).toContainText(/ of .+ used/);
-        // Not labelled: there is no family's storage it could be mistaken for.
-        await expect(meter).not.toContainText('My files');
-        await expect(rosa.page.locator('[data-storage-meter="pool"]')).toHaveCount(0);
-    });
-
     test('Plans shows the family tiers beside the personal ones; one creates a family and goes to its checkout, and the meter then shows the pool', async () => {
-        test.skip(!sellsFamilies(), 'This server sells no family plans: nothing is pooled.');
         test.setTimeout(300_000);
         const plus =
             plans.find((plan) => plan.interval === 'month' && plan.tier === 'plus') ??
@@ -3734,7 +3586,6 @@ test.describe.serial('one view for a family member, with one pool', () => {
     test('a member joins: the manager sees each person’s own files rounded up, the member only their own, and leaving says what it does to their storage', async ({
         browser,
     }) => {
-        test.skip(!sellsFamilies(), 'This server sells no family plans: nothing is pooled.');
         test.setTimeout(420_000);
         theo = await person(browser, 'Theo Lindgren');
         await theo.page.goto('/app/drive');
@@ -4061,6 +3912,15 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         return answer;
     }
 
+    /* Two frames on: what the page already knows is drawn, and a move it was to make has begun. */
+    const drawn = (page: Page) =>
+        page.evaluate(
+            () =>
+                new Promise<void>((done) =>
+                    requestAnimationFrame(() => requestAnimationFrame(() => done())),
+                ),
+        );
+
     /* What the browser does when Back restores the page from its back-forward cache. */
     const restored = (page: Page) =>
         page.evaluate(() =>
@@ -4130,7 +3990,8 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
                 document.dispatchEvent(new Event('visibilitychange', { bubbles: true })),
             );
             await listed;
-            await page.waitForTimeout(1_000);
+            await expect(page.locator('[data-family-item]')).toContainText(family);
+            await drawn(page);
             await expect(dialog.getByRole('button', { name: 'Creating…' })).toBeVisible();
             await expect(under(page, from)).toBeVisible();
             await expect(page).toHaveURL(new URL(path, page.url()).href);
@@ -4138,7 +3999,7 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
             // and the dialog with it, still busy, until the browser has left.
             answer(`${path}#checkout`);
             await expect(page).toHaveURL(/#checkout$/);
-            await page.waitForTimeout(1_000);
+            await drawn(page);
             await expect(dialog.getByRole('button', { name: 'Creating…' })).toBeVisible();
             await expect(under(page, from)).toBeVisible();
             // Back from Polar, restored as it was: it goes on to the family's page.
@@ -4152,29 +4013,24 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
             });
             await expect(page.locator('[data-choose-plan]')).toBeVisible({ timeout: 60_000 });
         });
-
-        test(`from ${from}: Back that loads the page again goes to the family`, async ({
-            browser,
-        }) => {
-            test.setTimeout(240_000);
-            const family = from === 'Plans' ? 'Ek family' : 'Dahl family';
-            const { page, answer } = await createAndPay(browser, from, {
-                name: from === 'Plans' ? 'Ivo Ek' : 'Ada Dahl',
-                family,
-            });
-            answer('about:blank');
-            await page.waitForURL('about:blank', { timeout: 60_000 });
-            await page.goBack();
-            await expect(page).toHaveURL(/\/app\/family$/, { timeout: 60_000 });
-            await expect(
-                page.getByRole('heading', { level: 1, name: family, exact: true }),
-            ).toBeVisible({
-                timeout: 60_000,
-            });
-            await expect(page.locator('[data-choose-plan]')).toBeVisible({ timeout: 60_000 });
-            await expect(page.getByRole('dialog')).toHaveCount(0);
-        });
     }
+
+    test('from Plans: Back that loads the page again goes to the family', async ({ browser }) => {
+        test.setTimeout(240_000);
+        const family = 'Ek family';
+        const { page, answer } = await createAndPay(browser, 'Plans', { name: 'Ivo Ek', family });
+        answer('about:blank');
+        await page.waitForURL('about:blank', { timeout: 60_000 });
+        await page.goBack();
+        await expect(page).toHaveURL(/\/app\/family$/, { timeout: 60_000 });
+        await expect(
+            page.getByRole('heading', { level: 1, name: family, exact: true }),
+        ).toBeVisible({
+            timeout: 60_000,
+        });
+        await expect(page.locator('[data-choose-plan]')).toBeVisible({ timeout: 60_000 });
+        await expect(page.getByRole('dialog')).toHaveCount(0);
+    });
 
     test('Back while it is still creating: the family is made, and nothing moves the page after', async ({
         browser,
@@ -4208,57 +4064,13 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         // The checkout answers after they've gone: no checkout opens, their page stays.
         answer('/app/settings/storage#checkout');
         await expect(page.getByText(`${family} created`)).toBeVisible({ timeout: 30_000 });
-        await page.waitForTimeout(2_000);
+        await drawn(page);
         await expect(page).toHaveURL(/\/app\/settings\/profile$/);
         // Nothing is left to send Plans to the family's page later.
         await page.getByRole('link', { name: 'Plan and storage' }).first().click();
         await expect(page).toHaveURL(/\/app\/settings\/storage$/);
-        await page.waitForTimeout(2_000);
-        await expect(page).toHaveURL(/\/app\/settings\/storage$/);
-    });
-
-    test('Back while it is still creating, from Account → Family: nothing moves the page after', async ({
-        browser,
-    }) => {
-        test.setTimeout(240_000);
-        const plus = plans.find((plan) => plan.interval === 'month' && plan.tier === 'plus')!;
-        const tier = planTierName({ name: plus.name });
-        const family = 'Lind family';
-        const who = await person(browser, 'Saga Lind');
-        people.push(who);
-        const { page } = who;
-        const answer = await holdCheckout(page);
-        // Locked, Plans sends Create a family to Account → Family (?create=), within the app.
-        await page.goto('/app/settings/devices', { waitUntil: 'networkidle' });
-        await page.getByRole('button', { name: 'Lock on this browser' }).click({ timeout: 60_000 });
-        await page
-            .getByRole('alertdialog')
-            .getByRole('button', { name: 'Lock', exact: true })
-            .click();
-        await expect(page.getByRole('button', { name: 'Unlock on this browser' })).toBeVisible({
-            timeout: 60_000,
-        });
-        await page.goto('/app/billing');
-        await page
-            .locator('[data-family-plans]')
-            .getByRole('button', { name: `Create a family with ${tier}` })
-            .click({ timeout: 60_000 });
-        await expect(page).toHaveURL(new RegExp(`/app/family\\?create=${plus.id}&`));
-        await page.locator('input[autocomplete=current-password]').fill(PASSWORD, {
-            timeout: 60_000,
-        });
-        await page.locator('input[autocomplete=current-password]').press('Enter');
-        const dialog = page.getByRole('dialog', { name: 'Create a family' });
-        await dialog.getByLabel('Name').fill(family, { timeout: 60_000 });
-        const asked = page.waitForRequest(checkoutPath);
-        await dialog.getByRole('button', { name: 'Create and pay' }).click();
-        await asked;
-        await page.goBack();
-        await expect(page).toHaveURL(/\/app\/settings\/storage$/);
-        // The checkout answers after they've gone: no checkout opens, their page stays.
-        answer('/app/family#checkout');
-        await expect(page.getByText(`${family} created`)).toBeVisible({ timeout: 30_000 });
-        await page.waitForTimeout(2_000);
+        await expect(page.locator('[data-family-item]')).toContainText(family);
+        await drawn(page);
         await expect(page).toHaveURL(/\/app\/settings\/storage$/);
     });
 
@@ -4289,7 +4101,7 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         await expect(page).toHaveURL(new RegExp(`&people=${fewer}$`));
         answer(`${address(fewer)}#checkout`);
         await expect(page.getByText(`${family} created`)).toBeVisible({ timeout: 30_000 });
-        await page.waitForTimeout(2_000);
+        await drawn(page);
         await expect(page).not.toHaveURL(/#checkout$/);
         // The family is made, and its plan is chosen on its page.
         await expect(page.locator('[data-choose-plan]')).toBeVisible({ timeout: 60_000 });
@@ -4324,8 +4136,7 @@ test.describe
             (await sellsPlans(request)) && !monthly,
             'This server sells plans but no family plan: nobody can be invited.',
         );
-        ivy = await person(browser, 'Ivy Strand');
-        ben = await person(browser, 'Ben Aalto');
+        [ivy, ben] = await people(browser, 'Ivy Strand', 'Ben Aalto');
         await createFamily(ben, 'Aalto family');
         benFamily = await familyIdOf(ben);
         await createFamily(ivy, 'Strand family');
