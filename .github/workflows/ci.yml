@@ -324,7 +324,7 @@ jobs:
               run: bun test ./scripts/
             # The lists `bun run verify` chooses by (e2e/areas.ts): a new spec missing there fails here.
             - name: Every browser spec has its area
-              run: bun run verify --base HEAD --list
+              run: bun run verify --base HEAD --all --list
             # Loads every browser spec without a server or a browser: an import Bun can't resolve
             # or a spec that throws at load fails here, not in each browser job with no test run.
             - name: Browser specs load
