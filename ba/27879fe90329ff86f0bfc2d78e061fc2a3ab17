@@ -1,0 +1,41 @@
+.github/actions/ios-toolchain/action.yml
+  s_4677cab5ae2f49::t_9bec6e2b36c61f 12
+.github/actions/ios-toolchain/core/action.yml
+  s_4677cab5ae2f49::t_bfac3c35fac613 1-52
+.github/workflows/kit.yml
+  s_01f69efdba56ca::t_e90c3c071dea1e 3-5,27,46,53-54,60,62-64,66,71,75,78,82,85,155-156,162-163,174-177,184,194-195,198,219-223,231,233-247,249,251,255,257-265,268,270,273-275,279,284-288,290-299,301-303,305,316-323,327,335,337-338,341-342,344,350-351,356,363,377,395
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_66a3d3921c72b8 712,716-718
+apps/ios/scripts/build-core.sh
+  s_4677cab5ae2f49::t_fd96f35f6bcf09 30-31
+docs/client-design.md
+  s_4677cab5ae2f49::t_d259761edc23b7 338
+scripts/ci-runs.test.ts
+  s_4677cab5ae2f49::t_dba7fe3ee12339 9,224-225,278-291,294-308,315-322,325-327,330-345,349-371
+scripts/ci-runs.ts
+  s_4677cab5ae2f49::t_6c67798373722f 121-128,146,154-159,167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ba27879fe90329ff86f0bfc2d78e061fc2a3ab17",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
