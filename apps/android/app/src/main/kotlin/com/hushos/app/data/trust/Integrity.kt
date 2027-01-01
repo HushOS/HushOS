@@ -563,3 +563,6 @@ class TrustUnavailable(cause: Throwable? = null, again: Boolean = false) :
         ?: "HushOS couldn’t check who wrote it, so nothing was changed. ${if (again) "It tries" else "Try"} again later.") {
     init { cause?.let { initCause(it) } }
 }
+
+/** Only for a timing run. */
+internal fun timingTrial() = 7
