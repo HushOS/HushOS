@@ -1,0 +1,14 @@
+.github/workflows/webkit.yml
+  h_f7ba60a6997566 54
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2422fcc7d08d7d9d4a9228a88620d1b6c1f67884",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
