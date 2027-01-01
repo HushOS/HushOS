@@ -1,0 +1,27 @@
+.github/try/compile.sh
+  s_4677cab5ae2f49::t_f5db00b25bd831 1-51
+.github/try/rust.sh
+  s_4677cab5ae2f49::t_368f8ba07ab8e8 1-12
+.github/try/tests.gradle
+  s_4677cab5ae2f49::t_7ab94790c7a9dc 1-16
+.github/try/tests.sh
+  s_4677cab5ae2f49::t_35c2f6a6df41e9 1-21
+.github/workflows/try-ten-minutes.yml
+  s_4677cab5ae2f49::t_5967abb2812d45 1-139
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7c9a1a677f1cf30777788f3b8058d935e7fb7546",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
