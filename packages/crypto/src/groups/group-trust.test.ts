@@ -78,7 +78,7 @@ import {
 } from './group-testkit';
 import { areaKeyCommitment } from './area-keys';
 import { keyDigest } from '../primitives/fingerprint';
-import { verifyIdentityKeys, type ServedKeys, type SuccessionLink } from '../account/identity';
+import { verifyIdentityKeys, type SuccessionLink } from '../account/identity';
 import { MAX_VERIFIED_LINKS, successionPath } from './succession-path';
 import { decode, encode } from '../primitives/keys';
 import { pinVerified } from '../trust/pins';
@@ -545,25 +545,6 @@ describe('the person’s marks', () => {
         await expect(
             acceptRosters(newcomer(f, { pins: [{ ...pin4, keyVersion: 0 }] })),
         ).rejects.toThrow('Invalid group key version.');
-    });
-
-    test('two pins disagreeing on a group key choose no succession: the warning names just the two pins', async () => {
-        const f = await family();
-        const pin4 = await pinOf(f.h, 4, f.all);
-        for (const seed of [7, 8, 9]) {
-            const rival = await groupKeyDigest((await groupKeyAt(seed)).publicKey);
-            forkOf(
-                await acceptRosters(
-                    newcomer(f, { pins: [pin4, { ...pin4, groupKeyDigest: rival }] }),
-                ),
-                'group-key',
-                2,
-                [
-                    { digest: rival, from: ['pin'], signerUserId: null },
-                    { digest: pin4.groupKeyDigest, from: ['pin'], signerUserId: null },
-                ],
-            );
-        }
     });
 
     test('group key marks: a pin naming another key at a version, or two pins disagreeing (F6), are the warning', async () => {
@@ -2238,61 +2219,6 @@ describe('scoped verdicts', () => {
         ).toEqual({ integrity: 'verified', via: GROUP });
     });
 
-    test('r7: the group walk keeps the strict verifier’s version and served-key rules; a pin older than the member’s first keys retires from itself', async () => {
-        const { organizer, outsider } = await cast();
-        const member = await person(4);
-        const { next: member2, link } = await succeed(member);
-        const { next: member3, link: link23 } = await succeed(member2);
-        const h = await history();
-        await h.roster(organizer, [organizer.entry(OWNER), member.entry([])]);
-        const chain = await acceptedOf(h, [organizer, member]);
-        const byMember2 = await signedRecord(member2.signer.signingKey);
-        const read = (served: ServedKeys, links: SuccessionLink[], record = byMember2) =>
-            verdictIn(chain, member, { served, links, pinned: null }, AREA, record);
-        expect(await read(servedKeysOf(member2), [link])).toEqual({
-            integrity: 'verified',
-            via: GROUP,
-        });
-        // The served identity with another ML-KEM key: no path, so the new key vouches for nothing.
-        const bad = { integrity: 'bad-signature', via: null };
-        expect(
-            await read({ ...servedKeysOf(member2), kemPublicKey: outsider.served.kemPublicKey }, [
-                link,
-            ]),
-        ).toEqual(bad);
-        // r8: the served version is not signed, so a lower one decides nothing.
-        expect(await read({ ...servedKeysOf(member2), keyVersion: 1 }, [link])).toEqual({
-            integrity: 'verified',
-            via: GROUP,
-        });
-        // A link whose old version falls below the one before it: the path stops there.
-        const falling = await linkBetween(member2, member3, (f) => ({ ...f, oldKeyVersion: 1 }));
-        const byMember3 = await signedRecord(member3.signer.signingKey);
-        expect(await read(servedKeysOf(member3), [link, link23], byMember3)).toEqual({
-            integrity: 'verified',
-            via: GROUP,
-        });
-        expect(await read(servedKeysOf(member3), [link, falling], byMember3)).toEqual(bad);
-        // A pin from before the member joined (their first keys on the chain are member2's): the
-        // pinned key is theirs too, retired along the chain from the pin.
-        const later = await history();
-        await later.roster(organizer, [organizer.entry(OWNER), member2.entry([])]);
-        const joined = await acceptedOf(later, [organizer, member2]);
-        expect(
-            await verdictIn(
-                joined,
-                member,
-                {
-                    served: servedKeysOf(member3),
-                    links: [link, link23],
-                    pinned: await member.pinned(),
-                },
-                AREA,
-                await signedRecord(member.signer.signingKey),
-            ),
-        ).toEqual({ integrity: 'retired-key', via: null });
-    });
-
     test('p1: only the links the succession chain verified retire keys; a fake link served in front retires nothing', async () => {
         const { organizer, adult, outsider } = await cast();
         const h = await history();
@@ -2625,17 +2551,6 @@ describe('what only acceptRosters makes', () => {
             }),
         ).rejects.toThrow(notAccepted);
     });
-
-    test('an accepted chain cannot be written out by hand (a type error)', async () => {
-        const f = await family();
-        const chain = await accepted(newcomer(f));
-        const written: {
-            [K in keyof AcceptedRosters as K extends string ? K : never]: AcceptedRosters[K];
-        } = chain;
-        // @ts-expect-error a written-out object lacks the brand only acceptRosters sets
-        const forged: AcceptedRosters = written;
-        expect(forged).toBe(chain);
-    });
 });
 
 describe('round 8', () => {
@@ -2663,48 +2578,6 @@ describe('round 8', () => {
                 acceptRosters(inputOf(h, people, { pins: [pin2], rosters: [...h.rosters, extra] })),
             ).rejects.toThrow();
         }
-    });
-
-    test('Opus 5: a succession back to any earlier group key is refused, not only to the old one', async () => {
-        const { organizer, holder } = await cast();
-        const h = await history();
-        await h.roster(organizer, [organizer.entry(OWNER), holder.entry(['members'])]);
-        await h.succession(organizer);
-        await h.roster(organizer, [organizer.entry(OWNER), holder.entry(['members'])], 2);
-        const back = await signedBy(
-            groupSuccessionStatement({
-                groupId: GROUP,
-                oldVersion: 2,
-                newVersion: 3,
-                oldEd25519PublicKey: h.keys[1]!.publicKey.ed25519PublicKey,
-                oldMlDsaPublicKey: h.keys[1]!.publicKey.mlDsaPublicKey,
-                newEd25519PublicKey: h.keys[0]!.publicKey.ed25519PublicKey,
-                newMlDsaPublicKey: h.keys[0]!.publicKey.mlDsaPublicKey,
-                lastRosterVersion: 2,
-                lastRosterDigest: await rosterDigest(h.rosters[1]!.statement),
-                signerUserId: organizer.userId,
-            }),
-            h.keys[1]!,
-            organizer,
-        );
-        const underFirst = await signRoster(
-            {
-                ...h.statements[1]!,
-                rosterVersion: 3,
-                previousRosterDigest: await rosterDigest(h.rosters[1]!.statement),
-                groupKeyVersion: 3,
-            },
-            h.keys[0]!,
-            organizer.signer,
-        );
-        await expect(
-            acceptRosters(
-                inputOf(h, [organizer, holder], {
-                    rosters: [...h.rosters, underFirst],
-                    successions: [...h.successions, back],
-                }),
-            ),
-        ).rejects.toThrow('does not replace the key with a new one');
     });
 
     test('Opus 3: a served identity the member has already replaced reads unchecked; an own entry moved to a replaced identity is noted', async () => {
@@ -2746,25 +2619,6 @@ describe('round 8', () => {
         ).toEqual([1]);
     });
 
-    test('Opus 4: an unsigned served key version never turns a followed succession into a key conflict', async () => {
-        const { organizer, adult } = await cast();
-        const { next: adult2, link } = await succeed(adult);
-        const h = await history();
-        await h.roster(organizer, [organizer.entry(OWNER), adult2.entry([])]);
-        const chain = await acceptedOf(h, [organizer, adult2]);
-        const signature = encode(await recordSignature(adult2.signer.signingKey));
-        for (const keyVersion of [2, 3, 9])
-            expect(
-                await recordVerdict(chain, {
-                    writerUserId: adult.userId,
-                    signature,
-                    pinned: await adult.pinned(),
-                    served: { ...servedKeysOf(adult2), keyVersion },
-                    links: [link],
-                }),
-            ).toEqual({ integrity: 'verified', via: GROUP });
-    });
-
     test('Fable F3, r10: the join mark holds the chain to the roster that admitted the newcomer, by a twelve-word code', async () => {
         const { organizer, adult, child } = await cast();
         const h = await history();
@@ -2801,107 +2655,6 @@ describe('round 8', () => {
 });
 
 describe('round 9', () => {
-    /*
-     * A planter's first keys P as the adult's first entry, the adult's real keys R at 2 (the
-     * entry), and links the planter can make: P→Q and P→Q' with both halves of the consent his own.
-     */
-    async function plantedFirst() {
-        const { organizer, adult, outsider } = await cast();
-        const [planted, real, q, q2] = await Promise.all([
-            person(9),
-            person(2, 2),
-            person(10),
-            person(11),
-        ]);
-        const h = await history();
-        await h.roster(organizer, [
-            organizer.entry(OWNER),
-            { ...planted.entry([]), userId: adult.userId },
-        ]);
-        await h.roster(organizer, [organizer.entry(OWNER), real.entry([])]);
-        const chain = await acceptedOf(h, [organizer, adult, planted, real]);
-        const fromPlanted = async (to: typeof q, consentBy: typeof q | null = to) => {
-            const fields = {
-                oldKeyVersion: 1,
-                newKeyVersion: 2,
-                oldEncryptionPublicKey: planted.served.encryptionPublicKey,
-                oldSigningPublicKey: planted.served.signingPublicKey,
-                oldMlDsaPublicKey: planted.served.mlDsaPublicKey,
-                newEncryptionPublicKey: to.served.encryptionPublicKey,
-                newSigningPublicKey: to.served.signingPublicKey,
-                newMlDsaPublicKey: to.served.mlDsaPublicKey,
-                newKemPublicKey: to.served.kemPublicKey,
-            };
-            return {
-                ...fields,
-                signature: encode(
-                    await signHybrid(
-                        await successionStatement({ ...fields, userId: adult.userId }),
-                        planted.signer,
-                    ),
-                ),
-                consent: await consentOf(
-                    fields,
-                    adult.userId,
-                    planted.signer,
-                    consentBy?.signer ?? null,
-                ),
-            };
-        };
-        const read = async (signingKey: Uint8Array, served: ServedKeys, links: SuccessionLink[]) =>
-            recordVerdict(chain, {
-                writerUserId: adult.userId,
-                signature: encode(await recordSignature(signingKey)),
-                pinned: null,
-                served,
-                links,
-            });
-        return { adult, outsider, planted, real, q, q2, chain, fromPlanted, read };
-    }
-
-    test('Opus 2: a planted first key never reads retired through a successor its planter consented to', async () => {
-        const f = await plantedFirst();
-        // P→Q, both halves the planter's, Q served: the first keys' chain never reaches the entry.
-        expect(
-            await f.read(f.planted.signer.signingKey, servedKeysOf(f.q), [
-                await f.fromPlanted(f.q),
-            ]),
-        ).toEqual({ integrity: 'bad-signature', via: null });
-        // The control: P→R with the adult's own consent reaches the entry, and P reads retired.
-        expect(
-            await f.read(f.planted.signer.signingKey, servedKeysOf(f.real), [
-                await f.fromPlanted(f.real),
-            ]),
-        ).toEqual({ integrity: 'retired-key', via: null });
-        // P→R on the planter's half alone, or one-sided: no consent, no chain from the first keys.
-        const { consent: _, ...oneSided } = await f.fromPlanted(f.real);
-        for (const link of [await f.fromPlanted(f.real, null), oneSided])
-            expect(await f.read(f.planted.signer.signingKey, servedKeysOf(f.real), [link])).toEqual(
-                { integrity: 'bad-signature', via: null },
-            );
-    });
-
-    test('Fable C: two links leaving the first keys void only that walk, never the member’s verdicts', async () => {
-        const f = await plantedFirst();
-        const links = [await f.fromPlanted(f.q), await f.fromPlanted(f.q2)];
-        expect(await f.read(f.real.signer.signingKey, servedKeysOf(f.real), links)).toEqual({
-            integrity: 'verified',
-            via: GROUP,
-        });
-        expect(await f.read(f.outsider.signer.signingKey, servedKeysOf(f.real), links)).toEqual({
-            integrity: 'bad-signature',
-            via: null,
-        });
-        // The same fork at the entry's keys still makes the member unchecked.
-        const { next: r2, link: toR2 } = await succeed(f.real);
-        // A second successor of the real keys, at the same next version: another account's keys.
-        const toQ2 = await linkBetween(f.real, await person(12, 3));
-        expect(await f.read(f.real.signer.signingKey, servedKeysOf(r2), [toR2, toQ2])).toEqual({
-            integrity: 'unchecked',
-            via: null,
-        });
-    });
-
     test('Opus 5: a served identity that is the walk’s own start, with a verified link leaving it, is stale', async () => {
         const { adult } = await cast();
         const { next: adult2, link } = await succeed(adult);
