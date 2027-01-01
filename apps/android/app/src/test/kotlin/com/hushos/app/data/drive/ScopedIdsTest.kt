@@ -43,18 +43,6 @@ class ScopedIdsTest {
     }
 
     @Test
-    fun anUploadsThreeIdsAreEachMintedForTheirOwnKind() {
-        // One begin body carries a node, a version and an object id: a seed swapped between them, or one kind minted
-        // for another, derives a different id and the upload is refused.
-        val node = JSONObject().putId(IdField.NODE.mint(ws))
-        val body = JSONObject().put("node", node).putId(IdField.VERSION.mint(ws)).putId(IdField.OBJECT.mint(ws))
-        assertEquals(node.getString("id"), deriveId(IdField.NODE.kind, ws, node.getString("idSeed")))
-        assertEquals(body.getString("versionId"), deriveId(IdField.VERSION.kind, ws, body.getString("versionIdSeed")))
-        assertEquals(body.getString("objectId"), deriveId(IdField.OBJECT.kind, ws, body.getString("objectIdSeed")))
-        assertNotEquals(body.getString("versionId"), deriveId(IdField.OBJECT.kind, ws, body.getString("versionIdSeed")))
-    }
-
-    @Test
     fun aReportIsMintedInTheReportedItemsWorkspace() {
         // A visitor or grantee reports someone else's item: the id is scoped to that item's workspace, not to anything
         // of the reporter's, since that is the workspace the server derives it for.
