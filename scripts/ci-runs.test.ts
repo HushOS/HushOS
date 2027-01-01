@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import recorded from './ci-runs.fixtures.json';
 import {
     afterMacs,
+    inTurn,
     LABELS_STEP,
     lastTested,
     MAC_TRIES,
@@ -229,6 +230,27 @@ describe('what a suite has seen of main', () => {
         expect(lastTested(before, 'Android')).toEqual({ tested: 'a', waiting: undefined });
         expect(lastTested([], 'Android')).toEqual({ tested: undefined, waiting: undefined });
     });
+});
+
+// Runs are asked for together: one that can't be read must not hide the newer one that settles it,
+// nor be passed over when it comes first.
+test('an older answer that fails counts only when its turn comes', async () => {
+    const ask = async (item: number) => {
+        // The failure is there first.
+        if (item === 3) throw new Error('502');
+        await Bun.sleep(5);
+        return item * 2;
+    };
+    const upTo = async (last: number) => {
+        const seen: number[] = [];
+        for await (const [item, answer] of inTurn([1, 2, 3, 4], ask)) {
+            seen.push(answer);
+            if (item === last) break;
+        }
+        return seen;
+    };
+    expect(await upTo(2)).toEqual([2, 4]);
+    expect(await upTo(4).catch((error: Error) => error.message)).toBe('502');
 });
 
 // A part the question leaves out could fail on main, and the next push would still not test it again.
