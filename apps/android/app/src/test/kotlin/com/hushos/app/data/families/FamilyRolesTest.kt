@@ -203,18 +203,20 @@ class FamilyRolesTest {
     }
 
     /*
-     * Make them the organizer: billing given to Grace, then let go of by Maya, in that order, and the handover's record
-     * gone. Fails if Maya lets go first (a family with no organizer), or keeps it.
+     * Make them the organizer, for someone this phone hasn't verified: billing given to Grace, then let go of by Maya, in
+     * that order, and the handover's record gone. Fails if Maya lets go first (a family with no organizer), or keeps it, or
+     * if the organizer role stops for a check.
      */
     @Test
     fun theHandoverGivesBillingThenLetsGoOfIt() {
         val phone = phone(organizer = true)
-        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertTrue("Grace was checked", server.settings().pinOf(server.grace.id)?.verified == false)
         assertEquals(RoleEnd.Landed, phone.sync.handOver(summary, graceId, "Grace"))
         assertEquals(listOf(graceId, family.member.id.lowercase()), family.memberCalls.map { it.first.lowercase() })
         assertTrue("billing" in rolesOf(phone, graceId))
         assertTrue("billing" !in rolesOf(phone, family.member.id))
         assertNull(phone.sync.outbox.handover(family.member.id, family.groupId))
+        assertTrue(kept(phone).isEmpty())
     }
 
     /*
@@ -460,12 +462,14 @@ class FamilyRolesTest {
         val next = family.phone(first.folder)
         assertTrue(next.sync.sync(summary) is FamilyState.Accepted)
         val told = ArrayList<Pair<ChainRoute?, CallEnd>>()
+        val sends = family.callBodies.size
         next.sync.resumeOutbox(summary, told = { route, end ->
             // Told while its entry is still kept: the deletion comes after.
             assertEquals(1, kept(next).size)
             told.add(route to end)
         })
         assertEquals(listOf<Pair<ChainRoute?, CallEnd>>(ChainRoute.Admit(graceId) to CallEnd.Stale), told)
+        assertEquals("nothing sent", sends, family.callBodies.size)
         assertTrue(kept(next).isEmpty())
     }
 

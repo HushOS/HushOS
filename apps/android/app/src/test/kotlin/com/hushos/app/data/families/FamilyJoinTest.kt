@@ -69,6 +69,8 @@ class FamilyJoinTest {
         val verdict = phone.sync.verdicts(listOf(file.node), family.groupId).single()
         assertNull(verdict.mark)
         assertNull(verdict.verifiedBy)
+        // Info names who wrote it, as the family serves them, and offers the check.
+        assertEquals(FamilySeen("Sam Lindqvist", family.creator.id.lowercase(), "sam@example.org"), verdict.seen)
     }
 
     /*

@@ -1429,6 +1429,8 @@ class FilesSaveOrderTest {
             save(provider, notes, text)
             val row = FailedTransfers.of(app).all().single()
             assertEquals("the edit was lost at $step", text, File(row.file!!).readText())
+            // The first one fails before the slot has ever held a save: the folder made for it goes too.
+            if (step == "copy") assertFalse("a failed save left its slot's folder", WriteBacks.dir(app, slot).exists())
             TransferQueue.retry(app, row)
             assertEquals("not kept after $step", text, WriteBacks.contentOf(app, slot).readText())
             assertTrue(FailedTransfers.of(app).all().isEmpty())

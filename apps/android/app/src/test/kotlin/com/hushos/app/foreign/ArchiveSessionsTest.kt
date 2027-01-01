@@ -298,7 +298,7 @@ class ArchiveSessionsTest {
         assertEquals(1, sibling.live)
         release.countDown()
         download.await()
-        assertTrue(out.toString(Charsets.UTF_8).contains("AES-256, AE-1."))
+        assertEquals("AES-256, AE-1.\nHUSHOS-CANARY-ZIP-5b1e9c\n", out.toString(Charsets.UTF_8))
         // A sign-out reaches the sibling too.
         assertEquals(2, sessions.count)
         sessions.closeAll()

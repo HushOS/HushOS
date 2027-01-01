@@ -580,7 +580,9 @@ class FamilyManageTest {
         val next = phone(phone.folder)
         val ada = server.another("ada@example.org", "Ada Lovelace")
         family.waiting(ada, "ada@example.org", "Ada Lovelace")
+        val sends = family.callBodies.size
         assertEquals(LetIn.Landed, next.sync.letIn(summary, family.pendingRows.map(PendingPerson::from).single()))
+        assertEquals("only Ada's was sent", sends + 1, family.callBodies.size)
         assertTrue(kept(next).isEmpty())
         val words = { sync: FamilySync ->
             sync.keptEnds(family.groupId).mapNotNull { end -> end.notice(summary.name) { id -> "Grace".takeIf { id.equals(server.grace.id, ignoreCase = true) } } }

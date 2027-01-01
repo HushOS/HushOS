@@ -1002,6 +1002,7 @@ class UploadWorkerTest {
         val id = UUID.randomUUID()
         val file = staged(id)
         assertTrue(run(worker(id, file)) is ListenableWorker.Result.Success)
+        assertEquals("the landed row outlived its job", emptyList<Reservations.Record>(), records())
         assertEquals("a rerun after a stop didn't end as uploaded", ListenableWorker.Result.success(), run(worker(id, file)))
         assertEquals(1, begins())
     }

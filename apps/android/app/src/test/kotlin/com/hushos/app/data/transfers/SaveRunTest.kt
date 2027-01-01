@@ -819,7 +819,10 @@ class SaveRunTest {
             val run = SaveRun.start(writer, listOf(opened("f")), emptyList(), rows)
             run.file(byteArrayOf(1), "a", null, own)
             breakIt(writer)
-            assertEquals(SaveCleanup.LEFT, run.cancel().cleanup)
+            val stopped = run.cancel()
+            assertEquals(SaveCleanup.LEFT, stopped.cleanup)
+            // A published file left behind: what may remain is said, never that nothing was saved.
+            assertEquals("Cancelled. Some of it may be left, here or in the Trash. Delete it if you don’t need it.", stopped.message)
             assertEquals(listOf(listOf("node-1")), rows.list().map { it.nodeIds })
         }
     }
@@ -2109,9 +2112,11 @@ class SaveRunTest {
             // The ledger hasn't learned the new keys yet: the open through it says so (FamilyUploads.waits).
             refreshAnswers.add { throw FamilyFailure("This item was wrapped under an older folder key.") }
         }
-        val run = SaveRun.start(writer, listOf(opened("fam")), emptyList(), journal(), pause = {})
+        var pauses = 0
+        val run = SaveRun.start(writer, listOf(opened("fam")), emptyList(), journal(), pause = { pauses++ })
         run.file(byteArrayOf(1), "a", null, own)
         assertEquals(2, writer.refreshes)
+        assertEquals(2, pauses)
 
         val broken = FakeWriter().apply {
             answers.add { throw ApiError(409, "Finishing a key change…", "rotating") }
