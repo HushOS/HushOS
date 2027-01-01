@@ -1,0 +1,16 @@
+.github/try/beside.sh
+  h_f7ba60a6997566 17-19
+.github/workflows/try-ten-minutes.yml
+  h_f7ba60a6997566 30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8b02bf776691c9d05258f767867daff7ab54f7b4",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
