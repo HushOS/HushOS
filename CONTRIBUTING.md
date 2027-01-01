@@ -583,7 +583,7 @@ Tests are required where a mistake costs money or data: billing, crypto, and tra
 ### Database tests
 
 - They run against throwaway databases: `DATABASE_URL`'s name with `_test_<package>` appended. Set `TEST_DATABASE_URL` (in the shell or `.env`) to start from another name.
-- The tests of the copies to the replica (`packages/drive/src/replicate.store.test.ts`) also need the local Garage (`bun run infra:up`). They make two buckets of their own there and remove them.
+- The tests of the copies to the replica (`packages/drive/src/replicate*.store.test.ts`) also need the local Garage (`bun run infra:up`). They make two buckets of their own there and remove them.
 - `packages/db/test/global-setup.ts` creates and migrates that database on each run, then copies it once for each worker, because files run side by side. The copies' names carry the run and the worker (`<name>_test_db` + `r4k2zqw1`), and are dropped when the run ends, or by the next one if it was killed.
 - A test may assume nobody else is in its database, but not on its server: filter `pg_locks` and `pg_stat_activity` by the current database, and give roles random names.
 - `resetDatabase` empties the app's tables; most files call it before every test. The development database is never touched.
@@ -689,7 +689,7 @@ bun run e2e -- --project=webkit
 - A push to `main` stops the older runs on `main` that are still testing, since it contains their commits: they publish nothing more and don't deploy. The oldest of them goes on, as does a run that has begun to move `latest`, and a release's own. If the newest run fails, its commit doesn't deploy until it is run again or fixed.
 - Jobs install packages with `bun scripts/ci-install.ts`, which tries `bun install --frozen-lockfile` again when a download stalls. Use it in a new job too.
 - `bun scripts/ci-images.ts <services>` does the same for the images `docker compose up` needs: only their download is tried again.
-- A few tests that take a minute or more check less there, and run at their full size every night on `main` (`long-tests.yml`): 2,000 kept moves rather than 450, and a 5 GiB zip read whole rather than its first 64 MiB. A pull request that touches the web's zip code reads it whole too. A failing night opens the issue "Long tests failed on main". Here: `LONG_TESTS=1 bunx vitest run <file>`.
+- A few tests that take a minute or more check less there, and run at their full size every night on `main` (`long-tests.yml`): 2,000 kept moves rather than 450, 200 rounds of a family's simultaneous writes rather than 40, and a 5 GiB zip read whole rather than its first 64 MiB. A pull request that touches the web's zip code reads it whole too. A failing night opens the issue "Long tests failed on main". Here: `LONG_TESTS=1 bunx vitest run <file>`.
 - `CI ok` passes when every job that ran passed. It is the one check to require. No job in CI needs a Mac.
 
 ### Images and deploys
@@ -816,7 +816,7 @@ A crash lands in `crates/hushos-core/fuzz/artifacts/<target>/` or `packages/cryp
 - Crash and diverging inputs are uploaded as artifacts. A failing night, or one cut off by its time limit, opens a draft security advisory, "Nightly fuzzing failed on main", seen only by maintainers (or adds the night to the open draft). Triage it there; a public issue only once the cause is known not to be a vulnerability.
 - The `Rust core tests` job in `ci.yml` runs what `cargo test -p hushos-core` does when `crates/`, the Cargo files or `packages/crypto` change, on two machines: the core's unit tests, and everything else. The second also lints and tests `hushos-client`, and checks that it compiles for a browser.
 - The HushOSKit workflow tests the kit and compiles the Mac app on a Mac ([Suites that need a Mac](#suites-that-need-a-mac)). Nothing on GitHub runs the suite in an iPhone simulator, so run that by hand (`apps/ios/AGENTS.md`, Testing).
-- `Android` is four jobs side by side, one that builds the debug app and three that share its unit tests (the families' packages, the foreign traits' task, and all others: `-PtestPart` in `app/build.gradle.kts`), when `apps/android`, the crates, its tokens or the fixtures its tests read change. The build has one ABI, isn't shrunk, and no emulator runs, so the device tests are only compiled (`apps/android/AGENTS.md`, Testing).
+- `Android` is five jobs side by side, one that builds the debug app and four that share its unit tests (the families' packages and all others: `-PtestPart` in `app/build.gradle.kts`; the foreign traits' task in two halves: `-PforeignPart`), when `apps/android`, the crates, its tokens or the fixtures its tests read change. The build has one ABI, isn't shrunk, and no emulator runs, so the device tests are only compiled (`apps/android/AGENTS.md`, Testing).
 
 ## Component playground
 

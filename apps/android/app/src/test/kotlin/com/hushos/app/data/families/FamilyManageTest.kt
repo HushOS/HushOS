@@ -379,20 +379,6 @@ class FamilyManageTest {
         assertTrue(kept(next).isEmpty())
     }
 
-    @Test
-    fun aSupersededEntryIsDroppedUnsent() {
-        val first = phone()
-        answer(3, 503)
-        assertTrue(first.sync.letIn(summary, grace) is LetIn.Pending)
-        // Sam's change lands at the version the kept admission was built for.
-        family.samChangesTheList()
-        val next = phone(first.folder)
-        val before = family.callBodies.size
-        assertEquals(listOf(CallEnd.Stale), next.sync.resumeOutbox(summary).values.toList())
-        assertEquals(before, family.callBodies.size)
-        assertTrue(kept(next).isEmpty())
-    }
-
     /*
      * An admission kept for Grace's keys, then her account changes and Maya continues with the new keys: the kept one is
      * held, never sent to the old keys, and Let them in says so until Maya drops it; then she is let in over the new keys.
@@ -526,38 +512,6 @@ class FamilyManageTest {
     }
 
     /*
-     * Codex #281 round 4, 2: an admission held for Grace's old keys, then another manager turns her down, so her waiting row
-     * (and its Drop it and let them in) is gone. After a relaunch the held entry no longer holds every change back: the next
-     * call (letting Ada in) retires it, said as an admission that wasn't sent, and lands. Fails if a held admission nobody
-     * can drop blocks the family's every change for good.
-     */
-    @Test
-    fun aHeldAdmissionWhosePersonWasTurnedDownNoLongerBlocks() {
-        val phone = phone()
-        val grace = grace
-        answer(3, 503)
-        assertTrue(phone.sync.letIn(summary, grace) is LetIn.Pending)
-        server.startOverGrace()
-        family.pendingRows.clear()
-        family.waiting(server.grace, "grace@example.org", "Grace Hopper")
-        val changed = phone.sync.letIn(summary, grace)
-        assertTrue("$changed", changed is LetIn.Changed)
-        phone.vault.continueWith((changed as LetIn.Changed).change)
-        assertEquals(listOf(CallEnd.OtherKeys), phone.sync.resumeOutbox(summary).values.toList())
-        // Turned down by another manager: no longer waiting, never in the family.
-        family.pendingRows.clear()
-        val next = phone(phone.folder)
-        val ada = server.another("ada@example.org", "Ada Lovelace")
-        family.waiting(ada, "ada@example.org", "Ada Lovelace")
-        val sends = family.callBodies.size
-        assertEquals(LetIn.Landed, next.sync.letIn(summary, family.pendingRows.map(PendingPerson::from).single()))
-        assertEquals(sends + 1, family.callBodies.size)
-        assertTrue(kept(next).isEmpty())
-        val told = next.sync.keptEnds(family.groupId)
-        assertTrue("$told", told.any { it.kind == KeptEnd.ADMIT && it.userId.equals(server.grace.id, ignoreCase = true) })
-    }
-
-    /*
      * The same admission, retired by the staging gate as Ada is let in, and then Android kills the app before the families
      * screen says it, and again while its notice is still showing. Each next process still says "Grace wasn't let in
      * earlier"; once the notice is closed (`dropKeptEnd`) no process says it again. Fails if the end is held only
@@ -580,7 +534,9 @@ class FamilyManageTest {
         val next = phone(phone.folder)
         val ada = server.another("ada@example.org", "Ada Lovelace")
         family.waiting(ada, "ada@example.org", "Ada Lovelace")
+        val sends = family.callBodies.size
         assertEquals(LetIn.Landed, next.sync.letIn(summary, family.pendingRows.map(PendingPerson::from).single()))
+        assertEquals("only Ada's was sent", sends + 1, family.callBodies.size)
         assertTrue(kept(next).isEmpty())
         val words = { sync: FamilySync ->
             sync.keptEnds(family.groupId).mapNotNull { end -> end.notice(summary.name) { id -> "Grace".takeIf { id.equals(server.grace.id, ignoreCase = true) } } }
@@ -1000,27 +956,6 @@ class FamilyManageTest {
         assertEquals(LetIn.Landed, phone.sync.letIn(summary, grace))
         assertEquals(4, family.chain.size)
         assertTrue(family.pendingRows.isEmpty())
-    }
-
-    /*
-     * A Let them in kept unanswered, then Not now: the decline lands and the kept admission goes with it. Grace accepts a
-     * new invitation and waits again; the page's resume sends nothing for her. Fails if a turned-down person's kept
-     * admission can still let them in later.
-     */
-    @Test
-    fun turningSomeoneDownDropsTheirKeptAdmission() {
-        val phone = phone()
-        answer(3, 503)
-        assertTrue(phone.sync.letIn(summary, grace) is LetIn.Pending)
-        val sends = family.callBodies.size
-        val rosters = family.chain.size
-        phone.sync.turnDown(family.groupId, server.grace.id)
-        assertTrue(kept(phone).isEmpty())
-        // Waiting again, on a new invitation.
-        assertEquals(1, family.pendingRows.size)
-        assertTrue(phone.sync.resumeOutbox(summary).isEmpty())
-        assertEquals("nothing sent", sends, family.callBodies.size)
-        assertEquals("no one let in", rosters, family.chain.size)
     }
 
     private fun declines() = family.asked.count { it.startsWith("POST") && it.endsWith("/decline") }

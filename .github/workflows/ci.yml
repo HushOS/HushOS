@@ -102,7 +102,8 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
               run: >-
                   bun scripts/ci-runs.ts tested ci.yml
-                  'Android (app)' 'Android (unit tests, families)' 'Android (unit tests, others)' 'Android (unit tests, foreign traits)'
+                  'Android (app)' 'Android (unit tests, families)' 'Android (unit tests, others)'
+                  'Android (foreign traits, large)' 'Android (foreign traits, others)'
             - name: Classify the changed files
               id: paths
               env:
@@ -563,10 +564,11 @@ jobs:
     # put together with one of the two ABIs the app ships, the phones' own.
     # A push to main runs it even when a pull request run passed the same tree: a cache a pull request saves is
     # read by that pull request alone, so main's run fills the ones they all start from. No deploy waits for it.
-    # In four parts side by side, since none needs what another builds: the app, and the unit tests on three
-    # machines, each compiling them for itself (handed on, they would wait as long as they save). `families` runs
-    # the packages app/build.gradle.kts lists for it and `others` all the rest, so a new test is always in one;
-    # the foreign traits have a Gradle task of their own. `others` saves the caches.
+    # In five parts side by side, since none needs what another builds: the app, and the unit tests on four
+    # machines, each compiling them for itself (handed on, they would wait as long as they save: 5 minutes in the
+    # first job, then 2.5 to 6 in each). `families` runs the packages app/build.gradle.kts lists for it and `others`
+    # all the rest, so a new test is always in one; the foreign traits have a Gradle task of their own, shared in
+    # the same way: `large` runs its three largest classes. `unit tests, others` saves the caches.
     android:
         name: Android (${{ matrix.part }})
         needs: changes
@@ -581,7 +583,8 @@ jobs:
                     - app
                     - unit tests, families
                     - unit tests, others
-                    - unit tests, foreign traits
+                    - foreign traits, large
+                    - foreign traits, others
         env:
             # Without the shipped build's whole-program link, over a minute for the two libraries.
             CARGO_PROFILE_RELEASE_LTO: 'off'
@@ -637,6 +640,32 @@ jobs:
                       ~/.gradle/wrapper
                       ~/.m2/repository/org/robolectric
                   key: android-gradle-${{ hashFiles('apps/android/gradle/**') }}
+            # What Gradle makes of its own scripts and of the core's Kotlin, which every part compiles before it gets to
+            # the app: 20 to 50 seconds each, for 7 MB. (All that it compiles would be 200 MB and save little more, since
+            # most changes reach the app's Kotlin.) The key names what goes into both; after a change to that, the newest
+            # one still does for the rest. Saved by main alone, and from nothing older, or it would grow with each.
+            - name: Restore what Gradle compiled
+              id: compiled
+              uses: actions/cache/restore@v6
+              with:
+                  path: |
+                      ~/.gradle/caches/build-cache-1
+                      ~/.gradle/caches/*/kotlin-dsl
+                  key: android-compiled-${{ hashFiles('apps/android/core/src/main/kotlin/**', 'apps/android/**/*.kts', 'apps/android/gradle/**', 'apps/android/gradle.properties') }}
+                  restore-keys: ${{ (github.ref != 'refs/heads/main' || matrix.part != 'unit tests, others') && 'android-compiled-' || '' }}
+            # Before anything else is compiled, so that it holds the core alone.
+            - name: Compile the core's Kotlin
+              if: github.ref == 'refs/heads/main' && steps.compiled.outputs.cache-hit != 'true' && matrix.part == 'unit tests, others'
+              working-directory: apps/android
+              run: ./gradlew :core:bundleLibCompileToJarDebug :core:bundleLibRuntimeToJarDebug :core:compressDebugJavaRes
+            - name: Save what Gradle compiled
+              if: github.ref == 'refs/heads/main' && steps.compiled.outputs.cache-hit != 'true' && matrix.part == 'unit tests, others'
+              uses: actions/cache/save@v6
+              with:
+                  path: |
+                      ~/.gradle/caches/build-cache-1
+                      ~/.gradle/caches/*/kotlin-dsl
+                  key: ${{ steps.compiled.outputs.cache-primary-key }}
             # The part that saves the downloads too, when it is to: the app's are among them.
             - name: Build the debug app and compile the device tests
               if: matrix.part == 'app' || (github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true' && matrix.part == 'unit tests, others')
@@ -667,7 +696,8 @@ jobs:
               working-directory: apps/android
               env:
                   TESTS: >-
-                      ${{ matrix.part == 'unit tests, foreign traits' && ':app:testDebugForeignTraits' ||
+                      ${{ matrix.part == 'foreign traits, large' && ':app:testDebugForeignTraits -PforeignPart=large' ||
+                      matrix.part == 'foreign traits, others' && ':app:testDebugForeignTraits -PforeignPart=others' ||
                       matrix.part == 'unit tests, families' && ':app:testDebugUnitTest -PtestPart=families' ||
                       ':app:testDebugUnitTest -PtestPart=others' }}
               run: ./gradlew $TESTS -x :app:hostCore -PtestForks=3 --continue
