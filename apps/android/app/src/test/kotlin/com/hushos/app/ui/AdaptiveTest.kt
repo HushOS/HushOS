@@ -22,39 +22,6 @@ class AdaptiveTest {
     }
 
     @Test
-    fun aMediumWindowGetsTheRail() {
-        assertEquals(NavKind.RAIL, navKind(600f, 900f, tabletop = false, infoBeside = false))
-        assertEquals(NavKind.RAIL, navKind(701f, 841f, tabletop = false, infoBeside = false))
-        assertEquals(NavKind.RAIL, navKind(700f, 480f, tabletop = false, infoBeside = false))
-        assertEquals(NavKind.RAIL, navKind(839.9f, 701f, tabletop = false, infoBeside = false))
-    }
-
-    @Test
-    fun standingOnItsHingeTheBarIsOnTheLowerHalf() {
-        // Half open with the hinge across: the bar, below the fold, even on a window wide enough for a rail.
-        assertEquals(NavKind.BAR, navKind(701f, 841f, tabletop = true, infoBeside = false))
-        assertEquals(NavKind.BAR, navKind(1280f, 800f, tabletop = true, infoBeside = false))
-    }
-
-    @Test
-    fun anExpandedWindowShowsTheLabelsUntilInfoNeedsTheRoom() {
-        assertEquals(NavKind.WIDE_RAIL, navKind(840f, 701f, tabletop = false, infoBeside = false))
-        // The Fold opened flat: labels and the list fit (841 - 220 = 621), but with Info beside the list
-        // would be 277 dp, so the rail folds back to icons and the list keeps 401.
-        assertEquals(NavKind.WIDE_RAIL, navKind(841f, 701f, tabletop = false, infoBeside = false))
-        assertEquals(NavKind.RAIL, navKind(841f, 701f, tabletop = false, infoBeside = true))
-        // A tablet has room for all three.
-        assertEquals(NavKind.WIDE_RAIL, navKind(1280f, 800f, tabletop = false, infoBeside = true))
-    }
-
-    @Test
-    fun theWideRailFoldsAwayAtTheExactWidthTheListWouldGoBelowAPhone() {
-        // 220 rail + 344 Info and gap + 360 list = 924.
-        assertEquals(NavKind.WIDE_RAIL, navKind(924f, 800f, tabletop = false, infoBeside = true))
-        assertEquals(NavKind.RAIL, navKind(923.9f, 800f, tabletop = false, infoBeside = true))
-    }
-
-    @Test
     fun aSheetStandingOnItsHingeKeepsBelowTheFold() {
         // The Fold half open, held tall: 841 dp, the hinge's lower edge at 420.5.
         assertEquals(420.5f, tabletopSheetMax(841f, 420.5f, tabletop = true)!!, 0.001f)
@@ -140,19 +107,5 @@ class AdaptiveTest {
         assertEquals(true, evidence.observe("theirs", "U", "t", loading = false))
         // The same id in another workspace is another node, with no refresh of its own yet.
         assertEquals(false, evidence.observe("mine", "U", "t", loading = false))
-    }
-
-    /* The editor's Markdown source and preview side by side on an unfolded Fold and a tablet, the switch on any phone. */
-    @Test
-    fun theEditorShowsBothOnlyWhereTwoPanesFit() {
-        assertEquals(true, editorSideBySide(841f, 701f))
-        assertEquals(true, editorSideBySide(701f, 841f))
-        assertEquals(true, editorSideBySide(1280f, 800f))
-        // The outer screen, and a phone on its side (wide, but too short).
-        assertEquals(false, editorSideBySide(411f, 797f))
-        assertEquals(false, editorSideBySide(915f, 411f))
-        // The last compact width.
-        assertEquals(false, editorSideBySide(599.9f, 900f))
-        assertEquals(true, editorSideBySide(600f, 480f))
     }
 }

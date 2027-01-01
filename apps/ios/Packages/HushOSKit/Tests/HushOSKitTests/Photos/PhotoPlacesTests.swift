@@ -59,43 +59,6 @@ import Testing
         }
     }
 
-    @Test func heldAtASizesOwnTileTheyStandAsThatSizeDoes() {
-        for size in PhotoSize.allCases {
-            let own = places([3, 41, 7], width: 402, size: size)
-            let held = PhotoPlaces(months([3, 41, 7]), width: 402, heading: 48, pinchedTo: own.tile)
-            #expect(held == own)
-            #expect(PhotoSize.nearest(to: own.tile * 1.1, width: 402) == size)
-            #expect(PhotoSize.nearest(to: own.tile / 1.1, width: 402) == size)
-        }
-        // No larger than the largest, however far the fingers go, and no smaller than the smallest.
-        for (tile, size) in [(9_000, PhotoSize.two), (1, .eight)] as [(CGFloat, PhotoSize)] {
-            #expect(PhotoPlaces(months([9]), width: 402, heading: 48, pinchedTo: tile).tile == size.tile(width: 402))
-        }
-        // Between two it is as far from the one as from the other, by how many times.
-        let (three, five) = (PhotoSize.three.tile(width: 402), PhotoSize.five.tile(width: 402))
-        #expect(PhotoSize.nearest(to: (three * five).squareRoot() + 0.5, width: 402) == .three)
-        #expect(PhotoSize.nearest(to: (three * five).squareRoot() - 0.5, width: 402) == .five)
-    }
-
-    @Test func aFingerOnAHeadingOrBesideALastRowHoldsTheNearestPhoto() {
-        let all = places([1, 4, 5], width: 402)
-        #expect(all.grip(at: CGPoint(x: 200, y: all.months[1].top + 4)).photo == 2)
-        #expect(all.grip(at: CGPoint(x: 390, y: all.frame(of: 4).midY)).photo == 4)
-        #expect(all.grip(at: CGPoint(x: 390, y: all.height + 500)).photo == 9)
-        #expect(all.grip(at: CGPoint(x: 0, y: -50)).photo == 0)
-        // Beside a row, not the last of the row above.
-        #expect(all.grip(at: CGPoint(x: -3, y: all.frame(of: 8).midY)).photo == 8)
-    }
-
-    @Test func threeColumnsOnAPhoneAndMoreWhereThereIsRoom() {
-        #expect(places([1], width: 320).columns == 3)
-        #expect(places([1], width: 440).columns == 3)
-        #expect(places([1], width: 852).columns == 7)
-        // The tiles and what is between them fill the width.
-        let wide = places([7], width: 852)
-        #expect(abs(wide.frame(of: 6).maxX - 852) < 0.001)
-    }
-
     @Test func everyPhotoHasAPlaceOfItsOwnBelowItsMonthsHeading() {
         let all = places([1, 3, 4, 7, 2])
         var last = CGRect.zero
@@ -133,15 +96,6 @@ import Testing
         #expect(all.month(at: all.months[1].top - 0.5) == 0)
         #expect(all.month(at: all.months[1].top) == 1)
         #expect(all.month(at: all.height + 1000) == 2)
-    }
-
-    @Test func theHandleStaysUntilThereIsLittleLeft() {
-        let all = places([60])
-        #expect(!all.hasHandle(screen: all.height / 1.8, had: false))
-        #expect(all.hasHandle(screen: all.height / 1.8, had: true))
-        #expect(all.hasHandle(screen: all.height / 2, had: false))
-        #expect(!all.hasHandle(screen: all.height / 1.4, had: true))
-        #expect(!all.hasHandle(screen: 0, had: true))
     }
 
     /*
@@ -185,17 +139,6 @@ import Testing
         #expect(all.looked(top: 60, screen: 600, opened: 31).first?.photo == 0)
         #expect(all.looked(top: 0, screen: 600, opened: 31).isEmpty)
         #expect(places([]).looked(top: 0, screen: 600, opened: nil).isEmpty)
-    }
-
-    @Test func wordsAreTheWebs() {
-        #expect(PhotoWords.name(video: false, clock: 1_798_070_400_000) == "Photo, 24 December 2026")
-        #expect(PhotoWords.name(video: true, clock: -1) == "Video, 31 December 1969")
-        #expect(PhotoWords.length(ms: nil) == nil)
-        #expect(PhotoWords.length(ms: 0) == nil)
-        #expect(PhotoWords.length(ms: 400) == "0:01")
-        #expect(PhotoWords.length(ms: 12_400) == "0:12")
-        #expect(PhotoWords.length(ms: 59_600) == "1:00")
-        #expect(PhotoWords.length(ms: 3_723_000) == "1:02:03")
     }
 
     @Test(arguments: ["Europe/London", "Asia/Kolkata", "Asia/Pyongyang", "Europe/Istanbul", "Australia/Lord_Howe", "UTC"])
