@@ -6,6 +6,7 @@ import {
     inTurn,
     LABELS_STEP,
     lastTested,
+    MAC_JOBS,
     MAC_TRIES,
     seesLabel,
     superseded,
@@ -220,7 +221,8 @@ describe('what a suite has seen of main', () => {
         expect(after(run('b', 'success', 'failure')).tested).toBe('a');
         expect(after(run('b', 'success', 'cancelled', true)).tested).toBe('a');
         expect(after(run('b', 'success', null))).toEqual({ tested: 'a', waiting: 'b' });
-        expect(after(tried('b', 'skipped')).tested).toBe('a');
+        const skipped = job({ name: 'Android (${{ matrix.part }})', conclusion: 'skipped' });
+        expect(after({ sha: 'b', stopped: false, jobs: [skipped] }).tested).toBe('a');
     });
 
     // Such a run may yet stop the waiting one, and test other code than it would have.
@@ -273,44 +275,99 @@ test('CI has the step that reads the labels, by the name again.yml looks for', a
 });
 
 describe('The Mac jobs on main', () => {
-    const [kit, apps] = ['HushOSKit on macOS', 'Apps on macOS'];
-    const macs = (first: string, second: string) =>
-        [job({}), job({ name: kit }), job({ name: apps })].map((mac, index) => {
-            const status = [undefined, first, second][index];
-            if (!status) return mac;
-            const ended = ['success', 'skipped', 'failure'].includes(status);
-            return ended
-                ? { ...mac, status: 'completed', conclusion: status }
-                : { ...mac, status, conclusion: null };
-        });
+    const [one, two, iPhone, mac] = MAC_JOBS as [string, string, string, string];
+    const kit = [one, two];
+    const apps = [iPhone, mac];
+    const named = (name: string, status: string) =>
+        ['success', 'skipped', 'failure'].includes(status)
+            ? job({ name, status: 'completed', conclusion: status })
+            : job({ name, status, conclusion: null });
+    // A matrix left out is one job, its name as kit.yml spells it.
+    const noKit = named('HushOSKit on macOS (${{ matrix.mac }})', 'skipped');
+    const noApps = named('Apps on macOS (${{ matrix.app }})', 'skipped');
+    const macs = (...status: [string, string, string, string]) => [
+        job({}),
+        ...status.map((its, index) => named(MAC_JOBS[index]!, its)),
+    ];
 
     test('an older run gives way while it waits for a Mac, never once it has one', () => {
-        const both = [kit, apps];
-        expect(waitsForMac(run({}), macs('queued', 'queued'), both)).toBe(true);
-        expect(waitsForMac(run({}), macs('queued', 'skipped'), both)).toBe(true);
-        expect(waitsForMac(run({}), macs('success', 'queued'), both)).toBe(true);
-        expect(waitsForMac(run({}), macs('queued', 'in_progress'), both)).toBe(false);
-        expect(waitsForMac(run({}), macs('success', 'skipped'), both)).toBe(false);
-        expect(waitsForMac(run({ status: 'completed' }), macs('queued', 'queued'), both)).toBe(
+        expect(waitsForMac(run({}), macs('queued', 'queued', 'queued', 'queued'), MAC_JOBS)).toBe(
+            true,
+        );
+        expect(waitsForMac(run({}), [job({}), named(one, 'queued'), noApps], MAC_JOBS)).toBe(true);
+        expect(
+            waitsForMac(run({}), macs('success', 'queued', 'success', 'success'), MAC_JOBS),
+        ).toBe(true);
+        expect(
+            waitsForMac(run({}), macs('queued', 'in_progress', 'queued', 'queued'), MAC_JOBS),
+        ).toBe(false);
+        expect(
+            waitsForMac(run({}), macs('success', 'success', 'success', 'success'), MAC_JOBS),
+        ).toBe(false);
+        const ended = run({ status: 'completed' });
+        expect(waitsForMac(ended, macs('queued', 'queued', 'queued', 'queued'), MAC_JOBS)).toBe(
             false,
         );
     });
 
     // Stopped, it would report no failure, and nothing would do the job the newer run leaves out.
     test('nor with a failure to report, or a job the newer run leaves out', () => {
-        expect(waitsForMac(run({}), macs('failure', 'queued'), [kit, apps])).toBe(false);
-        expect(waitsForMac(run({}), macs('queued', 'queued'), [apps])).toBe(false);
-        expect(waitsForMac(run({}), macs('success', 'queued'), [apps])).toBe(true);
+        const failed = macs('failure', 'queued', 'success', 'success');
+        expect(waitsForMac(run({}), failed, MAC_JOBS)).toBe(false);
+        expect(waitsForMac(run({}), macs('queued', 'queued', 'queued', 'queued'), apps)).toBe(
+            false,
+        );
+        expect(waitsForMac(run({}), macs('success', 'success', 'queued', 'queued'), apps)).toBe(
+            true,
+        );
     });
 
-    test('and before its Mac jobs are there at all', () => {
-        expect(waitsForMac(run({}), [job({ status: 'in_progress' })], [apps])).toBe(true);
+    test('and before its Mac jobs are there at all, but not when it needs none', () => {
+        expect(waitsForMac(run({}), [job({ status: 'in_progress' })], apps)).toBe(true);
+        expect(waitsForMac(run({}), [job({}), noKit, noApps], MAC_JOBS)).toBe(false);
     });
 
-    test('kit.yml has the jobs by these names', async () => {
+    // Taken for undecided, a push that changed a guide had the next one test on four Macs what an
+    // older run was already testing.
+    test('a push that left the kit out hides no older run that is at it', () => {
+        const guide = { sha: 'c', stopped: false, jobs: [job({}), noKit, noApps] };
+        const atIt = { sha: 'b', stopped: false, jobs: kit.map((name) => named(name, 'queued')) };
+        const passed = {
+            sha: 'a',
+            stopped: false,
+            jobs: kit.map((name) => named(name, 'success')),
+        };
+        expect(lastTested([guide, atIt, passed], ...kit)).toEqual({ tested: 'a', waiting: 'b' });
+        expect(lastTested([guide, passed], ...kit).tested).toBe('a');
+    });
+
+    // A Mac the question leaves out could fail on main, and the next push would not test it again.
+    test('main asks after each of them, by the names kit.yml gives them', async () => {
         const text = await Bun.file(
             new URL('../.github/workflows/kit.yml', import.meta.url),
         ).text();
-        for (const name of [kit, apps]) expect(text).toContain(`        name: ${name}\n`);
+        const { jobs } = Bun.YAML.parse(text) as {
+            jobs: {
+                changes: { steps: { id?: string; run?: string }[] };
+                kit: { name: string; strategy: { matrix: { mac: number[] } } };
+                apps: { name: string; strategy: { matrix: { include: { app: string }[] } } };
+            };
+        };
+        const names = {
+            kit: jobs.kit.strategy.matrix.mac.map((its) =>
+                jobs.kit.name.replace('${{ matrix.mac }}', String(its)),
+            ),
+            apps: jobs.apps.strategy.matrix.include.map(({ app }) =>
+                jobs.apps.name.replace('${{ matrix.app }}', app),
+            ),
+        };
+        expect([...names.kit, ...names.apps]).toEqual(MAC_JOBS);
+        const steps = jobs.changes.steps;
+        const quoted = (line = '') =>
+            [...line.matchAll(/'([^']+ on macOS[^']*)'/g)].map((it) => it[1]!);
+        const asked = (id: string) => quoted(steps.find((step) => step.id === id)?.run);
+        expect(asked('kit')).toEqual(names.kit);
+        expect(asked('apps')).toEqual(names.apps);
+        expect(quoted(steps.find(({ run }) => run?.includes('kit-newest'))?.run)).toEqual(MAC_JOBS);
     });
 });
