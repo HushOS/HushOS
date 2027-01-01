@@ -7,13 +7,19 @@ name: HushOSKit
 # for one. Its kit tests run on a developer's Mac before it merges (apps/ios/AGENTS.md). It runs:
 #   - on main, when a push can change the outcome, for the newest such commit: an older run that
 #     still waits for a Mac gives way (a failure opens or updates an issue, kit-report);
-#   - by hand (workflow_dispatch), as before a release, against main or the ref given;
+#   - every Sunday on main, the tests alone, with the core built as a release builds it: the other runs
+#     take one built without its slow last step;
+#   - by hand (workflow_dispatch), as before a release, against main or the ref given, with the release's
+#     core too;
 #   - on a pull request that carries the `mac` label, from the moment it gets it and on every push
 #     after. `full-ci` doesn't start it.
 # A run no Mac came for is started again until one does (again.yml).
 on:
     push:
         branches: [main]
+    schedule:
+        # Sundays, at an hour nothing else runs (long-tests.yml is at 03:47, webkit.yml at 00:41).
+        - cron: '23 5 * * 0'
     workflow_dispatch:
         inputs:
             ref:
@@ -146,7 +152,7 @@ jobs:
         needs: changes
         if: >-
             !cancelled() && !(github.run_attempt > 48 && github.triggering_actor == 'github-actions[bot]') &&
-            (github.event_name == 'workflow_dispatch' ||
+            (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
             (github.event_name == 'push' && needs.changes.result == 'success' && needs.changes.outputs.kit == 'true') ||
             (github.event_name == 'pull_request' && github.event.pull_request.state == 'open' &&
             contains(github.event.pull_request.labels.*.name, 'mac') &&
@@ -155,6 +161,9 @@ jobs:
         outputs:
             sha: ${{ steps.commit.outputs.sha }}
         timeout-minutes: 45
+        env:
+            # Sundays and by hand: optimised across crates, as what people install.
+            RELEASE_CORE: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         steps:
             - uses: actions/checkout@v7
               with:
@@ -172,10 +181,31 @@ jobs:
               run: |
                   echo "::error title=HushOSKit not tested::This runner lacks the Xcode apps/ios/project.yml names."
                   exit 1
-            - uses: Swatinem/rust-cache@v2
+            # The core the job `apps` built and kept, by the same key. Not kept from here: this one is for macOS alone.
+            - name: What the core is built with
+              id: with
+              run: echo "tools=rust-$(rustc --version | cut -d' ' -f2)-xcode-$(xcodebuild -version | awk '/Build/ { print $3 }')" >> "$GITHUB_OUTPUT"
+            - name: Restore the built core
+              id: core
+              if: env.RELEASE_CORE != 'true'
+              uses: actions/cache/restore@v6
               with:
-                  key: macos-release
+                  path: |
+                      apps/ios/Packages/HushOSCore/Sources
+                      apps/ios/Packages/HushOSCore/HushOSNative.xcframework
+                  key: apple-core-no-lto-${{ steps.with.outputs.tools }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**', 'crates/**', '!crates/hushos-push/**', '!crates/hushos-core/fuzz/**', 'apps/ios/scripts/build-core.sh') }}
+            - uses: Swatinem/rust-cache@v2
+              if: env.RELEASE_CORE != 'true' && steps.core.outputs.cache-hit != 'true'
+              with:
+                  key: macos-no-lto
             - name: Build the Rust crates for macOS
+              if: env.RELEASE_CORE != 'true' && steps.core.outputs.cache-hit != 'true'
+              env:
+                  CARGO_PROFILE_RELEASE_LTO: 'off'
+                  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+              run: apps/ios/scripts/build-core.sh macos
+            - name: Build the Rust crates for macOS as a release does
+              if: env.RELEASE_CORE == 'true'
               run: apps/ios/scripts/build-core.sh macos
             # A step of its own, tried three times: one stalled download from GitHub failed the suite before
             # a test had run, and opened an issue.
@@ -189,12 +219,15 @@ jobs:
                   done
                   echo "::error title=HushOSKit not tested::The Swift packages couldn't be fetched in three tries."
                   exit 1
+            # Without debug information, which nobody reads here: about a sixth of the time. A failed expectation names
+            # its file and line all the same.
             - name: Build HushOSKit's tests
               working-directory: apps/ios/Packages/HushOSKit
-              run: swift build --build-tests
-            # In three processes side by side: the tests on the fake server (OnFakeDrive) go one after another
-            # within a process, and took 17 minutes in one. A process has folders of its own (AppGroup). The last
-            # part is whatever the others leave, so a new suite is always in one. Which test runs before or beside
+              run: swift build --build-tests -debug-info-format none
+            # In five processes side by side: the tests on the fake server (OnFakeDrive) go one after another
+            # within a process, and took 17 minutes in one. Four parts share them out, and in one of their own they
+            # don't wait for the rest. A process has folders of its own (AppGroup). `drive` and `others` are what the
+            # parts above leave, so a new suite is always in one, and in one alone. Which test runs before or beside
             # which is not fixed: none may count on it. A part that fails, crashes, runs out of time or finds no
             # test fails the step.
             - name: Test HushOSKit
@@ -214,24 +247,30 @@ jobs:
                       echo "$code" > "$RUNNER_TEMP/kit-$name.code"
                   }
                   part backup --filter 'OnFakeDrive/Backup' &
-                  part family --filter 'OnFakeDrive/Family' &
-                  part others --skip 'OnFakeDrive/(Backup|Family)' &
+                  part family --filter 'OnFakeDrive/Family' --skip 'OnFakeDrive/FamilyRemovalTests/' &
+                  part removal --filter 'OnFakeDrive/FamilyRemovalTests/' &
+                  part drive --filter 'OnFakeDrive/' --skip 'OnFakeDrive/(Backup|Family)' &
+                  part others --skip 'OnFakeDrive/' &
                   wait
-                  failed=0
-                  for name in backup family others; do
+                  parts=(backup family removal drive others)
+                  failed=0 all=0
+                  for name in "${parts[@]}"; do
                       echo "::group::$name"
                       cat "$RUNNER_TEMP/kit-$name.log"
                       echo "::endgroup::"
                   done
-                  for name in backup family others; do
+                  for name in "${parts[@]}"; do
                       code=$(cat "$RUNNER_TEMP/kit-$name.code" || echo none)
-                      echo "$name: $(grep 'Test run with' "$RUNNER_TEMP/kit-$name.log" | tail -1)"
+                      ran=$(grep 'Test run with' "$RUNNER_TEMP/kit-$name.log" | tail -1)
+                      echo "$name: $ran"
+                      all=$((all + $(sed -nE 's/.*Test run with ([0-9]+) tests?.*/\1/p' <<< "$ran") + 0))
                       if [ "$code" != 0 ]; then
                           grep -E 'recorded an issue|failed after|Fatal error|signal' "$RUNNER_TEMP/kit-$name.log" | head -40 || true
                           echo "::error title=HushOSKit failed::The part '$name' ended with $code (142: out of time; no-test: it found none)."
                           failed=1
                       fi
                   done
+                  echo "In all: $all tests"
                   exit "$failed"
 
     # Both apps with their extensions, as `bun run ios:build` and `bun run macos:build` do: for the simulator
@@ -266,7 +305,8 @@ jobs:
                   echo "::error title=Apps not compiled::This runner lacks the Xcode apps/ios/project.yml names."
                   exit 1
             # The built core and its Swift, some 23 MB: most changes leave the crates alone, and then no Rust is
-            # built. The key names all that goes into them; a changed profile (`env` below) needs a new name here.
+            # built. The key names all that goes into them; a changed profile (`env` below) needs a new name here,
+            # and in the job `kit`, which takes the core from here.
             - name: What the core is built with
               id: with
               run: echo "tools=rust-$(rustc --version | cut -d' ' -f2)-xcode-$(xcodebuild -version | awk '/Build/ { print $3 }')" >> "$GITHUB_OUTPUT"
@@ -337,7 +377,7 @@ jobs:
         needs: [kit, apps]
         if: >-
             always() && (needs.kit.result == 'failure' || needs.apps.result == 'failure') && github.ref == 'refs/heads/main' &&
-            (github.event_name == 'push' || inputs.ref == '' || inputs.ref == 'main' || inputs.ref == 'refs/heads/main')
+            (github.event_name == 'push' || github.event_name == 'schedule' || inputs.ref == '' || inputs.ref == 'main' || inputs.ref == 'refs/heads/main')
         runs-on: ubuntu-latest
         concurrency:
             group: ${{ github.workflow }}-kit-report
