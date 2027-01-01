@@ -25,8 +25,9 @@ on:
 permissions:
     contents: read
 
+# A draft's run, which does nothing, has a group of its own: one that comes late stops no other.
 concurrency:
-    group: ${{ github.workflow }}-${{ github.ref }}
+    group: ${{ github.workflow }}-${{ github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

@@ -225,7 +225,7 @@ async function stop(id: number) {
 const restart = (run: Run, which: 'rerun' | 'rerun-failed-jobs') =>
     api(`actions/runs/${run.id}/${which}`, 'POST');
 
-/* A pull request's run is worth a Mac while it is open and this is its latest commit, a push's
+/* A pull request's run is worth a Mac while it is open and no draft and this is its latest commit, a push's
    until later pushes ask for one for the same jobs, and a nightly or manual run always. */
 async function stillWanted(run: Run) {
     if (run.event === 'push') {
@@ -245,10 +245,10 @@ async function stillWanted(run: Run) {
     if (run.event !== 'pull_request') return true;
     if ((await newestOf(run))?.id !== run.id) return false;
     const owner = run.head_repository?.full_name.split('/')[0];
-    const open = await api<{ head: { sha: string } }[]>(
+    const open = await api<{ draft: boolean; head: { sha: string } }[]>(
         `pulls?state=open&head=${owner}:${encodeURIComponent(run.head_branch)}`,
     );
-    return open.some(({ head }) => head.sha === run.head_sha);
+    return open.some(({ draft, head }) => !draft && head.sha === run.head_sha);
 }
 
 async function macs() {
@@ -271,7 +271,9 @@ async function macs() {
         return;
     }
     if (!(await stillWanted(run))) {
-        console.log(`${which}: a newer run has its place, or the pull request closed.`);
+        console.log(
+            `${which}: a newer run has its place, or the pull request closed or is a draft.`,
+        );
         // On main, not left as failed: started and stopped again, it ends as cancelled.
         if (run.event === 'push') {
             await api(`actions/runs/${run.id}/rerun-failed-jobs`, 'POST');
