@@ -1,0 +1,31 @@
+.github/trial/27a306a7a7.patch
+  s_4677cab5ae2f49::t_9ffc15dd506a4d 1-148
+.github/trial/4c92cc9574.patch
+  s_4677cab5ae2f49::t_82d3818e94db6e 1-345
+.github/trial/94fd9aa6a1.patch
+  s_4677cab5ae2f49::t_d3a496de6be7b2 1-957
+.github/trial/apps.sh
+  s_4677cab5ae2f49::t_22d92bb095b960 1-17
+.github/trial/kit.sh
+  s_4677cab5ae2f49::t_fcde961a8b0f13 1-24
+.github/trial/lib.sh
+  s_4677cab5ae2f49::t_a38de5522f7a24 1-4
+.github/workflows/trial.yml
+  s_4677cab5ae2f49::t_c9302102393253 1-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b9caf8f33ad79a66e775bfbff55342bd73994b19",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
