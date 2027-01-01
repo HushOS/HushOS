@@ -667,6 +667,8 @@ Traces of failures land in `test-results/`. Open one with:
 bunx playwright show-trace <trace.zip>
 ```
 
+It holds the page before and after every step, its requests and its console. It has no film of the page between steps: making one took up to a third of the suite's time. Beside it is a picture of each open page as the test failed.
+
 ### WebKit
 
 WebKit is the engine behind Safari.
