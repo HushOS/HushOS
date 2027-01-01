@@ -1,0 +1,29 @@
+.github/try/case.py
+  s_5ebe82c8158f8d::t_f8f05dce457775 1-43
+.github/try/case.sh
+  s_5ebe82c8158f8d::t_0a84b3e42a19cc 1-17
+.github/try/classes.py
+  s_5ebe82c8158f8d::t_5283d04de9df93 1-15
+.github/try/compare.py
+  s_5ebe82c8158f8d::t_42bcf5953d1b6a 1-14
+.github/try/real.sh
+  s_5ebe82c8158f8d::t_1d72ecb00d93db 1-16
+.github/workflows/try-ten-minutes.yml
+  s_5ebe82c8158f8d::t_8b72a2eaa0fe23 1-150
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "433df351844c3900d49727818c0ddd6f5ed62f56",
+  "prompts": {},
+  "sessions": {
+    "s_5ebe82c8158f8d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ac1ee54d1f7868de7",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
