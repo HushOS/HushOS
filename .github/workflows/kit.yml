@@ -11,8 +11,8 @@ name: HushOSKit
 #     take one built without its slow last step;
 #   - by hand (workflow_dispatch), as before a release, against main or the ref given, with the release's
 #     core too;
-#   - on a pull request that carries the `mac` label, from the moment it gets it and on every push
-#     after. `full-ci` doesn't start it.
+#   - on a pull request that carries the `mac` label and is no draft, from the moment both are so
+#     and on every push after. `full-ci` doesn't start it.
 # A run no Mac came for is started again until one does (again.yml).
 on:
     push:
@@ -28,7 +28,7 @@ on:
                 default: ''
     # Not `opened`: a label a pull request is opened with is announced as `labeled` too.
     pull_request:
-        types: [synchronize, reopened, labeled]
+        types: [synchronize, reopened, labeled, ready_for_review]
 
 permissions:
     contents: read
@@ -36,7 +36,7 @@ permissions:
 # As in webkit.yml: a new push cancels a labelled pull request's older run, and every other run has
 # a group of its own.
 concurrency:
-    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'open' && contains(github.event.pull_request.labels.*.name, 'mac') && (github.event.action != 'labeled' || github.event.label.name == 'mac') && format('pr-{0}{1}', github.event.pull_request.number, github.run_attempt > 1 && format('-again-{0}', github.run_id) || '') || format('run-{0}', github.run_id) }}
+    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'open' && github.event.pull_request.draft != true && contains(github.event.pull_request.labels.*.name, 'mac') && (github.event.action != 'labeled' || github.event.label.name == 'mac') && format('pr-{0}{1}', github.event.pull_request.number, github.run_attempt > 1 && format('-again-{0}', github.run_id) || '') || format('run-{0}', github.run_id) }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -154,7 +154,7 @@ jobs:
             !cancelled() && !(github.run_attempt > 48 && github.triggering_actor == 'github-actions[bot]') &&
             (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
             (github.event_name == 'push' && needs.changes.result == 'success' && needs.changes.outputs.kit == 'true') ||
-            (github.event_name == 'pull_request' && github.event.pull_request.state == 'open' &&
+            (github.event_name == 'pull_request' && github.event.pull_request.state == 'open' && github.event.pull_request.draft != true &&
             contains(github.event.pull_request.labels.*.name, 'mac') &&
             (github.event.action != 'labeled' || github.event.label.name == 'mac')))
         runs-on: xcode-27
@@ -283,7 +283,7 @@ jobs:
             !cancelled() && !(github.run_attempt > 48 && github.triggering_actor == 'github-actions[bot]') &&
             (github.event_name == 'workflow_dispatch' ||
             (github.event_name == 'push' && needs.changes.result == 'success' && needs.changes.outputs.apps == 'true') ||
-            (github.event_name == 'pull_request' && github.event.pull_request.state == 'open' &&
+            (github.event_name == 'pull_request' && github.event.pull_request.state == 'open' && github.event.pull_request.draft != true &&
             contains(github.event.pull_request.labels.*.name, 'mac') &&
             (github.event.action != 'labeled' || github.event.label.name == 'mac')))
         runs-on: xcode-27
