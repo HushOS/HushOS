@@ -1,0 +1,27 @@
+.github/workflows/kit.yml
+  s_4677cab5ae2f49::t_8894008d1f4707 11-12,14-15,25-26,50,89,111-113,151-155,159,179-180,190-194,197,219-251,253,255,266-276,348-354,438-472
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_3c5fa433bba710 717,719-722
+apps/ios/scripts/kit-build.sh
+  s_4677cab5ae2f49::t_1d9967d07eef8c 1-68
+docs/client-design.md
+  s_4677cab5ae2f49::t_b47ec0ae0bb77b 338
+scripts/ci-runs.test.ts
+  s_4677cab5ae2f49::t_1e93ebc9934de5 344-355
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5cb44016e439e9d2f53dc3798bc61399e730703d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
