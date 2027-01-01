@@ -1,0 +1,14 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/Integrity.kt
+  h_f7ba60a6997566 566-568
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a0a158ea34452ead3e97b71003932731e74e2aa4",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
