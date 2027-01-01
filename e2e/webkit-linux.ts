@@ -24,9 +24,7 @@ export const WEBKIT_ON_LINUX = [
     'families.spec.ts › family plans, with the billing summary stubbed',
     'families.spec.ts › moving between My files and a family folder',
     'families.spec.ts › removal, leaving and key changes',
-    'families.spec.ts › three people',
     'family-end.spec.ts',
-    'family-fast-open.spec.ts',
     'family-share-list.spec.ts',
     'family-sharing.spec.ts',
     'first-use.spec.ts',
@@ -41,7 +39,6 @@ export const WEBKIT_ON_LINUX = [
     'signup.spec.ts',
     'tools-harness.spec.ts',
     'two-step-device.spec.ts',
-    'two-step.spec.ts',
     'typed-early.spec.ts',
     'writes-beside-uploads.spec.ts',
 ];
