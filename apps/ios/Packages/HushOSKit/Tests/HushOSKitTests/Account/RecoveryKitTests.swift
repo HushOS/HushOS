@@ -4,7 +4,7 @@ import Testing
 
 /* A kit saved on the phone must open in the web's recovery, and carry the key block intact. */
 struct RecoveryKitTests {
-    let words = (1 ... 24).map { "word" + String(UnicodeScalar(UInt8(96 + ($0 - 1) % 26 + 1))) }.map { $0.filter(\.isLetter) }
+    let words: [String] = (1 ... 24).map { (n: Int) -> String in "word" + String(UnicodeScalar(UInt8(96 + (n - 1) % 26 + 1))) }.map { (word: String) -> String in word.filter(\.isLetter) }
     let recovery: [String: Any] = ["version": 1, "keyVersion": 3, "encryptedKey": "abc_DEF-123", "publicKey": "pk"]
 
     @Test func thePhraseReadsBackExactlyAsTheWebReadsIt() {

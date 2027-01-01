@@ -247,7 +247,8 @@ import Testing
         #expect(recorder.notices.map(\.text) == ["Moved 13 items to Trash"])
         #expect(recorder.dropped == thirteen.map(\.id))
         // Undo puts back what went on its own; f2 and f5 come back with their folder.
-        #expect(recorder.notices.map(\.undo) == [thirteen.map(\.id).filter { $0 != "f2" && $0 != "f5" }])
+        let alone: [String] = thirteen.map(\.id).filter { (id: String) -> Bool in id != "f2" && id != "f5" }
+        #expect(recorder.notices.map(\.undo) == [alone])
         #expect(result.moved.count == 13)
     }
 
