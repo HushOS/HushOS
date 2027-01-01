@@ -1,16 +1,7 @@
-import {
-    lstatSync,
-    mkdtempSync,
-    readdirSync,
-    readFileSync,
-    rmSync,
-    statSync,
-    writeFileSync,
-} from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { basename, dirname, join } from 'node:path';
-import { S3Client } from 'bun';
 import { expect, test, type BrowserContext, type Page, type Request } from '@playwright/test';
 import {
     CANARY,
@@ -21,6 +12,7 @@ import {
     writeZip,
 } from './fixtures/archives/make';
 import { grip, newPersistentContext, registerAccount, sha256 } from './helpers';
+import { noPlaintext, workspaceOf } from './plaintext';
 
 /*
  * Browsing zip archives in the viewer (docs/file-tools-design.md, section 7 (a)): a zip opens as
@@ -47,7 +39,6 @@ let page: Page;
 let context: BrowserContext | undefined;
 let large: string | undefined;
 let profile: string | undefined;
-const started = Date.now();
 const dialog = (p: Page) => p.locator('[data-slot=dialog-content]');
 const row = (p: Page, name: string) =>
     p.locator('[data-node-id]').filter({ has: p.getByText(name, { exact: true }) });
@@ -439,131 +430,12 @@ test('a download of the canary stopped part way is let go of', async () => {
 });
 
 test('the canary is in no stored object, and not in IndexedDB, Cache Storage, the private file system or the profile on disk', async () => {
-    const found = await page.evaluate(async (canary) => {
-        const hits: string[] = [];
-        const text = (value: unknown): string => {
-            if (typeof value === 'string') return value;
-            if (value instanceof ArrayBuffer) return new TextDecoder('latin1').decode(value);
-            if (ArrayBuffer.isView(value))
-                return new TextDecoder('latin1').decode(
-                    new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
-                );
-            if (value instanceof Blob) return '';
-            if (value && typeof value === 'object')
-                return Object.values(value as Record<string, unknown>)
-                    .map(text)
-                    .join('\n');
-            return '';
-        };
-        for (const info of await indexedDB.databases()) {
-            if (!info.name) continue;
-            const db = await new Promise<IDBDatabase>((resolve, reject) => {
-                const request = indexedDB.open(info.name!);
-                request.onsuccess = () => resolve(request.result);
-                request.onerror = () => reject(request.error);
-            });
-            for (const store of db.objectStoreNames) {
-                const values = await new Promise<unknown[]>((resolve, reject) => {
-                    const request = db.transaction(store).objectStore(store).getAll();
-                    request.onsuccess = () => resolve(request.result);
-                    request.onerror = () => reject(request.error);
-                });
-                for (const value of values) {
-                    if (
-                        value instanceof Blob ||
-                        (value && typeof value === 'object' && 'blob' in value)
-                    ) {
-                        const blob =
-                            value instanceof Blob ? value : (value as { blob: unknown }).blob;
-                        if (
-                            blob instanceof Blob &&
-                            new TextDecoder('latin1')
-                                .decode(await blob.arrayBuffer())
-                                .includes(canary)
-                        )
-                            hits.push(`idb ${info.name}/${store}`);
-                    }
-                    if (text(value).includes(canary)) hits.push(`idb ${info.name}/${store}`);
-                }
-            }
-            db.close();
-        }
-        for (const name of await caches.keys()) {
-            const cache = await caches.open(name);
-            for (const request of await cache.keys()) {
-                const response = await cache.match(request);
-                const body = response ? await response.arrayBuffer() : new ArrayBuffer(0);
-                if (new TextDecoder('latin1').decode(body).includes(canary))
-                    hits.push(`cache ${name} ${request.url}`);
-            }
-        }
-        const walk = async (dir: FileSystemDirectoryHandle, path: string) => {
-            for await (const [name, handle] of (
-                dir as unknown as { entries(): AsyncIterable<[string, FileSystemHandle]> }
-            ).entries()) {
-                if (handle.kind === 'directory')
-                    await walk(handle as FileSystemDirectoryHandle, `${path}/${name}`);
-                else {
-                    const file = await (handle as FileSystemFileHandle).getFile();
-                    if (new TextDecoder('latin1').decode(await file.arrayBuffer()).includes(canary))
-                        hits.push(`opfs ${path}/${name}`);
-                }
-            }
-        };
-        // WebKit in an automated, ephemeral profile has no private file system to open: nothing to scan there.
-        const root = await navigator.storage.getDirectory().catch(() => null);
-        if (root) await walk(root, '');
-        return hits;
-    }, CANARY);
-    expect(found).toEqual([]);
-
-    // The store, every object written since this file began: the archives' ciphertext only.
-    const client = new S3Client({
-        endpoint: process.env.STORAGE_ENDPOINT || 'http://127.0.0.1:9000',
-        region: process.env.STORAGE_REGION || 'us-east-1',
-        accessKeyId: process.env.STORAGE_ACCESS_KEY_ID || 'hushos-drive',
-        secretAccessKey: process.env.STORAGE_SECRET_ACCESS_KEY,
-        bucket: process.env.E2E_STORAGE_BUCKET ?? process.env.STORAGE_BUCKET,
+    // After the download stopped part way too. Every one of the twelve archives was read.
+    await noPlaintext({
+        page,
+        workspace: await workspaceOf(page, 'basic.zip'),
+        profile: profile!,
+        canaries: [Buffer.from(CANARY)],
+        objects: 12,
     });
-    let checked = 0;
-    let startAfter: string | undefined;
-    for (;;) {
-        const listing = await client.list({ startAfter, maxKeys: 1000 });
-        const contents = listing.contents ?? [];
-        for (const item of contents) {
-            const modified = item.lastModified ? new Date(item.lastModified).getTime() : Date.now();
-            if (modified < started - 60_000) continue;
-            const bytes = await client.file(item.key).bytes();
-            expect(Buffer.from(bytes).includes(CANARY), item.key).toBe(false);
-            checked++;
-        }
-        if (!listing.isTruncated || contents.length === 0) break;
-        startAfter = contents.at(-1)!.key;
-    }
-    // The four archives at least, and every one of them ciphertext.
-    expect(checked).toBeGreaterThanOrEqual(4);
-
-    // The browser's own files on disk, after the download stopped part way: a Blob paged out, a cache,
-    // a database the page never named. The downloads the tests kept are elsewhere (downloadsPath).
-    const hits: string[] = [];
-    const scan = (dir: string) => {
-        let names: string[] = [];
-        try {
-            names = readdirSync(dir);
-        } catch {
-            return;
-        }
-        for (const name of names) {
-            const path = join(dir, name);
-            try {
-                const info = lstatSync(path);
-                if (info.isDirectory()) scan(path);
-                else if (info.isFile() && readFileSync(path).includes(CANARY)) hits.push(path);
-            } catch {
-                // Gone meanwhile (the browser's own temporary files): nothing to read.
-            }
-        }
-    };
-    scan(profile!);
-    expect(hits).toEqual([]);
 });
