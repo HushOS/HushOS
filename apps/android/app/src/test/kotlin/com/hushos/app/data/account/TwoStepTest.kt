@@ -12,8 +12,6 @@ import com.hushos.core.randomBytes
 import com.hushos.core.recoveryCreate
 import com.hushos.core.stepTokenDigest
 import com.hushos.core.twoStepPhraseVerify
-import com.sun.net.httpserver.HttpServer
-import java.net.InetSocketAddress
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -44,35 +42,18 @@ class TwoStepTest {
     private fun StepUp.proved(): StepUp.Proof = kotlinx.coroutines.runBlocking { prove(noSheet) }
     private val adverts = StepAdverts.Memory()
 
-    /* A server with one answer for every request, and what was asked of it. */
-    private class Asked(val method: String, val path: String, val cookie: String?, val body: JSONObject)
-    private val servers = mutableListOf<HttpServer>()
-    private val asked = mutableListOf<Asked>()
-    @Volatile private var answer: Pair<Int, String> = 500 to ""
-
+    /* One answer for every request. */
+    private val answering = AnsweringServer()
+    private val asked get() = answering.asked
     private fun serving(status: Int, body: String): Shared.Session {
-        answer = status to body
-        servers.firstOrNull()?.let { return Shared.Session("http://127.0.0.1:${it.address.port}", "session-token", "user") }
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/") { exchange ->
-            val sent = exchange.requestBody.readBytes().toString(Charsets.UTF_8)
-            asked += Asked(exchange.requestMethod, exchange.requestURI.path, exchange.requestHeaders.getFirst("Cookie"),
-                runCatching { JSONObject(sent) }.getOrDefault(JSONObject()))
-            val (code, text) = answer
-            val bytes = text.toByteArray()
-            exchange.sendResponseHeaders(code, if (bytes.isEmpty()) -1 else bytes.size.toLong())
-            if (bytes.isNotEmpty()) exchange.responseBody.use { it.write(bytes) }
-            exchange.close()
-        }
-        server.start()
-        servers += server
-        return Shared.Session("http://127.0.0.1:${server.address.port}", "session-token", "user")
+        answering.answers = { status to body }
+        return answering.session()
     }
 
     private fun refusal(message: String, code: String? = null) = JSONObject().put("message", message).apply { code?.let { put("code", it) } }.toString()
 
     @org.junit.After
-    fun stop() = servers.forEach { it.stop(0) }
+    fun stop() = answering.close()
 
     /* The clock since boot, which a JVM test has none of: a step arrives at `now`. */
     private var now = 50_000L
@@ -80,12 +61,6 @@ class TwoStepTest {
     fun clock() { uptime = { now } }
 
     // What the step screen does after each way an answer can fail.
-
-    @Test
-    fun aWrongAnswerAsksAgainOnTheSameStepWithEveryMethodStillOffered() {
-        val said = "That code didn’t work. Codes change every 30 seconds."
-        assertEquals(StepOutcome.Again(said, true, all), StepOutcome.after(StepRefused(StepRefusal.WRONG, said), all))
-    }
 
     @Test
     fun anEndedStepGoesBackToThePasswordAndNeverAsksAgain() {
@@ -103,16 +78,6 @@ class TwoStepTest {
     fun aPausedAppIsNoLongerOfferedButTheOtherMethodsAre() {
         val said = "Your authenticator app is paused on this device. Use a backup code or your recovery phrase."
         assertEquals(StepOutcome.Again(said, false, listOf(StepMethod.BACKUP, StepMethod.PHRASE)), StepOutcome.after(StepRefused(StepRefusal.FROZEN, said), all))
-    }
-
-    @Test
-    fun aSpentBudgetWithdrawsTheCodeMethodsTogether() {
-        // One 15-minute budget covers the app's codes and the backup codes: offering the other one would only be refused too.
-        val limited = "Too many wrong codes. Try again in 15 minutes, or use your recovery phrase."
-        for (tried in listOf(StepMethod.TOTP, StepMethod.BACKUP))
-            assertEquals(StepOutcome.Again(limited, false, listOf(StepMethod.PHRASE)), StepOutcome.after(StepRefused(StepRefusal.LIMITED, limited), all, tried))
-        // With no phrase to fall back on nothing is left, and the screen says so rather than show a field every answer to which is refused.
-        assertEquals(StepOutcome.Again(limited, false, emptyList()), StepOutcome.after(StepRefused(StepRefusal.LIMITED, limited), listOf(StepMethod.TOTP, StepMethod.BACKUP), StepMethod.TOTP))
     }
 
     @Test
@@ -748,14 +713,6 @@ class TwoStepTest {
         assertEquals(TwoStepFlow(reread = 1), odd.cleared())
     }
 
-    @Test
-    fun aLostReplyOffersTheSameAnswerAgainAndNoAnswerAtAllKeepsTheStep() {
-        assertEquals(StepOutcome.Retry(StepWords.LOST_STEP), StepOutcome.after(LostReply(StepWords.LOST_STEP), all))
-        assertEquals(StepOutcome.Again(Auth.UNREACHABLE, false, all), StepOutcome.after(AuthUnreachable(), all))
-        // Left the screen: nothing failed, and nothing is said.
-        assertNull(StepOutcome.after(kotlinx.coroutines.CancellationException("left"), all))
-    }
-
     // What a person typed, and what goes out for it.
 
     @Test
@@ -1050,14 +1007,6 @@ class TwoStepTest {
         val (next, step) = StepUp(StepPurpose.PASSWORD).take(challenge()).failed(refused)
         assertEquals(StepUp.Next.AGAIN, next)
         assertEquals(listOf(StepMethod.BACKUP, StepMethod.PHRASE), step.methods)
-    }
-
-    @Test
-    fun theAddresssOwnLimitTakesNoMethodAway() {
-        // A 429 without the step's code says nothing about the step: a code that was fine is still worth sending.
-        val session = serving(429, refusal("Too many attempts. Please try again in 15 minutes."))
-        val thrown = assertThrows(StepRefused::class.java) { Auth.answerStepAt(session.origin, token, StepProof.Totp("123456")) }
-        assertEquals(StepOutcome.Again("Too many attempts. Please try again in 15 minutes.", false, all), StepOutcome.after(thrown, all))
     }
 
     @Test

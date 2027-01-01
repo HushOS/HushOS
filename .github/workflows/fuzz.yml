@@ -105,6 +105,9 @@ jobs:
             # Both engines: the js one builds the core's verdicts for the archive and tar targets' web side.
             - uses: Swatinem/rust-cache@v2
               with:
+                  # The nightly's, which builds all this job does. It saves it, on main.
+                  shared-key: nightly
+                  save-if: false
                   workspaces: crates/hushos-core/fuzz -> target
             # The nightly pinned in crates/hushos-core/fuzz/rust-toolchain.toml and the fuzz
             # crate's lockfile as committed, for both; a pinned cargo-fuzz (kept by the cache
@@ -155,6 +158,9 @@ jobs:
                   node-version: 24
             - uses: Swatinem/rust-cache@v2
               with:
+                  # The nightly's, which builds all this job does. It saves it, on main.
+                  shared-key: nightly
+                  save-if: false
                   workspaces: crates/hushos-core/fuzz -> target
             - run: bun run fuzz:diff
               env:
@@ -235,8 +241,11 @@ jobs:
                   bun-version: 1.4.5
             - run: bun scripts/ci-install.ts
               timeout-minutes: 5
+            # One cache for every target here, and for the pull requests' jobs above.
             - uses: Swatinem/rust-cache@v2
               with:
+                  shared-key: nightly
+                  save-if: ${{ github.ref == 'refs/heads/main' }}
                   workspaces: crates/hushos-core/fuzz -> target
             - name: Pinned nightly, cargo-fuzz and dependencies
               working-directory: crates/hushos-core/fuzz

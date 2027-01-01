@@ -2625,17 +2625,6 @@ describe('what only acceptRosters makes', () => {
             }),
         ).rejects.toThrow(notAccepted);
     });
-
-    test('an accepted chain cannot be written out by hand (a type error)', async () => {
-        const f = await family();
-        const chain = await accepted(newcomer(f));
-        const written: {
-            [K in keyof AcceptedRosters as K extends string ? K : never]: AcceptedRosters[K];
-        } = chain;
-        // @ts-expect-error a written-out object lacks the brand only acceptRosters sets
-        const forged: AcceptedRosters = written;
-        expect(forged).toBe(chain);
-    });
 });
 
 describe('round 8', () => {

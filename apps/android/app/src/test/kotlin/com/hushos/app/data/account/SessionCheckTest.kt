@@ -1,8 +1,6 @@
 package com.hushos.app.data.account
 
 import com.hushos.app.data.drive.Shared
-import com.sun.net.httpserver.HttpServer
-import java.net.InetSocketAddress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -14,22 +12,14 @@ import org.junit.Test
  * answer but 200 read as "ended" and signed everyone out.
  */
 class SessionCheckTest {
+    private val server = AnsweringServer()
     private fun answering(status: Int, body: String = ""): Shared.Session {
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/api/auth/session") { exchange ->
-            val bytes = body.toByteArray()
-            exchange.sendResponseHeaders(status, if (bytes.isEmpty()) -1 else bytes.size.toLong())
-            if (bytes.isNotEmpty()) exchange.responseBody.use { it.write(bytes) }
-            exchange.close()
-        }
-        server.start()
-        servers += server
-        return Shared.Session("http://127.0.0.1:${server.address.port}", "token", "user")
+        server.answers = { if (it.path == "/api/auth/session") status to body else 404 to "" }
+        return server.session()
     }
-    private val servers = mutableListOf<HttpServer>()
 
     @org.junit.After
-    fun stop() = servers.forEach { it.stop(0) }
+    fun stop() = server.close()
 
     @Test
     fun anyAnswerButTwoHundredIsNotASignOut() {

@@ -143,17 +143,30 @@ function parsed(seed: Uint8Array) {
     }
 }
 
-/* A seed document with up to three edits; JSON documents stay compact JSON. */
+/* Every whole number of a JSON text spelled another way: JSON.parse reads them alike, so the twins must. */
+const spelled = (text: string, as: string) =>
+    text.replace(/"(?:[^"\\]|\\.)*"|(?<![\d.eE+-])\d+(?![\d.eE])/g, (token) =>
+        token.startsWith('"') ? token : token + as,
+    );
+
+/* A seed document with up to three edits; JSON documents stay compact JSON, one in eight with its numbers respelled. */
 function edited(target: Target, all: Uint8Array[]) {
     // Some seeds are junk on purpose (a case's planted statement): only JSON ones are edited as JSON.
     const seeds = all.filter((seed) => parsed(seed) !== undefined);
     return (
         fc
-            .record({ seed: fc.nat(seeds.length - 1), edits: fc.array(edit, { maxLength: 3 }) })
-            .map(({ seed, edits }) => {
+            .record({
+                seed: fc.nat(seeds.length - 1),
+                edits: fc.array(edit, { maxLength: 3 }),
+                as: fc.oneof(
+                    { weight: 7, arbitrary: fc.constant('') },
+                    { weight: 1, arbitrary: fc.constantFrom('.0', 'e0') },
+                ),
+            })
+            .map(({ seed, edits, as }) => {
                 const document = parsed(seeds[seed]!);
                 for (const e of edits) applyEdit(document, e);
-                return utf8(JSON.stringify(document));
+                return utf8(spelled(JSON.stringify(document), as));
             })
             // JSON.stringify writes a lone surrogate (an edit can split a pair) as an escape serde_json refuses.
             .filter((bytes) => !/\\ud[89a-f]/i.test(new TextDecoder().decode(bytes)))

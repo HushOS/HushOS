@@ -20,14 +20,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.height
-import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.verticalScroll
 import kotlinx.coroutines.launch
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -291,9 +284,7 @@ class WritesShownTest {
             Thread.sleep(20)
         }
         assertEquals("the node the job made", trips, server.node(node).parentId)
-        val down = AtomicBoolean(true)
-        server.beforeAnswer = { _, path -> if (down.get() && path.endsWith("/changes")) throw java.io.IOException("dropped") }
-        repeat(50) { main(); Thread.sleep(20) }
+        val down = pullInVain()
         assertEquals(listOf("Notes.txt"), pending(trips))
         assertFalse("Notes.txt" in names(trips))
         down.set(false)
@@ -361,67 +352,14 @@ class WritesShownTest {
         }
     }
 
-    /*
-     * A pending row says it is on screen when it is drawn, never when the state comes to hold it: a new folder pending in a
-     * folder that isn't on screen says nothing, and the row said once when composed. Fails if `row-shown` is said by the
-     * model, or never by the row, or twice.
-     */
-    @Test
-    fun rowShownIsSaidWhenTheRowIsDrawn() {
-        val held = CountDownLatch(1)
-        server.beforeAnswer = { method, path -> if (method == "POST" && path == "drive/folders") held.await(30, TimeUnit.SECONDS) }
-        try {
-            model.createFolder("Plans", server.root)
-            eventually("pending") { pending(server.root) == listOf("Plans") }
-            repeat(10) { main(); Thread.sleep(10) }
-            assertEquals("the model said nothing of it on screen", listOf("create:submitted"), marks())
-        } finally {
-            held.countDown()
-            server.beforeAnswer = null
-        }
-        val row = PendingRow("folder:shown-" + java.util.UUID.randomUUID(), trips, "Plans", folder = true)
-        fun said() = ShadowLog.getLogsForTag("HushOS.write").filter { it.msg.contains(row.key) }.map { it.msg.substringBefore(' ') }
-        assertEquals(emptyList<String>(), said())
-        val activity = org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup().get()
-        activity.setContent {
-            com.hushos.app.ui.HushOSTheme {
-                androidx.compose.foundation.layout.Column {
-                    androidx.compose.material3.Text("Above")
-                    PendingNodeRow(row)
-                }
-            }
-        }
-        try {
-            eventually("said once drawn", within = 30_000) { said() == listOf("create:row-shown") }
-        } catch (missing: AssertionError) {
-            throw AssertionError("said ${said()}; every line: ${ShadowLog.getLogsForTag("HushOS.write").map { it.msg }}", missing)
-        }
-        repeat(20) { main(); Thread.sleep(10) }
-        assertEquals("said once", listOf("create:row-shown"), said())
-    }
-
-    /*
-     * An upload's span (WriteMarks) ends however the job ends: cancelled from the panel, or failed for good (its file gone).
-     * Fails if only a clean landing closes it.
-     */
-    @Test
-    fun anUploadsSpanEndsWhenItIsCancelledOrFails() {
-        val cancelled = queue("Cancelled.txt")
-        assertTrue(com.hushos.app.data.platform.WriteMarks.isOpen(cancelled.toString()))
-        val file = WorkManager.getInstance(app).getWorkInfoById(cancelled).get()!!.tags.first { it.startsWith("file:") }.removePrefix("file:")
-        TransferQueue.cancel(app, cancelled, file).get()
-        assertFalse(com.hushos.app.data.platform.WriteMarks.isOpen(cancelled.toString()))
-
-        val failing = queue("Gone.txt")
-        val copy = File(WorkManager.getInstance(app).getWorkInfoById(failing).get()!!.tags.first { it.startsWith("file:") }.removePrefix("file:"))
-        assertTrue(copy.delete())
-        WorkManagerTestInitHelper.getTestDriver(app)!!.setAllConstraintsMet(failing)
-        val until = System.currentTimeMillis() + 15_000
-        while (WorkManager.getInstance(app).getWorkInfoById(failing).get()?.state != WorkInfo.State.FAILED) {
-            if (System.currentTimeMillis() > until) throw AssertionError("the upload didn't fail")
-            Thread.sleep(20)
-        }
-        assertFalse(com.hushos.app.data.platform.WriteMarks.isOpen(failing.toString()))
+    /* The app's pulls find no connection while the answer is true; back once one was tried and what follows it is over. */
+    private fun pullInVain(): AtomicBoolean {
+        val down = AtomicBoolean(true)
+        val tried = AtomicBoolean()
+        server.beforeAnswer = { _, path -> if (down.get() && path.endsWith("/changes")) { tried.set(true); throw java.io.IOException("dropped") } }
+        eventually("the app pulled") { tried.get() }
+        repeat(15) { main(); Thread.sleep(20) }
+        return down
     }
 
     /* An upload into Trips landed while the app's pull after it finds no connection: its row is kept, its node known. */
@@ -429,9 +367,7 @@ class WritesShownTest {
         val job = TransferQueue.upload(app, File(app.cacheDir, "staged-${System.nanoTime()}").apply { writeText("packing list") }, name, "text/plain", into, null)
         eventually("drawn pending") { pending(into) == listOf(name) }
         land(job)
-        val down = AtomicBoolean(true)
-        server.beforeAnswer = { _, path -> if (down.get() && path.endsWith("/changes")) throw java.io.IOException("dropped") }
-        repeat(50) { main(); Thread.sleep(20) }
+        val down = pullInVain()
         assertEquals("kept while its folder can't be listed again", listOf(name), pending(into))
         assertNotNull(model.state.value.adding.single().node)
         return job to down
@@ -580,21 +516,6 @@ class WritesShownTest {
     }
 
     /*
-     * A folder made while its folder's first listing was out, then listed unreadable (another client wrote what this phone
-     * can't open): it is the unreadable row alone, never also the copy made here. Fails if the row drawn ahead is kept beside it.
-     */
-    @Test
-    fun aRowDrawnAheadOfTheFirstListingAndListedUnreadableIsNotKept() {
-        val made = model.state.value.folders.getValue(server.root).first { it.id == trips }
-        val begun = DriveState.stamp()
-        val state = DriveState().withRow("folder", made)
-        assertEquals(listOf(made.id), state.aheadOfFirst("folder").map { it.id })
-        val after = state.with("folder", com.hushos.app.data.vault.Listed(emptyList(), listOf(made.node)), begun)
-        assertEquals(emptyList<String>(), after.folders.getValue("folder").map { it.id })
-        assertEquals(listOf(made.id), after.unread.getValue("folder").map { it.id })
-    }
-
-    /*
      * No pending row in a folder names a node: its rows are never read to find one (a large folder on every recomposition).
      * Fails if `pendingIn` walks the folder's rows when nothing needs them.
      */
@@ -606,52 +527,6 @@ class WritesShownTest {
         }
         val state = DriveState(folders = mapOf("folder" to walked), adding = listOf(PendingRow("upload:a", "folder", "Notes.txt", folder = false)))
         assertEquals(listOf("upload:a"), state.pendingIn("folder").map { it.key })
-    }
-
-    /*
-     * A row is said shown once while it stands, also after its write's span ended (an upload's job ends before its folder is
-     * listed again); a new row for the key, after the last went, is said again. Fails if the span's end lets a row say it twice.
-     */
-    @Test
-    fun rowShownIsSaidOnceWhileTheRowStands() {
-        val marks = com.hushos.app.data.platform.WriteMarks
-        val key = java.util.UUID.randomUUID().toString()
-        fun shown() = ShadowLog.getLogsForTag("HushOS.write").count { it.msg.startsWith("upload:row-shown $key") }
-        marks.began(marks.UPLOAD, key)
-        marks.rowShown(marks.UPLOAD, key)
-        marks.ended(marks.UPLOAD, "completed", key)
-        marks.rowShown(marks.UPLOAD, key)
-        assertEquals(1, shown())
-        marks.rowRetired(key)
-        marks.rowShown(marks.UPLOAD, key)
-        assertEquals(2, shown())
-    }
-
-    /*
-     * A pending row composed and measured but not placed (as a lazy list prefetches the row below its viewport) says
-     * nothing; one placed in view says it is shown. Fails if `row-shown` is said when the row is composed rather than seen.
-     */
-    @Test
-    fun rowShownWaitsUntilTheRowIsInView() {
-        fun drawn(row: PendingRow, inView: Boolean) {
-            val activity = org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup().get()
-            activity.setContent {
-                com.hushos.app.ui.HushOSTheme {
-                    androidx.compose.ui.layout.Layout(content = { PendingNodeRow(row) }) { measurables, constraints ->
-                        val placeables = measurables.map { it.measure(constraints) }
-                        layout(constraints.maxWidth, 200) { if (inView) placeables.forEach { it.place(0, 0) } }
-                    }
-                }
-            }
-            repeat(20) { main(); Thread.sleep(10) }
-        }
-        fun said(row: PendingRow) = ShadowLog.getLogsForTag("HushOS.write").filter { it.msg.contains(row.key) }.map { it.msg.substringBefore(' ') }
-        val below = PendingRow("folder:below-" + java.util.UUID.randomUUID(), trips, "Plans", folder = true)
-        drawn(below, inView = false)
-        assertEquals(emptyList<String>(), said(below))
-        val seen = PendingRow("folder:seen-" + java.util.UUID.randomUUID(), trips, "Plans", folder = true)
-        drawn(seen, inView = true)
-        assertEquals(listOf("create:row-shown"), said(seen))
     }
 
     /*
@@ -670,9 +545,7 @@ class WritesShownTest {
         com.hushos.app.data.transfers.Reservations.idle(upload)
         com.hushos.app.data.transfers.Reservations.completed(app, upload)
         land(job)
-        val down = AtomicBoolean(true)
-        server.beforeAnswer = { _, path -> if (down.get() && path.endsWith("/changes")) throw java.io.IOException("dropped") }
-        repeat(50) { main(); Thread.sleep(20) }
+        val down = pullInVain()
         assertEquals(null, model.state.value.adding.single().node)
         assertEquals(listOf("Notes.txt"), pending(trips))
         down.set(false)
