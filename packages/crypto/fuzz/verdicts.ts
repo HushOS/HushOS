@@ -634,7 +634,8 @@ async function withJson(data: Uint8Array, target: (value: Doc) => Promise<Verdic
     try {
         // A byte-order mark is kept, so JSON.parse refuses it as serde_json does.
         const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
-        value = JSON.parse(text);
+        // `-0` is 0: JSON.stringify never writes one, and the core's integers have none.
+        value = JSON.parse(text, (_, read: unknown) => (read === 0 ? 0 : read));
         if (pastSerde(text)) return skip;
     } catch {
         return skip;
