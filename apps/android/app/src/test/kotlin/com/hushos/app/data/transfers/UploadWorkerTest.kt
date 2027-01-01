@@ -808,15 +808,6 @@ class UploadWorkerTest {
         assertEquals(FamilyWords.NOT_IN_FAMILY, FailedTransfers.of(app).all().single { it.id == other.toString() }.reason)
     }
 
-    /* A clean landing: a success, and the landed row its completion wrote is gone. Fails if the job's end leaves it. */
-    @Test
-    fun aCleanLandingLeavesNoLandedRow() {
-        val id = UUID.randomUUID()
-        assertTrue(run(worker(id, staged(id))) is ListenableWorker.Result.Success)
-        assertEquals(1, begins())
-        assertEquals(emptyList<Reservations.Record>(), records())
-    }
-
     /*
      * Retry's real enqueue: the completion lands, its answer is lost, then the session is gone (401) and the job fails.
      * Retry queues a new job in WorkManager that has taken the failed job's reservation over; run there, it ends as

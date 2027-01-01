@@ -1,5 +1,6 @@
 package com.hushos.app.data.account
 
+import com.hushos.app.data.drive.Shared
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.util.Collections
@@ -33,4 +34,32 @@ internal class ScriptedServer(private val answer: (path: String, body: JSONObjec
         fun ok(body: JSONObject = JSONObject().put("success", true), cookie: String? = null) = Reply(200, body, cookie)
         fun refused(status: Int, message: String, code: String? = null) = Reply(status, JSONObject().put("message", message).apply { code?.let { put("code", it) } })
     }
+}
+
+/* One request as AnsweringServer heard it; `stepToken` is the bearer a sign-in's look carries in a header. */
+internal class Asked(val method: String, val path: String, val query: String?, val cookie: String?, val stepToken: String?, val body: JSONObject)
+
+/* A server under a session, answering every request by `answers` with a status and the text as it is, and what was asked of it. */
+internal class AnsweringServer : AutoCloseable {
+    val asked: MutableList<Asked> = Collections.synchronizedList(mutableListOf())
+    @Volatile var answers: (Asked) -> Pair<Int, String> = { 500 to "" }
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+        createContext("/") { exchange ->
+            val sent = exchange.requestBody.readBytes().toString(Charsets.UTF_8)
+            val request = Asked(
+                exchange.requestMethod, exchange.requestURI.path, exchange.requestURI.query, exchange.requestHeaders.getFirst("Cookie"),
+                exchange.requestHeaders.getFirst("x-step-token"), runCatching { JSONObject(sent) }.getOrDefault(JSONObject()),
+            )
+            asked += request
+            val (status, text) = answers(request)
+            val bytes = text.toByteArray()
+            exchange.sendResponseHeaders(status, if (bytes.isEmpty()) -1 else bytes.size.toLong())
+            if (bytes.isNotEmpty()) exchange.responseBody.use { it.write(bytes) }
+            exchange.close()
+        }
+        start()
+    }
+
+    fun session(userId: String = "user") = Shared.Session("http://127.0.0.1:${server.address.port}", "session-token", userId)
+    override fun close() = server.stop(0)
 }

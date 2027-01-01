@@ -15,10 +15,7 @@ import com.hushos.core.StepProof
 import com.hushos.core.StepRefusal
 import com.hushos.core.keyAssertionRead
 import com.hushos.core.keyRegistrationRead
-import com.sun.net.httpserver.HttpServer
 import java.io.File
-import java.net.InetSocketAddress
-import java.util.Collections
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -43,34 +40,17 @@ class PasskeysTest {
     private val token = fixture.getString("token")
     private val link = "hushos.com"
 
-    /* A server whose answer depends on what it was asked, and what was asked of it. */
-    private class Asked(val method: String, val path: String, val query: String?, val body: JSONObject)
-    private val asked: MutableList<Asked> = Collections.synchronizedList(mutableListOf())
-    @Volatile private var answers: (Asked) -> Pair<Int, String> = { 500 to "" }
-    private var server: HttpServer? = null
-
+    /* A server whose answer depends on what it was asked, and what was asked of it since. */
+    private val answering = AnsweringServer()
+    private val asked get() = answering.asked
     private fun serving(answers: (Asked) -> Pair<Int, String>): Shared.Session {
-        this.answers = answers
+        answering.answers = answers
         asked.clear()
-        val running = server ?: HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).also { made ->
-            made.createContext("/") { exchange ->
-                val sent = exchange.requestBody.readBytes().toString(Charsets.UTF_8)
-                val request = Asked(exchange.requestMethod, exchange.requestURI.path, exchange.requestURI.query, runCatching { JSONObject(sent) }.getOrDefault(JSONObject()))
-                asked += request
-                val (code, text) = this.answers(request)
-                val bytes = text.toByteArray()
-                exchange.sendResponseHeaders(code, if (bytes.isEmpty()) -1 else bytes.size.toLong())
-                if (bytes.isNotEmpty()) exchange.responseBody.use { it.write(bytes) }
-                exchange.close()
-            }
-            made.start()
-            server = made
-        }
-        return Shared.Session("http://127.0.0.1:${running.address.port}", "session-token", "user")
+        return answering.session()
     }
 
     @org.junit.After
-    fun stop() { server?.stop(0) }
+    fun stop() = answering.close()
 
     private fun refusal(message: String, code: String? = null) = JSONObject().put("message", message).apply { code?.let { put("code", it) } }.toString()
 

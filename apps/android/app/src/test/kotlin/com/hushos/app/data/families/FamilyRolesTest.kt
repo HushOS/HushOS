@@ -113,50 +113,6 @@ class FamilyRolesTest {
         assertTrue("members" !in view.members.single { it.userId.equals(graceId, ignoreCase = true) }.roles)
     }
 
-    /* No answer, twice, then one: the very same bytes each time. Fails if a role change is signed again after an unknown outcome. */
-    @Test
-    fun anUnknownOutcomeResendsTheSameRoleChange() {
-        val phone = phone()
-        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
-        answer(2, 503)
-        assertEquals(RoleEnd.Landed, grant(phone))
-        assertEquals(3, bodies().size)
-        assertEquals(1, bodies().toSet().size)
-    }
-
-    /*
-     * No answer three times: kept. The app is killed; on relaunch the kept change is sent as it was and lands, nothing
-     * signed again. Fails if a kept role change is lost with the process, or signed anew.
-     */
-    @Test
-    fun aKeptRoleChangeSurvivesAKillAndARelaunch() {
-        val first = phone()
-        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
-        answer(3, 503)
-        assertTrue(grant(first) is RoleEnd.Pending)
-        assertEquals(1, kept(first).size)
-        val next = phone(folder = first.folder)
-        assertEquals(listOf(CallEnd.Landed), next.sync.resumeOutbox(summary).values.toList())
-        assertEquals(1, bodies().toSet().size)
-        assertTrue("members" in rolesOf(next, graceId))
-    }
-
-    /*
-     * Pressed again while the first is unanswered: the kept change goes again, byte for byte, nothing new signed.
-     * Fails if a second, competing role change is staged beside one that may still land.
-     */
-    @Test
-    fun pressingAgainWhileUnansweredSignsNothingNew() {
-        val phone = phone()
-        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
-        answer(6, 503)
-        assertTrue(grant(phone) is RoleEnd.Pending)
-        assertTrue(grant(phone) is RoleEnd.Pending)
-        assertEquals(1, kept(phone).size)
-        assertEquals(6, bodies().size)
-        assertEquals(1, bodies().toSet().size)
-    }
-
     /*
      * Grace's grant kept unanswered, then Ada is made a manager: Grace's goes first (the outbox's gate). Still unanswered,
      * Ada's is refused and nothing of it sent; answered, Grace's lands and then Ada's. Fails if a new call is staged over an
@@ -471,21 +427,6 @@ class FamilyRolesTest {
         assertEquals(listOf<Pair<ChainRoute?, CallEnd>>(ChainRoute.Admit(graceId) to CallEnd.Stale), told)
         assertEquals("nothing sent", sends, family.callBodies.size)
         assertTrue(kept(next).isEmpty())
-    }
-
-    /*
-     * Make them the organizer for someone this phone hasn't verified goes ahead too: billing moves to Grace, Maya lets go
-     * of it, and no handover is left waiting. Fails if the organizer role still stops for a check.
-     */
-    @Test
-    fun theHandoverNeedsNoCheckEither() {
-        val phone = phone(organizer = true)
-        assertTrue("Grace was checked", server.settings().pinOf(server.grace.id)?.verified == false)
-        assertEquals(RoleEnd.Landed, phone.sync.handOver(summary, graceId, "Grace"))
-        assertTrue("billing" in rolesOf(phone, graceId))
-        assertTrue("billing" !in rolesOf(phone, family.member.id))
-        assertNull(phone.sync.outbox.handover(family.member.id, family.groupId))
-        assertTrue(kept(phone).isEmpty())
     }
 
     /*

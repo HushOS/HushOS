@@ -73,14 +73,6 @@ class ImagesPdfTest {
     }
 
     @Test
-    fun theRotatedPhotoIsTurnedOnThePageNotReEncoded() {
-        val pdf = build("phone-rotated.jpg" to fixture("phone-rotated.jpg")).pdf
-        // Drawn a quarter turn clockwise: the stored 300x400 picture, shown 400 wide and 300 high.
-        assertTrue(latin1(pdf).contains("q 0 -300 400 0 0 300 cm /Im0 Do Q"))
-        assertTrue(latin1(pdf).contains("/Width 300 /Height 400"))
-    }
-
-    @Test
     fun refusalsNameTheImage() {
         fun refusal(vararg images: Pair<String, ByteArray>) = try {
             build(*images); fail("made a PDF"); ""

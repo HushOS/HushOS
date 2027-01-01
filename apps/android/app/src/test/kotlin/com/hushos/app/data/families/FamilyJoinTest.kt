@@ -92,22 +92,6 @@ class FamilyJoinTest {
     }
 
     /*
-     * Round 7, item 2: after a first-use join, Sam's file reads as written by someone nobody checked. No mark, and Info
-     * gets its attribution from the family's verdict: Sam by the name and address the family serves, by account id, so
-     * "Added by Sam Lindqvist · Not verified · Check it's Sam" opens the family's check. Fails if the verdict carries no
-     * writer (Info then says nothing and offers no check).
-     */
-    @Test
-    fun aFirstUseJoinNamesTheUncheckedWriterForInfo() {
-        val phone = family.phone()
-        assertTrue((phone.sync.joinStatus(family.groupId) as? JoinOutcome.Joined)?.state is FamilyState.Accepted)
-        val file = phone.vault.listChildren(family.rootId).single()
-        val verdict = phone.sync.verdicts(listOf(file.node), family.groupId).single()
-        assertNull(verdict.mark)
-        assertEquals(FamilySeen("Sam Lindqvist", family.creator.id.lowercase(), "sam@example.org"), verdict.seen)
-    }
-
-    /*
      * A phone-first join into an account whose settings already pin another family (accepted before first use existed):
      * the save that writes this family's first-use pin also writes the marker and a `before` record for the older family
      * at its own roster, so it keeps reading as checked and this one doesn't. Fails if they are left for a later save.

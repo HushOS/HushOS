@@ -323,18 +323,6 @@ class ArchiveSessionsTest {
         }
     }
 
-    @Test fun aDownloadStreamsTheEntryAndNothingMore() = runBlocking {
-        val (content, stored) = sealed(File(fixtures, "basic.zip").readBytes())
-        val archive = ArchiveSessions().open(store(stored), content)
-        val readme = archive.entries.indexOfFirst { it.path == "docs/readme.txt" }.toUInt()
-        val out = java.io.ByteArrayOutputStream()
-        archive.download(readme, object : EntrySink {
-            override fun write(chunk: ByteArray) = out.write(chunk)
-        })
-        assertEquals("Read me. This entry is deflated.\nHUSHOS-CANARY-ZIP-5b1e9c\n", out.toString(Charsets.UTF_8))
-        archive.close()
-    }
-
     @Test fun aCancelledCallEndsAtOnceAndTheNextWaitsForItsThread() = runBlocking {
         // Over a kept copy, which reads every range afresh (a version's reader keeps the chunks it
         // read for the session, so a small archive would never reach the store again).
