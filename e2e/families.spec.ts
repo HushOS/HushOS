@@ -440,6 +440,8 @@ test.describe.serial('two people', () => {
         await expect(maya.page.locator('#leave-blocked')).toHaveText(
             'Make someone else the organizer first.',
         );
+        // The open menu takes the focus a frame after it shows: a key before that goes to its button.
+        await expect(maya.page.getByRole('menu')).toBeFocused();
         await maya.page.keyboard.press('End');
         await expect(leaving).toBeFocused();
         await expect(leaving).toHaveAccessibleName(
@@ -2020,7 +2022,9 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
 
     /*
      * Coming back to the tab after `by` (the summary is stale after 15 s): visibilitychange at
-     * the document and at the window, where the summary's own refetch listens.
+     * the document and at the window, where the summary's own refetch listens. A notice it brings
+     * is up for a few seconds only: look for it first, since a slow page may take longer than that
+     * to show the dialog gone.
      */
     async function refocus(by: number | string = 20_000) {
         if (by) await maya.page.clock.fastForward(by);
@@ -2407,8 +2411,8 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await holdRaise();
         answer = live({ units: 9, paidUnits: 9 });
         await refocus();
-        await expect(add).toHaveCount(0);
         await expect(maya.page.getByText(`Added 1 place to ${family}`)).toBeVisible();
+        await expect(add).toHaveCount(0);
         // A cut scheduled in another tab: the held place is still owed, so the step stays.
         await holdRaise();
         const cut = oneMore(live({ units: 9, paidUnits: 8, pendingUnits: 8 }));
@@ -2457,8 +2461,8 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
             quotaBytes: String(4 * 1024 ** 4),
         });
         await refocus();
-        await expect(change).toHaveCount(0);
         await expect(maya.page.getByText('The family’s plan is Family Max now')).toBeVisible();
+        await expect(change).toHaveCount(0);
         // Reverted to Pro after the bank never confirmed it (neither the tier answered nor the
         // one asked for): its step goes.
         await holdUpgrade();
@@ -2493,8 +2497,8 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         await expect(add).toContainText(bankStep);
         answer = live({ units: 9, paidUnits: 9 });
         await refocus();
-        await expect(add).toHaveCount(0);
         await expect(maya.page.getByText(`Added 1 place to ${family}`)).toBeVisible();
+        await expect(add).toHaveCount(0);
         await raise();
 
         // The same for an upgrade: still Pro after the 402, through an unrelated read.
@@ -2525,8 +2529,8 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         // Confirmed in the portal and back at once, well inside the summary's 15 s.
         answer = live({ units: 9, paidUnits: 9 });
         await refocus(0);
-        await expect(add).toHaveCount(0);
         await expect(maya.page.getByText(`Added 1 place to ${family}`)).toBeVisible();
+        await expect(add).toHaveCount(0);
         await raise();
     });
 
