@@ -1,0 +1,35 @@
+.github/workflows/advisories.yml
+  s_4677cab5ae2f49::t_5cf0d4261fb5af 9,11,32
+.github/workflows/ci.yml
+  s_4677cab5ae2f49::t_83d012db5e06ee 8-9,11,20,27,50,1400
+.github/workflows/full-ci.yml
+  s_4677cab5ae2f49::t_461833ec2f0474 6,17
+.github/workflows/fuzz.yml
+  s_4677cab5ae2f49::t_983ebe43a96d3a 8,10,58
+.github/workflows/kit.yml
+  s_4677cab5ae2f49::t_f116f2885effb2 14-15,31,39,157,286
+.github/workflows/proofs.yml
+  s_4677cab5ae2f49::t_46ce1bf72a77b2 7,9,35
+.github/workflows/webkit.yml
+  s_4677cab5ae2f49::t_8668c2f67ed7eb 10-11,28,42,48,57
+AGENTS.md
+  s_4677cab5ae2f49::t_9715b1e27977fe 20-21,23
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_b22006b8781a5c 127,609-610,683,709,715,721
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "12012615a27708e760b33b36f0a53fe5e093ec9f",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
