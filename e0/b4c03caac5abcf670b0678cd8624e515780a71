@@ -1,0 +1,31 @@
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_271e1e15cec6ea 689,822-823
+apps/android/app/build.gradle.kts
+  s_4677cab5ae2f49::t_98c01d40cf62c6 1,281-283,335,352-368,370-400
+apps/android/scripts/build-core.sh
+  s_4677cab5ae2f49::t_15ab2e5250c7b2 8,13-25
+apps/android/app/test-seconds.json
+  s_4677cab5ae2f49::t_4deb15fc78da09 1-131
+scripts/ci-runs.ts
+  s_4677cab5ae2f49::t_4a3896fae05b46 403-414
+scripts/android-seconds.ts
+  s_4677cab5ae2f49::t_b989315e7ec35d 1-24
+.github/workflows/ci.yml
+  s_4677cab5ae2f49::t_bab8830228d2c5 576-578,606-619,621-622,629-630,634-635,638,641,643,648,676-680,682,703-704,710-714,722-730,732,743-745,748-749,755-756,772-773,780,788-822,1461
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e0b4c03caac5abcf670b0678cd8624e515780a71",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
