@@ -14,7 +14,7 @@ CI runs each spec on a two-worker shard of a slow runner, against the production
 
 ### WebKit
 
-GitHub runs WebKit every night, before a release and on a pull request labelled `webkit`, when it has a Mac. Before a merge, run the specs a change reaches on your own:
+GitHub runs WebKit every night, before a release and on a pull request labelled `webkit`, when it has a Mac. On a pull request part of it runs on Linux ([CONTRIBUTING.md](../CONTRIBUTING.md#suites-that-need-a-mac)). Before a merge, run the specs a change reaches on your own:
 
 - **Install it once per Playwright version:** `bunx playwright install webkit`. That is Playwright's own build. Safari itself isn't used, and nothing else is needed.
 - **Run a spec:** `bun --bun playwright test e2e/<spec>.ts --project=webkit --workers=2`, with `E2E_BASE_URL`, `E2E_DATABASE_URL` and `E2E_STORAGE_BUCKET` set to a server of your own. `extract.spec.ts` needs a production build there: it waits for a built worker file the dev server doesn't serve.

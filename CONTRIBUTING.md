@@ -725,12 +725,13 @@ GitHub is short of Macs. It cancels a job none took after about a quarter of an 
 - A failure on `main` opens or updates a `HushOSKit failed on main` issue.
 - On a pull request from a branch of this repository it keeps the simulator app for three days, among the run's artifacts, and `ci.yml` does the same with the Android debug app (arm64). Each is named after the pull request's head commit, and built from it merged with its base.
 
-- `.github/workflows/webkit.yml` builds on macOS and runs the suite in five shards, split the same way: GitHub gives us five Macs at a time.
+- `.github/workflows/webkit.yml` runs the whole suite on macOS in five shards, split the same way: GitHub gives us five Macs at a time.
 - It runs every night against `main`, by hand (Actions, WebKit, Run workflow, with an optional ref), and on a pull request labelled `webkit` that is no draft. `full-ci` doesn't start it.
+- On a pull request four Macs take the specs where Safari differs, and seven Linux machines the rest, with the same version of WebKit. `e2e/webkit-linux.ts` says what Linux takes; what it doesn't name, a new spec too, runs on a Mac. A test that fails only on Linux is taken off the list.
+- Linux's WebKit comes from Playwright's Docker image, pinned by digest in the workflow. Change it together with `@playwright/test`: a test holds the two versions equal.
 - Add `webkit` to a change to on-device storage, device keys or the file viewer, where WebKit has differed.
 - A failed nightly or manual run on `main` opens or updates a `WebKit failed on main` issue.
-- Linux has only WebKitGTK, which behaves unlike Safari, so it runs on macOS.
-- That runner has no Docker. `scripts/infra-native.sh` starts Postgres, Mailpit and Garage from Homebrew.
+- GitHub's Macs have no Docker. `scripts/infra-native.sh` starts Postgres, Mailpit and Garage from Homebrew.
 
 ### Advisories
 

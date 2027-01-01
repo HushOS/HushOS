@@ -9,6 +9,8 @@
  *   gh run view <webkit run> -R HushOS/HushOS --log > webkit.log
  *   bun scripts/e2e-durations.ts ci.log webkit.log
  *
+ * The WebKit run is a nightly or manual one: a pull request's has only part of the suite on Macs.
+ *
  * A file's time is the sum of its tests' wall times as e2e/timing-reporter.ts prints them, hooks
  * and fixtures included (the list reporter's times leave the hooks out, so a file whose
  * beforeAll uploads 300 files would weigh almost nothing). Only first attempts are printed, so a

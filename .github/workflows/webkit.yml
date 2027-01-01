@@ -1,8 +1,8 @@
 name: WebKit
 
-# The browser suite on WebKit on macOS, the build Safari ships. Linux has only WebKitGTK, which
-# crashed pages mid sign-up and differs in drag and drop, so its results said little about
-# Safari. Its own workflow, not a job in ci.yml: GitHub's macOS runners run short now and then,
+# The browser suite on WebKit. Every night and by hand all of it runs on macOS, the build Safari
+# ships. On a pull request four Macs take what Safari does its own way, and Linux machines, which
+# are many and start at once, the rest (e2e/webkit-linux.ts). Its own workflow, not a job in ci.yml: GitHub's macOS runners run short now and then,
 # and a job no runner picked up is cancelled, which failed `CI ok` and the whole run for a
 # commit no test had found wrong. again.yml starts such a run again until a Mac comes. It gates neither pull requests nor deploys. It runs:
 #   - every night, against main's head (a failure opens or updates an issue, webkit-report);
@@ -10,7 +10,7 @@ name: WebKit
 #   - on a pull request that carries the `webkit` label and is no draft, from the moment both are
 #     so and on every push after, for a change to what WebKit treats differently (on-device storage,
 #     device keys, the file viewer). `full-ci` doesn't start it: macOS runners are few, and a
-#     run of six jobs on every large change kept the others waiting for an hour.
+#     run on every large change kept the others waiting for an hour.
 # Before a release it is run by hand on `main`.
 on:
     schedule:
@@ -44,7 +44,7 @@ concurrency:
 
 jobs:
     # The server output carries native modules for the platform it was built on (takumi's OG
-    # renderer among them): a Linux build cannot start on macOS. Built once here for the five
+    # renderer among them): a Linux build cannot start on macOS. Built once here for the Macs'
     # shards. On a pull request only while it is open, no draft and carries `webkit`, and on a `labeled`
     # event only when that label is `webkit`, so adding any other label restarts nothing. The
     # first condition, here and on the shards, is the attempt again.yml starts once no Mac came for
@@ -89,9 +89,10 @@ jobs:
 
     # macOS runners have no Docker: the infrastructure runs natively. Families on, as in
     # ci.yml and on hushos.com. Split by measured time (scripts/e2e-shard.ts), over five jobs: the
-    # plan gives five Macs at a time, and a sixth job would wait for one of these to end.
+    # plan gives five Macs at a time, and a sixth job would wait for one of these to end. A pull
+    # request takes four, and leaves one to HushOSKit (kit.yml).
     e2e-webkit:
-        name: Browser tests (webkit ${{ matrix.shard }}/5, macOS)
+        name: Browser tests (webkit ${{ matrix.shard }}/${{ strategy.job-total }}, macOS)
         needs: build-macos
         if: ${{ !(github.run_attempt > 48 && github.triggering_actor == 'github-actions[bot]') }}
         runs-on: macos-15
@@ -99,7 +100,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                shard: [1, 2, 3, 4, 5]
+                shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1, 2, 3, 4]' || '[1, 2, 3, 4, 5]') }}
         steps:
             - uses: actions/checkout@v7
               with:
@@ -159,9 +160,9 @@ jobs:
               # falls back to Playwright's own split by test count.
               run: |
                   if [ -f scripts/e2e-shard.ts ] && [ -f e2e/durations.json ]; then
-                      shard=$(bun scripts/e2e-shard.ts webkit ${{ matrix.shard }} 5)
+                      shard=$(bun scripts/e2e-shard.ts webkit ${{ matrix.shard }} ${{ strategy.job-total }} ${{ github.event_name == 'pull_request' && 'mac' || 'all' }})
                   else
-                      shard=--shard=${{ matrix.shard }}/5
+                      shard=--shard=${{ matrix.shard }}/${{ strategy.job-total }}
                   fi
                   bun run e2e -- --project=webkit "$shard"
             - name: Show the end of the server and infrastructure logs
@@ -180,6 +181,108 @@ jobs:
                       test-results
                       scratchpad/e2e-server.log
                       ${{ runner.temp }}/hushos-infra/*.log
+                  retention-days: 7
+
+    # A pull request's other half, under the same condition as `build-macos`: ubuntu-latest has
+    # four cores to a Mac's three, and as many machines as we ask for.
+    build-linux:
+        name: Build (Linux, for WebKit)
+        if: >-
+            github.event_name == 'pull_request' &&
+            github.event.pull_request.state == 'open' && github.event.pull_request.draft != true &&
+            contains(github.event.pull_request.labels.*.name, 'webkit') &&
+            (github.event.action != 'labeled' || github.event.label.name == 'webkit')
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.4.5
+            - run: bun scripts/ci-install.ts
+              timeout-minutes: 5
+            - run: bun run build
+            - name: Pack the server output
+              run: tar -cf web-output.tar -C apps/web .output
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: web-output-linux
+                  path: web-output.tar
+                  retention-days: 1
+
+    e2e-webkit-linux:
+        name: Browser tests (webkit on Linux ${{ matrix.shard }}/${{ strategy.job-total }})
+        needs: build-linux
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        strategy:
+            fail-fast: false
+            matrix:
+                shard: [1, 2, 3, 4, 5, 6, 7]
+        env:
+            # WebKit with the system packages it needs, which otherwise come from Ubuntu's mirror, up
+            # to seventeen minutes on a slow day. The version is the one in package.json
+            # (scripts/e2e-shard.test.ts holds it).
+            PLAYWRIGHT: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+        steps:
+            - uses: actions/checkout@v7
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.4.5
+            - run: bun scripts/ci-install.ts
+              timeout-minutes: 5
+            - uses: actions/download-artifact@v8
+              with:
+                  name: web-output-linux
+            - name: Unpack the server output
+              run: tar -xf web-output.tar -C apps/web
+            - name: Local infrastructure (Postgres, Mailpit, Garage) and environment
+              run: |
+                  bun run setup
+                  echo 'GROUPS_ENABLED=true' >> .env
+                  echo 'PHOTOS_ENABLED=true' >> .env
+                  bun scripts/ci-images.ts db mailpit garage garage-init
+                  bun run infra:up
+            - name: Apply migrations
+              run: bun run db:migrate
+            - name: Fetch WebKit
+              run: for try in 1 2 3; do timeout 120 docker pull --quiet "$PLAYWRIGHT" && exit 0; done; exit 1
+            # As in ci.yml's browser tests.
+            - name: Start the production server and the jobs worker
+              run: |
+                  mkdir -p scratchpad
+                  setsid bash -c 'exec bun run start >> scratchpad/e2e-server.log 2>&1' &
+                  for i in $(seq 1 30); do
+                      if curl -sf -o /dev/null http://localhost:5173/api/ready; then echo "ready after $((i * 2)) s"; exit 0; fi
+                      sleep 2
+                  done
+                  echo "the server never answered"
+                  tail -n 60 scratchpad/e2e-server.log
+                  exit 1
+              env:
+                  TRUSTED_PROXY_HEADER: x-forwarded-for
+                  TURBO_LOG_ORDER: stream
+            # Only the tests run in the image, on this machine's network and files; the server stays
+            # outside, as on the Macs.
+            - name: Run its part of the browser suite against the production build
+              run: |
+                  shard=$(bun scripts/e2e-shard.ts webkit ${{ matrix.shard }} ${{ strategy.job-total }} linux)
+                  docker run --rm --init --network host --ipc host \
+                      --env CI --env GITHUB_ACTIONS --env GITHUB_WORKSPACE \
+                      --volume "$(command -v bun):/usr/local/bin/bun:ro" \
+                      --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --volume "$RUNNER_TEMP:$RUNNER_TEMP" \
+                      --workdir "$GITHUB_WORKSPACE" \
+                      "$PLAYWRIGHT" bun run e2e -- --project=webkit "$shard"
+            - name: Show the end of the server log
+              if: failure()
+              run: tail -n 60 scratchpad/e2e-server.log || true
+            - name: Keep traces of failures and the server log
+              if: failure() || hashFiles('test-results/**/trace.zip') != ''
+              uses: actions/upload-artifact@v7
+              with:
+                  name: playwright-traces-webkit-linux-${{ matrix.shard }}-${{ github.run_attempt }}
+                  path: |
+                      test-results
+                      scratchpad/e2e-server.log
                   retention-days: 7
 
     # WebKit holds up nothing, so a failure on main must not go unseen: one open issue collects
