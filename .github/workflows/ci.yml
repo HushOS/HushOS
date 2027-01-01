@@ -636,9 +636,15 @@ jobs:
             - uses: ./.github/actions/android-toolchain
               with:
                   native: ${{ matrix.part == 'app' && steps.core.outputs.cache-hit != 'true' || env.DOWNLOADS == 'true' }}
+            # Beside cargo, what Gradle does before it needs the bindings. It decides nothing: the step that compiles
+            # does again what is missing, so one that fails or stands still is only ended.
             - name: Build the Rust core and its Kotlin bindings
               if: steps.core.outputs.cache-hit != 'true'
-              run: apps/android/scripts/build-core.sh ${{ matrix.part == 'app' && 'arm64-v8a' || 'host' }}
+              run: |
+                  (timeout 120 apps/android/gradlew -p apps/android :app:processDebugResources > /tmp/early.log 2>&1 || pkill -9 -f gradle) &
+                  apps/android/scripts/build-core.sh ${{ matrix.part == 'app' && 'arm64-v8a' || 'host' }} || { pkill -9 -f gradle; exit 1; }
+                  wait
+                  echo "::group::Gradle beside it"; cat /tmp/early.log; echo "::endgroup::"
             - name: Save the built core
               if: steps.core.outputs.cache-hit != 'true' && (matrix.part == 'app' || matrix.part == 'unit tests, others')
               uses: actions/cache/save@v6
