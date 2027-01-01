@@ -1,0 +1,21 @@
+.github/workflows/webkit.yml
+  s_4677cab5ae2f49::t_78c2ea730e8c9d 64,126,178-179,241
+apps/web/src/lib/api/drive.server.ts
+  s_4677cab5ae2f49::t_2dad617d07c6cf 470-472
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f9db164dc2c914d03fd9b004937cc1b0eed77c86",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
