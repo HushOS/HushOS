@@ -3936,9 +3936,10 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         const account = page.getByRole('button', { name: /account menu$/i });
         await hydrated(account);
         await account.click();
-        await expect(page.getByRole('menuitem', { name: 'Lock on this browser' })).toBeVisible({
-            timeout: 60_000,
-        });
+        // Exact: "Unlock on this browser" holds these words too.
+        await expect(
+            page.getByRole('menuitem', { name: 'Lock on this browser', exact: true }),
+        ).toBeVisible({ timeout: 60_000 });
         await page.keyboard.press('Escape');
         await expect(page.getByRole('menu')).toHaveCount(0);
         await page
