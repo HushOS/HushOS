@@ -60,13 +60,6 @@ type Step = {
     defaultUnavailable?: true;
 };
 
-async function signedIn() {
-    const who = await edge.account();
-    const first = await edge.signIn(who);
-    expect(first.status).toBe(200);
-    return { who, cookie: first.session! };
-}
-
 /* The password proved again for a change to the step. */
 const password = async (cookie: string) =>
     (await edge.passwordProof('/two-step/reauth', {}, { cookie })).proof;
@@ -123,7 +116,7 @@ async function addKey(
 
 /* An account whose step was turned on with a key. */
 async function withKey(options: Parameters<typeof softKey>[0] = {}) {
-    const account = await signedIn();
+    const account = await edge.signedIn();
     const key = softKey(options);
     const { added } = await addKey(account.cookie, key);
     expect(added.status).toBe(200);
@@ -186,7 +179,7 @@ const factors = () => edge.db.select().from(edge.schema.twoStepFactors);
 
 describe('adding a passkey or security key', () => {
     test('the first key turns the step on: asked for nothing that names it, stored confirmed, codes shown once, the account told', async () => {
-        const { who, cookie } = await signedIn();
+        const { who, cookie } = await edge.signedIn();
         const key = softKey();
         const { started, added } = await addKey(cookie, key);
 
@@ -247,7 +240,7 @@ describe('adding a passkey or security key', () => {
             ['a page framed by another site', { crossOrigin: true }],
         ];
         for (const [what, use] of wrong) {
-            const { cookie } = await signedIn();
+            const { cookie } = await edge.signedIn();
             const key = softKey();
             const { started, added } = await addKey(cookie, key, { use });
             expect(added.status, what).toBe(400);
@@ -349,7 +342,7 @@ describe('adding a passkey or security key', () => {
     });
 
     test('a synced passkey is named Passkey and listed as synced; a name that will not do is refused before the key’s one answer is used', async () => {
-        const { cookie } = await signedIn();
+        const { cookie } = await edge.signedIn();
         const passkey = softKey({ synced: true });
         const started = await keyOptions(cookie);
         const send = (name?: string) =>
@@ -372,7 +365,7 @@ describe('adding a passkey or security key', () => {
 
     test('renaming is the account’s own, keys only, by the device-name rules; no notice ever carries the name', async () => {
         const maya = await withKey();
-        const sam = await signedIn();
+        const sam = await edge.signedIn();
         const app = await addApp(sam.cookie);
         const rename = (cookie: string, id: string, name: string) =>
             edge.call('PUT', `/two-step/methods/${id}`, { name }, { cookie });
@@ -790,13 +783,13 @@ describe('removing the other devices with the change that turns the step on', ()
         );
 
     test('an app: the others are signed out when the codes come back, and the account is told; not asked, they stay', async () => {
-        const { who, cookie } = await signedIn();
+        const { who, cookie } = await edge.signedIn();
         const other = (await edge.signIn(who)).session!;
         const kept = await confirmApp(cookie, await startApp(cookie));
         expect(Object.keys(kept.body)).toEqual(['backupCodes']);
         expect(await alive(other)).toBe(true);
 
-        const second = await signedIn();
+        const second = await edge.signedIn();
         const others = [
             (await edge.signIn(second.who)).session!,
             (await edge.signIn(second.who)).session!,
@@ -820,7 +813,7 @@ describe('removing the other devices with the change that turns the step on', ()
     });
 
     test('a key does the same; a method added once the step is on removes nobody, whatever it asks', async () => {
-        const { who, cookie } = await signedIn();
+        const { who, cookie } = await edge.signedIn();
         const other = (await edge.signIn(who)).session!;
         const key = softKey();
         const started = await keyOptions(cookie);
@@ -852,7 +845,7 @@ describe('removing the other devices with the change that turns the step on', ()
 
 describe('the default', () => {
     test('the first method turned on comes first, a second kind does not move it, and Make default does', async () => {
-        const { who, cookie } = await signedIn();
+        const { who, cookie } = await edge.signedIn();
         const app = await addApp(cookie);
         const key = softKey();
         expect((await addKey(cookie, key, { code: app.codes![0] })).added.status).toBe(200);
@@ -881,7 +874,7 @@ describe('the default', () => {
     });
 
     test('only a session that passed the step changes it, and only to a kind the account has', async () => {
-        const { who, cookie } = await signedIn();
+        const { who, cookie } = await edge.signedIn();
         // A second session, from before the step was on: it never passed it.
         const old = (await edge.signIn(who)).session!;
         const app = await addApp(cookie);
@@ -896,7 +889,7 @@ describe('the default', () => {
     });
 
     test('when the usual way cannot be used for a sign-in it is not first, and the client is told only that', async () => {
-        const { who, cookie } = await signedIn();
+        const { who, cookie } = await edge.signedIn();
         const app = await addApp(cookie);
         await addKey(cookie, softKey(), { code: app.codes![0] });
         // The app is the default, and frozen for devices HushOS does not recognise.
