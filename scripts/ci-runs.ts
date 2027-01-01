@@ -400,11 +400,18 @@ async function tested() {
     const [workflow = '', ...suite] = process.argv.slice(3);
     const { GITHUB_SHA, GITHUB_OUTPUT } = process.env;
     const before: Tried[] = [];
-    // One at a time, as far back as needed: the suite's last run is usually a few pushes away.
-    for (const run of (await earlier(workflow)).slice(0, 60)) {
-        // Past the last try, a run ended without its Mac jobs.
-        const stopped = run.conclusion === 'cancelled' || run.run_attempt > MAC_TRIES;
-        before.push({ sha: run.head_sha, jobs: await jobsOf(run), stopped });
+    // As far back as needed: the suite's last run is usually a few pushes away. Ten at a time, as
+    // after many pushes that left the suite out each answer waited for the one before, two minutes
+    // in all.
+    const runs = (await earlier(workflow)).slice(0, 60);
+    for (let from = 0; from < runs.length; from += 10) {
+        const some = runs.slice(from, from + 10);
+        const jobs = await Promise.all(some.map(jobsOf));
+        for (const [index, run] of some.entries()) {
+            // Past the last try, a run ended without its Mac jobs.
+            const stopped = run.conclusion === 'cancelled' || run.run_attempt > MAC_TRIES;
+            before.push({ sha: run.head_sha, jobs: jobs[index]!, stopped });
+        }
         if (lastTested(before, ...suite).tested) break;
     }
     const found = lastTested(before, ...suite);
