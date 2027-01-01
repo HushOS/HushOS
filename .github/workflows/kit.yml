@@ -269,6 +269,10 @@ jobs:
                   FITS: ${{ steps.fits.outputs.key }}
                   SAVES: ${{ matrix.mac == 1 && env.RELEASE_CORE != 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
               run: |
+                  # An older ref, run by hand, has no such script.
+                  if [ ! -e apps/ios/scripts/kit-build.sh ]; then
+                      cd apps/ios/Packages/HushOSKit && exec swift build --build-tests -debug-info-format none
+                  fi
                   apps/ios/scripts/kit-build.sh "$BASE"
                   if [ "$SAVES" = true ]; then
                       base=$(sed -n 's/^base=//p' "$GITHUB_OUTPUT")

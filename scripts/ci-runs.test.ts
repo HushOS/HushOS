@@ -345,7 +345,7 @@ describe('The Mac jobs on main', () => {
     test('no other workflow or action reads a kept build of the kit', async () => {
         const named: string[] = [];
         for await (const path of new Bun.Glob('{workflows,actions}/**/*.yml').scan(
-            new URL('../.github', import.meta.url).pathname,
+            `${import.meta.dir}/../.github`,
         )) {
             const text = await Bun.file(new URL(`../.github/${path}`, import.meta.url)).text();
             if (/kit-build-|HushOSKit\/\.build/.test(text)) named.push(path);
