@@ -1,0 +1,25 @@
+e2e/archives.spec.ts
+  s_4677cab5ae2f49::t_3f616a083d7d96 1,15,433-439
+e2e/editing-image.ts
+  s_4677cab5ae2f49::t_6a9eeebd377b74 1,13-14,191-192,199-201
+e2e/extract.spec.ts
+  s_4677cab5ae2f49::t_2a2f302bfa76d5 3,6,22,173,486-492
+e2e/plaintext.ts
+  s_4677cab5ae2f49::t_46b043429d8e00 1-269
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "609be6b4ddd29443a9c497daddece3517dc96dba",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
