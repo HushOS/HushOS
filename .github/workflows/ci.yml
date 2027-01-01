@@ -472,8 +472,8 @@ jobs:
     # The core, and the push relay (crates/hushos-push; docs/push-relay.md), whose store is
     # tested against a Postgres of its own: the relay's database shares nothing with the app's.
     # On two machines, as the core's unit tests take as long as all the rest: they are the one, and
-    # everything else is the other. Both start from one cache of the dependencies, saved by the one that
-    # builds them all.
+    # everything else is the other. Both start from one cache of the dependencies, saved on main by the
+    # one that builds them all: a pull request's copy, of 1 GB, is no use to any other.
     rust:
         name: Rust core tests (${{ matrix.part }})
         needs: changes
@@ -511,7 +511,7 @@ jobs:
                   workspaces: |
                       . -> target
                       crates/hushos-core/fuzz -> target
-                  save-if: ${{ matrix.part == 'everything else' }}
+                  save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'everything else' }}
             - name: The core's unit tests
               if: matrix.part == 'unit tests'
               run: |
