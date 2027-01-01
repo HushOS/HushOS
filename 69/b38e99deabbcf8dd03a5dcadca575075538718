@@ -1,0 +1,27 @@
+e2e/compress.spec.ts
+  s_4677cab5ae2f49::t_a5d55fef49dae8 3,6,17,21,68-69,210,331-332,334-339,343-349
+e2e/images-convert.spec.ts
+  s_4677cab5ae2f49::t_e4523e41c4767b 1,4,14,22,262-269
+e2e/images-pdf.spec.ts
+  s_4677cab5ae2f49::t_6cccb034f5dc29 1,4-5,21,27-28,216-222
+e2e/pdf-tools.spec.ts
+  s_4677cab5ae2f49::t_5d933237dc5bb3 1,4-5,15,22-23,353-360
+e2e/tar.spec.ts
+  s_4677cab5ae2f49::t_298b16f4674e16 2,5,7-9,17-19,116-117,120,219-228,230,236-244
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "69b38e99deabbcf8dd03a5dcadca575075538718",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
