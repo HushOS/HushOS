@@ -16,6 +16,7 @@ import { joinStatus } from './join';
 import { createMemoryGroupStore, type GroupStore } from './store';
 import { fetchServed, syncGroup, wipeGroup } from './sync';
 import { noDrafts, takingTurns } from './test-harness';
+import { firstAccount } from './account-testkit';
 import { account, bytes, pinOf } from './worker-testkit';
 
 /*
@@ -40,8 +41,8 @@ const BOB = 'b2b2b2b2-0000-4000-8000-000000000002';
  * it; `later()` has Alice sign and land one more roster (a new family folder).
  */
 async function invitedFamily() {
-    const alice = await account(ALICE);
-    const bob = await account(BOB);
+    const alice = await firstAccount(ALICE);
+    const bob = await firstAccount(BOB);
     const aliceDevice = await alice.device();
     const created = await aliceDevice.call('groupCreate', {
         userId: ALICE,

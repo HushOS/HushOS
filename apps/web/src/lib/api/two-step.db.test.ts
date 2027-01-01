@@ -43,14 +43,6 @@ afterEach(() => {
 });
 afterAll(() => edge.closeDatabase());
 
-/* A new account, signed in with its password. */
-async function signedIn() {
-    const who = await edge.account();
-    const first = await edge.signIn(who);
-    expect(first.status).toBe(200);
-    return { who, cookie: first.session!, deviceId: first.body.device.id as string };
-}
-
 /* Turns the step on as the settings page does: the password again, the secret it shows, a code from it. */
 async function turnOn(cookie: string) {
     const { proof } = await edge.passwordProof('/two-step/reauth', {}, { cookie });
@@ -72,7 +64,7 @@ async function turnOn(cookie: string) {
 }
 
 async function stepped() {
-    const account = await signedIn();
+    const account = await edge.signedIn();
     return { ...account, ...(await turnOn(account.cookie)) };
 }
 
@@ -107,48 +99,6 @@ async function challenge(cookie: string, purpose: string) {
     const reply = await edge.call('POST', '/two-step/challenge', { purpose }, { cookie });
     expect(reply.status).toBe(200);
     return reply.body as Awaited<ReturnType<typeof toStep>>;
-}
-
-/* A password change as the client sends it: the old password proved, a record for the new one. */
-async function changePassword(
-    cookie: string,
-    to: string,
-    twoStep?: unknown,
-    extra: Record<string, unknown> = {},
-): Promise<Reply> {
-    const registration = client.startRegistration({ password: to });
-    const { challenge: started, proof } = await edge.passwordProof(
-        '/security/start',
-        { action: 'password', registrationRequest: registration.registrationRequest },
-        { cookie },
-    );
-    const { registrationRecord } = client.finishRegistration({
-        password: to,
-        clientRegistrationState: registration.clientRegistrationState,
-        registrationResponse: started.registrationResponse,
-        identifiers: OPAQUE_IDENTIFIERS,
-        keyStretching: KEY_STRETCHING,
-    });
-    return edge.call(
-        'POST',
-        '/security/finish',
-        {
-            action: 'password',
-            ...proof,
-            registrationRecord,
-            envelope: {
-                envelopeVersion: 1,
-                keyVersion: started.envelope.keyVersion,
-                credentialVersion: started.envelope.credentialVersion + 1,
-                wrappingSalt: b64(32),
-                wrappingNonce: b64(24),
-                encryptedKey: b64(48),
-            },
-            ...(twoStep ? { twoStep } : {}),
-            ...extra,
-        },
-        { cookie },
-    );
 }
 
 /*
@@ -232,7 +182,7 @@ const rows = {
 
 describe('turning the step on', () => {
     test('from the secret the page shows: the app is confirmed, the codes are shown once, and the account is told', async () => {
-        const { who, cookie } = await signedIn();
+        const { who, cookie } = await edge.signedIn();
         expect((await edge.call('GET', '/two-step', undefined, { cookie })).body).toEqual({
             on: false,
             methods: [],
@@ -270,7 +220,7 @@ describe('turning the step on', () => {
         expect(mistyped).toMatchObject({ status: 400, body: { code: 'step-wrong' } });
         expect((await edge.call('GET', '/two-step', undefined, { cookie })).body.on).toBe(false);
         // Another account's session cannot confirm it.
-        const other = await signedIn();
+        const other = await edge.signedIn();
         expect(
             (
                 await edge.call(
@@ -394,7 +344,7 @@ describe('signing in to an account with the step on', () => {
         expect(unlocked.session).toBeTruthy();
         // The same browser without its cookie, and with one that is no session of this account.
         expect((await edge.signIn(who)).body.code).toBe('update-required');
-        const stranger = await signedIn();
+        const stranger = await edge.signedIn();
         expect((await edge.signIn(who, { cookie: stranger.cookie })).body.code).toBe(
             'update-required',
         );
@@ -420,7 +370,7 @@ describe('signing in to an account with the step on', () => {
         expect((await rows.state(who.userId)).consecutiveFailures).toBe(1);
         // And for a security change from the session that is signed in.
         const step = await challenge(cookie, 'password');
-        const changed = await changePassword(cookie, 'a new password entirely', {
+        const changed = await edge.changePassword(cookie, 'a new password entirely', {
             token: step.token,
             proof: { kind: 'totp', code },
         });
@@ -664,7 +614,7 @@ describe('changes that need the step', () => {
             expect((await edge.signIn(who, { twoStep: true, password: next })).status).toBe(401);
         };
 
-        expect(await changePassword(cookie, next)).toMatchObject({
+        expect(await edge.changePassword(cookie, next)).toMatchObject({
             status: 403,
             body: { code: 'two-step', message: 'This needs your second step.' },
         });
@@ -672,14 +622,14 @@ describe('changes that need the step', () => {
         // A wrong code, and a step made for another purpose.
         const forPassword = await challenge(cookie, 'password');
         expect(
-            await changePassword(cookie, next, {
+            await edge.changePassword(cookie, next, {
                 token: forPassword.token,
                 proof: { kind: 'totp', code: await wrongCode(secret) },
             }),
         ).toMatchObject({ status: 403, body: { code: 'step-wrong' } });
         const forDeletion = await challenge(cookie, 'delete');
         expect(
-            await changePassword(cookie, next, {
+            await edge.changePassword(cookie, next, {
                 token: forDeletion.token,
                 proof: { kind: 'totp', code: await appCode(secret) },
             }),
@@ -690,7 +640,7 @@ describe('changes that need the step', () => {
         expect(other.status).toBe(200);
         const theirs = await challenge(other.session!, 'password');
         expect(
-            await changePassword(cookie, next, {
+            await edge.changePassword(cookie, next, {
                 token: theirs.token,
                 proof: { kind: 'totp', code: await appCode(secret) },
             }),
@@ -698,7 +648,7 @@ describe('changes that need the step', () => {
         // Nor is a sign-in's token a step for a change.
         const signIn = await toStep(who);
         expect(
-            await changePassword(cookie, next, {
+            await edge.changePassword(cookie, next, {
                 token: signIn.token,
                 proof: { kind: 'totp', code: await appCode(secret) },
             }),
@@ -709,7 +659,7 @@ describe('changes that need the step', () => {
         });
 
         // The step for this change, from this session, with a right code.
-        const changed = await changePassword(cookie, next, {
+        const changed = await edge.changePassword(cookie, next, {
             token: forPassword.token,
             proof: { kind: 'totp', code: await appCode(secret) },
         });
@@ -899,7 +849,7 @@ describe('changes that need the step', () => {
         expect((await prove()).status).toBe(200);
 
         // Without the step, the password alone; and never without that.
-        const plain = await signedIn();
+        const plain = await edge.signedIn();
         expect(await prove(undefined, plain.cookie)).toMatchObject({ status: 200 });
         expect(
             await edge.call(
@@ -971,7 +921,7 @@ describe('changes that need the step', () => {
         });
         expect(JSON.stringify(log.body)).not.toContain(who.email);
         // Another account's sessions see their own, and no session sees none.
-        const other = await signedIn();
+        const other = await edge.signedIn();
         expect(
             (await edge.call('GET', '/security-events', undefined, { cookie: other.cookie })).body,
         ).toEqual({
@@ -1240,7 +1190,7 @@ describe('the recovery phrase and the step', () => {
     test('a password change sends no rotation notice, and an account’s first phrase is told of when it answers a sign-in', async () => {
         const { who, cookie, secret } = await stepped();
         const step = await challenge(cookie, 'password');
-        const changed = await changePassword(cookie, 'a new long password for this', {
+        const changed = await edge.changePassword(cookie, 'a new long password for this', {
             token: step.token,
             proof: { kind: 'totp', code: await appCode(secret) },
         });
@@ -1275,7 +1225,7 @@ describe('the recovery phrase and the step', () => {
         const envelope = async (userId: string) =>
             (await createRecovery(new Uint8Array(randomBytes(32)), userId)).recovery;
         // An account whose setup never stored a recovery key.
-        const bare = await signedIn();
+        const bare = await edge.signedIn();
         await edge.db.$client.query('delete from account_recovery_keys where user_id = $1', [
             bare.who.userId,
         ]);
@@ -1300,7 +1250,7 @@ describe('the recovery phrase and the step', () => {
         expect(await recoveryRows()).toEqual([bare.who.userId]);
 
         // A pending app, and the key gone before it is confirmed: confirming is refused too.
-        const late = await signedIn();
+        const late = await edge.signedIn();
         const started = await edge.passwordProof('/two-step/reauth', {}, { cookie: late.cookie });
         const enrol = await edge.call('POST', '/two-step/totp', started.proof, {
             cookie: late.cookie,
@@ -1684,7 +1634,7 @@ describe('what the account hears and keeps of wrong answers', () => {
         for (let index = 0; index < 5; index++)
             expect(
                 (
-                    await changePassword(cookie, 'another password', {
+                    await edge.changePassword(cookie, 'another password', {
                         token: step.token,
                         proof: wrong,
                     })
@@ -1774,7 +1724,7 @@ describe('the session of the device that made a security change', () => {
 
     test('is written with the change when the client asks and the step passed: capped, on the same device, and the sign-in that follows needs no second code', async () => {
         const { who, cookie, secret, deviceId } = await stepped();
-        const changed = await changePassword(cookie, next, await code(cookie, secret), {
+        const changed = await edge.changePassword(cookie, next, await code(cookie, secret), {
             keepSession: 1,
         });
         expect(changed).toMatchObject({ status: 200, body: { success: true } });
@@ -1810,7 +1760,7 @@ describe('the session of the device that made a security change', () => {
 
     test('lasts its ten minutes and no longer, however much its cookie is used', async () => {
         const { who, cookie, secret } = await stepped();
-        const changed = await changePassword(cookie, next, await code(cookie, secret), {
+        const changed = await edge.changePassword(cookie, next, await code(cookie, secret), {
             keepSession: 1,
         });
         const kept = changed.session!;
@@ -1830,7 +1780,7 @@ describe('the session of the device that made a security change', () => {
     test('is not written for a client that did not ask, for a change the step refused, or for an account without the step', async () => {
         // The phone apps and older bundles: today's reply, every session ended, the cookie cleared.
         const quiet = await stepped();
-        const plain = await changePassword(
+        const plain = await edge.changePassword(
             quiet.cookie,
             next,
             await code(quiet.cookie, quiet.secret),
@@ -1840,7 +1790,7 @@ describe('the session of the device that made a security change', () => {
 
         // Asked for, with a wrong code: nothing changes and nothing is minted.
         const refused = await stepped();
-        const wrong = await changePassword(
+        const wrong = await edge.changePassword(
             refused.cookie,
             next,
             {
@@ -1855,8 +1805,10 @@ describe('the session of the device that made a security change', () => {
 
         // No step on the account: asking changes nothing about today's password change.
         await edge.resetDatabase();
-        const without = await signedIn();
-        const today = await changePassword(without.cookie, next, undefined, { keepSession: 1 });
+        const without = await edge.signedIn();
+        const today = await edge.changePassword(without.cookie, next, undefined, {
+            keepSession: 1,
+        });
         expect(today).toMatchObject({ status: 200, body: { success: true }, session: null });
         expect(await rows.sessions()).toHaveLength(0);
     }, 120_000);

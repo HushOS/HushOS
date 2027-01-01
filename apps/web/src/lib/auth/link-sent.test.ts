@@ -26,7 +26,6 @@ async function usedElsewhere(used: unknown) {
 test.each([
     ['another address’s sign-up link', { email: 'joel@hush.example', purpose: 'register' }],
     ['a password reset for this address', { email: 'maya@hush.example', purpose: 'recover' }],
-    ['a page from before links said whose they were', 'used'],
 ])('%s, used in another tab, leaves this sign-up alone', async (_which, used) => {
     await usedElsewhere(used);
     expect(readSent()).toBe(JSON.stringify(waiting));

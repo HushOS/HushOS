@@ -17,6 +17,7 @@ import {
     type GuardSealer,
     withGuardLock,
 } from './contact-guard';
+import { firstAccount } from '@/lib/groups/account-testkit';
 import { account } from '@/lib/groups/worker-testkit';
 import { MARKS_UNREADABLE, rememberSettingsSeen } from './rollback-marks';
 
@@ -118,8 +119,8 @@ const sealerOf = (device: Device): GuardSealer => ({
 });
 
 /* Someone's account as the server serves it: a fresh account under one id is "starting over". */
-async function person(userId: string, email: string, name: string) {
-    const who = await account(userId);
+async function person(userId: string, email: string, name: string, keys = account) {
+    const who = await keys(userId);
     const served: ContactIdentity = {
         userId,
         email,
@@ -138,7 +139,7 @@ const granter = (served: ContactIdentity) => ({ ...served, id: served.userId });
  */
 async function world() {
     kept.clear();
-    const me = await account(ME);
+    const me = await firstAccount(ME);
     const device = await me.device();
     const server = {
         version: me.stored.version,
@@ -222,7 +223,7 @@ async function world() {
     const persist = vi.fn(async () => true);
     setContactGuard({ store, persist });
 
-    const maya = await person(MAYA, MAYA_EMAIL, 'Maya Lindqvist');
+    const maya = await person(MAYA, MAYA_EMAIL, 'Maya Lindqvist', firstAccount);
     server.served.set(MAYA_EMAIL, maya);
     /* The settings as stored now, opened by this account's worker. */
     const stored = async () =>
@@ -487,26 +488,6 @@ describe('a change with no signed chain', () => {
         expect((await lookupContact(query, ME, MAYA_EMAIL)).verified).toBe(false);
         expect(await trustGrantee(ME, MAYA, third)).toMatchObject({
             encryptionPublicKey: third.encryptionPublicKey,
-        });
-    });
-});
-
-describe('opening something shared', () => {
-    test('from someone new pins the keys it came with, and a share under other keys then pauses', async () => {
-        const w = await world();
-        const keys = await trustGranter(granter(w.maya), { explicit: true });
-        expect(keys.signingPublicKey).toBe(w.maya.signingPublicKey);
-        const pin = (await w.stored()).contacts[MAYA]!;
-        expect(pin.firstSeen).toBe('shared-with-me');
-        expect(await pinTrust(pin)).toBe('seen');
-        const other = await startOver(w);
-        await expect(trustGranter(granter(other))).rejects.toBeInstanceOf(AccountChangedError);
-        // The pin is untouched: the second share's keys were never taken as hers.
-        expect((await w.stored()).contacts[MAYA]!.signingPublicKey).toBe(w.maya.signingPublicKey);
-        // What she writes reads as hers, first-seen.
-        expect((await trustedSigners(ME))[MAYA]).toMatchObject({
-            current: w.maya.signingPublicKey,
-            seen: true,
         });
     });
 });
@@ -1082,6 +1063,11 @@ describe('listing what was shared, and opening it', () => {
         const other = await startOver(w);
         await expect(trustGranter(granter(other))).rejects.toBeInstanceOf(AccountChangedError);
         expect((await w.stored()).contacts[MAYA]!.signingPublicKey).toBe(w.maya.signingPublicKey);
+        // What she writes reads as hers, first-seen.
+        expect((await trustedSigners(ME))[MAYA]).toMatchObject({
+            current: w.maya.signingPublicKey,
+            seen: true,
+        });
     });
 
     test('a removal saved while the trust set is worked out leaves them out of it', async () => {

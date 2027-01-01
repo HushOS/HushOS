@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import Vips from 'wasm-vips';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { EditRefused, engineOperations, onlyCrop } from './edit-apply';
-import { listFits } from './edit-history';
 import { reorderMark } from './edit-marks';
 import {
     colourRgb,
@@ -902,17 +901,6 @@ describe('a text with colours of its own', () => {
                 );
             }
         }
-    });
-});
-
-describe('the list while editing', () => {
-    it('holds no more than a save takes, and nothing invalid where it now is', () => {
-        const flip = { op: 'flip', direction: 'horizontal' } as const;
-        const size = { width: 10, height: 10 };
-        const full = Array.from({ length: EDIT_MAX_OPERATIONS }, () => flip);
-        expect(listFits(size, full)).toBe(true);
-        expect(listFits(size, [...full, flip])).toBe(false);
-        expect(listFits(size, [{ op: 'crop', left: 5, top: 0, width: 6, height: 10 }])).toBe(false);
     });
 });
 

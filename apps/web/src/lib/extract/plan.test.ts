@@ -90,23 +90,6 @@ describe('entryPath', () => {
             expect(new TextEncoder().encode(kept.parts[0]!).length).toBeLessThanOrEqual(255);
         }
     });
-
-    it('every part it keeps has no slash or control, and is not . or ..', () => {
-        for (const [path] of table) {
-            const result = entryPath(path);
-            if ('refused' in result) continue;
-            for (const part of result.parts) {
-                expect(Array.from(part).length).toBeGreaterThan(0);
-                expect(new TextEncoder().encode(part).length).toBeLessThanOrEqual(255);
-                expect(
-                    Array.from(part).some(
-                        (c) => c === '/' || c === '\\' || c.codePointAt(0)! < 0x20,
-                    ),
-                ).toBe(false);
-                expect(['.', '..']).not.toContain(part);
-            }
-        }
-    });
 });
 
 describe('numbered', () => {

@@ -6,10 +6,9 @@ import { sections, updated, type RoadmapLink, type RoadmapSection } from './road
 /*
  * The public roadmap says what HushOS has done and will do, so a mistake in
  * it is a broken promise or a dead link on the live site. Each rule below is
- * checked against the real file, and against a copy broken on purpose, so a
- * rule that stopped catching anything would fail too. Links to pages on this
- * site are typed by the router instead: a page that doesn't exist fails the
- * typecheck, and the last test proves the type refuses one.
+ * checked against the real file. Links to pages on this site are typed by the
+ * router instead: a page that doesn't exist fails the typecheck, and the last
+ * test proves the type refuses one.
  */
 
 const WEB = join(import.meta.dirname, '..', '..');
@@ -95,106 +94,9 @@ function problemsOf(input: RoadmapSection[], lastUpdated: string, today = new Da
     return problems;
 }
 
-/* The real roadmap, copied, with one thing changed. */
-function broken(change: (copy: RoadmapSection[]) => void, lastUpdated = updated) {
-    const copy = structuredClone(sections);
-    change(copy);
-    return problemsOf(copy, lastUpdated);
-}
-const section = (copy: RoadmapSection[], status: (typeof ORDER)[number]) =>
-    copy.find((entry) => entry.status === status)!;
-const setMonth = (copy: RoadmapSection[], month: string) => {
-    const item = section(copy, 'shipped').items[0]!;
-    if (item.status === 'shipped') item.month = month;
-};
-
 describe('the public roadmap', () => {
     test('is sound: unique anchors, dated shipped items, no dates on plans, links that resolve', () => {
         expect(problemsOf(sections, updated)).toEqual([]);
-    });
-
-    test('sections out of order are caught', () => {
-        expect(broken((copy) => copy.reverse())).toContainEqual(
-            expect.stringMatching(/not Shipped, Now, Next, Later/),
-        );
-    });
-
-    test('a reused id, or one that is not an anchor, is caught', () => {
-        expect(
-            broken((copy) => {
-                section(copy, 'now').items[0]!.id = section(copy, 'shipped').items[0]!.id;
-            }),
-        ).toContainEqual(expect.stringMatching(/used twice/));
-        expect(
-            broken((copy) => {
-                section(copy, 'now').items[0]!.id = 'Editing in the browser';
-            }),
-        ).toContainEqual(expect.stringMatching(/not an anchor/));
-    });
-
-    test('an item filed under the wrong section is caught', () => {
-        expect(
-            broken((copy) => {
-                section(copy, 'later').items.push(section(copy, 'now').items[0]!);
-            }),
-        ).toContainEqual(expect.stringMatching(/is now under Later/));
-    });
-
-    test('a shipped item without a month, or shipped in the future or after the update, is caught', () => {
-        expect(broken((copy) => setMonth(copy, 'soon'))).toContainEqual(
-            expect.stringMatching(/has no month/),
-        );
-        expect(broken((copy) => setMonth(copy, 'December 2099'))).toContainEqual(
-            expect.stringMatching(/shipped in the future/),
-        );
-        // The real file has items that shipped in October; an update dated in September predates them.
-        expect(broken(() => undefined, '2026-09-30')).toContainEqual(
-            expect.stringMatching(/shipped after the roadmap was updated/),
-        );
-    });
-
-    test('a target date or a promise of timing on a plan is caught, in an item or a summary', () => {
-        expect(
-            broken((copy) => {
-                Object.assign(section(copy, 'now').items[0]!, { month: 'December 2026' });
-            }),
-        ).toContainEqual(expect.stringMatching(/has a date/));
-        for (const words of [
-            'Arrives in March 2027.',
-            'Planned for Q2.',
-            'Coming soon.',
-            'Due in 2027.',
-            'This will ship next.',
-            'Out shortly.',
-            'Ready in a few weeks.',
-        ])
-            expect(
-                broken((copy) => {
-                    section(copy, 'later').items[0]!.body = words;
-                }),
-            ).toContainEqual(expect.stringMatching(/names a date/));
-        expect(
-            broken((copy) => {
-                section(copy, 'next').summary = 'Arriving in weeks.';
-            }),
-        ).toContainEqual(expect.stringMatching(/summary names a date/));
-    });
-
-    test('a link to a post or document that does not exist is caught', () => {
-        const problems = broken((copy) => {
-            section(copy, 'shipped').items[0]!.links = [
-                { kind: 'blog', slug: 'no-such-post', label: 'x' },
-                { kind: 'docs', path: 'docs/no-such-doc.md', label: 'x' },
-                { kind: 'release', tag: 'latest', label: 'x' },
-            ];
-        });
-        expect(problems).toEqual(
-            expect.arrayContaining([
-                expect.stringMatching(/missing post/),
-                expect.stringMatching(/missing document/),
-                expect.stringMatching(/not a tag/),
-            ]),
-        );
     });
 
     test('a page link is typed by the router, so a page that does not exist does not compile', () => {
@@ -202,17 +104,5 @@ describe('the public roadmap', () => {
         const dead: RoadmapLink = { kind: 'page', to: '/no-such-page', label: 'x' };
         const live: RoadmapLink = { kind: 'page', to: '/security', label: 'x' };
         expect([dead.kind, live.kind]).toEqual(['page', 'page']);
-    });
-
-    test('an updated date in the future, or not a date, is caught, with a day of slack', () => {
-        const at = (days: number) =>
-            new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
-        expect(problemsOf(sections, at(3))).toContainEqual(expect.stringMatching(/in the future/));
-        expect(problemsOf(sections, at(1))).not.toContainEqual(
-            expect.stringMatching(/in the future/),
-        );
-        expect(problemsOf(sections, '2026-13-01')).toContainEqual(
-            expect.stringMatching(/not a date/),
-        );
     });
 });

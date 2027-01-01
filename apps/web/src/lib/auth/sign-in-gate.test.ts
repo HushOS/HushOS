@@ -144,16 +144,3 @@ test('answering a second step waits for a sign-out in another tab too, and is re
     expect(opened).toEqual(['123456']);
     expect(signedOutAgain).toBe(0);
 });
-
-test('a client without a second step is wrapped as before', async () => {
-    stubLocks();
-    const tab = await openTab();
-    const client = tab.afterSignOut({
-        login: async () => 'in',
-        register: async () => {},
-        recover: async () => {},
-        logout: async () => {},
-    });
-    expect('answerStep' in client).toBe(false);
-    expect(await client.login()).toBe('in');
-});

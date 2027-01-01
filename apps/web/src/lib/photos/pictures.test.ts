@@ -271,7 +271,8 @@ describe('the pictures of what is on screen', () => {
         const { pictures } = set();
         for (let screen = 0; screen < 30; screen++) {
             pictures.want(nodes(screen * 48, screen * 48 + 48));
-            await expect.poll(() => pictures.get(`v${screen * 48 + 47}`)).not.toBeNull();
+            const last = () => pictures.get(`v${screen * 48 + 47}`);
+            await expect.poll(last, { interval: 1 }).not.toBeNull();
         }
         expect(open.size).toBeLessThanOrEqual(1000);
         expect(pictures.get('v0')).toBeNull();
