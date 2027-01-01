@@ -723,7 +723,7 @@ GitHub is short of Macs. It cancels a job none took after about a quarter of an 
 - A failure on `main` opens or updates a `HushOSKit failed on main` issue.
 - On a pull request from a branch of this repository it keeps the simulator app for three days, among the run's artifacts, and `ci.yml` does the same with the Android debug app (arm64). Each is named after the pull request's head commit, and built from it merged with its base.
 
-- `.github/workflows/webkit.yml` builds on macOS and runs the suite in seven shards, split the same way.
+- `.github/workflows/webkit.yml` builds on macOS and runs the suite in five shards, split the same way: GitHub gives us five Macs at a time.
 - It runs every night against `main`, by hand (Actions, WebKit, Run workflow, with an optional ref), and on a pull request labelled `webkit` that is no draft. `full-ci` doesn't start it.
 - Add `webkit` to a change to on-device storage, device keys or the file viewer, where WebKit has differed.
 - A failed nightly or manual run on `main` opens or updates a `WebKit failed on main` issue.
