@@ -330,7 +330,14 @@ afterEvaluate {
         group = "verification"
         testClassesDirs = unit.get().testClassesDirs
         classpath = unit.get().classpath
-        foreign.forEach(filter::includeTestsMatching)
+        // On two of CI's machines (`testPart` below): the three largest classes, and all the rest, so a new one is always in one of them.
+        val large = listOf("data.photos.BackupRunTest", "files.ProviderFamiliesTest", "ui.drive.DriveViewModelTest").map { "com.hushos.app.$it" }
+        when (val part = project.findProperty("foreignPart") as String?) {
+            null -> foreign.forEach(filter::includeTestsMatching)
+            "large" -> large.forEach(filter::includeTestsMatching)
+            "others" -> { foreign.forEach(filter::includeTestsMatching); large.forEach(filter::excludeTestsMatching) }
+            else -> throw GradleException("-PforeignPart is large or others, not $part")
+        }
         forkEvery = 1
         // The Android plugin gives this to its own test task only; Robolectric's file descriptors need it.
         jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED")
@@ -348,7 +355,7 @@ afterEvaluate {
     unit.configure {
         foreign.forEach(filter::excludeTestsMatching)
         // CI's machines share the suite (`android` in ci.yml): `families` runs the packages named here and `others` all
-        // the rest, so a new test is always in one of them. The foreign traits are a third machine's.
+        // the rest, so a new test is always in one of them. The foreign traits are two more machines' (`foreignPart` above).
         val families = listOf("com.hushos.app.data.families.*", "com.hushos.app.ui.families.*")
         when (val part = project.findProperty("testPart") as String?) {
             null -> if (!some) finalizedBy(foreignTraits)
