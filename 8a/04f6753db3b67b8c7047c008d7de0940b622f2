@@ -1,0 +1,25 @@
+.github/workflows/webkit.yml
+  s_4677cab5ae2f49::t_a2ccf85e1ba315 5-7,13-15,21,25-30,35,39-45,49,55,59,62,65,67-68,74-82,84-94,98-99,102-111,122-123,125,128-141,143-153,155,158,162,168-172,174-181,184-250,252-295
+e2e/families.spec.ts
+  s_4677cab5ae2f49::t_c10354ddaa55fa 336-349,3550,3867,3953,4055
+e2e/helpers.ts
+  s_4677cab5ae2f49::t_5cd5624a773ed8 320-321,325-331
+e2e/trial-old.txt
+  s_4677cab5ae2f49::t_4d7990b322ee72 1-4348
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8a04f6753db3b67b8c7047c008d7de0940b622f2",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
