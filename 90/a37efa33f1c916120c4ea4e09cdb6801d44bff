@@ -1,0 +1,21 @@
+.github/try/compile.sh
+  s_4677cab5ae2f49::t_5daed1e5c558ef 9
+.github/try/tests.sh
+  s_4677cab5ae2f49::t_dca78e95708daf 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "90a37efa33f1c916120c4ea4e09cdb6801d44bff",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
