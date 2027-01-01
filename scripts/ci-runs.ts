@@ -390,6 +390,17 @@ async function fullCi() {
     }
 }
 
+/* Each item with its answer, in the items' order, ten asked at a time: one after the other, sixty
+   runs took two minutes. An error counts when its turn comes, so none from an item past the one the
+   caller stops at. */
+export async function* inTurn<Item, Answer>(items: Item[], ask: (item: Item) => Promise<Answer>) {
+    for (let from = 0; from < items.length; from += 10) {
+        const asked = items.slice(from, from + 10).map((item) => [item, ask(item)] as const);
+        for (const [, answer] of asked) answer.catch(() => {});
+        for (const [item, answer] of asked) yield [item, await answer] as const;
+    }
+}
+
 /* The pushes to main before this run's, newest first, as this workflow ran them. */
 async function earlier(workflow: string) {
     const own = Number(process.env.GITHUB_RUN_ID);
@@ -400,11 +411,11 @@ async function tested() {
     const [workflow = '', ...suite] = process.argv.slice(3);
     const { GITHUB_SHA, GITHUB_OUTPUT } = process.env;
     const before: Tried[] = [];
-    // One at a time, as far back as needed: the suite's last run is usually a few pushes away.
-    for (const run of (await earlier(workflow)).slice(0, 60)) {
+    // As far back as needed: the suite's last run is usually a few pushes away.
+    for await (const [run, jobs] of inTurn((await earlier(workflow)).slice(0, 60), jobsOf)) {
         // Past the last try, a run ended without its Mac jobs.
         const stopped = run.conclusion === 'cancelled' || run.run_attempt > MAC_TRIES;
-        before.push({ sha: run.head_sha, jobs: await jobsOf(run), stopped });
+        before.push({ sha: run.head_sha, jobs, stopped });
         if (lastTested(before, ...suite).tested) break;
     }
     const found = lastTested(before, ...suite);

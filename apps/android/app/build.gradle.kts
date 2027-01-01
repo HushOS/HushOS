@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.net.URI
 import java.util.Properties
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
@@ -277,8 +278,9 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("NativeLibs") }
 }
 tasks.withType<Test>().configureEach {
     dependsOn(hostCore)
-    // One JVM at a time unless asked for more (CI: -PtestForks): each takes a core and a gigabyte or two.
-    maxParallelForks = (project.findProperty("testForks") as String?)?.toInt() ?: 1
+    // One JVM at a time unless asked for more (-PtestForks): each takes a core and a gigabyte or two. CI's parts
+    // (-PtestPart, below) are a task for each of theirs instead.
+    maxParallelForks = (project.findProperty("testForks") as String?)?.toInt()?.takeIf { project.findProperty("testPart") == null } ?: 1
     // Why a test failed in the build's own output, not only in the HTML report: the message and the trace.
     testLogging {
         events(TestLogEvent.FAILED)
@@ -330,14 +332,7 @@ afterEvaluate {
         group = "verification"
         testClassesDirs = unit.get().testClassesDirs
         classpath = unit.get().classpath
-        // On two of CI's machines (`testPart` below): the three largest classes, and all the rest, so a new one is always in one of them.
-        val large = listOf("data.photos.BackupRunTest", "files.ProviderFamiliesTest", "ui.drive.DriveViewModelTest").map { "com.hushos.app.$it" }
-        when (val part = project.findProperty("foreignPart") as String?) {
-            null -> foreign.forEach(filter::includeTestsMatching)
-            "large" -> large.forEach(filter::includeTestsMatching)
-            "others" -> { foreign.forEach(filter::includeTestsMatching); large.forEach(filter::excludeTestsMatching) }
-            else -> throw GradleException("-PforeignPart is large or others, not $part")
-        }
+        foreign.forEach(filter::includeTestsMatching)
         forkEvery = 1
         // The Android plugin gives this to its own test task only; Robolectric's file descriptors need it.
         jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED")
@@ -354,14 +349,55 @@ afterEvaluate {
     }
     unit.configure {
         foreign.forEach(filter::excludeTestsMatching)
-        // CI's machines share the suite (`android` in ci.yml): `families` runs the packages named here and `others` all
-        // the rest, so a new test is always in one of them. The foreign traits are two more machines' (`foreignPart` above).
+        if (!some) finalizedBy(foreignTraits)
+    }
+
+    /*
+     * CI's machines share the suite (`android` in ci.yml): `:app:testDebugPart -PtestPart=<part> -PtestForks=<n>` runs one
+     * machine's part of it, in n JVMs side by side. Of two parts the second always takes what the first doesn't name, so
+     * every class is in exactly one. Within a part Gradle would deal the classes out in turn, whatever they take, and one
+     * JVM got the four longest: they are shared by the seconds in test-seconds.json instead, each in a task of its own.
+     * All but one of these tasks name their classes, and the one with the least to do runs all the others don't name. So
+     * the times decide only how long it takes: a class they leave out runs there, and one that is gone is passed over.
+     * After adding or splitting a large class, refresh them (scripts/android-seconds.ts says how).
+     */
+    (project.findProperty("testPart") as String?)?.let { name ->
+        class Part(val isForeign: Boolean, val includes: List<String>, val excludes: List<String>) {
+            fun has(test: String) = (includes.isEmpty() || includes.any { test.fits(it) }) && excludes.none { test.fits(it) }
+            private fun String.fits(pattern: String) = if (pattern.endsWith(".*")) startsWith(pattern.dropLast(1)) else this == pattern
+        }
         val families = listOf("com.hushos.app.data.families.*", "com.hushos.app.ui.families.*")
-        when (val part = project.findProperty("testPart") as String?) {
-            null -> if (!some) finalizedBy(foreignTraits)
-            "families" -> families.forEach(filter::includeTestsMatching)
-            "others" -> families.forEach(filter::excludeTestsMatching)
-            else -> throw GradleException("-PtestPart is families or others, not $part")
+        val large = listOf("data.photos.BackupRunTest", "files.ProviderFamiliesTest", "ui.drive.DriveViewModelTest").map { "com.hushos.app.$it" }
+        val parts = mapOf(
+            "families" to Part(false, families, foreign),
+            "others" to Part(false, emptyList(), foreign + families),
+            "foreign-large" to Part(true, large, emptyList()),
+            "foreign-others" to Part(true, foreign, large),
+        )
+        val part = parts[name] ?: throw GradleException("-PtestPart is one of ${parts.keys.joinToString()}, not $name")
+        val measured = file("test-seconds.json").takeIf { it.isFile }?.let { JsonSlurper().parseText(it.readText()) as Map<*, *> }.orEmpty()
+            .map { (test, seconds) -> test as String to (seconds as Number).toDouble() }
+            .filter { (test) -> part.has(test) }
+            .sortedWith(compareBy({ -it.second }, { it.first }))
+        val shares = List((project.findProperty("testForks") as String?)?.toInt() ?: 1) { mutableListOf<Pair<String, Double>>() }
+        for (test in measured) shares.minBy { share -> share.sumOf { it.second } }.add(test)
+        val rest = shares.minBy { share -> share.sumOf { it.second } }
+        val named = (shares - listOf(rest)).filter { it.isNotEmpty() }.map { share -> share.map { it.first } }
+        fun share(number: Int, includes: List<String>, excludes: List<String>) = tasks.register<Test>("testDebugPart$number") {
+            testClassesDirs = unit.get().testClassesDirs
+            classpath = unit.get().classpath
+            jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED")
+            if (part.isForeign) forkEvery = 1
+            includes.forEach(filter::includeTestsMatching)
+            excludes.forEach(filter::excludeTestsMatching)
+            filter.isFailOnNoMatchingTests = false
+        }
+        val all = listOf(share(0, part.includes, part.excludes + named.flatten())) +
+            named.mapIndexed { index, tests -> share(index + 1, tests, emptyList()) }
+        tasks.register("testDebugPart") {
+            description = "One CI machine's part of the unit tests (-PtestPart)."
+            group = "verification"
+            dependsOn(all)
         }
     }
 }
