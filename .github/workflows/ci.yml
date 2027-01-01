@@ -5,8 +5,10 @@ on:
         branches: [main]
     # Not `labeled`: a pull request opened with a label had two runs, and any label restarted the
     # one in progress. The first job reads the labels, and full-ci.yml starts the run again when
-    # `full-ci` comes after that.
+    # `full-ci` comes after that. A draft runs nothing: every job waits for `changes`, which skips
+    # it, and `CI ok` is skipped with them. Marking it ready starts the run.
     pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
     contents: read
@@ -15,14 +17,14 @@ env:
     TURBO_TELEMETRY_DISABLED: 1
 
 # A pull request's runs share one group per pull request, so a new push cancels the run it
-# supersedes. A run started again has a group of its own: in the shared one it would cancel the run
+# supersedes. A draft's, which does nothing, is not among them. A run started again has a group of its own: in the shared one it would cancel the run
 # of a push that came at the same moment. Every other run (each push to main) has a group of its own commit: a group holds one
 # running and one pending run, and a newer run replaces the pending one, so a shared main group
 # dropped every push that arrived while another ran. What a newer push does make unnecessary, its
 # own run stops by name (`supersede` below). Deploys and `latest` keep
 # their order through their own groups (`latest` and `deploy` below).
 concurrency:
-    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}{1}', github.event.pull_request.number, github.run_attempt > 1 && format('-again-{0}', github.run_id) || '') || format('{0}-{1}', github.event_name, github.sha) }}
+    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true && format('pr-{0}{1}', github.event.pull_request.number, github.run_attempt > 1 && format('-again-{0}', github.run_id) || '') || format('{0}-{1}', github.event_name, github.sha) }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -45,6 +47,7 @@ jobs:
     # runs everything before anything deploys.
     changes:
         name: Changed paths
+        if: github.event.pull_request.draft != true
         runs-on: ubuntu-latest
         permissions:
             contents: read
@@ -1394,7 +1397,7 @@ jobs:
     # come (kit.yml, webkit.yml).
     ci-ok:
         name: CI ok
-        if: always()
+        if: always() && github.event.pull_request.draft != true
         needs:
             [
                 changes,

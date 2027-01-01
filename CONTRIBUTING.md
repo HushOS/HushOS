@@ -124,7 +124,7 @@ Finder loads only a signed extension. See `apps/macos/AGENTS.md`.
 | `bun run dev`       | Run the app and the worker with live reload              |
 | `bun run build`     | Build the production app                                 |
 | `bun run start`     | Run the built app on Bun                                 |
-| `bun run verify`    | What a change needs before a push (see Tests)            |
+| `bun run verify`    | The tests a change reaches, here (see Tests)             |
 | `bun run check`     | Lint, format check and typecheck                         |
 | `bun run typecheck` | Typecheck the root and every package                     |
 | `bun run lint`      | Lint with Oxlint, failing on warnings                    |
@@ -606,6 +606,8 @@ Drop it and its `_test_*` databases when you remove the worktree.
 
 ### Before you submit
 
+Run `bun run format`, `bun run check` and the tests of what you changed. GitHub runs the suites the change can reach once the pull request is no draft. For work that can't be pushed yet, `verify` runs them here:
+
 ```sh
 bun run infra:up   # Postgres, Mailpit and Garage, if they are not running
 bun run verify
@@ -678,6 +680,7 @@ bun run e2e -- --project=webkit
 
 ### On every pull request and push to `main`
 
+- A draft pull request runs nothing. Marking it ready starts the run, and every push after that starts another, so push finished work.
 - `bun run check` (lint, format and typecheck) and `bun run build`, each in its own job.
 - `bun run test` in six jobs side by side (web, the web app's database tests, crypto, db, drive, the rest), each with its own Postgres. A job that ran no test fails.
 - The Chromium suite (projects `chromium` and `mobile`), with families on, against that one production build (`bun run start`, web and jobs worker), and two small jobs: a server with families off, and one that sells plans, with a stand-in for Polar. A test skipped in every job fails `Every browser test ran`.
@@ -703,19 +706,19 @@ bun run e2e -- --project=webkit
 GitHub is short of Macs. It cancels a job none took after about a quarter of an hour, and marks the run failed. So the two suites that need one are workflows of their own, HushOSKit and WebKit, and neither pull requests nor deploys wait for them.
 
 - `again.yml` starts a run again when no Mac came for it, and only then: a job that began is never started again. After 48 tries (twelve hours) the commit gets a grey `HushOSKit not run` or `WebKit not run`, and the run ends without its Mac jobs.
-- Before a merge, run them on your own Mac when the change reaches them: HushOSKit as in `apps/ios/AGENTS.md` (Testing), WebKit as [above](#webkit).
+- Before a merge, run the tests the change reaches on your own Mac: HushOSKit's as in `apps/ios/AGENTS.md` (Testing), WebKit's as [above](#webkit).
 - Before a release, both must be green on the commit being released ([docs/release](docs/release/README.md#each-release)).
 
 `.github/workflows/kit.yml` compiles and tests HushOSKit on a Mac. Beside it, in a job of its own, it compiles the iPhone app and the Mac app, unsigned and without tests, so a build of either on your own Mac isn’t needed before a merge.
 
 - It runs on `main` when a push can change the outcome, for the newest such commit: an older run still waiting for a Mac gives way.
-- It also runs by hand (Actions, HushOSKit, Run workflow, with an optional ref), and on a pull request labelled `mac`.
+- It also runs by hand (Actions, HushOSKit, Run workflow, with an optional ref), and on a pull request labelled `mac` that is no draft.
 - HushOSKit is tested on the Rust core the app job built and kept, without the last, slow step of a release build. Every Sunday, and when run by hand, it is tested on the core as a release builds it, which takes about ten minutes more.
 - A failure on `main` opens or updates a `HushOSKit failed on main` issue.
 - On a pull request from a branch of this repository it keeps the simulator app for three days, among the run's artifacts, and `ci.yml` does the same with the Android debug app (arm64). Each is named after the pull request's head commit, and built from it merged with its base.
 
 - `.github/workflows/webkit.yml` builds on macOS and runs the suite in seven shards, split the same way.
-- It runs every night against `main`, by hand (Actions, WebKit, Run workflow, with an optional ref), and on a pull request labelled `webkit`. `full-ci` doesn't start it.
+- It runs every night against `main`, by hand (Actions, WebKit, Run workflow, with an optional ref), and on a pull request labelled `webkit` that is no draft. `full-ci` doesn't start it.
 - Add `webkit` to a change to on-device storage, device keys or the file viewer, where WebKit has differed.
 - A failed nightly or manual run on `main` opens or updates a `WebKit failed on main` issue.
 - Linux has only WebKitGTK, which behaves unlike Safari, so it runs on macOS.
