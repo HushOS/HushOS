@@ -118,6 +118,14 @@ export function superseded(older: Landing[]) {
         .map(({ run }) => run);
 }
 
+/* Whether the run left out the whole matrix this job (`suite`) is one of: GitHub then lists a single
+   skipped job, its name as the workflow spells it, `Android (${{ matrix.part }})`. */
+export const leftOut = (jobs: Job[], suite: string) =>
+    jobs.some(({ name, conclusion }) => {
+        const [matrix, rest] = name.split('${{');
+        return conclusion === 'skipped' && rest !== undefined && suite.startsWith(matrix!);
+    });
+
 export type Tried = { sha: string; jobs: Job[]; stopped: boolean };
 
 /* What a suite has seen of main before this push, newest run first. `tested`: the last commit it
@@ -135,6 +143,7 @@ export function lastTested(before: Tried[], ...suite: string[]) {
         }
         if (stopped) continue;
         if (parts.some(ended('failure')) || parts.some(ended('skipped'))) continue;
+        if (suite.some((name) => leftOut(jobs, name))) continue;
         if (parts.length < suite.length) undecided = true;
         else waiting ??= sha;
     }
@@ -142,7 +151,12 @@ export function lastTested(before: Tried[], ...suite: string[]) {
 }
 
 /* kit.yml's jobs on a Mac. */
-const MAC_JOBS = ['HushOSKit on macOS', 'Apps on macOS'];
+export const MAC_JOBS = [
+    'HushOSKit on macOS (1)',
+    'HushOSKit on macOS (2)',
+    'Apps on macOS (iPhone)',
+    'Apps on macOS (Mac)',
+];
 
 /* Whether a run still waits for a Mac, and for none of its Mac jobs but those named (`taken`, what a
    newer run will do). Not one with a Mac at work, or with a failure to report. One that hasn't made
@@ -150,7 +164,7 @@ const MAC_JOBS = ['HushOSKit on macOS', 'Apps on macOS'];
 export function waitsForMac(run: Run, jobs: Job[], taken: string[]) {
     if (run.status === 'completed') return false;
     const macs = jobs.filter(({ name }) => MAC_JOBS.includes(name));
-    if (macs.length === 0) return true;
+    if (macs.length === 0) return !MAC_JOBS.some((name) => leftOut(jobs, name));
     const waiting = macs.filter(({ status }) => !['in_progress', 'completed'].includes(status));
     const settled = macs.every(
         (job) => waiting.includes(job) || ['success', 'skipped'].includes(job.conclusion ?? ''),
