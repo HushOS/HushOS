@@ -1,0 +1,21 @@
+.github/try/case.py
+  s_4677cab5ae2f49::t_2db8b1e8598c74 24-25
+.github/workflows/try-ten-minutes.yml
+  s_4677cab5ae2f49::t_71ead9158907d1 17-18,20,30-136,138-141,144-147,150-153,162,165-183,190-207,213-228,232-237,240,242,244-337
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "175651d3d6b809a1cb50b385a7ed46bc65e3998a",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
