@@ -1,0 +1,14 @@
+.github/workflows/trial.yml
+  h_f7ba60a6997566 64-68,72,84,86,229
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c930154f32276dbabd508ea93553c589824e07af",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
