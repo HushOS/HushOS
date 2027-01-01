@@ -378,3 +378,8 @@ uniffi::setup_scaffolding!();
 cargo only warns when a patch isn't used. A UniFFI upgrade stops here; PATCH.md in that folder says what to do. */
 #[cfg(feature = "uniffi")]
 const _: fn(Vec<u8>, &mut Vec<u8>) = <u8 as uniffi::Lower<()>>::write_vec;
+
+/// Only for a timing run.
+pub fn timing_trial() -> u32 {
+    8
+}
