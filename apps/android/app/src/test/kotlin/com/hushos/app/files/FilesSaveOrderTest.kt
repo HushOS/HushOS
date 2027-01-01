@@ -1402,6 +1402,21 @@ class FilesSaveOrderTest {
     }
 
     /*
+     * A save couldn't be kept in its slot (its edit kept for a Retry); the other app then opens the file to read, and to
+     * append: both start from that edit, the newest contents it saved, not the server's older version. Fails if an open
+     * that keeps the contents skips an edit whose save couldn't be kept.
+     */
+    @Test
+    fun anOpenAfterASaveCouldntBeKeptStartsFromIt() {
+        val provider = provider()
+        val notes = notes(provider)
+        WriteBacks.fault = { at -> if (at == "json") { WriteBacks.fault = null; throw java.io.IOException("No space left on device") } }
+        save(provider, notes, "kept for a retry")
+        assertEquals("kept for a retry", opened(provider, notes, "r"))
+        assertEquals("kept for a retry", opened(provider, notes, "rw"))
+    }
+
+    /*
      * A save couldn't be kept in its slot; a newer save of the file is then kept, and the older one's Retry is pressed:
      * nothing older is kept over it (its row and edit go), and the newer lands. When the newer lands first, the older
      * row goes with that landing. Fails if a Retry of an older save can replace a newer one.
