@@ -10,7 +10,6 @@
  * list, and isn't skipped or loosened to pass there. `main` runs everything on Macs.
  */
 export const WEBKIT_ON_LINUX = [
-    'account.spec.ts',
     'admin-storage.spec.ts',
     'catalogue.spec.ts',
     'contacts.spec.ts',
@@ -21,12 +20,10 @@ export const WEBKIT_ON_LINUX = [
     'families.spec.ts › declining a pending join',
     'families.spec.ts › deleting a family folder',
     'families.spec.ts › Family in the sidebar',
-    'families.spec.ts › family plans, with the billing summary stubbed',
     'families.spec.ts › moving between My files and a family folder',
     'families.spec.ts › removal, leaving and key changes',
     'family-end.spec.ts',
     'family-share-list.spec.ts',
-    'family-sharing.spec.ts',
     'first-use.spec.ts',
     'integrity.spec.ts',
     'kept-items.spec.ts',
@@ -36,7 +33,6 @@ export const WEBKIT_ON_LINUX = [
     'reports.spec.ts',
     'return.spec.ts',
     'sharing.spec.ts',
-    'signup.spec.ts',
     'tools-harness.spec.ts',
     'two-step-device.spec.ts',
     'typed-early.spec.ts',

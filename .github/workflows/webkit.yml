@@ -217,7 +217,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                shard: [1, 2, 3, 4, 5, 6, 7]
+                shard: [1, 2, 3, 4, 5]
         env:
             # WebKit with the system packages it needs, which otherwise come from Ubuntu's mirror, up
             # to seventeen minutes on a slow day. The version is the one in package.json

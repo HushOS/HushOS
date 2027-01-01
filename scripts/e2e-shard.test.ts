@@ -37,7 +37,7 @@ describe('the browser suites in CI', () => {
         const [whole, macs, linux] = await Promise.all([
             listed('--project=webkit'),
             shards('webkit', 4, 'mac'),
-            shards('webkit', 7, 'linux'),
+            shards('webkit', 5, 'linux'),
         ]);
         expect(linux).not.toHaveLength(0);
         expect([...macs, ...linux].sort()).toEqual(whole.sort());
