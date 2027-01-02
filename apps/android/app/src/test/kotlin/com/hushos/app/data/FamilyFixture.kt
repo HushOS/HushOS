@@ -180,6 +180,12 @@ class FamilyFixture(val server: FakeDrive) {
     /* The successions the chain carries (a manager role taken away replaces the family's key), served on route 5. */
     val successions = java.util.concurrent.CopyOnWriteArrayList<SignedGroupStatement>()
 
+    /* The take-over routes 2 and 3 name, and route 31's answer while set (else it runs, and can be finished at once). */
+    @Volatile var takeover: JSONObject? = null
+    /* Her roles as route 3 has them, where those are others. */
+    @Volatile var detailRoles: List<String>? = null
+    @Volatile var askAnswer: Pair<Int, JSONObject>? = null
+
     /* Route 20's answer: null leaves (and the server then answers not-member), else this refusal. */
     @Volatile var leaveRefusal: Pair<Int, JSONObject>? = null
     /* What each leave asked to end (`endsLapsed`). */
@@ -313,14 +319,15 @@ class FamilyFixture(val server: FakeDrive) {
                 groupsFail -> 503 to JSONObject().put("message", "Drive is temporarily unavailable. Please try again.")
                 !listed -> 200 to JSONObject().put("groups", JSONArray())
                 else -> 200 to JSONObject().put("groups", JSONArray().put(JSONObject().put("id", groupId).put("kind", "family").put("name", "Lindqvist family")
-                    .put("roles", JSONArray(listedRoles)).put("state", groupState).put("rosterVersion", chain.size).put("groupKeyVersion", 1)))
+                    .put("roles", JSONArray(listedRoles)).put("state", groupState).put("rosterVersion", chain.size).put("groupKeyVersion", 1).putOpt("takeover", takeover)))
             }
             method == "GET" && path == "groups/$groupId" -> if (notMember) notMemberAnswer() else 200 to JSONObject()
                 .put("due", JSONObject().put("grants", JSONArray(dueGrants.map { (workspace, user) -> JSONObject().put("workspaceId", workspace).put("userId", user) })).put("markLeft", JSONArray(dueMarkLeft)).put("rotations", JSONArray(dueRotations)).put("foldIn", JSONArray(dueFoldIn))
                     .put("holds", JSONArray(holdRows.toList())))
+                .putOpt("takeover", takeover)
                 .put("head", JSONObject().put("version", chain.size).put("revision", revision).put("groupKeyVersion", successions.size + 1)).put("members", JSONArray()
-                .put(JSONObject().put("userId", creator.id).put("name", "Sam Lindqvist").put("email", "sam@example.org").put("state", "active").put("roles", JSONArray().put("billing").put("members")))
-                .put(JSONObject().put("userId", member.id.lowercase()).put("name", "Maya").put("email", "me@example.org").put("state", "active").put("roles", JSONArray()))
+                .put(JSONObject().put("userId", creator.id).put("name", "Sam Lindqvist").put("email", "sam@example.org").put("state", if (creator.id.lowercase() in leftUnmarked) "left" else "active").put("roles", JSONArray().put("billing").put("members")))
+                .put(JSONObject().put("userId", member.id.lowercase()).put("name", "Maya").put("email", "me@example.org").put("state", "active").put("roles", JSONArray(detailRoles ?: listedRoles)))
                 .apply { joined.forEach { person -> put(JSONObject().put("userId", person.id.lowercase()).put("name", nameOf(person)).put("email", emailOf(person)).put("state", if (person.id.lowercase() in leftUnmarked) "left" else "active").put("roles", JSONArray())) } })
             method == "GET" && path == "groups/$groupId/rosters" -> {
                 if (notMember) return notMemberAnswer()
@@ -390,6 +397,14 @@ class FamilyFixture(val server: FakeDrive) {
                 if (notMember) notMemberAnswer() else 200 to JSONObject().put("plans", previewPlans)
             method == "POST" && segments.size == 5 && path.startsWith("groups/$groupId/members/") && segments[4] == "remove" -> applyRotating("remove", body)
             method == "POST" && path == "groups/$groupId/rosters" -> applyRotating("rosters", body)
+            method == "POST" && path == "groups/$groupId/takeover" -> if (notMember) notMemberAnswer() else askAnswer ?: run {
+                takeover = JSONObject().put("userId", member.id.lowercase()).put("readyAt", "2026-11-30T09:00:00.000Z")
+                200 to takeover!!
+            }
+            method == "POST" && path == "groups/$groupId/takeover/stop" -> (200 to JSONObject().put("stopped", takeover != null)).also { takeover = null }
+            method == "POST" && path == "groups/$groupId/takeover/finish" -> applyRotating("takeover", body).also { (status, _) ->
+                if (status == 200) { takeover = null; listedRoles = listOf("members") }
+            }
             // Route 10: a new family key on the list there is.
             method == "POST" && path == "groups/$groupId/key-successions" -> {
                 keySuccessions.add(body)
@@ -582,7 +597,8 @@ class FamilyFixture(val server: FakeDrive) {
                     .put("workspaceId", workspaceId).put("kind", stale.firstOrNull() ?: sent.keys.first())
                     .put("stale", JSONArray((stale.ifEmpty { sent.keys.filter { !documents.containsKey(it) } }).map { JSONObject().put("workspaceId", workspaceId).put("kind", it) })))
         }
-        val succession = body.optJSONObject("succession")?.let(::signedOf)
+        // A take-over's own statement travels where a succession does.
+        val succession = (body.optJSONObject("succession") ?: body.optJSONObject("takeover"))?.let(::signedOf)
         val after = runCatching { creatorChain(chain + next, successions.toList() + listOfNotNull(succession)) }.getOrNull()
             ?: return 400 to JSONObject().put("code", "invalid").put("message", "The change was refused.").put("data", JSONObject().put("reason", "roster-chain"))
         if (asksGrants) {

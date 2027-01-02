@@ -61,7 +61,7 @@ pub fn fixture() -> Value {
     let kems: HashMap<String, String> =
         [&p[0], &p[2]].iter().map(|at| (at.user_id.clone(), at.served.kem_public_key.clone())).collect();
     let calls = CALLS.map(|(name, left, _)| {
-        let body = ledger
+        let made = ledger
             .takeover_body(
                 me.clone(),
                 identity_wrap(me.user_id.clone(), root(), &p[1].keys).unwrap(),
@@ -73,7 +73,8 @@ pub fn fixture() -> Value {
                 vec![],
             )
             .unwrap();
-        json!({ "name": name, "body": serde_json::from_str::<Value>(&body).unwrap() })
+        let RosterCall::Staged { call } = made else { panic!("{name}: {made:?}") };
+        json!({ "name": name, "body": serde_json::from_str::<Value>(&call.body).unwrap() })
     });
     let first = h.key(1);
     json!({

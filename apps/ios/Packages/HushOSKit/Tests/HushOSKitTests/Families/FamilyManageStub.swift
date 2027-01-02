@@ -49,6 +49,13 @@ final class ManageStub: @unchecked Sendable {
     var identitiesFail = false
     /* Route 7 calls (a settings change), their bodies. */
     var rosterCalls: [Data] = []
+    /* Route 33 (taking over) calls, their bodies, its scripted answers (nil: as the server would), and answers lost after it landed. */
+    var takeoverCalls: [Data] = []
+    var takeoverAnswers: [@Sendable () -> (Int, Any)?] = []
+    var loseTakeoverAnswers = 0
+    /* Route 31's answer instead of starting one, and who takes over then. */
+    var askAnswer: (Int, Any)?
+    var asked: String?
     /* Links from the keys a member had to the ones they have, by user id, as route 6 serves them. */
     var links: [String: [[String: Any]]] = [:]
     /* The phone's own account's keys since it replaced them on another device. */
@@ -299,6 +306,19 @@ extension FamilyServer {
         }
     }
 
+    /* The creator names `userId` the family's stand-in. */
+    func creatorNamesStandIn(_ userId: String) throws {
+        let f = family
+        try lock.withLock {
+            let accepted = try creatorChain()
+            chain += [try onLargeStackNow {
+                try rosterSign(roster: try rosterNext(chain: accepted, members: accepted.roster().members, signerUserId: f.creator.userId, areaKeys: nil,
+                                                      retireAreas: nil, format: nil, policies: ["standIn": userId.lowercased()]),
+                               groupSeed: f.groupSeed, signer: f.creator.keys)
+            }]
+        }
+    }
+
     /* The creator lets `person` in on their own: the member list names them, and the server says who they are. */
     func creatorLetsIn(_ person: FamilyPerson, email: String, name: String) throws {
         let f = family
@@ -410,6 +430,27 @@ extension FamilyServer {
             }
             if let answer = scripted?() { return answer }
             return lock.withLock { apply(sent, userId: "") }
+        case ("POST", ["takeover"]):
+            return lock.withLock {
+                if let answer = manage.askAnswer { return answer }
+                manage.asked = f.member.userId.lowercased()
+                return (200, ["userId": f.member.userId.lowercased(), "readyAt": "2026-11-30T09:00:00.000Z"])
+            }
+        case ("POST", ["takeover", "finish"]):
+            let scripted = lock.withLock { () -> (@Sendable () -> (Int, Any)?)? in
+                manage.takeoverCalls.append(body ?? Data())
+                return manage.takeoverAnswers.isEmpty ? nil : manage.takeoverAnswers.removeFirst()
+            }
+            if let answer = scripted?() { return answer }
+            return lock.withLock {
+                // The same call again, its answer lost: as it was answered.
+                let known = (sent["roster"] as? [String: Any]).flatMap(Self.signed).map { next in chain.contains { $0.statement == next.statement } } ?? false
+                let answer: (Int, Any) = known ? (200, ["replayed": true]) : apply(sent, userId: "")
+                if answer.0 == 200 { manage.listedRoles = ["members"] }
+                guard manage.loseTakeoverAnswers > 0 else { return answer }
+                manage.loseTakeoverAnswers -= 1
+                return (503, ["message": "HushOS is temporarily unavailable."])
+            }
         case ("PUT", let p) where p.count == 3 && p[0] == "areas" && p[2] == "previous-root":
             return lock.withLock {
                 manage.previousRoots.append((sent["rotationId"] as? String) ?? "")
@@ -643,7 +684,8 @@ extension FamilyServer {
         guard (body["expectedRevision"] as? NSNumber)?.intValue == revision else {
             return (409, ["code": "stale", "message": "Another change to the family landed first."])
         }
-        let succession = (body["succession"] as? [String: Any]).flatMap(Self.signed)
+        // A take-over's own statement travels where a succession does.
+        let succession = ((body["succession"] ?? body["takeover"]) as? [String: Any]).flatMap(Self.signed)
         guard let wire = body["roster"] as? [String: Any], let next = Self.signed(wire), let accepted = try? creatorChain(chain + [next], succession: succession) else {
             return (400, ["code": "invalid", "message": "The change was refused.", "data": ["reason": "roster-chain"]])
         }

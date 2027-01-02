@@ -42,6 +42,7 @@ import {
 } from '@/components/families/members';
 import { NewFamilyFolderDialog } from '@/components/families/new-folder-dialog';
 import { RenameFamilyDialog } from '@/components/families/rename-dialog';
+import { TakeOverButton } from '@/components/families/take-over';
 import { TechnicalDetailsDialog } from '@/components/families/technical-details';
 import { SettingsPage } from '@/components/account/settings';
 import { PageHeader } from '@/components/shared/page-header';
@@ -254,6 +255,16 @@ export function FamilyPage({
                 back={<PersonAvatar name={family} seed={groupId} className="mr-2" />}
                 title={family}
             >
+                {!unchecked && (
+                    <TakeOverButton
+                        userId={userId}
+                        groupId={groupId}
+                        family={family}
+                        view={view}
+                        takeover={detail.data?.takeover}
+                        checking={sync.isPlaceholderData}
+                    />
+                )}
                 {tab === 'folders' && offered && view && !unchecked && (
                     <Button
                         variant={waiting > 0 ? 'outline' : 'default'}

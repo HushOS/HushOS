@@ -94,7 +94,7 @@ struct ManageChangeAsk: Identifiable {
 }
 
 /* A manager's role change of someone (the web's MemberList menu), and the handover's last step left half done. */
-enum RoleKind: Equatable { case manage, stop, organizer, finish, standIn, noStandIn }
+enum RoleKind: Equatable { case manage, stop, organizer, finish, standIn, noStandIn, askTakeover }
 
 struct RoleAsk: Identifiable, Equatable {
     let groupId: String
@@ -157,11 +157,28 @@ extension DriveStore {
         await reloadManaged(groupId, session: session)
     }
 
-    /* The page of a family this account doesn't manage: removals it kept as a manager are let go of, and said. */
-    func letGoOfRemovals(_ summary: GroupSummary) async {
+    /*
+     * The page of a family this account doesn't manage: a take-over kept as its stand-in goes out again, as the session's own
+     * work (leaving the page doesn't stop it), then removals it kept as a manager are let go of, and said.
+     */
+    func loadUnmanaged(_ summary: GroupSummary) async {
         guard let session = beginSession() else { return }
-        _ = try? await inFamily(session) { try await $0.letGoOfRemovals(summary) }
-        await sayKeptEnds(session)
+        await Task {
+            var end: CallEnd?
+            do {
+                end = try await inFamily(session, { try await $0.resumeTakeover(summary) }) ?? nil
+            } catch {
+                guard current(session) else { return }
+                if endsSession(error) { return report(error) }
+            }
+            _ = try? await inFamily(session) { try await $0.letGoOfRemovals(summary) }
+            await sayKeptEnds(session)
+            // Who manages is the list's word: a manager's work (loadManaged) begins once it says so, never before.
+            switch end {
+            case nil, .pending?: break
+            default: if current(session) { await readTakeoverAgain(summary.id) }
+            }
+        }.value
     }
 
     /* A pin Let them in made or moved, for the session it began in: signers and shares loaded again, as Contacts does. */
@@ -239,6 +256,7 @@ extension DriveStore {
     func confirmRole(_ ask: RoleAsk) {
         roleAsk = nil
         guard roleChanges.busy == nil, let summary = familyList?.first(where: { $0.id == ask.groupId }), let session = beginSession() else { return }
+        if ask.kind == .askTakeover { return askTakeover(ask, summary, session) }
         _ = managedLoads.begin(ask.groupId)
         let who = HushOS.firstName(ask.member.name)
         let names = memberNames(ask.groupId)
@@ -258,6 +276,8 @@ extension DriveStore {
                     case .finish: return try await sync.finishHandingOver(summary, to: person, first: who, names: names)
                     case .standIn: return try await sync.changeStandIn(summary, .name(person, replaces: ask.replaces?.userId), names: names)
                     case .noStandIn: return try await sync.changeStandIn(summary, .stop(person), names: names)
+                    // Never here (askTakeover).
+                    case .askTakeover: return .landed
                     }
                 })
             } catch {
@@ -292,6 +312,7 @@ extension DriveStore {
             case .organizer, .finish: notify("\(who) is the organizer")
             case .standIn: notify("\(who) is the stand-in")
             case .noStandIn: notify("\(who) is no longer the stand-in")
+            case .askTakeover: break
             }
         case .pending(let reason): notify("Saved on this device. \(reason)")
         case .refused(let words), .waiting(let words): notify("Couldn’t change that. \(words)")
@@ -316,7 +337,8 @@ extension DriveStore {
             do {
                 let stopped = try await inFamily(session, { try await $0.stopTakeover(groupId) })
                 guard current(session) else { return }
-                if stopped == true { notify("\(HushOS.firstName(member.name))’s takeover was stopped") }
+                // One's own, taken back: the row says so.
+                if stopped == true, member.userId.lowercased() != session.owner.api.session.userId.lowercased() { notify("\(HushOS.firstName(member.name))’s takeover was stopped") }
             } catch {
                 guard current(session) else { return }
                 if endsSession(error) { return report(error) }
@@ -1275,7 +1297,7 @@ struct FamilyRoleDialogs: ViewModifier {
     }
 
     /* The web's RoleConfirm: what the change means, and its own action (Android #276's words). */
-    static func roleTitle(_ ask: RoleAsk) -> String {
+    static func roleTitle(_ ask: RoleAsk, family: String) -> String {
         let who = firstName(ask.member.name)
         switch ask.kind {
         case .manage: return "Let \(who) manage the family?"
@@ -1284,6 +1306,7 @@ struct FamilyRoleDialogs: ViewModifier {
         case .standIn: return "Make \(who) the stand-in?"
         // Never asked (stopStandIn).
         case .noStandIn: return ""
+        case .askTakeover: return "Ask to take over \(family)?"
         }
     }
 
@@ -1297,6 +1320,7 @@ struct FamilyRoleDialogs: ViewModifier {
             let replaced = ask.replaces.map { " \(who) replaces \(firstName($0.name))." } ?? ""
             return "\(who) can ask to take over. If nobody who manages \(family) opens HushOS in the 30 days after that, \(who) can manage it. Everyone in the family sees this.\(replaced)"
         case .noStandIn: return ""
+        case .askTakeover: return "Everyone who manages \(family) is told. If none of them opens HushOS for 30 days, you can take over."
         }
     }
 
@@ -1306,12 +1330,13 @@ struct FamilyRoleDialogs: ViewModifier {
         case .stop: return "Stop managing"
         case .organizer, .finish: return "Make organizer"
         case .standIn, .noStandIn: return "Make stand-in"
+        case .askTakeover: return "Ask"
         }
     }
 
     func body(content: Self.Content) -> some View {
         content
-            .alert(store.roleAsk.map { Self.roleTitle($0) } ?? "",
+            .alert(store.roleAsk.map { Self.roleTitle($0, family: familyName) } ?? "",
                    isPresented: Binding(get: { shown && store.roleAsk?.groupId == groupId }, set: { if !$0 { store.roleAsk = nil } }),
                    presenting: store.roleAsk) { ask in
                 Button(Self.roleAction(ask)) { store.confirmRole(ask) }

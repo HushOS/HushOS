@@ -586,7 +586,7 @@ internal fun callWords(answer: CallAnswer, first: String?, family: String = "thi
  * are sent again a few times, then kept for the next open; grants a call is owed are posted first and the same bytes
  * sent again; `stale`, membership moves and refusals drop it; not-member lets go of the family as every removal does.
  * `only`: a call on that route (an admission of that person, a change of their roles), else `Other` and nothing is
- * touched. `names` gives a person's first name. `told` is handed every outcome that drops the entry, with the call's
+ * touched. `names` gives a person's first name. `told`, for a call from earlier, is handed every outcome that drops the entry, with the call's
  * route (none for one that couldn't be read), before the entry is deleted: what a call came to is never lost with its
  * entry (a page left meanwhile, a later entry that throws). An admission whose very body gives other roles than were
  * confirmed since (`Kept.confirmed`) is never sent, by anyone: it ends as landed or overtaken when that is what it came to,
@@ -594,13 +594,15 @@ internal fun callWords(answer: CallAnswer, first: String?, family: String = "thi
  * another manager's change landed first.
  */
 internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept, only: ChainRoute? = null, names: (String) -> String? = { null },
-    told: (ChainRoute?, CallEnd) -> Unit = { _, _ -> }, saysLater: Boolean = false, goesOn: Boolean = false): CallEnd {
+    told: ((ChainRoute?, CallEnd) -> Unit)? = null, saysLater: Boolean = false, goesOn: Boolean = false): CallEnd {
     val groupId = summary.id
     var resends = 0
     var fixes = 0
     var on: ChainRoute? = null
     // A rotating call rebuilt (its folders gathered again) is kept over the old entry, under the same outbox id.
     var current = kept
+    fun words(answer: CallAnswer, first: String?) =
+        (if (on is ChainRoute.Takeover) TakeoverWords.of(answer.code, answer.data) else null) ?: callWords(answer, first, summary.name)
     fun finish(end: CallEnd): CallEnd {
         // A call that landed changed the family: a pass's folder listing from before it is asked for again.
         if (end == CallEnd.Landed) chainLanded()
@@ -616,13 +618,15 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
         val over = removal != null && (route == null || !keeps && (route is ChainRoute.Remove || end is CallEnd.Refused))
         // What is said of it: nothing of a removal that goes on, and of one that ended that they weren't removed.
         val said = when {
+            // A take-over from earlier may have landed long ago: no word of who manages the family now.
+            route is ChainRoute.Takeover && end == CallEnd.Landed && (told != null || saysLater) && !managesNow(groupId) -> null
             removal == null || route == null || end == CallEnd.Landed -> end
             !over -> null
             end is CallEnd.Refused -> end.copy(words = stoppedWords(removal.first, summary.name, end.code, end.said))
             else -> end
         }
         // One whose end is kept already (a crash after it was written, before the entry was deleted) is said from there.
-        if (said != null && !outbox.hasEnd(userId, groupId, current.outboxId)) told(route, said)
+        if (said != null && !outbox.hasEnd(userId, groupId, current.outboxId)) told?.invoke(route, said)
         // A call nobody waits on for its own answer (the staging gate's) keeps what it came to, to be said (takeKeptEnds),
         // before its entry goes: a process killed in between loses nothing, and a crash before the delete says it once.
         if (saysLater && said != null) KeptEnd.of(current.outboxId, route, said)?.let { outbox.keepEnd(userId, groupId, it) }
@@ -736,13 +740,13 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
             }
             OutboxStep.RESEND -> {
                 // The same bytes again, a few times now, then at the next open.
-                if (++resends >= RESENDS) return CallEnd.Pending(callWords(answer, first, summary.name))
+                if (++resends >= RESENDS) return CallEnd.Pending(words(answer, first))
                 resendPause(RESEND_DELAY_MS * resends)
             }
             OutboxStep.REBUILD -> {
                 // A folder the call rotates moved (a walk running, an epoch overtaken, its top folder or a document changed):
                 // gathered again and the call's rotations made again under the same keys and roster, kept, then sent.
-                if (++fixes > 3) return CallEnd.Pending(callWords(answer, first, summary.name))
+                if (++fixes > 3) return CallEnd.Pending(words(answer, first))
                 when (val rebuilt = rebuildKept(summary, current, route, body, answer)) {
                     is Rebuilt.Kept -> current = rebuilt.kept
                     is Rebuilt.Unsent -> return CallEnd.Pending(rebuilt.words)
@@ -763,12 +767,12 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
                 return CallEnd.Stale
             }
             OutboxStep.MEMBERSHIP_MOVED -> {
-                val end = finish(CallEnd.Refused(callWords(answer, first, summary.name), answer.code, answer.data, answer.message))
+                val end = finish(CallEnd.Refused(words(answer, first), answer.code, answer.data, answer.message))
                 syncRevised(summary)
                 return end
             }
             OutboxStep.REFUSED -> {
-                val end = finish(CallEnd.Refused(callWords(answer, first, summary.name), answer.code, answer.data, answer.message))
+                val end = finish(CallEnd.Refused(words(answer, first), answer.code, answer.data, answer.message))
                 if (answer.code == "forbidden") syncRevised(summary)
                 return end
             }
@@ -860,6 +864,7 @@ private fun sameRoute(a: ChainRoute, b: ChainRoute): Boolean = when {
     a is ChainRoute.Rotation && b is ChainRoute.Rotation -> a.workspaceId.equals(b.workspaceId, ignoreCase = true)
     a is ChainRoute.Delete && b is ChainRoute.Delete -> a.workspaceId.equals(b.workspaceId, ignoreCase = true)
     a is ChainRoute.Rosters && b is ChainRoute.Rosters -> true
+    a is ChainRoute.Takeover && b is ChainRoute.Takeover -> true
     else -> false
 }
 
@@ -967,7 +972,8 @@ private fun FamilySync.sendGrants(summary: GroupSummary, data: JSONObject?, read
 fun FamilySync.resumeOutbox(summary: GroupSummary, names: (String) -> String? = { null }, told: (ChainRoute?, CallEnd) -> Unit = { _, _ -> },
     handed: (String, RoleEnd) -> Unit = { _, _ -> }, continued: (FamilyOutbox.Removal, RemovalEnd) -> Unit = { _, _ -> }): Map<String, CallEnd> = exclusive(summary.id) {
     val ends = LinkedHashMap<String, CallEnd>()
-    notMemberLetsGo(summary.id, { ends }) {
+    // Found out of the family on the way, whatever asked: who resumed it reads nothing more of it.
+    notMemberLetsGo(summary.id, { ends.also { ends["wiped"] = CallEnd.Wiped } }) {
         for (kept in outbox.list(userId, summary.id)) {
             val end = sendKept(summary, kept, names = names, told = told)
             ends[kept.outboxId] = end

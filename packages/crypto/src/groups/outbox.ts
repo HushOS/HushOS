@@ -69,7 +69,8 @@ export type OutboxRoute =
     | { kind: 'remove'; userId: string }
     | { kind: 'areas' }
     | { kind: 'rotation'; workspaceId: string }
-    | { kind: 'delete'; workspaceId: string };
+    | { kind: 'delete'; workspaceId: string }
+    | { kind: 'takeover' };
 
 /* Why an entry is kept but never sent: the core's OutboxHold. */
 export type OutboxHold = 'awaiting-check' | 'other-keys' | 'committed';
@@ -96,6 +97,7 @@ function routeOf(value: unknown): OutboxRoute | null {
         case 'create':
         case 'rosters':
         case 'areas':
+        case 'takeover':
             return { kind };
         case 'admit':
         case 'member':

@@ -612,10 +612,14 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
             com.hushos.core.ChainRoute.Areas -> "/groups/${id(groupId)}/areas" to "POST"
             is com.hushos.core.ChainRoute.Rotation -> "/groups/${id(groupId)}/areas/${area(route.workspaceId) ?: return CallAnswer(400, "invalid", null, "Please try again.")}/rotations" to "POST"
             is com.hushos.core.ChainRoute.Delete -> "/groups/${id(groupId)}/areas/${area(route.workspaceId) ?: return CallAnswer(400, "invalid", null, "Please try again.")}/delete" to "POST"
+            com.hushos.core.ChainRoute.Takeover -> "/groups/${id(groupId)}/takeover/finish" to "POST"
             else -> return CallAnswer(400, "unsupported", null, "Update HushOS to do this.")
         }
         return raw(path.first, path.second, body)
     }
+
+    /* 31: the stand-in asks to take the family over. A refusal says from when, so it is answered, never thrown. */
+    fun askTakeover(groupId: String): CallAnswer = raw("/groups/${id(groupId)}/takeover", "POST", "{}")
 
     /* 22: grants a call met as `grants-due`, one folder's at a time, as the core sealed them. */
     fun postGrants(groupId: String, workspaceId: String, body: String): CallAnswer {

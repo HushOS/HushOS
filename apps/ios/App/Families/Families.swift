@@ -1461,6 +1461,8 @@ struct FamilyPage: View {
     @State private var checking: MemberCheck?
     /* "Waiting for Sam" while the join below waits: the page's title, as the web's. */
     @State private var waitTitle: String?
+    /* The moment the server gave for one's own take-over is past. */
+    @State private var mayTakeOver = false
 
     private var me: String { store.vault.api.session.userId.lowercased() }
     private var named: [GroupDetail.Member] { store.familyDetails[groupId]?.members.filter { $0.state == "active" } ?? [] }
@@ -1494,6 +1496,7 @@ struct FamilyPage: View {
                 // A row, not a section's header: as a header VoiceOver found one empty heading and none of the parts.
                 Section { PartPicker(parts: parts, shown: Binding(get: { showing }, set: { part = $0 })).bareRow(bottom: 0) }
                 alerts
+                if mine != nil { TakeOverNow(groupId: groupId, due: mayTakeOver) }
                 switch showing {
                 case .folders:
                     waitingNotice
@@ -1515,6 +1518,7 @@ struct FamilyPage: View {
             }
         }
         .listStyle(.insetGrouped)
+        .whenPast(mine?.ready, $mayTakeOver)
         .alpineGrouped()
         .listSectionSpacing(Alpine.Space.s4)
         .screenChrome(title: joining ? (waitTitle ?? "Join \(name)") : name) {
@@ -1542,9 +1546,9 @@ struct FamilyPage: View {
         // A manager's lists: kept calls sent again, then who waits and the open invitations, again whenever the member list moves.
         .task(id: "\(groupId)-\(store.manages(groupId))-\(view?.rosterDigest ?? "")") {
             guard let summary else { return }
-            if store.manages(groupId) { await store.loadManaged(summary) } else { await store.letGoOfRemovals(summary) }
+            if store.manages(groupId) { await store.loadManaged(summary) } else { await store.loadUnmanaged(summary) }
         }
-        .task(id: store.manages(groupId)) { if store.manages(groupId) { await store.noteStandIns() } }
+        .task(id: store.manages(groupId) || standsIn) { if store.manages(groupId) || standsIn { await store.noteStandIns() } }
         // The plan, with this account's own figures for what is free: again after every finished check of the family.
         .task(id: "\(summary?.state ?? "")-\(store.familyRefreshed[groupId] ?? 0)") {
             if summary?.state == "active" { await store.readFamilyPlan(groupId) }
@@ -1894,7 +1898,15 @@ struct FamilyPage: View {
             // The member list this phone accepted says who is in the family and with what roles; route 3 gives the names.
             ForEach(organizerFirst(view)) { member in
                 if member.userId.lowercased() == me {
-                    memberRow(member, you: true).alignmentGuide(.listRowSeparatorLeading) { _ in Theme.mark + Alpine.Space.s3 }.itemRow()
+                    Group {
+                        if standsIn, mine != nil || store.standInsOffered {
+                            Menu { OwnTakeoverItem(groupId: groupId, running: mine != nil, ref: ownRef).menuItems() } label: { memberRow(member, you: true, acts: true) }
+                                .disabled(store.roleChanges.busy != nil)
+                        } else {
+                            memberRow(member, you: true)
+                        }
+                    }
+                    .alignmentGuide(.listRowSeparatorLeading) { _ in Theme.mark + Alpine.Space.s3 }.itemRow()
                 } else {
                     let standing = label(member, in: view)
                     let who = served(member.userId)
@@ -1994,7 +2006,12 @@ struct FamilyPage: View {
         }
     }
 
-    private func memberRow(_ member: FamilyMember, you: Bool) -> some View {
+    /* Whether the checked list names this account the stand-in, and its own take-over while one runs. */
+    private var standsIn: Bool { view?.standIn.map { $0.lowercased() == me } ?? false }
+    private var mine: FamilyTakeover? { ownTakeover(store.familyDetails[groupId]?.takeover, standIn: view?.standIn, me: me) }
+    private var ownRef: FamilyMemberRef { FamilyMemberRef(userId: me, email: served(me)?.email ?? "", name: served(me)?.name ?? "Someone") }
+
+    private func memberRow(_ member: FamilyMember, you: Bool, acts: Bool = false) -> some View {
         let served = served(member.userId)
         let name = served?.name ?? "Someone"
         return HStack(spacing: Alpine.Space.s3) {
@@ -2010,7 +2027,7 @@ struct FamilyPage: View {
                     roleLine(member).font(Theme.Text.footnote)
                 }
             }
-            if !you { Image(systemName: "ellipsis").dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Alpine.inkMuted).accessibilityHidden(true) }
+            if !you || acts { Image(systemName: "ellipsis").dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Alpine.inkMuted).accessibilityHidden(true) }
         }
         // A menu's label centres what wraps.
         .multilineTextAlignment(.leading)
@@ -2030,7 +2047,7 @@ struct FamilyPage: View {
                     .frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
             if let ready = takesOver(member.userId) {
-                Text("Takes over on \(TakeoverTime.day(ready))").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                TakeOverWhen(ready: ready)
             }
             if !you {
                 if standing == .changed {

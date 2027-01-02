@@ -2,6 +2,7 @@ import type { CreateGroupBody, RosterCallBody, WorkspaceKeyEnvelope } from '@hus
 import type { WaitingTold } from '@hushos/drive/api';
 import type { GroupErrorCode } from '@hushos/groups/protocol';
 import { apiClient } from '@/lib/platform/api-client';
+import type { TakeoverBody } from './outbox';
 
 /*
  * The group routes (docs/groups-server.md 4, routes 1 to 33), typed from the
@@ -228,6 +229,11 @@ export function createGroupsApi(client = () => apiClient()) {
         /* 29 */
         areaRoot: (groupId: string, workspaceId: string) =>
             answer(groups(groupId).areas({ workspaceId }).root.get()),
+        /* 31: the stand-in asks to take the family over. */
+        askTakeover: (groupId: string) => answer(groups(groupId).takeover.post({})),
+        /* 33: and takes it over. */
+        finishTakeover: (groupId: string, call: TakeoverBody) =>
+            answer(groups(groupId).takeover.finish.post(body(call))) as Promise<ChainHead>,
         /* 32: a stand-in's take-over ends. From a manager: the stand-in's own call takes theirs back. */
         stopTakeover: (groupId: string) => answer(groups(groupId).takeover.stop.post({})),
     };

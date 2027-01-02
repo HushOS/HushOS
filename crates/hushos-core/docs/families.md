@@ -853,12 +853,12 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
 
 ### Taking over as the stand-in
 
-- `takeover_body(me, identity, group, revision, kems, left, links, history)` is the worker's `groupTakeover` (docs/groups-design.md 3.7, "Making one"): the statement, the list and the seals as one JSON body. Not an outbox entry; nothing is kept.
+- `takeover_body(me, identity, group, revision, kems, left, links, history)` is the worker's `groupTakeover` (docs/groups-design.md 3.7, "Making one"): the statement, the list and the seals as one JSON body, with the outbox entry that keeps it (`ChainRoute::Takeover`, route 33). Kept and sent again as it was signed like every other call, by somebody who doesn't manage the family until it lands.
     - `NOT_THE_STAND_IN` for anybody the committed list doesn't name.
     - `NOT_THE_LISTED_KEYS` when the entry names earlier keys that `links` don't lead from; `EARLIER_KEYS_NEEDED` when `history` lacks them.
     - `OPEN_IDENTITY` for any identity but the present one, the one the list still names too: that one only signs, out of `history`.
     - `KEYS_MISSING` for another manager without an ML-KEM key in `kems`; a key the entry doesn't name is refused by the seal.
-    - `NOT_FOLLOWING` when the family's list or its key was replaced while it was made.
+    - `SyncFirst` without a committed list, and when it or the family's key was replaced while it was made.
 
 ### Members' new keys
 

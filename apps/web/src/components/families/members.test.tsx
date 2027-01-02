@@ -5,7 +5,7 @@ import {
     skipToken,
     useQuery,
 } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { GroupView } from '@hushos/crypto';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
@@ -378,6 +378,18 @@ describe('naming a stand-in', () => {
         ['ending it, also with the switch off', { view: viewNaming(SAM), can: {} }, [STOP]],
     ])('%s', async (_when, at, offered) => {
         expect(await menuOfSam(at)).toEqual(offered);
+    });
+    // What the menu asks and does is in take-over.test.tsx.
+    test('one’s own row has a menu only while one is the stand-in, and it only takes over', async () => {
+        list([], undefined, { view: viewNaming(SAM), can: on, manager: false });
+        await screen.findByRole('button', { name: 'More for Sam Holm' });
+        expect(screen.queryByRole('button', { name: 'More for Alice Holm' })).toBeNull();
+        cleanup();
+        list([], undefined, { view: viewNaming(ALICE), can: on, manager: false });
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole('button', { name: 'More for Alice Holm' }));
+        const items = await screen.findAllByRole('menuitem');
+        expect(items.map((item) => item.textContent)).toEqual(['Take over the family']);
     });
 });
 

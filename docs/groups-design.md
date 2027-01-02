@@ -1777,7 +1777,7 @@ The payer changes tiers, between tiers billed the same way.
 
 ### 3.7 When nobody who manages the family comes back
 
-**Agreed 28 December 2026.** Built so far: the policy that names a stand-in, making and checking a take-over in both cores, the server's part with its notices ("Who is told"), and on the web, the iPhone, the Mac and Android saying "I'm here" and what the family page shows, those notices in words on the web and both phones, and naming a stand-in there. All of it waits for a switch that is off (`identityV3.identity`): the server takes no list that names a stand-in, nobody can ask or take over, and no app offers it.
+**Agreed 28 December 2026.** Built so far: the policy that names a stand-in, making and checking a take-over in both cores, the server's part with its notices ("Who is told"), and on the web, the iPhone, the Mac and Android saying "I'm here" and what the family page shows, those notices in words on the web and both phones, and naming a stand-in, asking and taking over there. All of it waits for a switch that is off (`identityV3.identity`): the server takes no list that names a stand-in, nobody can ask or take over, and no app offers it.
 
 A member list is signed by somebody who holds `members` on the list before it (2.4). So a family whose only manager is gone for good goes on opening and changing its files, and can never again invite, let in, remove or change who manages it.
 
@@ -1946,7 +1946,7 @@ The other members are the better check: they are told at the start, and they kno
 - The mail to the stand-in is what a thief with their phone can't hide.
 - The mail has a button that opens HushOS and none that stops it. Somebody who only reads the mailbox isn't the manager.
 - "Stopped" doesn't say who opened the app or when. Where there is one manager, the stand-in can tell all the same.
-- **While it runs,** the family page says so in the stand-in's own row: "Takes over on 27 January". Every member sees that. There is no banner.
+- **While it runs,** the family page says so in the stand-in's own row: "Can take over from 27 January", and "Can take over now" once that is so. Every member sees that. There is no banner.
 
 #### Two or more managers
 

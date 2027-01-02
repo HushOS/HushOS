@@ -29,6 +29,7 @@ import type { GroupContext, GroupNotice } from '@/lib/groups/context';
 import { dropHeldBack, resumeOutbox } from '@/lib/groups/outbox';
 import { useDeviceFamily } from '@/lib/families/device-family-state';
 import { documentsCleared, waitsForContinue } from '@/lib/families/family-work-state';
+import { takeoverEnded } from '@/lib/families/taking-over';
 import { familyIndexed, familyIndexing } from '@/lib/families/family-index-state';
 import { closesFamily, failedSync } from '@/lib/groups/refused';
 import { keepAreas } from '@/lib/groups/kept-state';
@@ -85,6 +86,7 @@ export function familyContext(userId: string) {
             documentsCleared,
             heard,
             waitsForContinue,
+            takeoverEnded,
             settleLinks,
         });
         contexts.set(userId, ctx);

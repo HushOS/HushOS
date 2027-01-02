@@ -46,7 +46,7 @@ import {
 } from '@/lib/families/families';
 import { readTakeoverAgain } from '@/lib/families/here';
 import { useOwnKeys } from '@/lib/families/own-keys';
-import { takeoverDay } from '@/lib/families/takeover-time';
+import { OwnTakeoverQuestion, TakeOverWhen, useOwnTakeover } from '@/components/families/take-over';
 import { removeBlocker } from '@/lib/families/family-leave';
 import {
     continueChecked,
@@ -882,6 +882,7 @@ export function MemberList({
         manager,
         onBusy: setBusy,
     });
+    const own = useOwnTakeover({ userId, groupId, family, view, takeover, onBusy: setBusy });
     // The organizer first, then everyone else in the order the server gives.
     const organizer = (member: FamilyMember) => (rolesOf(member).includes('billing') ? 0 : 1);
     const active = members
@@ -1076,7 +1077,7 @@ export function MemberList({
                                     )}
                                     {takesOver && (
                                         <span className="block" data-takes-over>
-                                            Takes over on {takeoverDay(takesOver.readyAt)}
+                                            <TakeOverWhen readyAt={takesOver.readyAt} />
                                         </span>
                                     )}
                                 </>
@@ -1210,6 +1211,30 @@ export function MemberList({
                                 </DropdownMenu>
                             </span>
                         )}
+                        {self && own.item && (
+                            <span className="-mr-2 sm:-mr-3">
+                                <DropdownMenu>
+                                    <DropdownMenuTrigger
+                                        render={
+                                            <RowMenuButton
+                                                aria-label={`More for ${member.name}`}
+                                                disabled={busy}
+                                            />
+                                        }
+                                    >
+                                        <EllipsisIcon className="size-5" aria-hidden="true" />
+                                    </DropdownMenuTrigger>
+                                    <DropdownMenuContent align="end" className="w-64">
+                                        <DropdownMenuItem
+                                            disabled={checking}
+                                            onClick={own.item.act}
+                                        >
+                                            {own.item.label}
+                                        </DropdownMenuItem>
+                                    </DropdownMenuContent>
+                                </DropdownMenu>
+                            </span>
+                        )}
                     </Row>
                 );
             })}
@@ -1233,6 +1258,7 @@ export function MemberList({
                 </AlertDialogContent>
             </AlertDialog>
             <StandInQuestion standIn={standIn} family={family} checking={checking} />
+            <OwnTakeoverQuestion own={own} family={family} checking={checking} />
             {checkingWith && (
                 <FamilyCheckDialog
                     userId={userId}

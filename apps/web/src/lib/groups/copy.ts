@@ -1,4 +1,5 @@
 import { keyChangeWords } from '@/lib/families/key-change-words';
+import { takeoverDay } from '@/lib/families/takeover-time';
 import { GroupApiError, NO_ANSWER } from './api';
 import type { GroupNotice } from './context';
 import type { SendOutcome } from './outbox';
@@ -236,6 +237,29 @@ export function refusalCopy(
             return 'Something went wrong. Try again in a moment.';
         default:
             return 'Couldn’t save that change. Reload and try again.';
+    }
+}
+
+/*
+ * What the stand-in is told when asking for the family or taking it over is refused (docs/groups-design.md
+ * 3.7): `readyAt` is the server's word, the day shown in this browser's time zone. Null: nothing of its own.
+ */
+export function takeoverCopy(code: string, data: unknown): string | null {
+    const readyAt = stringField(data, 'readyAt');
+    const day = readyAt && !Number.isNaN(Date.parse(readyAt)) ? takeoverDay(readyAt) : null;
+    switch (code) {
+        case 'takeover-wait':
+            return day && `Someone asked recently. You can ask from ${day}.`;
+        case 'takeover-not-due':
+            return day ? `You can take over from ${day}.` : 'The takeover has ended.';
+        case 'held':
+            return 'A manager paused your changes for now.';
+        case 'forbidden':
+            return 'You’re not the stand-in any more.';
+        case 'unsupported':
+            return 'This server doesn’t offer this yet.';
+        default:
+            return null;
     }
 }
 

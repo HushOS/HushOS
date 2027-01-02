@@ -163,6 +163,9 @@ export async function deviceOf(who: Person, pins: Person[]) {
         postGrants: asGroup((id: string, ws: string, grants: never) =>
             groups.postGrants(me, id, ws, { grants }),
         ),
+        askTakeover: asGroup((id: string) => groups.askTakeover(me, id)),
+        stopTakeover: asGroup((id: string) => groups.stopTakeover(me, id)),
+        finishTakeover: asGroup((id: string, call: never) => groups.finishTakeover(me, id, call)),
         postSuccession: asGroup((id: string, call: never) => groups.postSuccession(me, id, call)),
     } as unknown as GroupsApi;
     // As the web sends them (lib/drive/drive-api.ts): signed as the request leaves.

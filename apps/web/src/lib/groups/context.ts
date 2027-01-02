@@ -12,6 +12,7 @@ import { askPersistentStorage, type FamilyGuardStore } from '@/lib/trust/contact
 import type { EndsRead } from '@/lib/editor/draft-ends';
 import type { LoadedSettings } from '@/lib/trust/contacts';
 import type { AddLinkAnswers, GroupsApi } from './api';
+import type { OutboxEntry, SendOutcome } from './outbox';
 import type { FailedSync } from './refused';
 import type { GroupStore } from './store';
 import type { AreaState, SyncResult } from './sync';
@@ -59,6 +60,8 @@ export type GroupOperation =
     | 'groupInvitedRoles'
     /* The family guard an acceptance handed back is stored: writes into the family go on again. */
     | 'groupGuardKept'
+    /* The family taken over by the stand-in its member list names (route 33). */
+    | 'groupTakeover'
     /* A folder's key sealed for this device to keep, and the family read back from it at a launch. */
     | 'groupKeepArea'
     | 'groupOpenDevice'
@@ -254,6 +257,11 @@ export type GroupContext = {
      * person is. `removed`: they're out; else it stopped for good, and only a new press removes them.
      */
     removalEnded?(words: string, removed: boolean): void;
+    /*
+     * A take-over kept on this device ended with nobody waiting on it: who pressed it didn't hear (taking-over.ts).
+     * `manages`: whether they manage the family now. One that landed long ago doesn't say so.
+     */
+    takeoverEnded?(entry: OutboxEntry, outcome: SendOutcome, manages: boolean): void;
     /*
      * What a manager chose for links in these folders, once whoever made them is out and the server
      * hasn't been told with their removal. The folders where it isn't done, to be asked again.

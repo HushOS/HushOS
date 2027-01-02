@@ -215,6 +215,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 The rules are in `docs/families-clients.md`, "The stand-in".
 
 - Naming one: `changeStandIn` (`data/families/FamilyStandIn.kt`) over `changePolicies`, which the sharing setting goes through too. The row's entry and the question's words are in `ui/families/StandIn.kt`. Tests: `StandInTest`, `StandInMenuTest`.
+- Asking and taking over: `askTakeover`, `takeOver` and `resumeTakeover` (`data/families/FamilyTakeover.kt`), with the own row's entry and the page's button in `ui/families/TakeOver.kt`. `FamiliesModel.loadUnmanaged` sends a kept one again for somebody who doesn't manage the family. Tests: `FamilyTakeoverTest`, `TakeOverTest`.
 - `data/families/Here.kt` (`Here`, `HereFamilies`) holds one act at a time and says "I'm here". `data/families/NewestList.kt` holds the newest list, in the session's `FamilySessionState`, which all its vaults share: the app's, a transfer job's and the Files app's.
 - The acts all go through `DriveViewModel.personCame`: `MainActivity.onStart` when `Foreground.entered` says that the app was away (a rotation isn't), `unlock`, a sign-in by hand (`cameIn`), a tapped notice. The Files app's and the share sheet's unlocks don't come there.
 - Its clock is `elapsedRealtime`: `System.nanoTime` stands still while the phone sleeps, and an act would hold for longer than its ten minutes.

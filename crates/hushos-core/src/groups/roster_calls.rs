@@ -151,7 +151,7 @@ pub struct ServedKeySeal {
 
 /// Where a roster call goes (the web's `ChainRoute`): route 1 (`Create`), 7
 /// (`Rosters`), 17 (`Admit`), 18 (`Member`), 19 (`Remove`), 21 (`Areas`), 24
-/// (`Rotation`) and 30 (`Delete`). This core builds every one but `Create`;
+/// (`Rotation`), 30 (`Delete`) and 33 (`Takeover`). This core builds every one but `Create`;
 /// every route reads back from an outbox entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -176,6 +176,8 @@ pub enum ChainRoute {
     Delete {
         workspace_id: String,
     },
+    /// Taking the family over as its stand-in ([`AreaLedger::takeover_body`]), by somebody who doesn't manage it.
+    Takeover,
 }
 
 /// A signed roster call: `body`, the JSON to send to `route`, and `entry`,
@@ -460,6 +462,7 @@ fn route_json(route: &ChainRoute) -> Value {
         ChainRoute::Areas => json!({ "kind": "areas" }),
         ChainRoute::Rotation { workspace_id } => json!({ "kind": "rotation", "workspaceId": workspace_id }),
         ChainRoute::Delete { workspace_id } => json!({ "kind": "delete", "workspaceId": workspace_id }),
+        ChainRoute::Takeover => json!({ "kind": "takeover" }),
     }
 }
 
@@ -489,6 +492,7 @@ fn route_of(value: &Value) -> Option<ChainRoute> {
         "areas" => ChainRoute::Areas,
         "rotation" => ChainRoute::Rotation { workspace_id: id("workspaceId")? },
         "delete" => ChainRoute::Delete { workspace_id: id("workspaceId")? },
+        "takeover" => ChainRoute::Takeover,
         _ => return None,
     })
 }

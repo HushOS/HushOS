@@ -224,6 +224,11 @@ extension GroupsAPI {
         _ = try await call("DELETE", try groupPath(groupId) + "/invitations/\(invitationId.lowercased())", body: [:], as: Reply.self)
     }
 
+    /* 31: the stand-in asks to take the family over. A refusal says from when, so it is answered, never thrown. */
+    func askTakeover(_ groupId: String) async throws -> CallAnswer {
+        try await answer("POST", try groupPath(groupId) + "/takeover", body: Data("{}".utf8))
+    }
+
     /* 32: ends a take-over of the family, whoever's it is; false when none runs. What an app sends to say "I'm here". */
     func stopTakeover(_ groupId: String) async throws -> Bool {
         struct Reply: Decodable { let stopped: Bool }
@@ -293,6 +298,9 @@ extension GroupsAPI {
         case .delete(let workspaceId):
             guard FamilyRecords.valid(workspaceId.lowercased()) else { return CallAnswer(status: 400, code: "unsupported") }
             (path, method) = (try groupPath(groupId) + "/areas/\(workspaceId.lowercased())/delete", "POST")
+        case .takeover:
+            // Route 33: the stand-in takes the family over.
+            (path, method) = (try groupPath(groupId) + "/takeover/finish", "POST")
         default:
             return CallAnswer(status: 400, code: "unsupported")
         }

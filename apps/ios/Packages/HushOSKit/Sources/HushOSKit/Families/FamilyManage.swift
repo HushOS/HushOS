@@ -514,6 +514,8 @@ extension FamilySync {
                     unsaid = .init(outboxId: outboxId, said: RemovalWords.stopped(removal.first, from: familyName(groupId), code: answer?.code, said: answer?.message))
                 }
             }
+            // Taken over by a call kept from before, whose answer nobody heard. It may have landed long ago.
+            if saysLater, end == .landed, route == .takeover, try await managesNow(groupId) { unsaid = .init(outboxId: outboxId, said: TakeoverWords.landed(familyName(groupId))) }
             if saysLater, let unsaid { try records.keepUnsaid(userId: userId, groupId: groupId, unsaid) }
             // Before the entry goes, so nothing removes them again behind that word.
             // One that landed with nobody waiting is let go of once the family was read (`sayRemoved`, or the next opening).
@@ -559,6 +561,10 @@ extension FamilySync {
             case .send(_, let r, _), .hold(_, let r, _), .landed(_, let r), .superseded(_, let r): route = r
             }
             if let only, !Self.same(route, only) { return .other }
+            func said(_ answer: CallAnswer) -> String {
+                let family = familyName(groupId)
+                return (route == .takeover ? TakeoverWords.of(answer) : nil) ?? ManageWords.call(answer, family: family)
+            }
             switch opened {
             case .hold(_, let held, let reason):
                 guard reason == .otherKeys else { return .pending(ManageWords.keptOnDevice) }
@@ -604,12 +610,12 @@ extension FamilySync {
                     return .landed
                 case .resend:
                     resends += 1
-                    if resends >= Self.sendsPerCall { return .pending(ManageWords.call(answer, family: familyName(groupId))) }
+                    if resends >= Self.sendsPerCall { return .pending(said(answer)) }
                     try await Task.sleep(for: Self.resendPause * resends)
                 case .rebuild:
                     // Refused for good as it is: a folder it rotates moved. Built again over its own entry, then sent.
                     fixes += 1
-                    let words = ManageWords.call(answer, family: familyName(groupId))
+                    let words = said(answer)
                     if fixes > Self.fixesPerCall { return .pending(words) }
                     do {
                         switch try await rebuildKept(groupId, route: route, outboxId: outboxId, entry: entry, body: body, answer: answer, words: words) {
@@ -650,13 +656,13 @@ extension FamilySync {
                     default: return .stale
                     }
                 case .membershipMoved:
-                    let end = CallEnd.refused(ManageWords.call(answer, family: familyName(groupId)))
+                    let end = CallEnd.refused(said(answer))
                     try await drop(end, route, goesOn: true)
                     await syncInTurn(groupId)
                     refusals[groupId] = .answered(answer)
                     return end
                 case .refused:
-                    let end = CallEnd.refused(ManageWords.call(answer, family: familyName(groupId)))
+                    let end = CallEnd.refused(said(answer))
                     try await drop(end, route, goesOn: Self.removalWaits(answer.code), answer: answer)
                     if answer.code == "forbidden" { await syncInTurn(groupId) }
                     refusals[groupId] = .answered(answer)

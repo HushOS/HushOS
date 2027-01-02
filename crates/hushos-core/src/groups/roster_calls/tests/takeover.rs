@@ -57,12 +57,13 @@ impl Moved {
         let taken = ledger.accept_served(self.me_at(who), GROUP.into(), None, served, guard, CHECKED.into());
         assert!(matches!(taken, Ok(ServedAcceptance::Accepted { .. })), "{taken:?}");
     }
-    fn take_over_as(&self, who: usize, ledger: &AreaLedger, given: Given) -> CoreResult<Value> {
+    fn made_as(&self, who: usize, ledger: &AreaLedger, given: Given) -> CoreResult<RosterCall> {
         let Given { kems, left, links, history } = given;
         let envelope = self.now.p[who - 1].envelope.clone();
-        let body =
-            ledger.takeover_body(self.me_at(who), envelope, GROUP.into(), 8, kems, left, links, history)?;
-        Ok(serde_json::from_str(&body).unwrap())
+        ledger.takeover_body(self.me_at(who), envelope, GROUP.into(), 8, kems, left, links, history)
+    }
+    fn take_over_as(&self, who: usize, ledger: &AreaLedger, given: Given) -> CoreResult<Value> {
+        Ok(serde_json::from_str(&staged(self.made_as(who, ledger, given))?.body).unwrap())
     }
     fn take_over(&self, given: Given) -> CoreResult<Value> {
         self.take_over_as(2, &self.holding(2), given)
@@ -201,8 +202,34 @@ fn a_family_whose_key_is_larger_keeps_one_whatever_keys_the_stand_in_has() {
 fn nothing_is_given_back_once_the_family_s_list_or_key_moved_on_or_the_account_locked_while_it_was_made() {
     let m = stand_in(smaller(), &[], upgrade);
     for chain in moved_on(&m.f.h, &m.f.p[0], &m.f.people()) {
-        let made = meanwhile(move |at| at.commit(Arc::clone(&chain)).unwrap(), || m.take_over(m.given()));
-        assert!(error(made).contains(NOT_FOLLOWING));
+        let made = meanwhile(
+            move |at| at.commit(Arc::clone(&chain)).unwrap(),
+            || m.made_as(2, &m.holding(2), m.given()),
+        );
+        assert_eq!(made.unwrap(), RosterCall::SyncFirst);
     }
     assert_eq!(error(meanwhile(|at| at.clear(), || m.take_over(m.given()))), NOT_THIS_ACCOUNT);
+}
+
+#[test]
+fn a_kept_one_goes_out_again_as_it_was_signed_by_somebody_who_does_not_manage_until_its_list_is_there() {
+    let m = stand_in(smaller(), &[], upgrade);
+    let ledger = m.holding(2);
+    let call = staged(m.made_as(2, &ledger, m.given())).unwrap();
+    assert_eq!(call.route, ChainRoute::Takeover);
+    let me = m.f.p[1].user_id.clone();
+    let read = |ledger: &AreaLedger| {
+        ledger.outbox_open(GROUP.into(), call.outbox_id.clone(), me.clone(), call.entry.clone()).unwrap()
+    };
+    let OutboxCall::Send { outbox_id, route, body } = read(&ledger) else { panic!("{:?}", read(&ledger)) };
+    assert_eq!((&outbox_id, &route, &body), (&call.outbox_id, &call.route, &call.body));
+    // The app was closed meanwhile: another ledger reads the same.
+    assert_eq!(read(&m.holding(2)), read(&ledger));
+    let sent: Value = serde_json::from_str(&call.body).unwrap();
+    m.taken_by(&ledger, 2, Some(&sent));
+    assert!(matches!(read(&ledger), OutboxCall::Landed { route: ChainRoute::Takeover, .. }));
+    // Another list instead: it can never land.
+    let other = m.holding(2);
+    other.commit(Arc::clone(&moved_on(&m.f.h, &m.f.p[0], &m.f.people())[0])).unwrap();
+    assert!(matches!(read(&other), OutboxCall::Superseded { route: ChainRoute::Takeover, .. }));
 }

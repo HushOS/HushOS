@@ -6,7 +6,7 @@ import SwiftUI
  * it and they could take over; ending it takes nothing from anybody, so it just goes.
  */
 extension DriveStore {
-    /* Whether the server takes one, asked each time a manager opens the family's page; no answer leaves what was known. */
+    /* Whether the server takes one, asked each time a manager or the stand-in opens the family's page; no answer leaves what was known. */
     func noteStandIns() async {
         guard let session = beginSession() else { return }
         if let offered = try? await inFamily(session, { try await $0.standInsOffered() }), current(session) { standInsOffered = offered }

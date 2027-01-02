@@ -206,6 +206,7 @@ Files: `Drive/OfflineFamilies.swift` (the records), `Families/FamilyKeeps.swift`
 The rules are in `docs/families-clients.md`, "The stand-in".
 
 - Naming one: `FamilySync.changeStandIn` (`Families/FamilyStandIn.swift`) over `changePolicies`, which the sharing setting goes through too. The row's entry is `StandInItem` in `App/Families/FamilyStandIn.swift`, the question one of `FamilyRoleDialogs`. Tests: `StandInTests`, `StandInPoliciesTests`.
+- Asking and taking over: `askTakeover`, `takeOver` and `resumeTakeover` (`Families/FamilyTakingOver.swift`), called from `App/Families/FamilyTakeOver.swift`, which has the own row's entry and the page's button. `DriveStore.loadUnmanaged` sends a kept one again for somebody who doesn't manage the family. Tests: `TakingOverTests`.
 - `Families/Here.swift` (`Here`, `HereFamilies`) holds one act at a time and says "I'm here". `Families/NewestList.swift` holds the newest list, in `FamilySync`, and `FamilyLooks` tells of a new one or a finished check.
 - The iPhone's acts are in `App/Families/HereNow.swift` (`Here.personCame`): back from the background while active, unlocked by hand, signed in by hand, a notice tapped. The Mac's are in `apps/macos/App/HereOnMac.swift`.
 - `DriveStore.readTakeoverAgain` reads the list and the family again after a stop or news. `familyStopKeys` is the menu's answer to who can stop one, asked only while the family shown has a take-over (`noteStopKeys`).

@@ -130,7 +130,9 @@ describe('naming a stand-in', () => {
     test('nothing leaves the device of somebody who doesn’t manage', async () => {
         const f = await walker();
         const sent = vi.spyOn(f.b.ctx.api, 'postRoster');
-        await expect(f.name(f.b, f.carol)).rejects.toThrow('Only someone who manages');
+        await expect(f.name(f.b, f.carol)).rejects.toThrow(
+            'Only someone who manages the family can change this.',
+        );
         expect(sent).not.toHaveBeenCalled();
     });
 

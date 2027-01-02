@@ -275,15 +275,16 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
     val manages = families.manages(groupId)
     LaunchedEffect(groupId, manages, view?.rosterDigest) {
         val session = families.begin() ?: return@LaunchedEffect
-        // Anyone else's: what a manager demoted since kept is let go of or said. A tapped notice's
+        // Anyone else's: a take-over kept here goes out again, what a manager demoted since kept is let go of or said. A tapped notice's
         // Let them in for a family this account doesn't manage (as route 2 lists it) is let go of.
         if (!manages) {
             if (families.list != null) families.dropOpening(groupId)
-            return@LaunchedEffect families.letGoOfRemovals(groupId, session)
+            return@LaunchedEffect families.loadUnmanaged(groupId, session)
         }
         families.loadManaged(groupId, session)
     }
-    LaunchedEffect(groupId, manages) { if (manages) families.begin()?.let { families.noteStandIns(it) } }
+    val standsIn = view?.standIn.equals(me, ignoreCase = true)
+    LaunchedEffect(groupId, manages, standsIn) { if (manages || standsIn) families.begin()?.let { families.noteStandIns(it) } }
     val active = summary?.state == "active" && state != FamilyState.Wiped
     // The plan, with this account's own figures for what is free: again after every finished check of the family.
     LaunchedEffect(groupId, active, families.refreshed[groupId]) {
@@ -358,6 +359,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                     joining -> JoinContent(model, groupId, name, title = { waitTitle = it }, onJoined = {})
                     view != null -> {
                         Alerts(model, groupId, name, state, organizer)
+                        TakeOverNow(families, groupId, view, me)
                         // Someone left (or their account went) and isn't marked left yet: a manager's phone finishes it.
                         if (manages) families.details[groupId]?.due?.markLeft?.takeIf { it.isNotEmpty() }?.let { gone ->
                             // Named as route 3 names them, whatever their state now (they left): the web's firstNames.
@@ -400,7 +402,8 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                                         val takesOver = families.details[groupId]?.takeover?.takeIf { it.userId.equals(member.userId, ignoreCase = true) }?.ready
                                         // A manager's role changes (the web's MemberList menu): managing the family, and the handover.
                                         // Confirmed once each, never after a check first (the manager rule was dropped 2026-12-01).
-                                        val roles = if (!manages || you || who == null) emptyList() else buildList {
+                                        val roles = if (you) listOfNotNull(ownTakeoverItem(families, groupId, view, ref))
+                                        else if (!manages || who == null) emptyList() else buildList {
                                             if ("members" in member.roles) add("Stop them managing the family" to { families.askRole(RoleAsk(groupId, ref, RoleKind.STOP)) })
                                             else add("Let them manage the family" to { families.askRole(RoleAsk(groupId, ref, RoleKind.MANAGE)) })
                                             standInItem(families, groupId, view, member, ref) { id -> served(id)?.let { FamilyMemberRef(id, it.email.orEmpty(), it.name) } }?.let(::add)
@@ -726,6 +729,7 @@ private fun RoleConfirmDialog(model: DriveViewModel, ask: RoleAsk, family: Strin
         RoleKind.MANAGE -> Triple("Let $who manage the family?", "$who can invite people, let them in and change who manages $family.", "Let them manage")
         RoleKind.STOP -> Triple("Stop $who managing the family?", "$who keeps the family folders, but can’t change who’s in $family any more.", "Stop managing")
         RoleKind.ORGANIZER, RoleKind.FINISH -> Triple("Make $who the organizer?", "$who takes over the family’s billing.", "Make organizer")
+        RoleKind.ASK_TAKEOVER -> takeoverQuestion(family)
         RoleKind.STAND_IN, RoleKind.NO_STAND_IN -> standInQuestion(who, ask.replaces?.let { firstNameOf(it.name) }, family)
     }
     androidx.compose.material3.AlertDialog(
@@ -813,7 +817,7 @@ private fun MemberRow(name: String, email: String?, userId: String, role: String
                     }
                 }
                 if (!email.isNullOrEmpty()) Text(email, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                if (takesOver != null) Text("Takes over on ${com.hushos.app.data.families.TakeoverTime.day(takesOver)}", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                if (takesOver != null) Text(com.hushos.app.data.families.TakeoverWords.whenReady(takesOver, past(takesOver)), style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
                 if (!you) when {
                     standing == MemberStanding.CHANGED -> Text("Account changed", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
                     standing == MemberStanding.VERIFIED -> VerifiedLabel(true)
@@ -824,7 +828,7 @@ private fun MemberRow(name: String, email: String?, userId: String, role: String
         }
         // Anchored at the row's end, under it, as the other menus on a row open, never over the next member.
         Box(Modifier.align(Alignment.BottomEnd)) { DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
-            DropdownMenuItem(
+            if (!you) DropdownMenuItem(
                 text = {
                     Column {
                         Text(if (standing == MemberStanding.VERIFIED) "Check again" else "Check it’s ${firstNameOf(name)}")

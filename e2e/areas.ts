@@ -40,6 +40,7 @@ const FAMILIES = [
     'family-fast-open',
     'family-share-list',
     'family-sharing',
+    'family-stand-in',
 ];
 const TRUST = ['contacts', 'first-use', 'integrity', 'links', 'sealed-copy', 'sharing'];
 const TABLES = ['editing-tables', 'editing-tables-move'];

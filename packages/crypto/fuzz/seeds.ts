@@ -813,6 +813,10 @@ function documentsOf(target: Target): Uint8Array[] {
                                 },
                             }),
                         }),
+                        json({
+                            kind: 'outbox_entry',
+                            entry: entry({ route: { kind: 'takeover' }, stagedEnvelope: '' }),
+                        }),
                         json({ kind: 'outbox_entry', entry: entry({ v: 2 }), pin }),
                     ];
                 })(),

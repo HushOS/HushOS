@@ -2285,7 +2285,8 @@ final class FamilyServer: @unchecked Sendable {
     private var activeMembers: [[String: Any]] {
         let names = Dictionary(manage.people.values.map { ($0.person.userId.lowercased(), $0.name) }, uniquingKeysWith: { a, _ in a })
         return ((try? creatorChain())?.roster().members ?? []).filter { $0.status == .active && !departed.contains($0.userId.lowercased()) }
-            .map { ["userId": $0.userId, "name": names[$0.userId.lowercased()] ?? "", "email": NSNull(), "state": "active", "roles": [String]()] }
+            .map { ["userId": $0.userId, "name": names[$0.userId.lowercased()] ?? "", "email": NSNull(), "state": "active",
+                    "roles": $0.userId.lowercased() == family.member.userId.lowercased() ? manage.listedRoles : []] }
     }
     /* Route 25 lists the family's folder (false: it was deleted, and the family's space lists no folder). */
     var areaListed = true

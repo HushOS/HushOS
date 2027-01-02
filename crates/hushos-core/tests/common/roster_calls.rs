@@ -634,6 +634,7 @@ pub fn route_json(route: &ChainRoute) -> Value {
         ChainRoute::Areas => json!({ "kind": "areas" }),
         ChainRoute::Rotation { workspace_id } => json!({ "kind": "rotation", "workspaceId": workspace_id }),
         ChainRoute::Delete { workspace_id } => json!({ "kind": "delete", "workspaceId": workspace_id }),
+        ChainRoute::Takeover => json!({ "kind": "takeover" }),
     }
 }
 

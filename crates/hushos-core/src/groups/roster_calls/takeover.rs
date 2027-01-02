@@ -10,10 +10,11 @@ use crate::groups::policies::takeover_roster;
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 impl AreaLedger {
-    /// Taking the family over as the stand-in its list names, as the JSON body
-    /// of the call: the statement, the one list it allows and the new family key
-    /// sealed to everybody who manages the family on it, taken here as every
-    /// member's app will take them, or nothing is given back.
+    /// Taking the family over as the stand-in its list names (route 33): the
+    /// statement, the one list it allows and the new family key sealed to
+    /// everybody who manages the family on it, taken here as every member's app
+    /// will take them, or nothing is given back. Kept and sent as every roster
+    /// call is, though its caller doesn't manage the family.
     ///
     /// `identity` is the account's present one. `kems`: the ML-KEM keys of
     /// everybody else who manages it, those their entries name, an earlier
@@ -21,8 +22,9 @@ impl AreaLedger {
     /// left though the list still names them, whom the new key isn't sealed to.
     /// Where the list names earlier keys of this account, both are signed with
     /// those: `links` lead from them to its present ones, which go into its
-    /// entry, and `history` has the identity they are of. Nothing is kept of it:
-    /// the call carries the new key to this account too.
+    /// entry, and `history` has the identity they are of. The ledger keeps nothing
+    /// of it: the call carries the new key to this account too. [`RosterCall::SyncFirst`]
+    /// without a committed list, or when it or the family's key was replaced meanwhile.
     ///
     /// ```
     /// use hushos_core::*;
@@ -47,12 +49,15 @@ impl AreaLedger {
         left: Vec<String>,
         links: Vec<IdentityLink>,
         history: Vec<IdentityEnvelope>,
-    ) -> CoreResult<String> {
+    ) -> CoreResult<RosterCall> {
         let public = match identity.version {
             3 => public_identity_v3(identity.clone()),
             _ => public_identity(identity.clone()),
         };
-        let caller = self.caller(me, identity, &group_id, false)?.map_err(|_| input(NO_CHAIN))?;
+        let caller = match self.caller(me, identity, &group_id, false)? {
+            Ok(caller) => caller,
+            Err(first) => return Ok(first),
+        };
         let Caller { me, keys, served, state, chain, .. } = caller;
         // The new list and the new key go by the keys this account has now. Those the list still names only sign.
         if !is_present(&me, &served) {
@@ -106,15 +111,23 @@ impl AreaLedger {
         }
         #[cfg(test)]
         self.after_signing();
-        if self.call_still_holds(&group_id, state.generation, &chain)?.is_none() {
-            return Err(input(NOT_FOLLOWING));
-        }
+        // Under the lock: the session, the list and the key it was made on, or nothing is kept.
+        let Some((user_id, store_key)) = self.call_still_holds(&group_id, state.generation, &chain)? else {
+            return Ok(RosterCall::SyncFirst);
+        };
         let body = json!({
             "expectedRevision": expected_revision,
             "takeover": statement_wire(&takeover),
             "roster": statement_wire(&signed),
             "seals": seals,
-        });
-        Ok(body.to_string())
+        })
+        .to_string();
+        let (outbox_id, route) = (new_outbox_id(), ChainRoute::Takeover);
+        let digests = (chain.roster_digest.as_str(), after.roster_digest.as_str());
+        let entry = entry_json(&outbox_id, &chain.group_id, &route, &body, None, digests).to_string();
+        let entry = seal_bytes(&store_key, &user_id, &chain.group_id, OUTBOX, entry.as_bytes())?;
+        Ok(RosterCall::Staged {
+            call: StagedCall { outbox_id, route, body, entry, replaced: vec![], carries: vec![] },
+        })
     }
 }

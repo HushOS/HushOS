@@ -10,7 +10,10 @@ import com.hushos.app.data.families.FamilyRemovedNow
 import com.hushos.app.data.families.LIST_WAIT_MS
 import com.hushos.app.data.families.createFolder
 import com.hushos.app.data.families.deleteFolder
+import com.hushos.app.data.families.askTakeover
 import com.hushos.app.data.families.letGoOfRemovals
+import com.hushos.app.data.families.resumeTakeover
+import com.hushos.app.data.families.takeOver
 import com.hushos.app.data.families.newKeysDue
 import com.hushos.app.data.families.removeMember
 import com.hushos.app.data.families.runDue
@@ -225,7 +228,7 @@ fun personalCheck(userId: String, standing: com.hushos.app.data.families.MemberS
         (checkedWith?.equals(userId, ignoreCase = true) == true && standing != com.hushos.app.data.families.MemberStanding.VERIFIED)
 
 /* A role change asked for on a member's row (the web's RoleChange): letting them manage, stopping it, or the handover. */
-enum class RoleKind { MANAGE, STOP, ORGANIZER, FINISH, STAND_IN, NO_STAND_IN }
+enum class RoleKind { MANAGE, STOP, ORGANIZER, FINISH, STAND_IN, NO_STAND_IN, ASK_TAKEOVER }
 /* `replaces`: whom STAND_IN replaces, as the question says. */
 data class RoleAsk(val groupId: String, val member: com.hushos.app.data.families.FamilyMemberRef, val kind: RoleKind,
                    val replaces: com.hushos.app.data.families.FamilyMemberRef? = null)
@@ -434,6 +437,9 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
      * another manager's change overtook (nothing of it was made, so the person makes it again).
      */
     private fun sayEnd(summary: GroupSummary, route: com.hushos.core.ChainRoute?, end: com.hushos.app.data.families.CallEnd, names: (String) -> String?) {
+        // Taken over by a call kept from before, whose answer nobody heard.
+        if (route is com.hushos.core.ChainRoute.Takeover && end == com.hushos.app.data.families.CallEnd.Landed)
+            return model.notice(com.hushos.app.data.families.TakeoverWords.landed(summary.name), untilRead = false)
         com.hushos.app.data.families.KeptEnd.of("", route, end)?.notice(summary.name, names)?.let { model.notice(it, untilRead = true) }
     }
 
@@ -482,13 +488,25 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     private val saidEnds = java.util.Collections.synchronizedSet(HashSet<Pair<String, String>>())
 
     /*
-     * The page of a family this account doesn't manage: removals it kept as a manager are let go of (letGoOfRemovals), and
-     * what the outbox kept to say is said. A manager demoted since still hears what their calls came to.
+     * The page of a family this account doesn't manage: a take-over kept as its stand-in goes out again, removals it kept as a
+     * manager are let go of (letGoOfRemovals), and what the outbox kept to say is said. A manager demoted since still hears what
+     * their calls came to. In the families' scope, as loadManaged is, and for its reason.
      */
-    suspend fun letGoOfRemovals(groupId: String, s: FamilySession) {
-        val summary = list?.firstOrNull { it.id == groupId }
-        if (summary != null && gate.run(s) { s.owner.families.letGoOfRemovals(summary) } == null) return
-        sayCleared(s)
+    suspend fun loadUnmanaged(groupId: String, s: FamilySession) {
+        val summary = list?.firstOrNull { it.id == groupId } ?: return sayCleared(s)
+        model.familyScope.async {
+            val told = { route: com.hushos.core.ChainRoute?, end: com.hushos.app.data.families.CallEnd -> if (gate.current(s)) sayEnd(summary, route, end, ::memberName) }
+            val resumed = gate.run(s) { s.owner.families.resumeTakeover(summary, told) } ?: return@async
+            val end = resumed.getOrElse { error ->
+                error.rethrowIfCancelled()
+                if (error is NotAuthenticated) { model.lostSession(); return@async }
+                null
+            }
+            if (gate.run(s) { s.owner.families.letGoOfRemovals(summary) } == null) return@async
+            sayCleared(s)
+            // Who manages is the list's word: a manager's work (loadManaged) begins once it says so, never before.
+            if (end != null && end !is com.hushos.app.data.families.CallEnd.Pending) readTakeoverAgain(groupId)
+        }.await()
     }
 
     /* Families whose due work (the departed marked left, folders given new keys) runs on this phone now. */
@@ -766,7 +784,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         confirmRole()
     }
 
-    /* Whether the server lets a family name a stand-in, asked each time a manager opens the family's page; no answer leaves what was known. */
+    /* Whether the server lets a family name a stand-in, asked each time a manager or the stand-in opens the family's page; no answer leaves what was known. */
     var standInsOffered by mutableStateOf(false)
         private set
 
@@ -799,7 +817,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             if (result == null || !gate.current(s)) return@launch
             roleBusy = null
             result.onSuccess { stopped ->
-                if (stopped) model.notice("${com.hushos.app.data.trust.firstNameOf(member.name)}’s takeover was stopped", untilRead = false)
+                // One's own, taken back: the row says so.
+                if (stopped && !member.userId.equals(s.owner.api.session.userId, ignoreCase = true)) model.notice("${com.hushos.app.data.trust.firstNameOf(member.name)}’s takeover was stopped", untilRead = false)
             }.onFailure { error ->
                 error.rethrowIfCancelled()
                 if (error is NotAuthenticated) { model.lostSession(); return@launch }
@@ -809,12 +828,56 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         }
     }
 
+    /* The stand-in takes the family over, in one tap: they asked for it 30 days ago. */
+    fun takeOver(groupId: String) {
+        if (roleBusy != null) return
+        val summary = list?.firstOrNull { it.id == groupId } ?: return
+        val s = begin() ?: return
+        roleBusy = rowKey(groupId, s.owner.api.session.userId)
+        model.familyScope.launch {
+            val result = gate.run(s) { s.owner.families.takeOver(summary) }
+            if (result == null || !gate.current(s)) return@launch
+            roleBusy = null
+            sayCleared(s)
+            val outcome = result.getOrElse { error ->
+                error.rethrowIfCancelled()
+                if (error is NotAuthenticated) { model.lostSession(); return@launch }
+                com.hushos.app.data.families.RoleEnd.Refused("Couldn’t take over. ${FamilyWords.error(error)}")
+            }
+            when (outcome) {
+                com.hushos.app.data.families.RoleEnd.Landed -> com.hushos.app.data.families.TakeoverWords.landed(summary.name)
+                is com.hushos.app.data.families.RoleEnd.Pending -> "Saved on this device. ${outcome.reason}"
+                is com.hushos.app.data.families.RoleEnd.Refused -> outcome.words
+                is com.hushos.app.data.families.RoleEnd.Waiting -> outcome.words
+                com.hushos.app.data.families.RoleEnd.Wiped -> null
+            }?.let { model.notice(it, untilRead = false) }
+            if (outcome == com.hushos.app.data.families.RoleEnd.Wiped) refreshFamilies(force = true, session = s) else readTakeoverAgain(groupId)
+        }
+    }
+
+    /* Asked for, once the question was answered: who manages the family is told, and the page shows from when it can be taken over. */
+    private fun askTakeover(ask: RoleAsk, summary: GroupSummary, s: FamilySession) {
+        roleBusy = rowKey(ask.groupId, ask.member.userId)
+        model.familyScope.launch {
+            val result = gate.run(s) { s.owner.families.askTakeover(summary) }
+            if (result == null || !gate.current(s)) return@launch
+            roleBusy = null
+            result.onSuccess { refused -> refused?.let { model.notice(it, untilRead = false) } }.onFailure { error ->
+                error.rethrowIfCancelled()
+                if (error is NotAuthenticated) { model.lostSession(); return@launch }
+                model.notice("Couldn’t ask. ${FamilyWords.error(error)}", untilRead = false)
+            }
+            readTakeoverAgain(ask.groupId)
+        }
+    }
+
     /* The confirmed change, in the families' scope: said once it lands, kept here when no answer came. */
     fun confirmRole() {
         val ask = roleAsk ?: return
         roleAsk = null
         val summary = list?.firstOrNull { it.id == ask.groupId } ?: return
         val s = begin() ?: return
+        if (ask.kind == RoleKind.ASK_TAKEOVER) return askTakeover(ask, summary, s)
         supersedeLoads(ask.groupId)
         val who = com.hushos.app.data.trust.firstNameOf(ask.member.name)
         roleBusy = rowKey(ask.groupId, ask.member.userId)
@@ -828,6 +891,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                     RoleKind.FINISH -> sync.finishHandingOver(summary, ask.member.userId, who, ::memberName)
                     RoleKind.STAND_IN -> sync.changeStandIn(summary, StandInChange.Name(ask.member.userId, ask.replaces?.userId), ::memberName)
                     RoleKind.NO_STAND_IN -> sync.changeStandIn(summary, StandInChange.Stop(ask.member.userId), ::memberName)
+                    RoleKind.ASK_TAKEOVER -> error("Asked for above.")
                 }
             }
             offerContinue(summary.id, s)
@@ -854,6 +918,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                         RoleKind.ORGANIZER, RoleKind.FINISH -> "$who is the organizer"
                         RoleKind.STAND_IN -> "$who is the stand-in"
                         RoleKind.NO_STAND_IN -> "$who is no longer the stand-in"
+                        RoleKind.ASK_TAKEOVER -> error("Asked for above.")
                     }, untilRead = false)
                     refreshFamily(summary, session = s)
                 }

@@ -43,6 +43,7 @@ import {
     syncGroup,
     syncLocked,
     NOT_WIPED,
+    wiped,
     wipeGroup,
     type SyncResult,
 } from './sync';
@@ -91,7 +92,12 @@ export type ChainRoute =
     | { kind: 'areas' }
     | { kind: 'rotation'; workspaceId: string }
     /* Deleting a family folder (groups design 2.10). */
-    | { kind: 'delete'; workspaceId: string };
+    | { kind: 'delete'; workspaceId: string }
+    /* The family's stand-in takes it over (3.7): the one call of somebody who doesn't manage it, until it lands. */
+    | { kind: 'takeover' };
+
+/* Route 33's call, as the worker signed it. */
+export type TakeoverBody = CryptoResults['groupTakeover'] & { expectedRevision: number };
 
 export type OutboxEntry = {
     v: 1;
@@ -99,7 +105,7 @@ export type OutboxEntry = {
     id: string;
     groupId: string;
     route: ChainRoute;
-    body: CreateGroupBody | RosterCallBody;
+    body: CreateGroupBody | RosterCallBody | TakeoverBody;
     stagedEnvelope: string;
     /*
      * `committed`: a creation the server stored whose first acceptance has
@@ -127,6 +133,8 @@ export type OutboxEntry = {
      * admittedKeys; absent on entries older still.
      */
     admits?: { userId: string; keys: string } | { userId: string; fingerprint: string };
+    /* A take-over's family, as its words call it: they may be said at an opening before the list of families is read. */
+    family?: string;
     /* The head the call was built on and its own roster, by digest (the core's outbox entry has them too). */
     previousRosterDigest?: string;
     rosterDigest?: string;
@@ -343,6 +351,8 @@ function send(ctx: GroupContext, entry: OutboxEntry): Promise<ChainHead | null> 
             return ctx.api.rotateArea(groupId, route.workspaceId, call);
         case 'delete':
             return ctx.api.deleteArea(groupId, route.workspaceId, call);
+        case 'takeover':
+            return ctx.api.finishTakeover(groupId, entry.body as TakeoverBody);
     }
 }
 
@@ -666,8 +676,14 @@ async function finishCreation(ctx: GroupContext, entry: OutboxEntry): Promise<Se
  * `walking`: told when a `rotating` answer makes this call finish a folder's walk first (true)
  * and when that walk is done (false), so a caller showing steps can say so. `own`: whose removal's
  * own turn sends it (removal.ts), which goes on after this call and says how it ended itself.
+ * `pressed`: a take-over whose end the press that sends it says (taking-over.ts), not `takeoverEnded`.
  */
-type SendMode = { inSync?: boolean; walking?: (running: boolean) => void; own?: string };
+type SendMode = {
+    inSync?: boolean;
+    walking?: (running: boolean) => void;
+    own?: string;
+    pressed?: true;
+};
 
 /*
  * The admin's pin of an admission's person as the shared reader takes it: their user id and
@@ -688,10 +704,66 @@ async function heldBack(ctx: GroupContext, entry: OutboxEntry) {
     return read?.status === 'hold' && read.reason === 'other-keys';
 }
 
-async function sendLocked(
+/* One entry sent, for a caller holding the family's lock. */
+export async function sendLocked(
     ctx: GroupContext,
     entry: OutboxEntry,
     mode: SendMode = {},
+): Promise<SendOutcome> {
+    const began = ctx.session?.();
+    const outcome = await sendOrHold(ctx, entry, mode, began);
+    if (entry.route.kind !== 'takeover' || mode.pressed) return outcome;
+    const manages = outcome.status === 'landed' && (await managesNow(ctx, entry.groupId));
+    // Said to who was here as it was sent, not to somebody who opened the browser since.
+    const say = (end: SendOutcome) => {
+        if (ctx.session?.() === began) ctx.takeoverEnded?.(entry, end, manages === true);
+    };
+    if (manages !== null) {
+        say(outcome);
+        return outcome;
+    }
+    try {
+        // In the family's own sync, one that can't all be let go of ends the sync, as its own answer does.
+        return mode.inSync
+            ? await wiped(ctx, entry.groupId, began)
+            : await letGo(ctx, entry.groupId, began);
+    } finally {
+        // Over for them either way: the call's entry is gone, and nothing says it later.
+        say({ status: 'wiped' });
+    }
+}
+
+/*
+ * By the server, whoever changed the list since; without an answer, not known to. Null: they aren't in the family
+ * any more.
+ */
+async function managesNow(ctx: GroupContext, groupId: string): Promise<boolean | null> {
+    try {
+        const { members } = await ctx.api.group(groupId);
+        return members.some(
+            (at) =>
+                at.userId === ctx.userId && at.state === 'active' && at.roles.includes('members'),
+        );
+    } catch (error) {
+        return isNotMember(error) ? null : false;
+    }
+}
+
+/* Not in the family any more. Kept by the worker for now: the next sync asks again. */
+const letGo = async (
+    ctx: GroupContext,
+    groupId: string,
+    began: number | undefined,
+): Promise<SendOutcome> =>
+    (await wipeGroup(ctx, groupId, [], began))
+        ? { status: 'wiped' }
+        : { status: 'pending', reason: NOT_WIPED };
+
+async function sendOrHold(
+    ctx: GroupContext,
+    entry: OutboxEntry,
+    mode: SendMode,
+    began: number | undefined,
 ): Promise<SendOutcome> {
     // An admission goes only to the keys the admin's pin of the person holds now: resent after
     // their account changed and was checked again, it would grant the family's folders to the
@@ -727,12 +799,8 @@ async function sendLocked(
         } catch (error) {
             if (!(error instanceof GroupApiError)) throw error;
             const step = outboxStep(error.status, error.code);
-            if (step === 'wiped') {
-                // Kept by the worker for now: so is the entry, and the next sync asks again.
-                return (await wipeGroup(ctx, entry.groupId))
-                    ? { status: 'wiped' }
-                    : { status: 'pending', reason: NOT_WIPED };
-            }
+            // Kept by the worker for now: so is the entry.
+            if (step === 'wiped') return letGo(ctx, entry.groupId, began);
             if (step === 'resend' || !isRefusal(error)) {
                 // Unknown: the same bytes again, a few times now, then at the next open.
                 entry.attempts++;

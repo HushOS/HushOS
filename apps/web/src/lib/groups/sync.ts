@@ -996,7 +996,7 @@ export async function wipeGroup(
 }
 /* A wipe the worker didn't let through yet: the family is still held here, and asked about again. */
 export const NOT_WIPED = 'Some family data is still on this device. HushOS will try again.';
-async function wiped(
+export async function wiped(
     ctx: GroupContext,
     groupId: string,
     began: number | undefined,
