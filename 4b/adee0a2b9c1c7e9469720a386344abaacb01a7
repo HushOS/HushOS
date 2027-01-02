@@ -1,0 +1,71 @@
+apps/web/src/lib/api/web-writes.db.test.ts
+  s_4677cab5ae2f49::t_90a2a914a755ab 130-131
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_ae2e3a333f638d 492,496-499
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_0142ebdcbe8f05 20,100-101,129
+apps/web/src/lib/families/db-testkit.ts
+  s_4677cab5ae2f49::t_c4745aa1af9137 100-119,170-171,173,200-202,339-341
+apps/web/src/lib/families/key-changes.db.test.ts
+  s_4677cab5ae2f49::t_cd2e41492ace76 1-108
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_c449819a7af3d4 23,282
+apps/web/src/lib/trust/contacts.ts
+  s_4677cab5ae2f49::t_96ebf26ddf4ee3 115,184,199-200
+packages/crypto/src/drive/half-id.ts
+  s_4677cab5ae2f49::t_96ae772afca50e 58-73
+packages/crypto/src/drive/own-signatures.ts
+  s_4677cab5ae2f49::t_d5a97667aca484 12,47-60,74-78,167-219
+packages/crypto/src/drive/replaced-history.ts
+  s_4677cab5ae2f49::t_a768679f46d210 82-83,102-103,183,192,274-282,291-301,303-304,306
+packages/crypto/src/drive/replaced.ts
+  s_4677cab5ae2f49::t_5cfeb489f93d96 99,426
+packages/crypto/src/drive/ring.test.ts
+  s_4677cab5ae2f49::t_d10336030a0bc6 260
+packages/crypto/src/drive/ring.ts
+  s_4677cab5ae2f49::t_8855b79ad282dd 3,24,48-49,127-133,144-151,209,266,271,277-282,370-371
+packages/crypto/src/groups/group-verdicts.ts
+  s_4677cab5ae2f49::t_0554afe2e126dc 12,258-260
+packages/crypto/src/groups/kept-records.ts
+  s_4677cab5ae2f49::t_84aeefb6647112 11,15,103-104,212-219,222-225
+packages/crypto/src/groups/kept-writer.ts
+  s_4677cab5ae2f49::t_20fcd9dfb35f30 1-82
+packages/crypto/src/groups/replaced-session.ts
+  s_4677cab5ae2f49::t_8d22d8d08dda17 139-140,399
+packages/crypto/src/groups/rotation-records.ts
+  s_4677cab5ae2f49::t_e4e3d3b0427936 23-28,321-322,329-341,349-356,364-367,429-430,659-694,778-779,837-852
+packages/crypto/src/groups/rotation-testkit.ts
+  s_4677cab5ae2f49::t_60ad512777ced7 724
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_4cfc9485f87864 98,307-308,1326-1327,1360,2783-2793,2796,2850
+packages/crypto/src/protocol.ts
+  s_4677cab5ae2f49::t_fb7d2b873c485b 104-105
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_ae66fb747e7537 231,233-238,298,742-746,1447,2236,2898-2906,2932,2938,2941-2942,2949,3153,3180,3204,3283,3322-3333,3772-3774,4260,4273-4275,4367,4590-4596,4600
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_ed8b6a93106467 2143-2144
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_8657d61e4d027c 42,141,253-257,749-750,1352,7175-7176,7183,7185,7240-7253,7987-7992,8002-8003,8057,8156-8164,8167-8168,8185-8186,8269-8279
+packages/drive/src/rotation-parts.ts
+  s_4677cab5ae2f49::t_cc6eed18fcd4f8 1-2,6-16,19-21,32,35,37-41,45,48,54-59
+packages/drive/src/signed-writes.ts
+  s_4677cab5ae2f49::t_a75bfa65d36bac 3,5,25-29,36-42,64-65,89-104,106,195
+packages/drive/test/version-two.ts
+  s_4677cab5ae2f49::t_25a3587886f4d8 480-481
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4badee0a2b9c1c7e9469720a386344abaacb01a7",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
