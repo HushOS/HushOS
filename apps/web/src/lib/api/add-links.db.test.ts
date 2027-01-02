@@ -960,6 +960,11 @@ test('in a family’s folder a link goes with its document, and what it brings i
         status: 409,
         body: { code: 'stale', data: { document: { version: 1 } } },
     });
+    // Which key it is under is said with it: a device that is behind must not take it for damaged.
+    const kept = `/workspaces/${f.areaId}/documents`;
+    expect((await manager.call('GET', `${kept}/add-links`)).body).toMatchObject({
+        document: { version: 1, envelope: document.envelope, workspaceKeyVersion: 1 },
+    });
     const { ctx, details } = await sentThrough(member, made);
     expect((await manager.call('GET', '/add-links/waiting')).body).toMatchObject({ files: [] });
     const { links, opened } = await openedWith(manager, made.link);

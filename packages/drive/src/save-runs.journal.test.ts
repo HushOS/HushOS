@@ -109,9 +109,9 @@ test('another tab’s Keep between this tab’s look and its write is never undo
         account: 'me',
         runs: view,
         isLive: async () => false,
-        lookFolder: async () => {
+        isThere: async () => {
             arm();
-            return 2;
+            return true;
         },
     });
     await quietlySettled();
@@ -134,21 +134,21 @@ test('a row changed by another tab is left as that tab wrote it', async () => {
     const tabB = createIndexedDbRunJournal('runs-changed');
     await tabA.put(answered);
     const { chosen: _answer, ...offered } = answered;
-    // Tab B's own look got there first and offered it again with what it holds.
-    const { view, arm } = interleaved(tabA, () => tabB.put({ ...offered, holds: 5 }));
+    // Tab B's own look got there first and offered it again.
+    const { view, arm } = interleaved(tabA, () => tabB.put({ ...offered, at: 5 }));
     await interruptedRuns({
         exclusive: freeLock,
         current: () => true,
         account: 'me',
         runs: view,
         isLive: async () => false,
-        lookFolder: async () => {
+        isThere: async () => {
             arm();
-            return 2;
+            return true;
         },
     });
     await quietlySettled();
-    expect(await tabA.list()).toEqual([{ ...offered, holds: 5 }]);
+    expect(await tabA.list()).toEqual([{ ...offered, at: 5 }]);
 });
 
 /* A tab's Delete and Keep on one journal handle, with what it sends to the server. */

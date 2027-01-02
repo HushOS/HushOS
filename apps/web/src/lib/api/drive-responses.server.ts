@@ -409,6 +409,7 @@ const document = t.Object({
     envelope: t.String(),
     updatedAt: t.String(),
     envelopeSuite: t.Integer(),
+    workspaceKeyVersion: t.Optional(t.Integer()),
 });
 export const documentResponse = t.Object({ document: t.Nullable(document) });
 

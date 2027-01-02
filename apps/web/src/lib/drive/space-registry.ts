@@ -54,6 +54,11 @@ type Entry<C> = {
     /* Whether the family lets this person share from its folders, by its member list asked for now. */
     mayShareNow?: () => Promise<boolean>;
     /*
+     * Who isn't in the family any more, by its member list asked for now. Throws where no list was
+     * accepted, and where it doesn't have this person manage the family.
+     */
+    goneNow?: () => Promise<(userId: string) => boolean>;
+    /*
      * Where the folder is, as a search hit or a Recent row says it: the family's name and the
      * folder's own, in place of "My files" (lib/drive/everywhere.ts). Null where not known yet.
      */
@@ -269,6 +274,11 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
             const entry = entries.get(workspaceId);
             if (!entry && devices.has(workspaceId)) return false;
             return (await entry?.mayShareNow?.()) ?? true;
+        },
+        goneNow: async (workspaceId: string) => {
+            const asked = entries.get(workspaceId)?.goneNow;
+            if (!asked) throw new Error(FOLDER_GONE);
+            return asked();
         },
         waitsForKeyChange: (folder: WriteTarget) => {
             if (gone.has(folder.workspaceId)) return false;

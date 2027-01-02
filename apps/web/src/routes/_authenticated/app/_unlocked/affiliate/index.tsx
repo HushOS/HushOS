@@ -2,6 +2,7 @@ import type { AffiliatePage, AffiliatePlace } from '@hushos/billing/api';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import { Segmented, Setting, SettingsGroup, SettingsPage } from '@/components/account/settings';
+import { AddSomeone } from '@/components/affiliates/add-someone';
 import { AffiliateCode } from '@/components/affiliates/affiliate-code';
 import { EarningsStrip, ResultsTable } from '@/components/affiliates/affiliate-figures';
 import { AffiliatePeople } from '@/components/affiliates/affiliate-people';
@@ -51,7 +52,9 @@ function Affiliate({ places, stale }: { places: AffiliatePage['places']; stale: 
                         </Badge>
                     )
                 }
-            />
+            >
+                {place.canAdd && <AddSomeone key={place.id} place={place} />}
+            </PageHeader>
             <div className={pageBody}>
                 {stale}
                 {places.length > 1 && (
@@ -66,7 +69,7 @@ function Affiliate({ places, stale }: { places: AffiliatePage['places']; stale: 
                 <SettingsGroup title="Your results" outlined>
                     <ResultsTable figures={place.total} />
                 </SettingsGroup>
-                {(place.people.length > 0 || place.elsewhere) && (
+                {(place.people.length > 0 || place.invitations.length > 0 || place.elsewhere) && (
                     <AffiliatePeople
                         key={place.id}
                         title="Your people"

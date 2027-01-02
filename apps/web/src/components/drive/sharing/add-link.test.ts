@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/lib/drive/drive', () => ({ driveKeys: { all: ['drive'] } }));
+vi.mock('@/lib/drive/drive', () => ({
+    driveKeys: { all: ['drive'] },
+    formatDay: () => '22 Jan',
+}));
 vi.mock('@/lib/families/families-shell', () => ({ capabilitiesQueryOptions: {} }));
 vi.mock('@/lib/billing/queries', () => ({ storageQueryOptions: {} }));
 vi.mock('@/lib/auth/session', () => ({ sessionQueryOptions: {} }));
@@ -9,7 +12,7 @@ vi.mock('@/components/drive/drive-shell', () => ({
 }));
 
 const { firstSpace, spaceBytes, spaceChoice } = await import('@/components/drive/sharing/add-link');
-const { describeUndo } = await import('@/components/drive/sharing/add-link-words');
+const { describeAddLink, describeUndo } = await import('@/components/drive/sharing/add-link-words');
 
 const GB = 1024n ** 3n;
 const custom = (typed: string) => spaceBytes({ value: 'custom', custom: typed });
@@ -39,6 +42,30 @@ describe('the space a link may use', () => {
         expect(firstSpace(undefined).value).toBe('1');
         expect(firstSpace((50n * GB).toString()).value).toBe('5');
         expect(firstSpace((50n * GB - 1n).toString()).value).toBe('1');
+    });
+});
+
+describe('what a link’s row says', () => {
+    const link = {
+        id: 'l',
+        nodeId: 'n',
+        madeById: 'a',
+        hasPassword: false,
+        spaceLimit: null,
+        expiresAt: '2027-01-22T12:00:00.000Z',
+        useCount: 0,
+        lastUsedAt: null,
+        createdAt: '2026-12-22T12:00:00.000Z',
+        maker: null,
+    };
+    const since = '2027-01-02T12:00:00.000Z';
+    it('says of one that waits for a manager that nothing can be sent, and not of one that goes on', () => {
+        for (const after of ['removed', 'lost'] as const)
+            expect(describeAddLink({ ...link, choice: { after, since } }, false)).toMatch(
+                /^Not taking files/,
+            );
+        for (const other of [link, { ...link, choice: { after: 'left' as const, since } }])
+            expect(describeAddLink(other, false)).not.toMatch(/not taking/i);
     });
 });
 

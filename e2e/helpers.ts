@@ -13,6 +13,7 @@ import {
     type Locator,
     type Page,
     type Request,
+    type Response,
     type Worker,
 } from '@playwright/test';
 import { SQL } from 'bun';
@@ -302,6 +303,10 @@ export async function newLink(page: Page, password?: string) {
     await sheet.getByRole('button', { name: 'New link' }).click();
     const card = sheet.locator('[data-link]').nth(before);
     const copy = card.locator('button[data-url]');
+    // With links for adding files on, a folder's asks first which kind: one to view, unless told otherwise.
+    const make = sheet.getByRole('button', { name: 'Make link' });
+    await expect(copy.or(make)).toBeVisible({ timeout: 60_000 });
+    if (await make.isVisible()) await make.click();
     await expect(copy).toBeVisible({ timeout: 60_000 });
     const url = (await copy.getAttribute('data-url'))!;
     if (password) {
@@ -767,32 +772,84 @@ export async function rightClick(
  * uploading it would fail this (packages/crypto/src/drive/made.ts).
  */
 export async function holdFirstLanded(page: Page) {
-    let land!: (id: string) => void;
-    const landed = new Promise<string>((resolve) => (land = resolve));
+    let land!: (made: { id: string; upload: string }) => void;
+    const landed = new Promise<{ id: string; upload: string }>((resolve) => (land = resolve));
     let release!: () => void;
     const released = new Promise<void>((resolve) => (release = resolve));
     let first = true;
     const complete = (url: URL) => /\/api\/drive\/uploads\/[^/]+\/complete$/.test(url.pathname);
+    // The feed names the file before its own answer does, and is still bringing it in as the run is
+    // cancelled: what it asks for from the completion on waits for the clean-up (`cancel`).
+    const feed = (url: URL) => url.pathname.endsWith('/changes');
+    const filing = (url: URL) => feed(url) && url.searchParams.has('limit');
+    // The page's own poll, which hears of the file and asks for it.
+    const polled: string[] = [];
+    const poll = (response: Response) => {
+        const url = new URL(response.url());
+        if (feed(url) && !filing(url))
+            void response.text().then(
+                (page) => polled.push(page),
+                () => {},
+            );
+    };
+    page.on('response', poll);
+    let bringIn!: () => void;
+    const broughtIn = new Promise<void>((resolve) => (bringIn = resolve));
+    let held!: () => void;
+    const holding = new Promise<void>((resolve) => (held = resolve));
+    const earlier = new Set<Promise<unknown>>();
+    await page.route(filing, async (route) => {
+        if (first) {
+            // Answered before the file is completed, so it can't name it.
+            const answered = route
+                .fetch()
+                .then((response) => route.fulfill({ response }))
+                .catch(() => {});
+            earlier.add(answered);
+            return answered;
+        }
+        held();
+        await broughtIn;
+        await route.continue().catch(() => {});
+    });
     await page.route(complete, async (route) => {
         if (!first) return route.continue();
         first = false;
+        await Promise.all(earlier);
         const response = await route.fetch();
         const answer = (await response.json()) as { node: { id: string } };
-        land(answer.node.id);
+        const upload = new URL(route.request().url()).pathname.split('/').at(-2)!;
+        land({ id: answer.node.id, upload });
         await released;
         await route.fulfill({ response }).catch(() => {});
     });
     return {
         async cancel(name: string) {
             const transfers = page.locator('section[aria-label=Transfers]');
-            const id = await landed;
+            const { id, upload } = await landed;
+            await expect
+                .poll(() => polled.some((changes) => changes.includes(id)), { timeout: 30_000 })
+                .toBe(true);
+            await holding;
+            page.off('response', poll);
+            // That this upload is finished is told twice: to the queue as it cancels, then to the
+            // clean-up, which goes on to the Trash at once. Another output's answers don't count.
+            let told = 0;
+            const cleaning = page.waitForResponse(
+                (response) =>
+                    new URL(response.url()).pathname.endsWith(`/uploads/${upload}/abort`) &&
+                    response.status() === 409 &&
+                    ++told === 2,
+            );
             await transfers.getByRole('button', { name: `Cancel ${name}` }).click();
             await page.getByRole('alertdialog').getByRole('button', { name: 'Stop' }).click();
             await expect(page.getByRole('alertdialog')).toHaveCount(0);
-            release();
+            await cleaning;
+            bringIn();
             await expect(transfers).toContainText(/Cancelled\. Nothing was saved\./, {
                 timeout: 120_000,
             });
+            release();
             await page.unrouteAll({ behavior: 'ignoreErrors' });
             const database = new SQL(e2eDatabase().url);
             try {

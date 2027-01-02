@@ -56,6 +56,8 @@ use crate::drive::drive::{
 use crate::drive::kept::{judge_kept_in, KeptFamily, KeptKeys, KeptWorkspaceKey};
 use crate::drive::look::{judge_look_in, KeptLook, LookPaths};
 use crate::drive::past::{VersionRead, VersionToRead};
+use crate::drive::record_verdicts::{asked_prior, family_copy_prior, key_change_prior, lacks_half};
+use crate::drive::signature_halves::SignatureHalves;
 use crate::drive::walk_looks::{LookStep, WalkLooks};
 use crate::groups::area_batch::{AheadKeys, Unwrapped};
 use crate::groups::device_people::DevicePeople;
@@ -63,8 +65,8 @@ use crate::groups::family_shares::{EndedShare, FamilyCarry};
 use crate::groups::group_trust::{AcceptedRosters, GroupPin};
 use crate::groups::group_trust::{GroupReading, GroupVerdict, SuccessionCache};
 use crate::groups::group_verdicts::{
-    copy_prior, Closers, GroupWriter, Judge, PastSigners, RecordReader, RecordStatement, RecordVerdict,
-    ServedRecord,
+    copy_prior, Closers, GroupWriter, Judge, JudgedRecord, PastSigners, RecordReader, RecordStatement,
+    RecordVerdict, ServedRecord,
 };
 use crate::groups::groups::{area_key_commitment, area_root_check, area_write_version};
 use crate::groups::replaced_look::{Asking, Ground, PutBack, Waiting};
@@ -1546,6 +1548,7 @@ impl State {
         workspace_id: &str,
         reader: RecordReader,
         writers: Vec<GroupWriter>,
+        halves: Option<Arc<SignatureHalves>>,
         cache: Option<Arc<SuccessionCache>>,
     ) -> Judge {
         let reading = match self.chains.get(group_id) {
@@ -1559,6 +1562,7 @@ impl State {
             .map(|areas| areas.iter().map(|(at, area)| (at.clone(), area.version)).collect())
             .unwrap_or_default();
         Judge::new(group_id.to_string(), workspace_id.to_string(), reading, areas, reader, writers, cache)
+            .with_halves(halves)
     }
 }
 
@@ -1566,7 +1570,7 @@ impl State {
 fn record_node(statement: &RecordStatement) -> (&str, &str) {
     match statement {
         RecordStatement::Metadata { statement } => (&statement.workspace_id, &statement.node_id),
-        RecordStatement::Version { statement } => (&statement.workspace_id, &statement.node_id),
+        RecordStatement::Version { statement, .. } => (&statement.workspace_id, &statement.node_id),
     }
 }
 
@@ -2225,12 +2229,14 @@ impl AreaLedger {
     /// the family's folders is handed out then, so nothing new opens to be
     /// judged until a chain is committed again. `reader` must be the
     /// unlocked account ([`AreaLedger::open_account`]). `cache` is the
-    /// session's, shared across calls.
+    /// session's, shared across calls. `halves` are those asked for by
+    /// [`crate::signature_half_ids`]: a record in version 2 whose half isn't
+    /// there is unchecked.
     ///
     /// ```
     /// use hushos_core::*;
     /// let seed = random_bytes(32)?;
-    /// let me = TrustedKeys { current: signing_public_key(seed.clone())?, retired: vec![], seen: false };
+    /// let me = TrustedKeys { current: signing_public_key(seed.clone())?, retired: vec![], seen: false, only_version2: vec![] };
     /// let statement = MetadataStatement {
     ///     workspace_id: "80558a81-8dfc-8914-8447-0417b55e2ec5".into(),
     ///     node_id: "0e0e0e0e-0000-4000-8000-000000000002".into(), kind: NodeKind::File, metadata_version: 1,
@@ -2243,10 +2249,10 @@ impl AreaLedger {
     /// let ledger = AreaLedger::new();
     /// let account = "00000001-abcd-4abc-8abc-abcdefabcdef";
     /// ledger.open_account(account.into(), me.current.clone(), vec![9u8; 32])?;
-    /// let reader = RecordReader { user_id: account.into(), keys: me };
+    /// let reader = RecordReader { user_id: account.into(), keys: me, identities: vec![] };
     /// // A folder no family opened here: no family speaks for it.
     /// let refused = ledger
-    ///     .record_verdict("0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), reader, vec![], record, None)
+    ///     .record_verdict("0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), reader, vec![], record, None, None)
     ///     .unwrap_err();
     /// assert_eq!(refused.to_string(), NOT_THIS_FAMILYS);
     /// # Ok::<(), hushos_core::CoreError>(())
@@ -2258,17 +2264,46 @@ impl AreaLedger {
         writers: Vec<GroupWriter>,
         record: ServedRecord,
         cache: Option<Arc<SuccessionCache>>,
+        halves: Option<Arc<SignatureHalves>>,
     ) -> CoreResult<RecordVerdict> {
-        let (judge, node_key) = {
+        let mut found = self.record_verdicts(group_id, reader, writers, vec![record], cache, halves)?;
+        Ok(found.remove(0).verdict)
+    }
+
+    /// [`AreaLedger::record_verdict`] of every record of a page, in their
+    /// order, each writer's trust looked up once. All of them are of the
+    /// family's folder the first one names; `writers` has everybody any of
+    /// them names. With each comes what a file in content suite 4 is opened
+    /// by ([`crate::content_checked`]).
+    pub fn record_verdicts(
+        &self,
+        group_id: String,
+        reader: RecordReader,
+        writers: Vec<GroupWriter>,
+        records: Vec<ServedRecord>,
+        cache: Option<Arc<SuccessionCache>>,
+        halves: Option<Arc<SignatureHalves>>,
+    ) -> CoreResult<Vec<JudgedRecord>> {
+        let (judge, node_keys) = {
             let state = self.lock();
             state.check_reader(&reader)?;
-            let (workspace_id, node_id) = record_node(&record.statement);
-            state.check_family(&group_id, workspace_id)?;
-            let node_key =
-                record.key_epoch.and_then(|epoch| state.key_at_epoch(workspace_id, node_id, epoch));
-            (state.judge(&group_id, workspace_id, reader, writers, cache), node_key)
+            let Some(first) = records.first() else { return Ok(vec![]) };
+            let (folder, _) = record_node(&first.statement);
+            state.check_family(&group_id, folder)?;
+            let mut node_keys = Vec::with_capacity(records.len());
+            for record in &records {
+                let (workspace_id, node_id) = record_node(&record.statement);
+                if workspace_id != folder {
+                    return Err(refused(NOT_THIS_FAMILYS));
+                }
+                let key = record.key_epoch.and_then(|epoch| state.key_at_epoch(folder, node_id, epoch));
+                node_keys.push(key.map(Zeroizing::new));
+            }
+            (state.judge(&group_id, folder, reader, writers, halves, cache), node_keys)
         };
-        Ok(judge.record(&record, node_key.map(Zeroizing::new)))
+        // Outside the lock: a page of signatures takes its time.
+        let judged = |(record, key)| JudgedRecord::of(record, judge.record(record, key));
+        Ok(records.iter().zip(node_keys).map(judged).collect())
     }
 
     /// Who may close a past key in this family folder, before a walk that
@@ -2291,7 +2326,7 @@ impl AreaLedger {
             let state = self.lock();
             state.check_reader(&reader)?;
             state.check_family(&group_id, &workspace_id)?;
-            (state.generation, state.judge(&group_id, &workspace_id, reader.clone(), writers, cache))
+            (state.generation, state.judge(&group_id, &workspace_id, reader.clone(), writers, None, cache))
         };
         // Outside the lock: a chain of successions takes its time.
         let signing_public_key = reader.keys.current.clone();
@@ -2314,6 +2349,7 @@ impl AreaLedger {
     /// one too. In a drive that is no family's, [`crate::version_read`].
     /// `restore_as` is as [`AreaLedger::copy_form`] has it: by the keys the
     /// server kept of somebody who is gone nothing is signed otherwise.
+    #[allow(clippy::too_many_arguments)]
     pub fn version_read(
         &self,
         group_id: String,
@@ -2322,35 +2358,40 @@ impl AreaLedger {
         version: VersionToRead,
         key_epoch: u64,
         cache: Option<Arc<SuccessionCache>>,
+        halves: Option<Arc<SignatureHalves>>,
     ) -> CoreResult<VersionRead> {
-        let kept = writers.iter().any(|writer| writer.gone && writer.served.is_some());
+        let kept = writers.iter().any(|writer| writer.gone);
         let (judge, signing, node_key) = {
             let state = self.lock();
             state.check_reader(&reader)?;
             state.check_family(&group_id, &version.workspace_id)?;
             let node_key = state.key_at_epoch(&version.workspace_id, &version.node_id, key_epoch);
             let judge = || {
-                let (reader, writers, cache) = (reader.clone(), writers.clone(), cache.clone());
-                state.judge(&group_id, &version.workspace_id, reader, writers, cache)
+                let (reader, writers) = (reader.clone(), writers.clone());
+                state.judge(&group_id, &version.workspace_id, reader, writers, halves.clone(), cache.clone())
             };
             (judge(), kept.then(|| judge().signing()), node_key)
         };
         let of = &version.version;
+        let record_at = |epoch: Option<u64>| ServedRecord {
+            statement: version.record_statement(),
+            key_epoch: Some(epoch.unwrap_or(key_epoch)),
+            envelope: of.envelope.clone(),
+            signer: of.signer.clone(),
+            signature: of.signature.clone(),
+            rekey: of.rekey.clone(),
+        };
         let verdict = |judge: &Judge, key: Option<&Zeroizing<Vec<u8>>>, epoch: Option<u64>| {
-            let record = ServedRecord {
-                statement: RecordStatement::Version { statement: version.statement() },
-                key_epoch: Some(epoch.unwrap_or(key_epoch)),
-                envelope: of.envelope.clone(),
-                signer: of.signer.clone(),
-                signature: of.signature.clone(),
-                rekey: of.rekey.clone(),
-            };
-            judge.record(&record, key.cloned())
+            judge.record(&record_at(epoch), key.cloned())
         };
         let node_key = node_key.map(Zeroizing::new);
         let read = |by: &Judge| {
             let said = |key: Option<&Zeroizing<Vec<u8>>>, epoch| verdict(by, key, epoch);
-            version.read(node_key.as_ref(), &|id| by.list_signer(id), said, Judge::prior_of)
+            let prior = |said: &RecordVerdict| {
+                let is_short = lacks_half(&record_at(None), said, halves.as_deref());
+                Judge::prior_of(said).filter(|_| !is_short)
+            };
+            version.read(node_key.as_ref(), &|id| by.list_signer(id), said, prior)
         };
         let mut found = read(&judge);
         if let Some(signing) = signing {
@@ -2375,7 +2416,7 @@ impl AreaLedger {
     /// ```
     /// use hushos_core::*;
     /// let seed = random_bytes(32)?;
-    /// let me = TrustedKeys { current: signing_public_key(seed.clone())?, retired: vec![], seen: false };
+    /// let me = TrustedKeys { current: signing_public_key(seed.clone())?, retired: vec![], seen: false, only_version2: vec![] };
     /// let statement = MetadataStatement {
     ///     workspace_id: "80558a81-8dfc-8914-8447-0417b55e2ec5".into(),
     ///     node_id: "0e0e0e0e-0000-4000-8000-000000000002".into(), kind: NodeKind::File, metadata_version: 1,
@@ -2388,10 +2429,10 @@ impl AreaLedger {
     /// let ledger = AreaLedger::new();
     /// let account = "00000001-abcd-4abc-8abc-abcdefabcdef";
     /// ledger.open_account(account.into(), me.current.clone(), vec![9u8; 32])?;
-    /// let reader = RecordReader { user_id: account.into(), keys: me };
+    /// let reader = RecordReader { user_id: account.into(), keys: me, identities: vec![] };
     /// // No family chain committed here: nothing is copied out on its word.
     /// let refused = ledger
-    ///     .copy_form("0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), reader, vec![], record, None)
+    ///     .copy_form("0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), reader, vec![], record, None, None)
     ///     .unwrap_err();
     /// assert_eq!(refused.to_string(), NOT_THIS_FAMILYS);
     /// # Ok::<(), hushos_core::CoreError>(())
@@ -2403,56 +2444,56 @@ impl AreaLedger {
         writers: Vec<GroupWriter>,
         record: ServedRecord,
         cache: Option<Arc<SuccessionCache>>,
+        halves: Option<Arc<SignatureHalves>>,
     ) -> CoreResult<Integrity> {
-        let (judge, node_key) = {
-            let state = self.lock();
-            state.check_reader(&reader)?;
-            let (workspace_id, node_id) = record_node(&record.statement);
-            let listed =
-                state.chains.get(&group_id).is_some_and(|chain| chain.area_keys.contains_key(workspace_id));
-            if !listed {
-                return Err(refused(NOT_THIS_FAMILYS));
-            }
-            state.check_family(&group_id, workspace_id)?;
-            let node_key =
-                record.key_epoch.and_then(|epoch| state.key_at_epoch(workspace_id, node_id, epoch));
-            (state.judge(&group_id, workspace_id, reader, writers, cache).signing(), node_key)
-        };
-        let node_key = node_key.map(Zeroizing::new);
-        let verdict = match (&record.rekey, record.key_epoch) {
-            (Some(rekey), Some(key_epoch)) => {
-                let checked = judge.rekeyed(
-                    &record.statement,
-                    key_epoch,
-                    &record.envelope,
-                    rekey,
-                    record.signer.as_deref(),
-                    node_key.as_ref().map(|key| key.to_vec()),
-                );
-                // Bytes that do not bind to the writer's record: re-sealed, never vouched for.
-                if checked.bound != Some(true) {
-                    return Ok(Integrity::Resealed);
-                }
-                checked.origin.verdict
-            }
-            // A re-keyed record without its epoch: its signature columns are the walker's, so
-            // nothing about its writer can be judged. Unchecked, and not copied.
-            (Some(_), None) => GroupVerdict::Unchecked,
-            (None, _) => {
-                judge
-                    .signed(
-                        &record.statement,
-                        &record.envelope,
-                        record.signer.as_deref(),
-                        record.signature.as_deref(),
-                    )
-                    .verdict
-            }
-        };
-        if matches!(verdict, GroupVerdict::KeyConflict | GroupVerdict::FormerMember) {
-            return Ok(Integrity::Resealed);
+        let held = halves.clone();
+        let verdict = self.verdict_to_sign(&group_id, reader, writers, &record, cache, halves)?;
+        // A re-keyed record without its epoch: its signature columns are the walker's, so nothing about its writer can
+        // be judged.
+        if record.rekey.is_some() && record.key_epoch.is_none() {
+            return copy_prior(GroupVerdict::Unchecked);
         }
-        copy_prior(verdict)
+        family_copy_prior(&record, &verdict, held.as_deref())
+    }
+
+    /// How something a person asks for in a family folder (a rename, a new
+    /// version's name) signs a record again: [`crate::record_prior`] there,
+    /// refused as that one is. It is judged here and never by a verdict made
+    /// for a screen, which may rest on the keys the server kept of somebody who
+    /// is gone. For the folder and the reader as [`AreaLedger::copy_form`].
+    pub fn record_prior(
+        &self,
+        group_id: String,
+        reader: RecordReader,
+        writers: Vec<GroupWriter>,
+        record: ServedRecord,
+        cache: Option<Arc<SuccessionCache>>,
+        halves: Option<Arc<SignatureHalves>>,
+    ) -> CoreResult<Integrity> {
+        let held = halves.clone();
+        let verdict = self.verdict_to_sign(&group_id, reader, writers, &record, cache, halves)?;
+        asked_prior(&record, &verdict, held.as_deref())
+    }
+
+    /// The same of a name that goes back within a key change
+    /// ([`crate::WalkLooks::checked`]) or after one. Only the folder and the
+    /// reader are refused as there: one that can't be told, in either version,
+    /// or that a half is missing of, its writer's or that of whoever changed
+    /// its keys, is `Resealed`, as in [`crate::key_change_priors`]. Every other record a
+    /// family's key change locks again keeps its writer's signature whoever
+    /// they are, so nobody asks this of one ([`AreaLedger::rotate_node`]).
+    pub fn key_change_prior(
+        &self,
+        group_id: String,
+        reader: RecordReader,
+        writers: Vec<GroupWriter>,
+        record: ServedRecord,
+        cache: Option<Arc<SuccessionCache>>,
+        halves: Option<Arc<SignatureHalves>>,
+    ) -> CoreResult<Integrity> {
+        let held = halves.clone();
+        let verdict = self.verdict_to_sign(&group_id, reader, writers, &record, cache, halves)?;
+        Ok(key_change_prior(&record, &verdict, held.as_deref()))
     }
 
     /// The server took the batch: each node's fresh key is its own, the key it replaced its previous one.
@@ -2665,6 +2706,37 @@ impl AreaLedger {
         Ok(())
     }
 
+    /*
+     * What something in a family folder is signed by: the record judged as `Judge::signing` has it, never as a screen
+     * shows it. Only in a folder the family's committed chain lists.
+     */
+    fn verdict_to_sign(
+        &self,
+        group_id: &str,
+        reader: RecordReader,
+        writers: Vec<GroupWriter>,
+        record: &ServedRecord,
+        cache: Option<Arc<SuccessionCache>>,
+        halves: Option<Arc<SignatureHalves>>,
+    ) -> CoreResult<RecordVerdict> {
+        let (judge, node_key) = {
+            let state = self.lock();
+            state.check_reader(&reader)?;
+            let (workspace_id, node_id) = record_node(&record.statement);
+            let listed =
+                state.chains.get(group_id).is_some_and(|chain| chain.area_keys.contains_key(workspace_id));
+            if !listed {
+                return Err(refused(NOT_THIS_FAMILYS));
+            }
+            state.check_family(group_id, workspace_id)?;
+            let node_key =
+                record.key_epoch.and_then(|epoch| state.key_at_epoch(workspace_id, node_id, epoch));
+            let judge = state.judge(group_id, workspace_id, reader, writers, halves, cache);
+            (judge.signing(), node_key.map(Zeroizing::new))
+        };
+        Ok(judge.record(record, node_key))
+    }
+
     /* One node of a walk with its records, its carried grants sealed again by `granter`: none is judged here. */
     /* What opens a page of kept envelopes in a family folder that can be written now. */
     /* What a look needs of the ledger (replaced_look.rs), all of one moment. */
@@ -2674,6 +2746,7 @@ impl AreaLedger {
         workspace_id: &str,
         reader: RecordReader,
         writers: Vec<GroupWriter>,
+        halves: Option<Arc<SignatureHalves>>,
         cache: Option<Arc<SuccessionCache>>,
     ) -> CoreResult<Ground> {
         let (keys, family) = self.page_keys(workspace_id)?;
@@ -2690,7 +2763,7 @@ impl AreaLedger {
             keys,
             family,
             // What goes back is signed by what it says.
-            judge: state.judge(group_id, workspace_id, reader, writers, cache).signing(),
+            judge: state.judge(group_id, workspace_id, reader, writers, halves, cache).signing(),
         })
     }
 
@@ -3625,7 +3698,8 @@ impl AreaLedger {
         let held = ledger.lock();
         held.check_family(group_id, workspace_id)?;
         let cache = Some(Arc::clone(&people.cache));
-        let judge = held.judge(group_id, workspace_id, people.reader.clone(), people.writers.clone(), cache);
+        let judge =
+            held.judge(group_id, workspace_id, people.reader.clone(), people.writers.clone(), None, cache);
         Ok((Arc::clone(ledger), judge))
     }
 
@@ -3736,6 +3810,8 @@ impl AreaLedger {
 pub(crate) mod tests {
     use super::*;
     use crate::drive::drive::{node_open, node_wrap, previous_root_key_wrap};
+    use crate::drive::record_signature::{record_signature_pack, RecordSignature, SignatureForm, WriterKind};
+    use crate::drive::record_verdicts::RECORD_UNSURE;
     use crate::groups::group_trust::{accept_rosters, GroupAnchor, RosterChain};
     use crate::groups::groups::tests::{
         area_key_at, group_seed_at, ml_dsa_keys, reader, Person, AREA, AREA_SEED, GROUP, OTHER_AREA_SEED,
@@ -4606,7 +4682,12 @@ pub(crate) mod tests {
             self.people[n - 1].user_id.clone()
         }
         fn keys(&self, n: usize) -> TrustedKeys {
-            TrustedKeys { current: signing_public_key(self.seed(n)).unwrap(), retired: vec![], seen: false }
+            TrustedKeys {
+                current: signing_public_key(self.seed(n)).unwrap(),
+                retired: vec![],
+                seen: false,
+                only_version2: vec![],
+            }
         }
         /* Person `n`'s ledger: the account opened, the area writable at version 2, its top level opened. */
         fn ledger(&self, n: usize) -> Arc<AreaLedger> {
@@ -4618,7 +4699,7 @@ pub(crate) mod tests {
             ledger
         }
         fn reader(&self, n: usize) -> RecordReader {
-            RecordReader { user_id: self.id(n), keys: self.keys(n) }
+            RecordReader { user_id: self.id(n), keys: self.keys(n), identities: vec![] }
         }
         /* Every member as a writer: their identity and links loaded, their personal keys known too. */
         fn writers(&self) -> Vec<GroupWriter> {
@@ -4638,6 +4719,9 @@ pub(crate) mod tests {
                         links: Some(vec![]),
                         personal: Some(self.keys(n)),
                         gone: false,
+                        kept: None,
+                        keys_signature: None,
+                        pin: None,
                     }
                 })
                 .collect()
@@ -4931,7 +5015,7 @@ pub(crate) mod tests {
         for (index, version) in rotated.versions.iter().enumerate() {
             let n = u32::from_str_radix(&version.version_id[24..], 16).unwrap();
             out.push(served(
-                RecordStatement::Version { statement: version_statement(n) },
+                RecordStatement::Version { statement: version_statement(n), content_root: None },
                 &version.record,
                 &origins[index + 1],
             ));
@@ -4964,12 +5048,8 @@ pub(crate) mod tests {
         records: Vec<ServedRecord>,
         reader: usize,
     ) -> Vec<RecordVerdict> {
-        records
-            .into_iter()
-            .map(|record| {
-                ledger.record_verdict(GROUP.into(), f.reader(reader), f.writers(), record, None).unwrap()
-            })
-            .collect()
+        let found = ledger.record_verdicts(GROUP.into(), f.reader(reader), f.writers(), records, None, None);
+        found.unwrap().into_iter().map(|judged| judged.verdict).collect()
     }
     fn side(verdict: GroupVerdict, via: bool) -> GroupIntegrity {
         GroupIntegrity { verdict, via: via.then(|| GROUP.to_string()) }
@@ -4981,11 +5061,25 @@ pub(crate) mod tests {
         RecordVerdict::Signed { verdict: side(verdict, false) }
     }
 
+    /* A signature in version 2 by its form, whose other half isn't here. */
+    pub(super) fn without_its_half() -> Vec<u8> {
+        record_signature_pack(RecordSignature {
+            form: SignatureForm::Written,
+            writer: WriterKind::Account,
+            version: 2,
+            link_id: None,
+            origin_version: None,
+            held: false,
+            signature: vec![9; 64],
+        })
+        .unwrap()
+    }
+
     /* A plain record of version `n` as a listing serves it, signer and signature as given. */
     fn plain(f: &Family, n: u32, signer: Option<usize>, signed_by: Option<usize>) -> ServedRecord {
         let version = version_by(f, n, &key(1), signed_by);
         ServedRecord {
-            statement: RecordStatement::Version { statement: version_statement(n) },
+            statement: RecordStatement::Version { statement: version_statement(n), content_root: None },
             key_epoch: Some(1),
             envelope: version.envelope,
             signer: signer.map(|who| f.id(who)),
@@ -5066,7 +5160,7 @@ pub(crate) mod tests {
         ledger.rotate_commit(AREA.into(), vec![node(FILE)]);
         // A row not yet walked is read with the node's key at its own epoch (the previous one now).
         let before = ServedRecord {
-            statement: RecordStatement::Version { statement: version_statement(2) },
+            statement: RecordStatement::Version { statement: version_statement(2), content_root: None },
             key_epoch: Some(2),
             envelope: carried.envelope.clone(),
             signer: carried.signer.clone(),
@@ -5074,7 +5168,7 @@ pub(crate) mod tests {
             rekey: carried.rekey.clone(),
         };
         assert_eq!(
-            ledger.record_verdict(GROUP.into(), f.reader(4), f.writers(), before, None).unwrap(),
+            ledger.record_verdict(GROUP.into(), f.reader(4), f.writers(), before, None, None).unwrap(),
             rekeyed(side(GroupVerdict::Verified, true), side(GroupVerdict::Verified, true), Some(true))
         );
         let reading = reading_ledger(&f, &rotated, 3, 1);
@@ -5173,22 +5267,45 @@ pub(crate) mod tests {
         let record = plain(&f, 1, Some(2), Some(2));
         // Another reader, or this account's id with another key: refused.
         assert_eq!(
-            message(ledger.record_verdict(GROUP.into(), f.reader(4), f.writers(), record.clone(), None)),
+            message(ledger.record_verdict(
+                GROUP.into(),
+                f.reader(4),
+                f.writers(),
+                record.clone(),
+                None,
+                None
+            )),
             NOT_THIS_ACCOUNT
         );
-        let posing = RecordReader { user_id: f.id(1), keys: f.keys(2) };
+        let posing = RecordReader { user_id: f.id(1), keys: f.keys(2), identities: vec![] };
         assert_eq!(
-            message(ledger.record_verdict(GROUP.into(), posing.clone(), f.writers(), record.clone(), None)),
+            message(ledger.record_verdict(
+                GROUP.into(),
+                posing.clone(),
+                f.writers(),
+                record.clone(),
+                None,
+                None
+            )),
             NOT_THIS_ACCOUNT
         );
         assert_eq!(
-            message(ledger.copy_form(GROUP.into(), posing, f.writers(), record.clone(), None)),
+            message(ledger.copy_form(GROUP.into(), posing, f.writers(), record.clone(), None, None)),
             NOT_THIS_ACCOUNT
+        );
+        // One of another folder among them, which this family has no word on.
+        let elsewhere = MetadataStatement { workspace_id: node(1), ..meta_statement() };
+        let other =
+            ServedRecord { statement: RecordStatement::Metadata { statement: elsewhere }, ..record.clone() };
+        let page = vec![record.clone(), other];
+        assert_eq!(
+            message(ledger.record_verdicts(GROUP.into(), f.reader(1), f.writers(), page, None, None)),
+            NOT_THIS_FAMILYS
         );
         // Before the account is opened, nothing is judged or walked; a lock forgets it.
         ledger.clear();
         assert_eq!(
-            message(ledger.record_verdict(GROUP.into(), f.reader(1), f.writers(), record, None)),
+            message(ledger.record_verdict(GROUP.into(), f.reader(1), f.writers(), record, None, None)),
             NO_ACCOUNT
         );
         assert_eq!(message(ledger.rotate_node(AREA.into(), file, 2, f.seed(1))), NO_ACCOUNT);
@@ -5709,7 +5826,7 @@ pub(crate) mod tests {
         let reading = reading_ledger(&f, &rotated, 2, 4);
         let records = served_after(&f, &file, &rotated, 2, 1);
         let verdict_of = |ledger: &AreaLedger, reader: usize, record: ServedRecord| {
-            ledger.record_verdict(GROUP.into(), f.reader(reader), f.writers(), record, None)
+            ledger.record_verdict(GROUP.into(), f.reader(reader), f.writers(), record, None, None)
         };
         // The node key at another epoch than the record's, or no epoch at all: nothing confirmed.
         for epoch in [Some(5), None] {
@@ -5726,6 +5843,7 @@ pub(crate) mod tests {
                 f.reader(4),
                 f.writers(),
                 records[1].clone(),
+                None,
                 None
             )),
             NOT_THIS_FAMILYS
@@ -5770,7 +5888,7 @@ pub(crate) mod tests {
         let reading = reading_ledger(&f, &rotated, 2, 4);
         let records = served_after(&f, &file, &rotated, 2, 1);
         let form = |record: &ServedRecord, writers: Vec<GroupWriter>| {
-            reading.copy_form(GROUP.into(), f.reader(4), writers, record.clone(), None)
+            reading.copy_form(GROUP.into(), f.reader(4), writers, record.clone(), None, None)
         };
         assert_eq!(form(&records[0], f.writers()), Ok(Integrity::Resealed), "a removed member's name");
         assert_eq!(form(&records[1], f.writers()), Ok(Integrity::Verified));
@@ -5817,11 +5935,44 @@ pub(crate) mod tests {
         assert_eq!(form(&records[1], writers(true)), Ok(Integrity::Verified), "the listed keys");
         // Whatever it kept of their keys says more on screen, and changes nothing of what is signed by it.
         let kept = f.writers_kept();
-        let read = reading.record_verdict(GROUP.into(), f.reader(4), kept.clone(), replaced.clone(), None);
+        let read =
+            reading.record_verdict(GROUP.into(), f.reader(4), kept.clone(), replaced.clone(), None, None);
         assert_eq!(read, Ok(RecordVerdict::Signed { verdict: side(GroupVerdict::Verified, true) }));
         assert_eq!(form(&replaced, kept.clone()), Ok(Integrity::Resealed));
+        // A rename, and a name that goes back in a key change, judge it themselves: neither takes the screen's word.
+        type Act = fn(
+            &AreaLedger,
+            String,
+            RecordReader,
+            Vec<GroupWriter>,
+            ServedRecord,
+            Option<Arc<SuccessionCache>>,
+            Option<Arc<SignatureHalves>>,
+        ) -> CoreResult<Integrity>;
+        let act = |act: Act, record: &ServedRecord, writers: Vec<GroupWriter>| {
+            act(&reading, GROUP.into(), f.reader(4), writers, record.clone(), None, None)
+        };
+        let acts: [Act; 2] = [AreaLedger::record_prior, AreaLedger::key_change_prior];
+        for again in acts {
+            assert_eq!(act(again, &replaced, kept.clone()), Ok(Integrity::Resealed));
+            assert_eq!(act(again, &records[1], f.writers()), Ok(Integrity::Verified));
+            // One in version 1 that can't be told now holds up neither.
+            assert_eq!(act(again, &replaced, writers(false)), Ok(Integrity::Resealed));
+            assert_eq!(act(again, &no_epoch, f.writers()), Ok(Integrity::Resealed));
+        }
+        // In version 2 it stops what a person asks for, and never a key change.
+        let halved = ServedRecord { signature: Some(without_its_half()), ..replaced.clone() };
+        assert_eq!(message(act(AreaLedger::record_prior, &halved, f.writers())), RECORD_UNSURE);
+        assert_eq!(act(AreaLedger::key_change_prior, &halved, f.writers()), Ok(Integrity::Resealed));
+        // So for a stranger's: without its other half nobody has looked at it.
+        let stranger = Some("99999999-9999-4999-8999-999999999999".to_string());
+        let theirs = ServedRecord { signer: stranger, ..halved };
+        for asked in [AreaLedger::record_prior, AreaLedger::copy_form] {
+            assert_eq!(message(act(asked, &theirs, f.writers())), RECORD_UNSURE);
+        }
+        assert_eq!(act(AreaLedger::key_change_prior, &theirs, f.writers()), Ok(Integrity::Resealed));
         // Nor of what goes back of what a key change replaced.
-        let ground = reading.replaced_ground(GROUP, AREA, f.reader(4), kept, None).unwrap();
+        let ground = reading.replaced_ground(GROUP, AREA, f.reader(4), kept, None, None).unwrap();
         let ServedRecord { statement, envelope, signer, signature, .. } = &replaced;
         let said = ground.judge.signed(statement, envelope, signer.as_deref(), signature.as_deref());
         assert_eq!(said.verdict, GroupVerdict::UnknownSigner);
@@ -5832,12 +5983,16 @@ pub(crate) mod tests {
                 f.reader(4),
                 f.writers(),
                 records[1].clone(),
+                None,
                 None
             )),
             NOT_THIS_FAMILYS
         );
         reading.uncommit(GROUP.into(), false);
         assert_eq!(message(form(&records[1], f.writers())), NOT_THIS_FAMILYS);
+        for again in acts {
+            assert_eq!(message(act(again, &records[1], f.writers())), NOT_THIS_FAMILYS);
+        }
     }
 
     /* ---------------------------------------------------------------- */

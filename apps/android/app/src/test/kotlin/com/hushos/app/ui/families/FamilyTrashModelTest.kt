@@ -187,7 +187,7 @@ class FamilyTrashModelTest {
         val own = "drive/workspaces/${server.workspace}/trash"
         val calls = listOf<Pair<String, suspend (FamiliesModel, FamilySession, (Throwable) -> Unit) -> Unit>>(
             own to { model, session, failed -> model.refreshOwnTrash(session, failed) },
-            "$own/empty" to { model, session, failed -> assertTrue(model.drainOwnTrash(session, failed)) },
+            "$own/empty" to { model, session, failed -> assertTrue(model.drainOwnTrash(session, com.hushos.app.data.drive.TrashShown.EVERYTHING, failed)) },
         )
         val inner = server.extraRoutes!!
         for ((route, call) in calls) {
@@ -268,7 +268,7 @@ class FamilyTrashModelTest {
                 200 to org.json.JSONObject().put("purged", 100).put("remaining", 900)
             } else inner(method, segments, query, body)
         }
-        assertTrue(runBlocking { model.drainOwnTrash(session) { throw it } })
+        assertTrue(runBlocking { model.drainOwnTrash(session, com.hushos.app.data.drive.TrashShown.EVERYTHING) { throw it } })
         assertEquals(2, sends)
     }
 

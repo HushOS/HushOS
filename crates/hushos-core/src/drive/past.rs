@@ -9,17 +9,21 @@
 //! `fixtures/past-cases.json` hold the twins to one answer. Change neither
 //! alone.
 
-use crate::drive::content_reading::content_suite_known;
+use crate::drive::content_reading::{content_suite_known, JudgedRoot};
 use crate::drive::drive::{version_envelope_len, version_open, version_reseal, ContentKey, VersionContext};
 use crate::drive::history::{
     key_id_of, list_by, HistoryEntry, ListHeld, ListSigner, KEY_ID_BYTES, LISTED_BYTES,
 };
+use crate::drive::record_signature::record_signature_read;
 use crate::drive::replaced::{By, ReplacedWait};
 use crate::drive::ring::{
     digest_of, line_of, list_of, own_list_signer, ById, FileAt, HeldKey, NamedKey, PastRepair, Secret, MOST,
 };
+use crate::drive::row_verdict::version_two_integrity;
+use crate::drive::signature_halves::is_longer;
+use crate::drive::signed_records::Asked;
 use crate::groups::group_trust::GroupIntegrity;
-use crate::groups::group_verdicts::{RecordReader, RecordVerdict};
+use crate::groups::group_verdicts::{RecordReader, RecordStatement, RecordVerdict};
 use crate::groups::rotation_records::{RotatingVersion, ServedRekey};
 use crate::primitives::bytes::{decode, expect_len, SecretBytes};
 use crate::primitives::error::{input, CoreError, CoreResult};
@@ -27,7 +31,9 @@ use crate::primitives::signatures::{
     signable, version_integrity, version_reseal_sign, Integrity, ServedOrigin, TrustedKeys, VersionStatement,
     MAX_SAFE_INTEGER,
 };
+use crate::trust::only_version2::SigningIdentity;
 use serde::Deserialize;
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 /* ------------------------------------------------------------------ */
@@ -535,6 +541,9 @@ pub struct VersionToRead {
     pub plaintext_size: Option<u64>,
     /// The past key an earlier version is under.
     pub past_key: Option<PastKey>,
+    /// As in [`RecordStatement::Version`].
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub content_root: Option<String>,
 }
 
 /// A version opened and checked.
@@ -545,6 +554,9 @@ pub struct VersionRead {
     pub content: Option<ContentKey>,
     /// What its own signature says.
     pub verdict: RecordVerdict,
+    /// As in [`crate::JudgedRecord`].
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub root: Option<Arc<JudgedRoot>>,
     /// Of one under a past key.
     pub listed: Option<Listed>,
     /// Whether the verdict counts. One under a past key that isn't on its list
@@ -573,6 +585,11 @@ impl VersionToRead {
             object_id: self.version.object_id.clone(),
             content_suite: self.version.content_suite,
         }
+    }
+
+    /* What its record is judged by, and its root taken from. */
+    pub(crate) fn record_statement(&self) -> RecordStatement {
+        RecordStatement::Version { statement: self.statement(), content_root: self.content_root.clone() }
     }
 
     /* Under the file's present key, or the past one it is served with. */
@@ -632,6 +649,9 @@ impl VersionToRead {
             None => verdict(node_key, None),
         };
         let listed = past.map(|past| past.listed);
+        // Nothing goes back while something that is missing, such as the other half of a signature in version 2, could
+        // change what is said of its writer. `prior` sees to that. Of one that isn't on its key's list nothing could:
+        // it goes back as nobody's, whatever its signature says, so there no half is asked for.
         let restore_as = match listed {
             None | Some(Listed::Listed) => prior(&verdict),
             Some(Listed::Unlisted) => Some(Integrity::Resealed),
@@ -643,6 +663,7 @@ impl VersionToRead {
         VersionRead {
             content: opened.and_then(Result::ok),
             verdict,
+            root: JudgedRoot::of(&self.record_statement()),
             listed,
             confirmed: listed.is_none_or(|listed| listed == Listed::Listed),
             restore_as,
@@ -655,18 +676,23 @@ const NOTHING_OPENS: &str = "This item could not be opened. It may be damaged.";
 
 /// Who closes the past keys of a drive that is no family's: its owner. Their
 /// keys as far as they are here, `whole` where none can be missing, which is
-/// so for this account's own.
+/// so for this account's own. `identities` are then those of [`RecordReader`].
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DriveOwner {
     pub user_id: String,
     pub keys: Option<TrustedKeys>,
     pub whole: bool,
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    pub identities: Vec<SigningIdentity>,
 }
 
 /// A version of a file in a drive that is no family's, opened under
 /// `node_key`, the file's present key (or the past one that key opens), and
 /// checked. `signer` is what this account trusts of whoever signed the record.
+/// One signed in version 2 is unchecked here, and `restore_as` none, unless it
+/// isn't on its key's list or the signature is damaged:
+/// [`crate::drive_record_verdicts`] says who wrote it.
 /// In a family folder, [`crate::AreaLedger::version_read`].
 ///
 /// ```
@@ -690,9 +716,10 @@ pub struct DriveOwner {
 /// };
 /// let file = VersionToRead {
 ///     workspace_id: workspace_id.into(), node_id: node_id.into(), version, plaintext_size: None, past_key: None,
+///     content_root: None,
 /// };
-/// let keys = TrustedKeys { current: signing_public_key(seed)?, retired: vec![], seen: false };
-/// let owner = DriveOwner { user_id: me.into(), keys: Some(keys.clone()), whole: true };
+/// let keys = TrustedKeys { current: signing_public_key(seed)?, retired: vec![], seen: false, only_version2: vec![] };
+/// let owner = DriveOwner { user_id: me.into(), keys: Some(keys.clone()), whole: true, identities: vec![] };
 /// let read = version_read(file, node_key.into(), Some(keys), owner);
 /// assert_eq!(read.content.unwrap().plaintext_size, 5);
 /// // Under the file's present key: no list has to name it.
@@ -709,24 +736,45 @@ pub fn version_read(
 ) -> VersionRead {
     let node_key = Zeroizing::new(node_key.to_vec());
     let signer_of = |user_id: &str| {
-        let DriveOwner { user_id: owner_id, keys, whole } = &owner;
-        let Some(keys) = keys.clone() else {
+        let DriveOwner { user_id: owner_id, keys, whole, identities } = owner.clone();
+        let Some(keys) = keys else {
             let theirs = owner_id.eq_ignore_ascii_case(user_id);
             return if theirs { ListSigner::Unchecked } else { ListSigner::Nobody };
         };
-        match own_list_signer(&RecordReader { user_id: owner_id.clone(), keys }, user_id) {
-            ListSigner::Known { keys, .. } => ListSigner::Known { keys, links_loaded: *whole },
+        match own_list_signer(&RecordReader { user_id: owner_id, keys, identities }, user_id) {
+            ListSigner::Known { keys, .. } => ListSigner::Known { keys, links_loaded: whole },
             other => other,
         }
     };
     let of = &version.version;
+    let signed = |verdict| RecordVerdict::Signed { verdict: GroupIntegrity { verdict, via: None } };
+    // The owner's own record goes by what their identities show, as the list does.
+    let signer = signer.map(|keys| {
+        let DriveOwner { user_id, identities, .. } = owner.clone();
+        let is_theirs = of.signer.as_ref().is_some_and(|id| id.eq_ignore_ascii_case(&user_id));
+        if is_theirs {
+            RecordReader { user_id, keys, identities }.trusted()
+        } else {
+            keys
+        }
+    });
+    // Neither the pair of keys nor the half that one in version 2 needs is given here, and either could change what is
+    // said of its writer, whoever that is.
+    if let Some(signature) = of.signature.as_deref().filter(|signature| is_longer(signature)) {
+        let statement = version.record_statement();
+        let (known, signer_id) = (signer.map(|_| None), of.signer.as_deref());
+        let found =
+            version_two_integrity(&statement, &of.envelope, signer_id, signature, Asked::Proof(None), known);
+        // One that is damaged has no other half to wait for: nothing changes that it is nobody's.
+        let prior = record_signature_read(signature.to_vec()).is_err().then_some(Integrity::Resealed);
+        return version.read(Some(&node_key), &signer_of, |_, _| signed(found.into()), |_| prior);
+    }
     // By its legacy signature, as a personal drive's records are read everywhere.
     let integrity = version_integrity(signer, version.statement(), of.envelope.clone(), of.signature.clone());
-    let verdict = GroupIntegrity { verdict: integrity.into(), via: None };
     version.read(
         Some(&node_key),
         &signer_of,
-        |_, _| RecordVerdict::Signed { verdict },
+        |_, _| signed(integrity.into()),
         |_| Some(integrity).filter(|integrity| *integrity != Integrity::Unchecked),
     )
 }

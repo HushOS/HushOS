@@ -717,6 +717,7 @@ public final class DriveAPI: Sendable {
         }
         let (status, data) = try await send(try mutation("/workspaces/\(workspaceId)/purge-batch", body: ["made": items]))
         if status == 413 || status == 422 { throw TrashBatch.Unsupported() }
+        if status == 409, (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "files-waiting" { throw TrashBatch.FilesWaiting() }
         return try TrashBatch.answers(status: status, data: data, session: session.tag)
     }
 
@@ -736,8 +737,9 @@ public final class DriveAPI: Sendable {
         try await perform(try mutation("/workspaces/\(workspaceId)/versions/discard-superseded", body: upTo.map { ["upTo": $0] } ?? [:]), as: EmptyTrashResult.self, worded: true)
     }
 
-    public func emptyTrash(workspaceId: String) async throws -> EmptyTrashResult {
-        try await perform(try mutation("/workspaces/\(workspaceId)/trash/empty", body: [:]), as: EmptyTrashResult.self)
+    /* One batch of what was `shown` of the Trash. A page that isn't HushOS's is no answer here either. */
+    func emptyTrash(workspaceId: String, _ shown: TrashShown) async throws -> EmptyTrashResult {
+        try await perform(try mutation("/workspaces/\(workspaceId)/trash/empty", body: shown.upTo.map { ["upTo": $0] } ?? [:]), as: EmptyTrashResult.self, worded: true)
     }
 
     /* Deletes an earlier version now rather than when its time is over; the current one is never touched. */

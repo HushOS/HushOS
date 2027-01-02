@@ -249,6 +249,16 @@ extension OnFakeDrive {
         try isWhole(server, shelf)
     }
 
+    /* One signed in version 2, whose other half nobody here has, goes back too, re-sealed. Fails if the item waits for it. */
+    @Test func aNameInVersionTwoGoesBackReSealed() async throws {
+        let b = try await bench()
+        try b.server.inVersionTwo(b.server.g)
+        try b.server.renamedBy(Self.carol, b.server.g, to: nil)
+        await look(b.vault, b.shelf, in: b.server.workspace)
+        #expect(try b.server.record(b.server.g) == "g.txt")
+        #expect(b.server.statements["rename:" + b.server.g] == "resealed")
+    }
+
     /*
      * A folder nobody can say the right key of: its first name never opened, its key was swapped, renamed under that, then replaced
      * by one that opens for nobody. Nothing is put back or said; the key change opens what is inside with whichever key it had.
@@ -1174,6 +1184,9 @@ extension OnFakeDrive {
         #expect(words(again, 1) != nil)
         again.remove([ref(1)])
         #expect(words(again, 1) == nil && words(RestoredMarks(session: session, folder: folder, now: now), 1) == nil)
+        // The Trash emptied. Fails if what was spared loses its mark: still there, standing elsewhere, or nobody can tell.
+        again.emptied([ref(2), ref(3), ref(4)], still: [ref(3)], standings: [ref(2): .absent, ref(3): .removed, ref(4): .removed])
+        #expect(words(again, 2) != nil && words(again, 3) != nil && words(again, 4) == nil)
         // Two thousand at most, the oldest first to go.
         for n in 10 ..< 10 + RestoredMarks.most { again.add(RestoredItem(ref: ref(n), by: nil), now: now) }
         #expect(words(again, 2) == nil && words(again, 10) != nil)

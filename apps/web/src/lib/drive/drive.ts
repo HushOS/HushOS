@@ -30,7 +30,7 @@ import {
     onGuardMovedElsewhere,
 } from '@/lib/trust/contacts';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
-import { driveApi, linkApi, reportApi, viaLink, writeGate } from '@/lib/drive/drive-api';
+import { driveApi, linkApi, reportApi, signWith, viaLink, writeGate } from '@/lib/drive/drive-api';
 import { keyChangeWords } from '@/lib/families/key-change-words';
 import { asShown } from '@/lib/drive/as-shown';
 import { asSaved } from '@/lib/drive/saved-here';
@@ -53,6 +53,7 @@ import {
 } from '@/lib/drive/listing-cache';
 export { putListed } from '@/lib/drive/listing-cache';
 import { copyNames } from '@/lib/drive/free-name';
+import { linksSeen } from '@/lib/drive/links-seen';
 import { createSpaceRegistry } from '@/lib/drive/space-registry';
 import {
     buildingAcross,
@@ -94,6 +95,11 @@ export function onKeptSaid(listener: KeptSaid) {
     return () => void keptListeners.delete(listener);
 }
 
+signWith({
+    asNow: (signatures) => authClient.rpc('driveSignatures', { signatures }),
+    renew: () => renewIdentity(unlockedUser()),
+    keep: (signatures) => authClient.rpc('driveSignaturesKeep', { signatures }),
+});
 export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     // The drive it opens is this account's own, a personal drive: its new folders need not ask for epochs.
     lowEpochs: true,
@@ -126,6 +132,7 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     viaLink,
     reportApi,
     openSettingsKey: (userId, create) => marksKeyReady(userId, create, null),
+    linksSeen: linksSeen(() => authClient.store.getState().unlockedUserId),
     ledger: sharingLedger(() => authClient.store.getState().unlockedUserId),
 });
 // A lock, an unlock or a sign-out: no write's rows are held over from the session before.
@@ -178,6 +185,8 @@ export const refusedNow = spaces.refusedNow;
 /* Whether this person may share `node`, by its family's member list asked for now (always, outside a family). */
 export const mayShareNow = (node: Pick<DriveNode, 'workspaceId'>) =>
     spaces.mayShareNow(node.workspaceId);
+/* Who isn't in a family folder's family any more, by its member list asked for now: for its managers' devices. */
+export const goneNow = spaces.goneNow;
 /*
  * Whether a folder is in someone else's drive, reached through a share: neither this account's own
  * workspace nor a family folder's, open here or forgotten. Not known while Drive is shut.

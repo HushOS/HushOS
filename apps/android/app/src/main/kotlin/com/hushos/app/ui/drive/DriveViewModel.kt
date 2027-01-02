@@ -2,6 +2,7 @@ package com.hushos.app.ui.drive
 
 import kotlinx.coroutines.Job
 import com.hushos.app.data.drive.RemovalShown
+import com.hushos.app.data.drive.TrashShown
 import com.hushos.app.data.vault.ChangesShown
 import com.hushos.app.data.editor.holdsDraft
 import com.hushos.app.data.editor.holdsPicture
@@ -102,6 +103,7 @@ import com.hushos.app.data.drive.requireAtHead
 import com.hushos.app.data.platform.WriteMarks
 import com.hushos.app.data.UploadOutput
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.distinctUntilChanged
 import com.hushos.app.data.drive.recentFromDevice
 import com.hushos.app.data.photos.PhotoRowNow
@@ -205,7 +207,9 @@ data class TransferItem(
     val waiting: Boolean = false,
     /* A family upload waiting out a key change in its folder (SaveRecord): its row says so. */
     val keyChange: Boolean = false,
-    /* Stops a queued transfer; null for the ones that run in the app. */
+    /* It waits until the server made room for it (MakingRoom): its row says so. */
+    val makingRoom: Boolean = false,
+    /* Stops a queued transfer, or a copy; null for the others that run in the app. */
     val cancel: (() -> Unit)? = null,
     /* Why a transfer failed (the server's words for a refusal). */
     val message: String? = null,
@@ -583,8 +587,6 @@ data class RestoreProblem(
  */
 /* A write that didn't happen for want of a connection. */
 private const val APP_LOCK_NOT_ON = "App lock couldn’t be turned on. Free up some space, then try again."
-private const val TRASH_EMPTIED = "Trash emptied"
-private const val TRASH_LEFT = "Some items are still in the Trash. Try again."
 private const val OFFLINE_WRITE = "You’re offline. Try again once you’re connected."
 
 /* How many folders a family tag's view lists, at most, to find items this session hasn't opened yet. */
@@ -639,6 +641,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 sharesEnded = emptySet()
                 endedTold = emptySet()
                 endQuestions = EndQuestions()
+                // Its reader closes with it.
+                endCopies()
                 photos.leave(field)
                 value?.let { photos.isOf(it.api.session.origin) }
                 lastPictures.clear()
@@ -1167,6 +1171,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 }
                 val shown = infos.filter { it.state != androidx.work.WorkInfo.State.CANCELLED && it.state != androidx.work.WorkInfo.State.FAILED && it.id !in hidden }
                 val keyChanges = withContext(Dispatchers.IO) { shown.filter { com.hushos.app.data.TransferQueue.waitsForKeyChange(context, it) }.mapTo(HashSet()) { it.id } }
+                val rooms = withContext(Dispatchers.IO) { shown.filter { com.hushos.app.data.TransferQueue.waitsForRoom(context, it) }.mapTo(HashSet()) { it.id } }
                 val items = failedRows + shown.map { info ->
                     val tag = { prefix: String -> info.tags.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix) }
                     val file = tag("file:")
@@ -1177,7 +1182,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                         fraction = if (info.state == androidx.work.WorkInfo.State.SUCCEEDED) 1f else info.progress.getFloat("fraction", 0f),
                         done = finished, failed = failed,
                         waiting = info.state == androidx.work.WorkInfo.State.ENQUEUED || info.state == androidx.work.WorkInfo.State.BLOCKED,
-                        keyChange = info.id in keyChanges,
+                        keyChange = info.id in keyChanges, makingRoom = info.id in rooms,
                         cancel = if (finished) null else ({ com.hushos.app.data.TransferQueue.cancel(context, info.id, file) }),
                         message = if (failed) info.outputData.getString("message") ?: "The transfer failed." else null,
                         node = tag("node:"),
@@ -2083,6 +2088,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         keepsWork()
         archiveBrowse?.close()
         letGoCopies()
+        endCopies()
         // The model going (not a rotation, which keeps it): the editor's session closes, its text and its work with it.
         endTextEdit()
         runCatching { connectivity.unregisterNetworkCallback(network) }
@@ -2091,9 +2097,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         super.onCleared()
     }
 
-    private fun begin(kind: String, name: String, node: String? = null, waiting: Boolean = false): String {
+    private fun begin(kind: String, name: String, node: String? = null, waiting: Boolean = false, cancel: (() -> Unit)? = null): String {
         val id = java.util.UUID.randomUUID().toString()
-        _state.update { it.copy(transfers = it.transfers + TransferItem(id, kind, name, 0f, node = node, waiting = waiting)) }
+        _state.update { it.copy(transfers = it.transfers + TransferItem(id, kind, name, 0f, node = node, waiting = waiting, cancel = cancel)) }
         return id
     }
 
@@ -2113,11 +2119,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 )
             })
         }
-        // Finished rows linger so the result is seen, then go once everything is done; a failure stays with its reason.
-        viewModelScope.launch {
-            kotlinx.coroutines.delay(4000)
-            _state.update { s -> if (s.transfers.all { it.done }) s.copy(transfers = s.transfers.filter { it.failed }) else s }
-        }
+        tidyFinished()
+    }
+
+    /* Finished rows linger so the result is seen, then go once everything is done; a failure stays with its reason. */
+    private fun tidyFinished() = viewModelScope.launch {
+        kotlinx.coroutines.delay(4000)
+        _state.update { s -> if (s.transfers.all { it.done }) s.copy(transfers = s.transfers.filter { it.failed }) else s }
     }
 
     /* Takes a row off the panel: a failure dismissed, or a kept copy that only failed for being offline. */
@@ -2878,13 +2886,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * The app starts or comes to the front: a server that no longer served this version is asked again, and what waited for that
-     * goes on once it does (AppUpdate, TransferQueue.goOn).
+     * goes on once it does (AppUpdate, TransferQueue.goOn). So does what waits for room, which is asked about at once.
      */
     suspend fun askAboutUpdate() {
         val origin = vault?.api?.session?.origin ?: return
         withContext(Dispatchers.IO) {
             com.hushos.app.data.platform.AppUpdate.ask(origin)
             runCatching { com.hushos.app.data.TransferQueue.goOn(context) }
+            runCatching { com.hushos.app.data.TransferQueue.askForRoom(context) }
         }
     }
 
@@ -3793,15 +3802,23 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /*
-     * What emptying My files' Trash takes, for a question asked where the Trash isn't on screen: what changed on the server first,
-     * as a pull does, since the list may be made from this phone's catalogue. Null where either went unanswered: an earlier list counts nothing.
+     * My files' Trash as it is now, for the question before it is emptied: the server deletes what it holds, whatever is listed here.
+     * The figures beside the question are then these too, and with nothing in it the list is read again, and how much is free.
      */
-    suspend fun trashToEmpty(): EmptyTrashPlan? {
-        val session = families.begin() ?: return null
-        if (!sync(quiet = true) || !families.refreshOwnTrash(session) { if (it is DriveRefused) unloaded(session.owner) }) return null
-        val now = state.value
-        return now.trashes[TrashPlace.Mine]?.takeIf { it.loaded }?.let { trash -> EmptyTrashPlan.of(trash.list) { trashRefused(now, it) } }
+    suspend fun trashNow(): TrashShown {
+        val session = families.begin() ?: return TrashShown.EVERYTHING
+        val shown = figuresNow(session)?.let(TrashShown::of) ?: return TrashShown.EVERYTHING
+        if (shown.nothing) { session.owner.trashMoved(); refreshTrash(); refreshAccount() }
+        return shown
     }
+
+    /* What takes room, asked for now, and then shown in Settings too; null without an answer, or once `session` is over. */
+    private suspend fun figuresNow(session: com.hushos.app.ui.families.FamilySession): StorageBreakdown? = readFigures(session)?.also(::showFigures)
+
+    private suspend fun readFigures(session: com.hushos.app.ui.families.FamilySession): StorageBreakdown? =
+        families.inVault(session) { ofDrive { it.api.storage(it.workspaceId) } }?.getOrNull()
+
+    private fun showFigures(now: StorageBreakdown) = _state.update { it.copy(storage = now) }
 
     /* This account's tags, then each family folder's that this phone can open (`familyTagPlaces`). */
     fun refreshTags() = viewModelScope.launch {
@@ -4729,7 +4746,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun discardEarlierVersions(shown: RemovalShown, session: com.hushos.app.ui.families.FamilySession): Boolean {
         val stands = { families.current(session) }
         val removed = EarlierVersions.remove(shown, stands, batch = { of -> families.inVault(session) { it.discardEarlierVersions(of, stands) } },
-            figures = { families.inVault(session) { ofDrive { it.api.storage(it.workspaceId) } }?.getOrNull()?.also { now -> _state.update { it.copy(storage = now) } } })
+            figures = { figuresNow(session) })
         if (removed is EarlierVersions.Removed.Over) return false
         refreshStorage(); refreshAccount()
         if (removed is EarlierVersions.Removed.Unsure) { notify(EarlierVersions.UNSURE); return false }
@@ -4765,25 +4782,33 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /*
-     * Not enough room: empties My files' Trash in the server's batches, all of it, as its question said. Over as soon as that is, and
-     * what didn't fit then (`waiting`) goes again, as on the iPhone: the server says what fits, so no upload waits for Settings'
-     * figures or the invite, which are only read again. It goes on when the sheet closes.
+     * Empties My files' Trash of what was `shown`, in the server's batches: the list here may lack some of it, and hold what came since.
+     * It goes on when its screen or sheet closes. `forRoom`: the uploads that waited for room as it was pressed. They go again at once:
+     * the server says what fits, so none waits for the list, Settings' figures or the invite, which are only read again. The next one
+     * can begin once the list and the figures are here, so that neither comes late over what that one says, or after `afterMs`: figures
+     * that take longer are never shown.
      */
-    fun makeRoom(waiting: Set<String>) = viewModelScope.launch {
+    fun emptyOwnTrash(shown: TrashShown, forRoom: Set<String> = emptySet()) = viewModelScope.launch {
         val place = TrashPlace.Mine
-        if (state.value.trashes[place]?.emptying != null) return@launch
+        if (shown.nothing || state.value.trashes[place]?.emptying != null) return@launch
         val run = beginTrash(place) ?: return@launch
-        updateTrash(place) { it.copy(emptying = 0 to TrashRuns.tops(it.list.rows).size) }
-        val left = families.drainOwnTrash(run.session) { requestFailed(it, null) }
+        updateTrash(place) { it.copy(emptying = 0 to 0) }
+        val left = families.drainOwnTrash(run.session, shown) { requestFailed(it, null) }
         // Said by the server, so it stands before anything is read again, and if that fails.
-        if (!left && stands(run)) families.ownTrashEmptied()
-        settleTrash(run)
+        if (!left && stands(run)) families.ownTrashEmptied(shown)
+        if (stands(run)) { roomMade(forRoom); refreshAccount() }
+        val settled = viewModelScope.launch { settleTrash(run) }
+        // The server leaves what came or, held to the question, changed since, and only newer figures tell of that.
+        val figures = viewModelScope.async { readFigures(run.session) }
+        val now = withTimeoutOrNull(afterMs) { settled.join(); figures.await() }
+        if (stands(run)) now?.let(::showFigures)
         if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(emptying = null) }
         if (!stands(run)) return@launch
-        if (!left) notify(TRASH_EMPTIED) else if (!state.value.unreachable) notify(TRASH_LEFT)
-        refreshAccount()
-        roomMade(waiting)
+        if (!left || now?.trashItems == 0) notify(TrashWords.emptied(now)) else if (!state.value.unreachable) notify("Some items are still in the Trash. Try again.")
     }
+
+    /* The longest an emptied Trash waits for its list and figures before it can be emptied again. */
+    private val afterMs = 10_000L
 
     /* What didn't fit as room was asked for, and still waits, goes again. Never by itself into somebody else's drive. */
     private fun roomMade(waiting: Set<String>) = noRoom(waiting).filter { !it.intoShare }.forEach { it.retry?.invoke() }
@@ -4919,6 +4944,27 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun cut(items: List<Opened>) = _state.update { it.copy(clipboard = items to true) }
     fun clearClipboard() = _state.update { it.copy(clipboard = null) }
 
+    /*
+     * A copy in one drive, which waits (`room`) where the server has no room yet: its row says so, and Cancel there ends the whole paste
+     * at any moment. What was copied by then stays. It holds up nothing else meanwhile, unlike `write`: it may wait for hours. Whether
+     * the paste goes on.
+     */
+    private suspend fun copyHere(name: String, folder: String, room: com.hushos.app.data.transfers.RoomWait, block: (Vault) -> Unit): Boolean {
+        val ticket = begin("copy", name, cancel = room::end)
+        room.making = { now -> _state.update { s -> s.copy(transfers = s.transfers.map { if (it.id == ticket) it.copy(makingRoom = now) else it }) } }
+        var reason: String? = null
+        var stopped = false
+        val from = vault
+        val ok = writing(folder, { reason = it }) { vault -> try { block(vault) } catch (ended: com.hushos.app.data.transfers.RoomWaitEnded) { stopped = true; throw ended } }
+        if (!stopped) { finish(ticket, failed = !ok, message = reason); return true }
+        // Said at once; what was copied by then is listed after, as a write's is, and only where it was copied.
+        drop(ticket)
+        tidyFinished()
+        notify(if (room.made == 0) "Stopped" else "Stopped. ${room.made} copied")
+        viewModelScope.launch { if (vault === from) writing(folder, {}) {} }
+        return false
+    }
+
     /* Cut items move; copied ones are duplicated, folder trees node by node. */
     fun paste(folder: String) = viewModelScope.launch {
         val (all, cut) = state.value.clipboard ?: return@launch
@@ -4930,26 +4976,37 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Named together, by what is there before the first lands: a photo and its video keep one name.
         var names: List<String>? = null
         fun nameOf(index: Int, vault: Vault) = (names ?: vault.copyNames(items.map { it.name }, folder).also { names = it })[index]
-        for ((index, item) in items.withIndex()) {
-            val sameDrive = item.node.workspaceId == targetWorkspace
-            if (cut && sameDrive) { move(item, folder).join(); continue }
-            // A cut into or out of someone's share is refused before anything is read: Copy is the route there.
-            if (cut && io({}) { it.mayMove(item.id, folder, item.node.workspaceId) } == false) { notify(com.hushos.app.data.vault.SHARE_MOVE_REFUSED); continue }
-            val ticket = begin("copy", item.name)
-            var reason: String? = null
-            if (sameDrive) finish(ticket, failed = !write(folder, { reason = it }) { it.copy(item.id, folder, nameOf(index, it)) }, message = reason)
-            else if (cut) {
-                // Between one's own files and a family folder: one server step per file (`moveOf`), never a copy then a trash.
-                val ok = write(folder, { reason = it }) { vault -> vault.moveAcross(item.id, folder, item.node.workspaceId) { fraction -> progress(ticket, fraction) } }
-                finish(ticket, failed = !ok, message = reason)
-                if (ok) _state.update { s -> s.copy(recents = s.recents.filter { it.id != item.id }, latest = s.latest.filter { it.id != item.id }) }
-                item.node.parentId?.let { refresh(it) }
-            } else {
-                // Across drives (into a shared folder) the object is fetched and uploaded again.
-                val ok = write(folder, { reason = it }) { vault -> vault.copyAcross(item.id, folder, nameOf(index, vault)) { fraction -> progress(ticket, fraction) } }
-                finish(ticket, failed = !ok, message = reason)
+        val from = vault
+        val room = com.hushos.app.data.transfers.RoomWait()
+        // This model going ends a wait too.
+        val leaves = viewModelScope.launch { try { kotlinx.coroutines.awaitCancellation() } finally { room.end() } }
+        try {
+            for ((index, item) in items.withIndex()) {
+                // Locked or signed out during a wait: the rest isn't the next session's to paste.
+                if (vault !== from) return@launch
+                val sameDrive = item.node.workspaceId == targetWorkspace
+                if (cut && sameDrive) { move(item, folder).join(); continue }
+                // A cut into or out of someone's share is refused before anything is read: Copy is the route there.
+                if (cut && io({}) { it.mayMove(item.id, folder, item.node.workspaceId) } == false) { notify(com.hushos.app.data.vault.SHARE_MOVE_REFUSED); continue }
+                if (sameDrive) {
+                    if (copyHere(item.name, folder, room) { it.copy(item.id, folder, nameOf(index, it), room = room) }) continue
+                    return@launch
+                }
+                val ticket = begin("copy", item.name)
+                var reason: String? = null
+                if (cut) {
+                    // Between one's own files and a family folder: one server step per file (`moveOf`), never a copy then a trash.
+                    val ok = write(folder, { reason = it }) { vault -> vault.moveAcross(item.id, folder, item.node.workspaceId) { fraction -> progress(ticket, fraction) } }
+                    finish(ticket, failed = !ok, message = reason)
+                    if (ok) _state.update { s -> s.copy(recents = s.recents.filter { it.id != item.id }, latest = s.latest.filter { it.id != item.id }) }
+                    item.node.parentId?.let { refresh(it) }
+                } else {
+                    // Across drives (into a shared folder) the object is fetched and uploaded again.
+                    val ok = write(folder, { reason = it }) { vault -> vault.copyAcross(item.id, folder, nameOf(index, vault)) { fraction -> progress(ticket, fraction) } }
+                    finish(ticket, failed = !ok, message = reason)
+                }
             }
-        }
+        } finally { leaves.cancel() }
     }
 
     fun trashAll(items: List<Opened>) = viewModelScope.launch { trashBatch(items) }
@@ -5112,26 +5169,48 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * no preview yet"; Android has no viewer, so it says no app opens it and offers Send a copy
      * (the file is already here, so the share sheet opens at once).
      */
-    fun noApp(uri: Uri, file: Leaving) = notify("No app here opens “${file.name}”. Send a copy instead.", action = "Send a copy") {
-        com.hushos.app.ui.sendFiles(context, listOf(uri to file), this)
+    fun noApp(uri: Uri, file: Leaving) {
+        notify("No app here opens “${file.name}”. Send a copy instead.", action = "Send a copy") { com.hushos.app.ui.sendFiles(context, listOf(uri to file), this) }
+        // The notice has the copy as long as it is up, and from now on: whoever asked for it lets go next.
+        val use = useCopy(uri)
+        viewModelScope.launch { kotlinx.coroutines.delay(NOTICE_MS) }.invokeOnCompletion { use?.close() }
     }
 
     /* A Markdown file, opened in HushOS's own viewer instead of whichever app claims text (openWith). */
     fun read(uri: Uri, file: Leaving, workspace: String?, marked: Pair<Opened, VersionListView>? = null, again: Boolean = false) {
-        _state.update { it.copy(reading = Reading(uri, file, workspace, marked = marked, again = again)) }
+        show(Reading(uri, file, workspace, marked = marked, again = again))
         // The versions may have been read again while its copy came down.
         settleReading()
     }
-    fun closeReading() = _state.update { it.copy(reading = null) }
+    fun closeReading() = show(null)
+
+    /* What the reader shows, and its own use of it: the next one's is taken before the last one's ends. */
+    private var readUse: com.hushos.app.data.drive.CopyUse? = null
+    private fun show(read: Reading?) {
+        val before = readUse
+        readUse = read?.let { useCopy(it.uri) }
+        _state.update { it.copy(reading = read) }
+        before?.close()
+    }
+
+    internal fun useCopy(uri: Uri) = com.hushos.app.data.drive.DecryptedCopies.use(context.cacheDir, uri.pathSegments)
+
+    /* Its session or the model goes: what the reader shows, and what is left of a download. */
+    private fun endCopies() {
+        readUse?.close()
+        readUse = null
+        com.hushos.app.data.drive.DecryptedCopies.brokeOff(null)
+    }
 
     /*
      * The reader can't show what it holds: a file somebody tapped goes to another app, one read again by itself never does, nor a copy that
      * isn't there to be read (`missing`), which no other app could read either.
      */
     fun unreadable(from: Context, open: Reading, missing: Boolean) {
-        closeReading()
         if (missing) notify("Couldn’t open “${open.name}”. Try again.")
         else if (open.again) notify(com.hushos.app.data.vault.VersionWords.CHANGED) else com.hushos.app.ui.openElsewhere(from, open.uri, open.file, this)
+        // Last: the way out has its own hold by now.
+        closeReading()
     }
 
     /* Whether the file is still called what the open copy is, and of its type. */
@@ -5177,19 +5256,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             var unfit = false
             var overtaken = false
             val copy = fetchAgain(open, row, overtaken = { overtaken = true; looks > 1 }) { unfit = true }
-            if (state.value.reading != waiting || closeRenamed(open, copy?.row ?: row)) return@launch
-            if (copy != null && current(newest(copy.row), copy.file.version)) return@launch read(copy.uri, copy.file, copy.row.node.workspaceId, again = true)
-            if ((copy != null || overtaken) && looks > 1) return@launch readEdited(listOf(copy?.row ?: row), looks - 1)
-            closeReading()
-            // Why a copy didn't come was said as it failed.
-            if (copy != null || unfit) notify(com.hushos.app.data.vault.VersionWords.CHANGED)
+            copy.use {
+                if (state.value.reading != waiting || closeRenamed(open, copy?.row ?: row)) return@launch
+                if (copy != null && current(newest(copy.row), copy.file.version)) return@launch read(copy.uri, copy.file, copy.row.node.workspaceId, again = true)
+                if ((copy != null || overtaken) && looks > 1) return@launch readEdited(listOf(copy?.row ?: row), looks - 1)
+                closeReading()
+                // Why a copy didn't come was said as it failed.
+                if (copy != null || unfit) notify(com.hushos.app.data.vault.VersionWords.CHANGED)
+            }
         }
     }
 
     /* Open in another app, from a file's menu in a list: its copy, to whichever app Android picks. */
     fun openInAnotherApp(item: Opened) {
         viewModelScope.launch {
-            downloadOpened(item, way = com.hushos.app.ui.sharing.RunAsk.Way.OPEN)?.let { (uri, _, file) -> com.hushos.app.ui.openElsewhere(context, uri, file, this@DriveViewModel) }
+            downloadOpened(item, way = com.hushos.app.ui.sharing.RunAsk.Way.OPEN)?.use { (uri, _, file) -> com.hushos.app.ui.openElsewhere(context, uri, file, this@DriveViewModel) }
         }
     }
 
@@ -5281,8 +5362,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val markdown = com.hushos.app.data.editor.MarkdownDocument
         // Another app's page can't say what it shows, so it is said before a copy is made to go there.
         if (!markdown.handles(file.name, file.mime) || (entry.size ?: Long.MAX_VALUE) > markdown.LIMIT) return _state.update { it.copy(olderAsk = entry) }
-        val uri = handOn(entry, null) ?: return
-        _state.update { it.copy(reading = Reading(uri, file, entry.workspaceId, older = true)) }
+        handOn(entry, null)?.use { show(Reading(it.uri, file, entry.workspaceId, older = true)) }
     }
     /* A kept file known to be older while the app waits for its update: from this phone all the same, and said. */
     fun openKeptOlder(entry: Offline.Entry, item: Opened) {
@@ -5291,7 +5371,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun closeOlderAsk() = _state.update { it.copy(olderAsk = null) }
     fun openOlder(entry: Offline.Entry) {
         closeOlderAsk()
-        viewModelScope.launch { handOn(entry, com.hushos.app.ui.sharing.RunAsk.Way.OPEN)?.let { com.hushos.app.ui.openElsewhere(context, it, leaving(entry), this@DriveViewModel) } }
+        viewModelScope.launch { handOn(entry, com.hushos.app.ui.sharing.RunAsk.Way.OPEN)?.use { com.hushos.app.ui.openElsewhere(context, it.uri, leaving(entry), this@DriveViewModel) } }
     }
 
     /* Back online: the file as it is now takes the older copy's place, unless that was closed meanwhile. */
@@ -5319,7 +5399,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (!Offline.isHere(context, entry) || showKeptArchive(entry) || showKeptViewer(entry, among)) return
         viewModelScope.launch {
             val way = if (com.hushos.app.ui.readsHere(leaving(entry), entry.size)) null else com.hushos.app.ui.sharing.RunAsk.Way.OPEN
-            handOn(entry, way)?.let { com.hushos.app.ui.openWith(context, it, leaving(entry), this@DriveViewModel, entry.workspaceId) }
+            handOn(entry, way)?.use { com.hushos.app.ui.openWith(context, it.uri, leaving(entry), this@DriveViewModel, entry.workspaceId) }
         }
     }
 
@@ -5540,6 +5620,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * accepted again.
      */
     override fun closeArchiveIn(workspaces: Set<String>, nodes: Set<String>) {
+        // A reader that closed with them lets go of its copy too.
+        show(state.value.reading)
         // Edit was only just asked for: nothing of it opens now.
         if (toEdit?.let { item -> workspaces.any { it.equals(item.node.workspaceId, ignoreCase = true) } } == true) toEdit = null
         val subject = state.value.archive ?: return
@@ -6225,26 +6307,33 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * words otherwise. Null, and said, when nothing is handed on. `way`: how it leaves HushOS, asked about first where it should
      * be, so that nothing readable is made of a file that stays (null: HushOS shows the copy itself).
      */
-    suspend fun handOn(entry: Offline.Entry, way: com.hushos.app.ui.sharing.RunAsk.Way?, file: Leaving = leaving(entry)): Uri? {
+    suspend fun handOn(entry: Offline.Entry, way: com.hushos.app.ui.sharing.RunAsk.Way?, file: Leaving = leaving(entry)): KeptCopyFile? {
         val vault = vault ?: return null
         if (way != null && !addLinks.mayLeave(listOf(file), way)) return null
         fun mayLeave() = vault.keptMayLeave(entry.workspaceId, entry.id)
-        val copy = if (!mayLeave()) null else withContext(Dispatchers.IO) { com.hushos.app.data.transfers.attempt { vault.openedCopy(entry) } }
-        val made = copy?.getOrNull()
-        if (this.vault !== vault) return null
-        if (made == null || !mayLeave()) {
-            notify(if (mayLeave()) "Couldn’t open “${entry.name}”. ${(copy?.exceptionOrNull() as? com.hushos.app.data.drive.PhoneFull)?.message ?: "Try again."}" else com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
-            return null
-        }
-        return FileProvider.getUriForFile(context, "${context.packageName}.shared", made)
+        var use: com.hushos.app.data.drive.CopyUse? = null
+        var ready: KeptCopyFile? = null
+        try {
+            val copy = if (!mayLeave()) null else withContext(Dispatchers.IO) {
+                com.hushos.app.data.transfers.attempt { vault.openedCopy(entry).also { use = it } }
+            }
+            val made = copy?.getOrNull()
+            if (this.vault !== vault) return null
+            if (made == null || !mayLeave()) {
+                notify(if (mayLeave()) "Couldn’t open “${entry.name}”. ${(copy?.exceptionOrNull() as? com.hushos.app.data.drive.PhoneFull)?.message ?: "Try again."}" else com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+                return null
+            }
+            return KeptCopyFile(FileProvider.getUriForFile(context, "${context.packageName}.shared", made.file), made).also { ready = it }
+        } finally { if (ready == null) use?.close() }
     }
 
     /* The kept copy a viewer page or an archive shows, to another app (Send a copy): asked about first where it should be, and only while it may still leave and is still kept as it goes. */
     fun sendKept(entry: Offline.Entry) {
         viewModelScope.launch {
-            val uri = handOn(entry, com.hushos.app.ui.sharing.RunAsk.Way.SEND) ?: return@launch
-            com.hushos.app.ui.sendFiles(context, listOf(uri to leaving(entry)), this@DriveViewModel) {
-                (vault?.keptMayLeave(entry.workspaceId, entry.id) == true && Offline.isHere(context, entry)).also { if (!it) notify(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN) }
+            handOn(entry, com.hushos.app.ui.sharing.RunAsk.Way.SEND)?.use { copy ->
+                com.hushos.app.ui.sendFiles(context, listOf(copy.uri to leaving(entry)), this@DriveViewModel) {
+                    (vault?.keptMayLeave(entry.workspaceId, entry.id) == true && Offline.isHere(context, entry)).also { if (!it) notify(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN) }
+                }
             }
         }
     }
@@ -6274,7 +6363,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val notice = Notice(System.nanoTime(), text, undo, action)
         notices.passing(notice)
         viewModelScope.launch {
-            kotlinx.coroutines.delay(6000)
+            kotlinx.coroutines.delay(NOTICE_MS)
             notices.expire(notice.id)
         }
     }
@@ -6478,37 +6567,27 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /*
-     * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
-     * bar can say "3 of 12". In My files the server's batches then take whatever the list didn't show, again until nothing
-     * is left or nothing moves; in the family's nothing is asked for that isn't listed here, nor that the question didn't
-     * count (`counted`). Before My files' list was read, the server's batches take all of it:
-     * this phone's copy says nothing of what to delete.
+     * Empties the family folders' Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with
+     * it), so the bar can say "3 of 12". Nothing is asked for that isn't listed here, nor that the question didn't count (`counted`).
      */
-    fun emptyTrash(place: TrashPlace = TrashPlace.Mine, counted: List<TrashItem>? = null) = viewModelScope.launch {
+    fun emptyTrash(place: TrashPlace.Family, counted: List<TrashItem>) = viewModelScope.launch {
         if (state.value.trashes[place]?.emptying != null) return@launch
         val run = beginTrash(place) ?: return@launch
-        val asked = counted?.takeIf { place != TrashPlace.Mine }?.mapTo(HashSet()) { it.item.id }
+        val asked = counted.mapTo(HashSet()) { it.item.id }
         val plan = state.value.let { now ->
             val list = now.trashes[place]?.list ?: com.hushos.app.data.vault.TrashList()
-            EmptyTrashPlan.of(if (asked == null) list else list.copy(rows = list.rows.filter { it.item.id in asked })) { trashRefused(now, it) }
+            EmptyTrashPlan.of(list.copy(rows = list.rows.filter { it.item.id in asked })) { trashRefused(now, it) }
         }
         updateTrash(place) { it.copy(emptying = 0 to TrashRuns.tops(plan.going).size) }
         val result = TrashRuns.purge(
             plan.going, starting = { row, done, of -> updateTrash(place) { it.copy(working = setOf(row.item.id), emptying = done to of) } },
             landed = { gone -> updateTrash(place) { it.without(gone) } },
         ) { row -> sendTrash(run, row) { vault, gate -> vault.purge(row.item, gate); markRestored(vault) { it.without(row.item.node.workspaceId, listOf(row.item.id)) } } }
-        var left = result.gone.size < plan.going.size
-        if (place == TrashPlace.Mine && !left && !result.stopped) left = families.drainOwnTrash(run.session) { requestFailed(it, null) }
-        // Said by the server, so it stands before anything is read again, and if that fails.
-        if (place == TrashPlace.Mine && !left && !result.stopped && stands(run)) families.ownTrashEmptied()
+        val left = result.gone.size < plan.going.size
         if (!result.stopped) settleTrash(run)
         if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(working = emptySet(), emptying = null) }
         if (result.stopped || !stands(run)) return@launch
-        when {
-            place != TrashPlace.Mine -> if (!left || !state.value.unreachable) notify(TrashWords.emptied(plan, result.gone))
-            !left -> notify(TRASH_EMPTIED)
-            !state.value.unreachable -> notify(TRASH_LEFT)
-        }
+        if (!left || !state.value.unreachable) notify(TrashWords.emptied(plan, result.gone))
     }
     fun restoreVersion(version: VersionListView, item: Opened) = viewModelScope.launch { restoreVersionNow(version, item) }
     /*
@@ -6566,19 +6645,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         } else if (place.listed(version) == null && looks > 0 && reread?.isActive != true) reread = viewModelScope.launch {
             val copy = fetchAgain(open, shown.item, now)
             reread = null
-            if (state.value.reading?.uri != open.uri) return@launch
-            val with = copy?.version
-            val latest = state.value.versions?.takeIf { it.of(row) }
-            // The row as it is by now, not as the copy was made from it.
-            if (closeRenamed(open, latest?.shown?.item ?: shown.item)) return@launch
-            if (latest?.listed(with ?: now) == null) {
-                // Yet another record goes by its id by now, or none: nothing is shown or said by the one that was tried.
-                settleReading(looks - 1)
-            } else if (with != null && com.hushos.app.ui.readsHere(copy.file, latest.shown?.sizes?.get(with.id))) {
-                read(copy.uri, copy.file, copy.row.node.workspaceId, copy.row to with, again = true)
-            } else if (with != null) {
-                closeReading()
-                notify(com.hushos.app.data.vault.VersionWords.CHANGED)
+            copy.use {
+                if (state.value.reading?.uri != open.uri) return@launch
+                val with = copy?.version
+                val latest = state.value.versions?.takeIf { it.of(row) }
+                // The row as it is by now, not as the copy was made from it.
+                if (closeRenamed(open, latest?.shown?.item ?: shown.item)) return@launch
+                if (latest?.listed(with ?: now) == null) {
+                    // Yet another record goes by its id by now, or none: nothing is shown or said by the one that was tried.
+                    settleReading(looks - 1)
+                } else if (with != null && com.hushos.app.ui.readsHere(copy.file, latest.shown?.sizes?.get(with.id))) {
+                    read(copy.uri, copy.file, copy.row.node.workspaceId, copy.row to with, again = true)
+                } else if (with != null) {
+                    closeReading()
+                    notify(com.hushos.app.data.vault.VersionWords.CHANGED)
+                }
             }
         }
     }
@@ -7483,12 +7564,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     private suspend fun handOverFrom(from: Context, item: Opened, kept: com.hushos.app.ui.viewers.KeptCopy?) {
         val way = com.hushos.app.ui.sharing.RunAsk.Way.OPEN
-        val (uri, file) = if (kept != null) (handOn(kept.entry, way, kept.leaving) ?: return) to kept.leaving
-        else downloadOpened(item, way = way)?.let { it.uri to it.file } ?: return
         // Out of the viewer first: with no app for the type, the notice offering Send a copy is drawn beneath it. That ends this
         // job too, so nothing after it may wait.
-        closeViewer()
-        com.hushos.app.ui.openElsewhere(from, uri, file, this)
+        fun go(uri: Uri, file: Leaving) { closeViewer(); com.hushos.app.ui.openElsewhere(from, uri, file, this) }
+        if (kept != null) handOn(kept.entry, way, kept.leaving)?.use { go(it.uri, kept.leaving) }
+        else downloadOpened(item, way = way)?.use { go(it.uri, it.file) }
     }
 
     /*
@@ -7575,35 +7655,45 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
         }
         val held = kept
-        val file = withContext(Dispatchers.IO) { opening.inPlace(held) } ?: File(folder, "${item.id}/${version?.copyName ?: versionId}/${item.name}")
-        // Opening a file is not a transfer to announce: the row shows a small ring while it comes down.
-        _state.update { it.copy(opening = it.opening + (item.id to 0f)) }
-        var reason: String? = null
-        val ok = try {
-            com.hushos.app.data.drive.OneCopy.at(file) { if (file.exists() && (held == null || file.length() == held.size)) true else ioOn(opening, { reason = it }) { vault ->
-                if (vault.copyKept(held, file, item.node.workspaceId, epoch)) return@ioOn true
-                noting { vault.download(item.id, file, version, expectedVersionId = versionId.takeIf { it != "current" }, workspaceId = item.node.workspaceId, familyEpochAt = epoch) { fraction -> _state.update { it.copy(opening = it.opening + (item.id to fraction)) } } }
-                true
-            } ?: false }
-        } finally {
-            // Cancelled too (the screen that asked went away): the ring goes with it.
-            _state.update { it.copy(opening = it.opening - item.id) }
-        }
-        if (opening.closed) return null
-        val invalidated = familyVault?.familyWordsSince(item.node.workspaceId, epoch)
-        if (invalidated != null) {
-            // Nothing deleted: what this download wrote went with the forget, and a copy there now is a newer download's.
-            if (!quiet) notify("Couldn’t open “${item.name}”. $invalidated")
-            return null
-        }
-        if (replaced && overtaken()) return null
-        // A failure is said on a notice, not an alert: the row it came from is still there to try again.
-        if (!ok && !quiet && !state.value.unreachable) { notify("Couldn’t open “${item.name}”. ${reason ?: "Try again."}"); askSharesNow(refused = item) }
-        if (!ok && !quiet && state.value.unreachable) notify("You’re offline. Files kept on this phone still open.", action = "Show") { _state.update { it.copy(request = "phone", viewing = null) } }
-        if (!ok) return null
-        // One given in its own place goes under the name it was kept by, which is the one another app sees.
-        val leaving = going.let { if (it.name == file.name) it else it.copy(name = file.name, mime = mimeFor(file.name, item.metadata.mime)) }
-        return Fetched(FileProvider.getUriForFile(context, "${context.packageName}.shared", file), item, leaving, version)
+        val itself = withContext(Dispatchers.IO) { opening.inPlace(held) }
+        // From before it is looked for until whoever asked has it.
+        val use = itself?.let { com.hushos.app.data.drive.CopyUse(it, null) } ?: com.hushos.app.data.drive.DecryptedCopies.use(File(folder, "${item.id}/${version?.copyName ?: versionId}"), item.name)
+        val file = use.file
+        var ready: Fetched? = null
+        try {
+            // Opening a file is not a transfer to announce: the row shows a small ring while it comes down.
+            _state.update { it.copy(opening = it.opening + (item.id to 0f)) }
+            var reason: String? = null
+            val ok = try {
+                // Its copy's own work, whoever else waits for it: what came of it is said here for this one.
+                // Whoever began it may have looked only for what is kept: then it is fetched.
+                var came = Result.failure<Unit>(com.hushos.app.data.drive.NotKept())
+                while (came.exceptionOrNull() is com.hushos.app.data.drive.NotKept) came = com.hushos.app.data.transfers.attempt { use.whole({ fraction -> _state.update { it.copy(opening = it.opening + (item.id to fraction)) } }) { copy ->
+                    if (!opening.copyKept(held, copy.file, item.node.workspaceId, epoch, within = copy::write))
+                        opening.download(item.id, copy.file, version, expectedVersionId = versionId.takeIf { it != "current" }, workspaceId = item.node.workspaceId, familyEpochAt = epoch, within = copy::write, progress = copy::tell)
+                } }
+                ioOn(opening, { reason = it }) { noting { came.getOrThrow() }; true } ?: false
+            } finally {
+                // Cancelled too (the screen that asked went away): the ring goes with it.
+                _state.update { it.copy(opening = it.opening - item.id) }
+            }
+            if (opening.closed) return null
+            val invalidated = familyVault?.familyWordsSince(item.node.workspaceId, epoch)
+            if (invalidated != null) {
+                // Nothing deleted: what this download wrote went with the forget, and a copy there now is a newer download's.
+                if (!quiet) notify("Couldn’t open “${item.name}”. $invalidated")
+                return null
+            }
+            if (replaced && overtaken()) return null
+            // A failure is said on a notice, not an alert: the row it came from is still there to try again.
+            if (!ok && !quiet && !state.value.unreachable) { notify("Couldn’t open “${item.name}”. ${reason ?: "Try again."}"); askSharesNow(refused = item) }
+            if (!ok && !quiet && state.value.unreachable) notify("You’re offline. Files kept on this phone still open.", action = "Show") { _state.update { it.copy(request = "phone", viewing = null) } }
+            if (!ok) { if (!replaced) com.hushos.app.data.drive.DecryptedCopies.brokeOff(use); return null }
+            com.hushos.app.data.drive.DecryptedCopies.brokeOff(null)
+            // One given in its own place goes under the name it was kept by, which is the one another app sees.
+            val leaving = going.let { if (it.name == file.name) it else it.copy(name = file.name, mime = mimeFor(file.name, item.metadata.mime)) }
+            return Fetched(FileProvider.getUriForFile(context, "${context.packageName}.shared", file), item, leaving, version, use).also { ready = it }
+        } finally { if (ready == null) use.close() }
     }
 
     /*
@@ -7628,6 +7718,9 @@ internal fun defaultOrigin(): String = BuildConfig.DEFAULT_ORIGIN
 
 /* How often what is kept from family folders is looked at again while their feeds bring nothing. */
 private const val KEPT_FAMILIES_MS = 60_000L
+
+/* How long a notice stays that goes by itself. */
+internal const val NOTICE_MS = 6_000L
 
 /* The longest a pick waits for its folder to catch up with the server before its files are named and queued (catchUp). */
 internal const val CATCH_UP_MS = 5_000L

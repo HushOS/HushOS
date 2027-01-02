@@ -18,6 +18,7 @@ import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyGuardConflict
 import com.hushos.app.data.families.FamilyKeyLocks
 import com.hushos.app.data.families.FamilyRecords
+import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.families.FamilyUnavailable
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.families.GuardDebt
@@ -307,6 +308,9 @@ internal fun <T> outsideWrite(body: () -> T): T {
     }
 }
 
+/* What the write on this thread decided so far is over: it waited, for hours maybe, and what follows decides again. */
+internal fun decideAfresh() { if (WriteIntent.current.get() != null) WriteIntent.current.set(WriteEntry()) }
+
 /* The same for a write that suspends: its record follows it onto every thread it resumes on. */
 internal suspend fun <T> writingSuspend(body: suspend () -> T): T {
     val entry = WriteIntent.current.get() ?: WriteEntry()
@@ -386,8 +390,13 @@ internal fun Vault.newNodeKey(id: String, parent: Opened, keyEpoch: ULong, famil
  * judges it (FamilySync.prior, the core's copy_form), never the personal trust set. A refusal is final; no answer is the
  * network's.
  */
-internal fun Vault.familyPrior(record: ServedRecord, workspaceId: String): Integrity = try {
-    (familyJudge ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)).prior(record, workspaceId)
+internal fun Vault.familyPrior(record: ServedRecord, workspaceId: String): Integrity = familyJudged { it.prior(record, workspaceId) }
+
+/* The same for a name that goes back for a key change, or for what it left: only for want of the family's members is that refused. */
+internal fun Vault.familyKeyChangePrior(record: ServedRecord, workspaceId: String): Integrity = familyJudged { it.keyChangePrior(record, workspaceId) }
+
+private fun Vault.familyJudged(prior: (FamilySync) -> Integrity): Integrity = try {
+    prior(familyJudge ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS))
 } catch (error: Exception) {
     if (error is Unreachable || error is NotAuthenticated || error is SessionEnded) throw error
     throw Refused("Nothing was changed", "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")

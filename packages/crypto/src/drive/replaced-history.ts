@@ -6,10 +6,20 @@ import {
     isListed,
     KEY_ID_BYTES,
     LISTED_BYTES,
+    listVersionOf,
     openHistoryEntry,
     type HistoryEntry,
 } from './history';
-import { digestOf, lineOf, listOf, listedBytes, opensUnder, type UnnamedVersion } from './ring';
+import {
+    digestOf,
+    LIST_VERSION,
+    lineOn,
+    lineUntold,
+    listOf,
+    listedBytes,
+    opensUnder,
+    type UnnamedVersion,
+} from './ring';
 
 /*
  * What a manager's device makes of a file's past keys after a key change's batch from someone who doesn't manage
@@ -253,9 +263,14 @@ export async function judgePast(input: PastInput, from?: OpenedPast): Promise<Pa
                 wait ??= 'list';
                 continue;
             }
+            const listVersion = listVersionOf(decode(entry.signature));
+            if (under.get(keyId)?.some((version) => lineUntold(version, listVersion))) {
+                wait ??= 'list';
+                continue;
+            }
             const found: Uint8Array[] = [];
             for (const version of under.get(keyId) ?? []) {
-                const line = await lineOf(version);
+                const line = await lineOn(version, listVersion);
                 if (line) found.push(line);
             }
             const right = listOf(listedBytes(entry.rest ?? ''), found);
@@ -267,6 +282,11 @@ export async function judgePast(input: PastInput, from?: OpenedPast): Promise<Pa
             whole &&= input.here(entry.signerId);
             // Nothing is left under it that a list could say: the server drops it once the file is confirmed.
             if (!whole && !right.length && own) continue;
+            // Only a device that signs lists of that version can make one of these lines.
+            if (!whole && right.length && listVersion !== LIST_VERSION) {
+                wait ??= 'list';
+                continue;
+            }
             if (!whole && right.length)
                 repair.sign.set(keyId, {
                     count: right.length / LISTED_BYTES,

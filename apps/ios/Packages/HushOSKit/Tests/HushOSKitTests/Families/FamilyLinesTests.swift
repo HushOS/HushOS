@@ -119,4 +119,32 @@ import Testing
         let verdict = FamilySync.verdict([judged(.badSignature, by: maya)], names: names, groupId: group)
         #expect(verdict.mark?.lines == ["HushOS couldn’t verify this signature."])
     }
+
+    /* One this app is too old to read, and one by somebody whose account and keys are gone: neither is said of anyone. */
+    @Test func whatCantBeToldNamesNobody() {
+        let note = RekeyNote(writer: maya, by: sam, integrity: .badSignature, bound: false)
+        let newer = FamilySync.verdict([judged(.newerApp, by: sam, note: note), judged(.newerApp, by: maya, .version)], names: names, groupId: group)
+        #expect(newer.mark?.label == "Couldn’t check" && newer.mark?.retry == false)
+        #expect(newer.mark?.lines == ["Update HushOS to see who changed this."])
+        #expect(newer.changedBy?.words == "Not checked")
+        let gone = FamilySync.verdict([judged(.untold, by: sam)], names: names, groupId: group)
+        #expect(gone.mark?.label == "Unverified" && gone.mark?.check == nil)
+        #expect(gone.mark?.lines == ["HushOS can’t confirm who wrote this."])
+        #expect(gone.changedBy?.words == "Unknown")
+    }
+
+    /* A list asks for no second signature, so it says nothing for want of one: no mark, and nobody's name. What else is wrong is said. */
+    @Test func whatNobodyAskedForIsNoMarkAndNamesNobody() {
+        func said(_ records: FamilyJudged...) -> FamilyVerdict { FamilySync.verdict(records, names: names, groupId: group) }
+        let nothing = FamilyVerdict(mark: nil, changedBy: nil, writtenBy: nil, replacedBy: [], verifiedBy: nil)
+        #expect(said(judged(.unasked, by: sam), judged(.unasked, by: maya, .version)) == nothing)
+        // Who named it didn't add it, and the family's word for the name isn't one for the file.
+        #expect(said(judged(.seen, by: sam), judged(.unasked, by: maya, .version)) == nothing)
+        #expect(said(judged(.verified, by: sam, via: group), judged(.unasked, by: maya, .version)) == nothing)
+        // Locked again, by somebody whose second signature nobody asked for either.
+        let note = RekeyNote(writer: maya, by: sam, integrity: .unasked, bound: true)
+        #expect(said(judged(.unasked, by: sam, note: note)) == nothing)
+        #expect(said(judged(.unasked, by: sam), judged(.badSignature, by: maya, .version)).mark?.label == "Unverified")
+        #expect(said(judged(.unasked, by: sam), judged(.unchecked, by: maya, .version)).mark?.label == "Couldn’t check")
+    }
 }

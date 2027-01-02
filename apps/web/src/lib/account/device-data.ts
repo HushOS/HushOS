@@ -53,6 +53,9 @@ export const ACCOUNT_DATA = {
             // The family shares and links this account ended whose removal from the folder's list is
             // still to be written (lib/families/family-sharing.ts): random ids, a list version, a digest.
             'hushos.family-shares-pending:',
+            // The highest version of each family folder's list of links this browser has read
+            // (lib/drive/links-seen.ts): a number per workspace id.
+            'hushos.links-seen:',
             // Which items that don't open this account was told of (lib/drive/unopened-items.ts): a
             // digest of random ids. In the clear while locked.
             'hushos.unopened-said:',
@@ -78,8 +81,9 @@ export const ACCOUNT_DATA = {
         keys: [
             // The address a sign-up or reset link was sent to (components/auth/email-step.tsx).
             'hushos-link-sent',
-            // A family invitation's token (routes/join/route.tsx).
+            // The token of a family's invitation, and of an affiliate's (lib/auth/mailed-token.ts).
             'hushos.invite',
+            'hushos.affiliate-invite',
             // The account that left for a family's checkout, and when (lib/families/family-checkout.ts).
             'hushos.family-checkout',
         ],
@@ -222,13 +226,18 @@ export const STORAGE_OWNERS: Record<
             'hushos.family-shares-pending:',
         ],
     },
+    'apps/web/src/lib/drive/links-seen.ts': { local: ['hushos.links-seen:'] },
     'apps/web/src/lib/drive/unopened-items.ts': { local: ['hushos.unopened-said:'] },
     'apps/web/src/lib/drive/backup-here.ts': { local: ['hushos.backup-mark:'] },
     'apps/web/src/lib/drive/kept-items.ts': { local: ['hushos.kept-checked:'] },
     'apps/web/src/lib/drive/restored.ts': { local: ['hushos.restored:'] },
     'apps/web/src/lib/drive/owed-photos.ts': { local: ['hushos.photo-owed:'] },
     'apps/web/src/lib/billing/invite.ts': { local: ['hushos.invites-seen:'] },
-    'apps/web/src/routes/join/route.tsx': { session: ['hushos.invite'] },
+    'apps/web/src/lib/auth/mailed-token.ts': {
+        // The page that opens the link says which of the two is its own.
+        passThrough: ['session'],
+        session: ['hushos.invite', 'hushos.affiliate-invite'],
+    },
     'apps/web/src/lib/auth/link-sent.ts': { session: ['hushos-link-sent'] },
     'apps/web/src/lib/groups/store.ts': { databases: ['hushos-groups', 'hushos-drive-mirror:'] },
     'apps/web/src/lib/trust/contact-guard.ts': {

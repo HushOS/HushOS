@@ -242,6 +242,7 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
         specs: [...SESSION, ...TWO_STEP, 'signup', 'typed-early'],
     },
     { paths: ['apps/web/src/routes/join/'], specs: FAMILIES },
+    { paths: [`${LIB}/auth/mailed-token`], specs: ['affiliate-invite', ...FAMILIES] },
     {
         paths: ['apps/web/src/components/auth/', `${LIB}/auth/`, 'packages/auth/src/signup-code'],
         specs: [...SESSION, ...TWO_STEP, 'account', 'signup', 'typed-early'],
@@ -286,11 +287,14 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
     {
         paths: [
             `${APP}/_unlocked`,
-            // No spec opens an affiliate's own page yet.
             'apps/web/src/components/affiliates/',
             'apps/web/src/routes/r/',
         ],
-        specs: ['referrals'],
+        specs: ['affiliate-invite', 'referrals'],
+    },
+    {
+        paths: ['apps/web/src/routes/affiliate-invite/', 'packages/emails/src/affiliates'],
+        specs: ['affiliate-invite'],
     },
     {
         paths: [
@@ -299,7 +303,7 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
             `${APP}/settings/storage`,
             'packages/billing/src/',
         ],
-        specs: ['account', 'referrals'],
+        specs: ['account', 'affiliate-invite', 'referrals'],
     },
     // The public site: no spec reads its words, and CORE has the headers and sign-in.
     {
@@ -381,8 +385,11 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
     { paths: ['packages/crypto/src/account/'], specs: [...SESSION, ...TWO_STEP, ...TRUST] },
 ];
 
-/* Taken on demand, for the site and the stores; CI runs them only to skip them. */
-export const ON_DEMAND = ['screenshots', 'screenshots-two-step'];
+/*
+ * Taken on demand: the pictures for the site and the stores, and what needs DRIVE_ADD_LINKS_ENABLED. CI runs them
+ * only to skip them.
+ */
+export const ON_DEMAND = ['screenshots', 'screenshots-two-step', 'add-links-family'];
 
 export const SPECS = readdirSync(import.meta.dir)
     .filter((name) => name.endsWith('.spec.ts'))

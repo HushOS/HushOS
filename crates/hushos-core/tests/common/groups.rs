@@ -566,6 +566,9 @@ fn verdict_name(verdict: GroupVerdict) -> &'static str {
         GroupVerdict::Unchecked => "unchecked",
         GroupVerdict::KeyConflict => "key-conflict",
         GroupVerdict::FormerMember => "former-member",
+        GroupVerdict::NewerApp => "newer-app",
+        GroupVerdict::Untold => "untold",
+        GroupVerdict::Unasked => "unasked",
     }
 }
 

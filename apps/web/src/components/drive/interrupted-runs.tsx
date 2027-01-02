@@ -27,8 +27,9 @@ export function InterruptedRuns() {
     const row = rows[0];
     if (!row) return null;
     const count = row.nodeIds.length;
-    // Offered again for a folder whose creation was uncertain and which turned up: its count was taken then.
-    const folder = row.holds !== undefined || row.uncounted === true;
+    // Only folders whose creation got no answer: one found may be days old, and others may have added to it.
+    const folder =
+        count > 0 && row.nodeIds.every((id) => row.uncertain?.some((held) => held.id === id));
     async function answer(choice: 'delete' | 'keep') {
         if (inFlight.current === row!.id) return;
         inFlight.current = row!.id;
@@ -77,14 +78,9 @@ export function InterruptedRuns() {
                                 ? 'Saving a file was interrupted. Delete what was made?'
                                 : `Saving ${count} files was interrupted. Delete what was made?`}
                     </AlertDialogTitle>
-                    {/* A folder found after it was asked about may hold more now: deleting it deletes that too. */}
                     {folder && (
                         <AlertDialogDescription>
-                            {row.uncounted
-                                ? 'Everything in it is deleted too.'
-                                : row.holds === 1
-                                  ? 'The item in it is deleted too.'
-                                  : `The ${row.holds} items in it are deleted too.`}
+                            If anything was added to it since, it goes to the Trash instead.
                         </AlertDialogDescription>
                     )}
                 </AlertDialogHeader>

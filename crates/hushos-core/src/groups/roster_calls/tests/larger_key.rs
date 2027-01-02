@@ -393,6 +393,7 @@ fn pin_keys(person: &Person) -> PinKeys {
         ml_dsa_public_key_hash: hash(&person.keys.ml_dsa_public_key),
         kem_public_key_hash: hash(&person.keys.kem_public_key),
         fingerprint: String::new(),
+        only_version2: vec![],
     }
 }
 

@@ -993,6 +993,16 @@ const cases: Record<string, Case> = {
                     envelopeSuite: 1,
                 },
             } satisfies Reply<typeof drive.workspaceDocument>,
+            inFamily: {
+                document: {
+                    kind: 'add-links',
+                    version: 3,
+                    envelope: b64(552),
+                    updatedAt: iso(9),
+                    envelopeSuite: 1,
+                    workspaceKeyVersion: 2,
+                },
+            } satisfies Reply<typeof drive.workspaceDocument>,
             none: { document: null } satisfies Reply<typeof drive.workspaceDocument>,
         },
         stray: (v) => [v.document].filter(Boolean),
