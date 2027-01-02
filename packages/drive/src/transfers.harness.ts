@@ -237,6 +237,8 @@ export function harness(
     const createdMetadata: CryptoRequests['driveCreateNodes']['nodes'][number]['metadata'][] = [];
     let inFlight = 0;
     let peakInFlight = 0;
+    /* Parts the worker holds sealed, by object and index: each up to 8 MiB until it is sent or let go of. */
+    const unsent = new Set<string>();
     const flying = new Map<string, Set<(result: UploadPartResult) => void>>();
     const digestOf = options.digest ?? ((file: File, index: number) => `d-${file.name}-${index}`);
     /* Attached in-memory bytes, as the worker holds them, and what each read chunk held. */
@@ -462,6 +464,7 @@ export function harness(
                 const digest = digestOfInput(file, index);
                 sent.get(objectId)?.digests.set(index, digest);
                 sealed.get(objectId)?.parts.add(index);
+                unsent.add(`${objectId}:${index}`);
                 return {
                     digest: hashIn(objectId, digest),
                     ...(md5 && { md5: 'md5' }),
@@ -480,6 +483,7 @@ export function harness(
                 return { well: options.well ? options.well() : true } as CryptoResults[K];
             case 'driveUploadSend': {
                 const { objectId, index, url } = input as CryptoRequests['driveUploadSend'];
+                unsent.delete(`${objectId}:${index}`);
                 inFlight++;
                 peakInFlight = Math.max(peakInFlight, inFlight);
                 try {
@@ -504,7 +508,12 @@ export function harness(
             }
             case 'driveUploadCancel': {
                 await options.cancelHold?.();
-                const set = flying.get((input as CryptoRequests['driveUploadCancel']).objectId);
+                const { objectId, index } = input as CryptoRequests['driveUploadCancel'];
+                if (index !== undefined) {
+                    unsent.delete(`${objectId}:${index}`);
+                    return { cancelled: 0 } as CryptoResults[K];
+                }
+                const set = flying.get(objectId);
                 const count = set?.size ?? 0;
                 for (const finish of Array.from(set ?? []))
                     finish({
@@ -891,6 +900,7 @@ export function harness(
         /* The most bytes streamed sources held in the worker at once. */
         peakStreamed: () => peakStreamed,
         readChunks,
+        unsent,
         released,
         preparedThumbnails,
         /* An explicit lock ends the worker: everything it held goes, unseen by the engine. */

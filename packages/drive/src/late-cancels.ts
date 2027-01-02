@@ -20,10 +20,13 @@ export function createLateCancels(
     send: (cancel: LateCancel) => Promise<boolean>,
     {
         store,
+        clear = async () => {},
         stands = () => true,
         random,
     }: {
         store?: LateCancelStore;
+        /* Lets go of what this device still has of those uploads; rejects where it can't. */
+        clear?: (uploadIds: Set<string>) => Promise<void>;
         /* Whether the session they are of goes on. */
         stands?: () => boolean;
         random?: () => number;
@@ -60,12 +63,12 @@ export function createLateCancels(
         kept.delete(cancel.uploadId);
         stored((at) => at.drop(cancel));
     }
-    async function ask(cancel: LateCancel, by = send) {
+    async function ask(cancel: LateCancel, by = send, cleared = true) {
         if (out.has(cancel.uploadId)) return;
         out.add(cancel.uploadId);
         const heard = await by(cancel).catch(() => false);
         out.delete(cancel.uploadId);
-        if (heard) answered(cancel);
+        if (heard && cleared) answered(cancel);
     }
     function later() {
         clearTimeout(timer);
@@ -82,11 +85,21 @@ export function createLateCancels(
     async function again() {
         clearTimeout(timer);
         if (!stands()) return stop();
-        await Promise.all(Array.from(kept.values(), (cancel) => ask(cancel)));
+        if (!kept.size) return;
+        // Its note goes last: without it, what is left here would be taken up again.
+        const cleared = await clear(new Set(kept.keys())).then(
+            () => true,
+            () => false,
+        );
+        if (!stands()) return stop();
+        await Promise.all(Array.from(kept.values(), (cancel) => ask(cancel, send, cleared)));
         later();
     }
     return {
-        /* Cancels one by `by`: noted first, so that a page that closes now still cancels it at the next start. */
+        /*
+         * Cancels one by `by`, which also waits for what this device has of it to go: noted first, so that a page that
+         * closes now still cancels it at the next start.
+         */
         async cancel(cancel: LateCancel, by: (cancel: LateCancel) => Promise<boolean>) {
             note(cancel);
             stored((at) => at.add(cancel));

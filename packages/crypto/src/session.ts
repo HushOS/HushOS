@@ -256,7 +256,7 @@ import {
 import { isKeyChange, namedVersion } from './drive/record-signature';
 import { recordOfRow, type SignedRecord, type TrustedWriter } from './drive/signed-records';
 import { READ_HEARTBEAT_MS, readRange, slots } from './drive/store-read';
-import type { CheckedHashes } from './drive/content-root';
+import { chunkHash as partHash, type CheckedHashes } from './drive/content-root';
 import { ChangedChunkError, encryptSignedThumbnail } from './drive/content-v4';
 import {
     createSignedUpload,
@@ -2531,6 +2531,11 @@ export function createCryptoSession() {
         const upload = uploads.get(objectId);
         if (!upload) return { cancelled: 0 };
         let cancelled = 0;
+        // One part, sealed and never sent: it goes. The browser has the bytes of one on its way.
+        if (index !== undefined && !upload.requests.has(index)) {
+            upload.encrypted.get(index)?.fill(0);
+            upload.encrypted.delete(index);
+        }
         for (const [part, request] of upload.requests) {
             if (index !== undefined && part !== index) continue;
             request.abort();
@@ -5665,7 +5670,11 @@ export function createCryptoSession() {
                     : null;
                 if (
                     opened.plaintextSize !== plaintextSize ||
-                    (thumbnail?.byteLength ?? 0) !== trailerLength(opened.thumbnailBytes)
+                    (thumbnail?.byteLength ?? 0) !== trailerLength(opened.thumbnailBytes) ||
+                    // Readers hold it to the hash in the record, and none would show another.
+                    (thumbnail &&
+                        opened.thumbnailHash &&
+                        !sameBytes(await partHash(thumbnail), opened.thumbnailHash))
                 ) {
                     opened.contentKey.fill(0);
                     throw new CryptoError('This upload cannot be resumed on this device.');
@@ -5714,8 +5723,9 @@ export function createCryptoSession() {
                 if (upload.signed) {
                     const { index } = message.input;
                     const trailer = upload.thumbnail;
-                    const sealed = await upload.signed.parts.seal(index, plaintext, { trailer });
-                    plaintext.fill(0);
+                    const sealed = await upload.signed.parts
+                        .seal(index, plaintext, { trailer })
+                        .finally(() => plaintext.fill(0));
                     if (sealed.same) sealed.part.fill(0);
                     return { digest: sealed.hash };
                 }
@@ -5740,7 +5750,10 @@ export function createCryptoSession() {
                     const [sealed, check] = await Promise.all([
                         upload.signed.parts.seal(index, plaintext, { trailer, md5 }),
                         checked(),
-                    ]);
+                    ]).catch((error: unknown) => {
+                        plaintext.fill(0);
+                        throw error;
+                    });
                     if (check !== null) upload.sent?.add(own, index, check);
                     plaintext.fill(0);
                     upload.encrypted.get(index)?.fill(0);

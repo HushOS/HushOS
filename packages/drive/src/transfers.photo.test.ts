@@ -648,6 +648,35 @@ describe('the record sent with a completion', () => {
         }
     });
 
+    test('in the signed format it is noted, or refused, before its last piece goes', async () => {
+        const { kept, owedPhotos, takesOut, save } = owing();
+        const noted: number[] = [];
+        const send = async (_: string, index: number) => {
+            noted.push(kept.length);
+            return { ok: true as const, etag: `etag-${index}`, bytes: CHUNK + 16 };
+        };
+        const { sealPhotoRecord } = sealer();
+        const of = { signsParts: true, send, readPhoto, takesOut, owedPhotos };
+        const lands = harness({ ...of, sealPhotoRecord });
+        const id = save(lands, 2);
+        await settle(5_000);
+        expect(lands.item(id).status).toBe('done');
+        expect(noted.at(-1)).toBe(1);
+
+        noted.length = kept.length = 0;
+        let asked = 0;
+        const refused = harness({
+            ...of,
+            sealPhotoRecord: (...its: Parameters<typeof sealPhotoRecord>) =>
+                asked++ ? unsure() : sealPhotoRecord(...its),
+        });
+        const other = save(refused, 2);
+        await settle(5_000);
+        expect(refused.item(other).status).toBe('failed');
+        expect(noted.length).toBeLessThan(2);
+        expect(kept).toEqual([]);
+    });
+
     test('any other save lands without it, and is owed the value sealed for its own version', async () => {
         const { kept, owedPhotos, takesOut, save } = owing();
         const h = harness({ readPhoto, sealPhotoRecord: unsure, takesOut, owedPhotos });

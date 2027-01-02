@@ -404,19 +404,29 @@ describe('what the server may finish by itself', () => {
     });
 
     test('is looked at once the page is back, like one that was finished here', async () => {
+        let well = false;
         const { second, id } = await interrupted(3, {
             of: { completeAsked: () => new Promise(() => {}) },
-            next: { well: () => false },
+            next: { well: () => well },
             after: 1_000,
             between: (first) => {
                 first.server.uploads.get('up-1')!.status = 'completed';
             },
         });
         await settle(3_000);
+        // Asked for, as it isn't here any more, and begun anew with it.
         expect(second.item(id)).toMatchObject({
-            status: 'failed',
+            status: 'paused',
+            needsFile: true,
+            startedAt: null,
             error: 'This didn’t upload whole. Try again.',
         });
+        well = true;
+        await second.manager.attachFile(id, fakeFile(3 * CHUNK, 'movie.mp4'));
+        await settle(3_000);
+        expect(second.item(id).status).toBe('done');
+        expect(second.server.begins).toHaveLength(1);
+        expect(second.server.completed.at(-1)!.id).toBe('up-2');
     });
 });
 
@@ -470,6 +480,41 @@ describe('a file of one part', () => {
         expect(bench.server.begins).toHaveLength(1);
         expect(bench.calls.filter((call) => call === 'driveUploadEncrypt')).toHaveLength(2);
     });
+});
+
+test('a part whose address is refused isn’t held on to either', async () => {
+    const bench = signed({
+        partsTaken: () => {
+            throw new DriveApiError('No.', 'forbidden', 403);
+        },
+    });
+    const id = add(bench, 4);
+    await settle(3_000);
+    expect(bench.item(id).status).toBe('failed');
+    expect(bench.unsent.size).toBe(0);
+});
+
+test('an address that comes after a retry holds nothing up', async () => {
+    let answer!: () => void;
+    const held = new Promise<void>((done) => (answer = done));
+    let first = true;
+    const bench = signed({
+        partsTaken: ([part]) => (part === 2 && first ? held : undefined),
+        send: async (_, index) => {
+            if (index === 0 && first)
+                return { ok: false, status: 400, retryable: false, message: 'No.' };
+            return ok(index);
+        },
+    });
+    const id = add(bench, 3);
+    await settle(1_000);
+    expect(bench.item(id).status).toBe('failed');
+    first = false;
+    void bench.manager.retry(id);
+    await settle(1_000);
+    answer();
+    await settle(5_000);
+    expect(bench.item(id).status).toBe('done');
 });
 
 test('a part sealed for a begin that is refused isn’t held on to', async () => {
@@ -813,6 +858,24 @@ describe('a cancel nobody answered', () => {
         expect(next.server.begins).toEqual([]);
         expect(first.journal.entries.size + first.journal.queued.size).toBe(0);
         expect(stash.files.size).toBe(0);
+    });
+    test('stays noted until what this device has of it is gone too', async () => {
+        const { kept, store } = notes();
+        const first = signed({ lateCancels: store, completeAsked: () => new Promise(() => {}) });
+        add(first, 3);
+        await settle(1_000);
+        kept.push({ workspaceId: 'ws', uploadId: 'up-1' });
+        const next = signed({ journal: first.journal, lateCancels: store, uploadsFrom: 1 });
+        next.server.uploads = first.server.uploads;
+        const forgets = vi.spyOn(first.journal, 'forget').mockRejectedValue(new Error('No.'));
+        await next.manager.restore('ws');
+        await settle(1_000);
+        expect(next.server.aborted).toContain('up-1');
+        expect(kept).toHaveLength(1);
+        forgets.mockRestore();
+        await settle(120_000);
+        expect(kept).toEqual([]);
+        expect(first.journal.entries.size).toBe(0);
     });
     test('goes once more at a sign-out, which doesn’t wait for it', async () => {
         const { bench, kept } = await cancelled({

@@ -218,6 +218,30 @@ test('a file that changed since is never sealed a second time under the same key
     expect(await send(second, 1)).toMatchObject({ ok: true });
 }, 60_000);
 
+test('a thumbnail that changed on the device since is never sent with the file', async () => {
+    const device = await account();
+    const prepared = await prepare(await device());
+    const thumbnail = Uint8Array.from(prepared.thumbnail!);
+    thumbnail[40]! ^= 1;
+    const second = await device();
+    await expect(reopen(second, { ...prepared, thumbnail }, [])).rejects.toThrow(
+        'This upload cannot be resumed on this device.',
+    );
+});
+
+test('a part whose address never came isn’t held on to', async () => {
+    const call = await (await account())();
+    await prepare(call);
+    await seal(call, 0);
+    await seal(call, 1);
+    await call('driveUploadCancel', { objectId: OBJECT, index: 0 });
+    await expect(send(call, 0)).rejects.toThrow('This chunk was not encrypted yet.');
+    await send(call, 1);
+    await seal(call, 0);
+    await send(call, 0);
+    expect(store.size).toBe(2);
+});
+
 test('a part goes with the headers its address came with, and with no others', async () => {
     const call = await (await account())();
     await prepare(call);
