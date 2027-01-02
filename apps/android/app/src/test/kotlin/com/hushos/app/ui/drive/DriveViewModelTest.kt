@@ -609,7 +609,7 @@ class DriveViewModelTest {
         }
 
         fun press(text: String) {
-            eventually(text) { named(text)?.config?.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled) == false }
+            eventually(text) { named(text)?.config?.let { androidx.compose.ui.semantics.SemanticsActions.OnClick in it && androidx.compose.ui.semantics.SemanticsProperties.Disabled !in it } == true }
             named(text)!!.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!.invoke()
             settle()
         }

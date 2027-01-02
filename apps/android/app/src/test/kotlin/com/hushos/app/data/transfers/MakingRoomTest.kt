@@ -620,20 +620,27 @@ class MakingRoomTest {
         assertEquals(listOf("Plan.txt"), names(trips))
     }
 
-    /* Its family ended for this person while a tool's save waited. Fails if it waits on, as nobody gives it up, or isn't told why. */
+    /*
+     * Its family ended for this person while a tool's save waited, or was looked up again after that, and let them in again at once. Fails
+     * if it waits on, as nobody gives it up, if it isn't told why, or if the file goes into the folder all the same.
+     */
     @Test
     fun aSaveEndsWithItsFamily() {
         val family = inFamily()
         answers(room(600))
-        val user = Shared.session(app)!!.userId!!
-        val wait = RoomWait(making = { now ->
-            if (now) java.util.Timer(true).schedule(object : java.util.TimerTask() { override fun run() = com.hushos.app.data.families.FamilyEnds.post(user, listOf(family.workspaceId)) }, 300)
-        })
+        fun ended() = com.hushos.app.data.families.FamilyEnds.post(Shared.session(app)!!.userId!!, listOf(family.workspaceId))
+        val wait = RoomWait(making = { now -> if (now) java.util.Timer(true).schedule(object : java.util.TimerTask() { override fun run() = ended() }, 300) })
         val from = System.nanoTime()
         val end = assertThrows(SaveRunStopped::class.java) { saving(wait, into = family.rootId).file("made".toByteArray(), "Made.txt", null, mine) }
         assertTrue(System.nanoTime() - from < 20_000_000_000L)
         assertTrue(end.message, end.message!!.contains(FamilyWords.NOT_IN_FAMILY))
         assertEquals(1, begins)
+        answers(room())
+        server.beforeAnswer = { method, _ -> if (begins == 2 && method == "GET") ended() }
+        val late = assertThrows(SaveRunStopped::class.java) { saving(RoomWait(rest = {}), into = family.rootId).file("made".toByteArray(), "Made.txt", null, mine) }
+        server.beforeAnswer = null
+        assertTrue(late.message, late.message!!.contains(FamilyWords.NOT_IN_FAMILY))
+        assertEquals(2, begins)
     }
 
     /*
