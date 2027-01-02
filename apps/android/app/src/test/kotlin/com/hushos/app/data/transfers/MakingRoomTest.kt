@@ -773,4 +773,28 @@ class MakingRoomTest {
             }
         }
     }
+
+    /* A folder inside goes elsewhere and back again, each time between two tries. Fails if it, or its file, is made again where it was made first. */
+    @Test
+    fun whatIsMovedThereAndBackIsNotMadeTwice() {
+        val own = server.folder(server.root, "Own")
+        val sub = server.folder(own, "Sub")
+        val inner = server.folder(sub, "Inner")
+        server.file(inner, "First.txt", "first".toByteArray())
+        server.file(own, "Last.txt", "last".toByteArray())
+        val begun = PasteBegun()
+        val asked = answers(null, full(), null, full())
+        for (next in listOf(own, sub)) {
+            vault.list(server.root, fresh = true)
+            assertEquals(402, assertThrows(ApiError::class.java) { vault.copy(own, server.root, "Copied", begun = begun) }.status)
+            server.moveAs(inner, next)
+            for (folder in listOf(own, sub)) vault.list(folder, fresh = true)
+        }
+        vault.copy(own, server.root, "Copied", begun = begun)
+        val made = server.child(server.root, "Copied").id
+        assertEquals(listOf("Inner", "Last.txt", "Sub"), names(made))
+        assertEquals(listOf("Inner"), names(server.child(made, "Sub").id))
+        for (folder in listOf(made, server.child(made, "Sub").id)) assertEquals(listOf("First.txt"), names(server.child(folder, "Inner").id))
+        assertEquals("First twice, for its two places, and Last three times", 5, asked.size)
+    }
 }
