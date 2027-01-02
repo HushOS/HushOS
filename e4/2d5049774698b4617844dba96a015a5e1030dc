@@ -1,0 +1,67 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_2afe7a91d0c036 25,1252-1257,1478-1494
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/Integrity.kt
+  s_4677cab5ae2f49::t_2a389ae69ef0c6 7-11,13,26,35-36,43,77-79,140-144,247-258,264-278,280-328,331-332,335,337,340-342,345,347-348,350,356-357,359,361,368,370-371,379,381-384,413,415-419,440,620,623,628-629,631,634-642,649-650,655-656,659,662
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/Openings.kt
+  s_4677cab5ae2f49::t_7ff777d4535f83 1-61
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/SignatureEvidence.kt
+  s_4677cab5ae2f49::t_7b58560d440b85 20-21,65-68,103,114-115,152-161,170,172,177,197-198
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/ActEvidence.kt
+  s_4677cab5ae2f49::t_1d97d9cb540cd9 4,10-11,21,79-86,93-94,112-113,124-125,135-145,151,161-162,164-165,195
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Batch.kt
+  s_4677cab5ae2f49::t_268c33a8d51304 194-195
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Rotation.kt
+  s_4677cab5ae2f49::t_61615f26c7ac6d 26,611,628
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_e51b4db199758d 253-254,348-349
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Versions.kt
+  s_4677cab5ae2f49::t_2f3c18d88c37d5 14-15,17-18,29,84-87,96,108,112,115,118-125,130,216-217,219-224,279-280,283
+apps/android/app/src/main/kotlin/com/hushos/app/files/HushOSDocumentsProvider.kt
+  s_4677cab5ae2f49::t_78eb8593a48da1 297
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_cfa79dccde252d 4041,4044,4048,4275,6677,7608
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_c3e39edd8490e9 901
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LookedAt.kt
+  s_4677cab5ae2f49::t_127b641d942441 14,17,32-35,84,97-99
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_2efd5b6e9be2a5 658
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TextEditor.kt
+  s_4677cab5ae2f49::t_ae9ca5d844dad2 1306
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_f23c9ac8621c52 1812,1818,1836,1842,1848,1872
+apps/ios/App/Sharing/Unverified.swift
+  s_4677cab5ae2f49::t_bd030ccbaca0dc 12,19,27
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/ActEvidence.swift
+  s_4677cab5ae2f49::t_8590bc7cfe8e34 22-27,41-49,77,83-99,147-148,176-184,190,192,196-197,201
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Integrity.swift
+  s_4677cab5ae2f49::t_60a74b8c6a926a 54-55,65-67,75-82,113,302-304,307-324,328-333,335-355,372-373,376-378,381-383,386-406,411,429-430,438-444,452-456,464-468,474-475,477-478,480,489-495,505-507,511,513,519-520,553,562-564,568,574,577-579,589,593,598,601,603,605-606
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Openings.swift
+  s_4677cab5ae2f49::t_fbfd58f9b75592 11
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+FilesKept.swift
+  s_4677cab5ae2f49::t_43ceef779f0478 264
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Rotation.swift
+  s_4677cab5ae2f49::t_c12c17ea9cc6e5 906,925
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_0dbec889c9eabc 123
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_b587a7f49408fe 13,28
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Versions.swift
+  s_4677cab5ae2f49::t_997a1dd601f8da 300-305,307,314,318,321,323-326,344,383-387,412-414,426,433,437-452,481-482,485
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e42d5049774698b4617844dba96a015a5e1030dc",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
