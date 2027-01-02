@@ -630,7 +630,7 @@ extension Vault {
                 try await inWriteTurn {
                     let parent = try await resolve(parentId, in: drive)
                     try await lookAgain([parent.id], changedIn: parent.node.workspaceId)
-                    if let nodeId { try await requireStillThere(try await resolve(nodeId).ref) }
+                    if let nodeId { try await requireStillThere(try await resolve(nodeId), lookedAt: parent.id) }
                 }
                 return
             } catch where MakingRoom.waitsOn(error) {}
@@ -638,20 +638,19 @@ extension Vault {
     }
 
     /*
-     * What is copied or moved, as the server has it now: its bytes may be here from before a long wait, and a row held says nothing
-     * of its going. Moved meanwhile, it is looked for where its drive's changes say. What stands at the top of somebody's share is
-     * there as long as the shares name it; its folder isn't for this person to see.
+     * What is copied or moved: its bytes may be here from before a long wait, and a row held says nothing of its going. Only the server's
+     * answer for the item itself ends it, wherever it is by now: it may be shared by itself and with a folder above it, or moved, or not
+     * open here. In the Trash its versions are still served, and what is in it isn't.
      */
-    private func requireStillThere(_ ref: NodeRef) async throws {
+    private func requireStillThere(_ item: Opened, lookedAt parent: String) async throws {
         let gone = notThere("This item no longer exists.")
-        if sharedItself(ref) {
-            _ = try await outsideWriteTurn { try await mountShares() }
-            guard sharedItself(ref), trustedRow(ref) != nil else { throw gone }
-            return
+        if try await answersGone(item.ref, isFolder: item.isFolder) { throw gone }
+        if !item.isFolder {
+            do { _ = try await api.children(of: item.id, workspaceId: item.node.workspaceId, after: nil, certain: true) } catch DriveAPIError.trashed { throw gone } catch DriveAPIError.notFound {}
         }
-        let held = trustedRow(ref)
-        if let held, try await listedNow(held) != nil { return }
-        guard let moved = try await readAgain(ref), moved.node.parentId != held?.node.parentId, try await listedNow(moved) != nil else { throw gone }
+        // Its row as it is now. What stands at the top of somebody's share has no folder here to look in, and one it was moved out of may be gone.
+        guard let folder = item.node.parentId, folder != parent, self.item(NodeRef(workspaceId: item.node.workspaceId, nodeId: folder)) != nil else { return }
+        do { try await lookAgain([folder], changedIn: item.node.workspaceId) } catch DriveAPIError.trashed {} catch DriveAPIError.notFound {}
     }
 
     /*

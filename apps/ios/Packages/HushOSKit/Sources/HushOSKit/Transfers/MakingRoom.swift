@@ -40,10 +40,11 @@ public struct MakingRoom: WordedError, Equatable {
 
     /*
      * How long until something that waits is due again, for a pass that began at `began`. One that became due while the pass ran was
-     * passed over by it, so it goes at once; one that was due before had its turn, or can't go for another reason.
+     * passed over by it, so it goes at once; one that was due before had its turn, or can't go for another reason. Never longer than a
+     * minute: the clock may be set back meanwhile (`isDue`).
      */
     public static func pause(until waits: [Date], began: Date, now: Date = Date()) -> TimeInterval? {
-        waits.filter { !isDue($0, now: began) }.min().map { min(max(1, $0.timeIntervalSince(now)), 60) }
+        waits.filter { $0 > began }.min().map { min(max(1, $0.timeIntervalSince(now)), 60) }
     }
 }
 

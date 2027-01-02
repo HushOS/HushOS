@@ -195,6 +195,8 @@ extension OnFakeDrive {
         let began = Date(timeIntervalSince1970: 1_000_000), now = began + 90
         #expect(MakingRoom.pause(until: [began + 60, began + 600], began: began, now: now) == 1)
         #expect(MakingRoom.pause(until: [now + 20], began: began, now: now) == 20 && MakingRoom.pause(until: [now + 600], began: began, now: now) == 60)
+        // The longest the server asks for, said well into the pass.
+        #expect(MakingRoom.pause(until: [began + 5 + 900], began: began, now: began + 5) == 60)
         #expect(MakingRoom.pause(until: [began, .distantPast], began: began, now: now) == nil)
     }
 
@@ -274,15 +276,7 @@ extension OnFakeDrive {
         }
     }
 
-    enum InTheWait: CaseIterable { case nothing, proven, ended }
-
-    /* What the server says of a file shared by itself. */
-    private static func received(_ node: NodeView) throws -> [String: Any] {
-        let node = try JSONSerialization.jsonObject(with: JSONEncoder().encode(node))
-        return ["shares": [["id": "share-1", "workspaceId": (node as? [String: Any])?["workspaceId"] as? String ?? "", "role": "editor", "keyEpoch": 1, "shareEnvelope": "",
-                            "createdAt": "", "granterId": "eve", "node": node] as [String: Any]],
-                "people": [["id": "eve", "name": "Eve", "email": "eve@example.com", "encryptionPublicKey": ""]]]
-    }
+    enum InTheWait: CaseIterable { case nothing, proven, ended, trashed }
 
     /*
      * A file somebody shared, copied into one's own. Fails if it is given up, fetched again for the second look, or copied twice; or if it
@@ -298,14 +292,10 @@ extension OnFakeDrive {
         let photo = try await FamilyWriteTests().photoAsShare(family, server, vault)
         _ = try await vault.children(of: family.personalRoot.id)
         let reads = try Self.reads(family, server), before = HookLog<Int>(), ended = Tally()
-        nonisolated(unsafe) let share = try Self.received(photo.node)
-        let content = server.lock.withLock { server.everything }
+        let content = server.lock.withLock { server.everything }, itself = "/api/drive/nodes/\(photo.id)/"
         server.lock.withLock { server.everything = { method, path in
-            path == "/api/drive/shares/received" ? (200, ended.count > 0 ? ["shares": [], "people": []] : share) : content?(method, path)
+            ended.count > 0 && path.hasPrefix(itself) ? (404, ["code": "not-found", "message": "This item no longer exists."]) : content?(method, path)
         } }
-        _ = try await vault.mountShares()
-        let itself = await vault.sharedItself(photo.ref)
-        try #require(itself)
         server.beginAnswers = [Self.full]
         func copy() async throws {
             _ = try await vault.copyAcross(photo.id, to: family.personalRoot.id, room: RoomWait(rest: { _ in
@@ -314,6 +304,7 @@ extension OnFakeDrive {
                 case .nothing: break
                 case .proven: _ = await sync.sync(summary)
                 case .ended: ended.add()
+                case .trashed: server.put(photo.node.with(trashedAt: .some("2027-01-02T10:00:00.000Z")))
                 }
             }))
         }
