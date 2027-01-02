@@ -4022,8 +4022,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return saveTags(assign(current, node.id, tagIds));
     }
 
-    /* A page of a folder, with every ancestor opened so the chain of keys is complete. `wait`: as decorate. */
-    async function listFolder(folderId: string, wait?: ActWait): Promise<FolderListing> {
+    /*
+     * A page of a folder, with every ancestor opened so the chain of keys is complete. `wait`: as decorate. `wanted` is
+     * asked after each page, and throws once nobody wants it any more.
+     */
+    async function listFolder(
+        folderId: string,
+        wait?: ActWait,
+        wanted?: () => void,
+    ): Promise<FolderListing> {
         let ws = workspaceFor(folderId);
         let link = viaLink(ws);
         const children: NodeView[] = [];
@@ -4032,6 +4039,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         try {
             do {
                 const page = await api.children(ws, folderId, cursor, link);
+                wanted?.();
                 first ??= page;
                 children.push(...page.children);
                 cursor = page.nextCursor ?? undefined;
@@ -4058,11 +4066,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 }
             }
             if (!found) throw error;
+            wanted?.();
             first = found;
             children.push(...found.children);
             cursor = found.nextCursor ?? undefined;
             while (cursor) {
                 const page = await api.children(ws, folderId, cursor, link);
+                wanted?.();
                 children.push(...page.children);
                 cursor = page.nextCursor ?? undefined;
             }
@@ -5127,8 +5137,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      *
      * The server is asked for nothing but halves and keys that the copy itself wouldn't ask for: a folder this device
      * has is looked through here, and one it hasn't is listed once, for this and for the copy (`children`).
+     * `wanted` is asked before each folder, page and batch, and throws once nobody wants it any more.
      */
-    async function checkAhead(nodes: readonly DriveNode[], wait: ActWait = newWait()) {
+    async function checkAhead(
+        nodes: readonly DriveNode[],
+        wait: ActWait = newWait(),
+        wanted: () => void = () => {},
+    ) {
         // Also of records in version 1, of which nothing is asked.
         for (const { workspaceId } of nodes) stillIn(wait, workspaceId, sitting);
         const inside = new Map<string, DriveNode[]>();
@@ -5137,7 +5152,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 catalogueState.phase === 'ready' ? settledListing(folder.id)?.children : undefined;
             if (here) return here;
             moreWait(wait);
-            return (await listFolder(folder.id, wait)).children;
+            return (await listFolder(folder.id, wait, wanted)).children;
         };
         const byDrive = new Map<string, DriveNode[]>();
         const note = (node: DriveNode) => {
@@ -5151,6 +5166,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const stack = node.kind === 'folder' ? [node] : [];
             while (stack.length) {
                 const folder = stack.pop()!;
+                wanted();
                 const children = await childrenOf(folder);
                 inside.set(folder.id, children);
                 for (const child of children) {
@@ -5162,6 +5178,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const untold = refusals();
         for (const rows of byDrive.values())
             for (let at = 0; at < rows.length; at += AHEAD_BATCH) {
+                wanted();
                 const some = rows.slice(at, at + AHEAD_BATCH);
                 gathered.together(some.map(signedToCopy), wait);
                 const checked = await checkAllToSign(some, wait);
@@ -5198,7 +5215,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     ) {
         let done = 0;
         const tick = () => onProgress?.(++done);
-        const ahead = checked ?? (await checkAhead([node]));
+        const ahead = checked ?? (await checkAhead([node], undefined, () => notCancelled(room)));
         if (node.kind === 'file') {
             await copyFile(node, destination, name, ahead.wait, room);
             tick();
@@ -5218,6 +5235,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 signAs: signAs(source),
                 attributes:
                     source.metadata?.attributes && withCover(source.metadata.attributes, null),
+                // Cancel may have been pressed while it was sealed.
+                onMinted: () => notCancelled(room),
             });
             return { source, target: target! };
         };
@@ -5855,19 +5874,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         let removed = false;
         let change: ListChange;
         try {
-            change = await endOnServer(node.workspaceId, ends, () =>
-                sendAdmitted(
-                    node.workspaceId,
-                    async () => {
-                        if (familyGrant(share)) return;
-                        await options.ledger?.removeShare(node.id, person);
-                        removed = true;
-                        await ready(node.workspaceId);
-                    },
-                    () => server.revokeShare(node.workspaceId, share.id),
-                    // Once off the ledger, sent: the stop the person asked for.
-                    { commits: true, waits: true },
-                ),
+            change = await endOnServer(
+                node.workspaceId,
+                ends,
+                () => server.revokeShare(node.workspaceId, share.id),
+                async () => {
+                    if (familyGrant(share)) return;
+                    await options.ledger?.removeShare(node.id, person);
+                    removed = true;
+                    await ready(node.workspaceId);
+                },
+                // Once off the ledger, sent: the stop the person asked for.
+                { commits: true, waits: true },
             );
         } catch (error) {
             // Never sent (refused before it went): the share stands, and so does its ledger entry.
@@ -5961,16 +5979,23 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * try whose answer was lost), so it is done. What it takes off a family folder's list is owed
      * from here, before the list is asked, so a page closed in between still takes it off later.
      * With no definite answer (the network, a server error) it may have landed, and the row may
-     * never be shown again to end it once more: owed too, before the failure is said. Any other
-     * refusal ended nothing and leaves the list alone.
+     * never be shown again to end it once more: owed too, before the failure is said. One that
+     * never went out ended nothing, whatever kept it back, nor did one that was refused: both leave
+     * the list alone. `end`, `beforeSend` and `how` as for `sendAdmitted`.
      */
-    async function endOnServer(ws: string, off: FamilyEnd[], end: () => Promise<unknown>) {
+    async function endOnServer(
+        ws: string,
+        off: FamilyEnd[],
+        end: () => Promise<unknown>,
+        beforeSend?: () => Promise<void>,
+        how: { commits?: boolean; waits?: boolean } = {},
+    ) {
+        let went = false;
         try {
-            await end();
+            await sendAdmitted(ws, beforeSend, end, { ...how, check: () => void (went = true) });
         } catch (error) {
             if (!(error instanceof DriveApiError && error.code === 'ended')) {
-                // Kept back by the write gate, or answered with a refusal: nothing ended, nothing owed.
-                if (!refusedOutright(error)) owing(ws, off);
+                if (went && !refusedOutright(error)) owing(ws, off);
                 throw error;
             }
         }
@@ -5999,7 +6024,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const grantee = grant.kind === 'link' ? `link:${grant.id}` : (grant.granteeUserId ?? '');
         const ends = grantee ? await endOf(ws, { nodeId: grant.nodeId, grantee }, grant) : [];
         const change = await endOnServer(ws, ends, () =>
-            grant.kind === 'share' ? api.revokeShare(ws, grant.id) : api.revokeLink(ws, grant.id),
+            grant.kind === 'share'
+                ? server.revokeShare(ws, grant.id)
+                : server.revokeLink(ws, grant.id),
         );
         const off = await unlist(ws, change);
         // New keys for the item, as Stop sharing gives in My files (design 4, as built).
@@ -6711,18 +6738,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         let removed = false;
         let change: ListChange;
         try {
-            change = await endOnServer(node.workspaceId, ends, () =>
-                sendAdmitted(
-                    node.workspaceId,
-                    async () => {
-                        if (familyGrant(link)) return;
-                        await options.ledger?.removeLink(link.id);
-                        removed = true;
-                        await ready(node.workspaceId);
-                    },
-                    () => server.revokeLink(node.workspaceId, link.id),
-                    { commits: true, waits: true },
-                ),
+            change = await endOnServer(
+                node.workspaceId,
+                ends,
+                () => server.revokeLink(node.workspaceId, link.id),
+                async () => {
+                    if (familyGrant(link)) return;
+                    await options.ledger?.removeLink(link.id);
+                    removed = true;
+                    await ready(node.workspaceId);
+                },
+                { commits: true, waits: true },
             );
         } catch (error) {
             if (held && removed && isUnsent(error)) await options.ledger?.addLink(link.id, node.id);

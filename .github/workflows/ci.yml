@@ -5,8 +5,10 @@ on:
         branches: [main]
     # Not `labeled`: a pull request opened with a label had two runs, and any label restarted the
     # one in progress. The first job reads the labels, and full-ci.yml starts the run again when
-    # `full-ci` comes after that.
+    # `full-ci` comes after that. A draft runs nothing: every job waits for `changes`, which skips
+    # it, and there is no `CI ok`. Marking it ready starts the run.
     pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
     contents: read
@@ -15,14 +17,14 @@ env:
     TURBO_TELEMETRY_DISABLED: 1
 
 # A pull request's runs share one group per pull request, so a new push cancels the run it
-# supersedes. A run started again has a group of its own: in the shared one it would cancel the run
+# supersedes. A draft's, which does nothing, is not among them. A run started again has a group of its own: in the shared one it would cancel the run
 # of a push that came at the same moment. Every other run (each push to main) has a group of its own commit: a group holds one
 # running and one pending run, and a newer run replaces the pending one, so a shared main group
 # dropped every push that arrived while another ran. What a newer push does make unnecessary, its
 # own run stops by name (`supersede` below). Deploys and `latest` keep
 # their order through their own groups (`latest` and `deploy` below).
 concurrency:
-    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}{1}', github.event.pull_request.number, github.run_attempt > 1 && format('-again-{0}', github.run_id) || '') || format('{0}-{1}', github.event_name, github.sha) }}
+    group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true && format('pr-{0}{1}', github.event.pull_request.number, github.run_attempt > 1 && format('-again-{0}', github.run_id) || '') || format('{0}-{1}', github.event_name, github.sha) }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -45,6 +47,7 @@ jobs:
     # runs everything before anything deploys.
     changes:
         name: Changed paths
+        if: github.event.pull_request.draft != true
         runs-on: ubuntu-latest
         permissions:
             contents: read
@@ -102,7 +105,8 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
               run: >-
                   bun scripts/ci-runs.ts tested ci.yml
-                  'Android (app)' 'Android (unit tests, families)' 'Android (unit tests, others)' 'Android (unit tests, foreign traits)'
+                  'Android (app)' 'Android (unit tests, families)' 'Android (unit tests, others)'
+                  'Android (foreign traits, large)' 'Android (foreign traits, others)'
             - name: Classify the changed files
               id: paths
               env:
@@ -318,6 +322,9 @@ jobs:
               run: bun run check
             - name: Test the rules CI's runs go by
               run: bun test ./scripts/
+            # The lists `bun run verify` chooses by (e2e/areas.ts): a new spec missing there fails here.
+            - name: Every browser spec has its area
+              run: bun run verify --base HEAD --all --list
             # Loads every browser spec without a server or a browser: an import Bun can't resolve
             # or a spec that throws at load fails here, not in each browser job with no test run.
             - name: Browser specs load
@@ -471,8 +478,8 @@ jobs:
     # The core, and the push relay (crates/hushos-push; docs/push-relay.md), whose store is
     # tested against a Postgres of its own: the relay's database shares nothing with the app's.
     # On two machines, as the core's unit tests take as long as all the rest: they are the one, and
-    # everything else is the other. Both start from one cache of the dependencies, saved by the one that
-    # builds them all.
+    # everything else is the other. Both start from one cache of the dependencies, saved on main by the
+    # one that builds them all: a pull request's copy, of 1 GB, is no use to any other.
     rust:
         name: Rust core tests (${{ matrix.part }})
         needs: changes
@@ -510,7 +517,7 @@ jobs:
                   workspaces: |
                       . -> target
                       crates/hushos-core/fuzz -> target
-                  save-if: ${{ matrix.part == 'everything else' }}
+                  save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'everything else' }}
             - name: The core's unit tests
               if: matrix.part == 'unit tests'
               run: |
@@ -563,10 +570,12 @@ jobs:
     # put together with one of the two ABIs the app ships, the phones' own.
     # A push to main runs it even when a pull request run passed the same tree: a cache a pull request saves is
     # read by that pull request alone, so main's run fills the ones they all start from. No deploy waits for it.
-    # In four parts side by side, since none needs what another builds: the app, and the unit tests on three
-    # machines, each compiling them for itself (handed on, they would wait as long as they save). `families` runs
-    # the packages app/build.gradle.kts lists for it and `others` all the rest, so a new test is always in one;
-    # the foreign traits have a Gradle task of their own. `others` saves the caches.
+    # In five parts side by side, since none needs what another builds: the app, and the unit tests on four
+    # machines, each compiling them for itself (handed on, they would wait as long as they save: 5 minutes in the
+    # first job, then 2.5 to 6 in each). `families` runs the packages app/build.gradle.kts lists for it and `others`
+    # all the rest, so a new test is always in one; the foreign traits are shared in the same way: `large` runs their
+    # three largest classes. Each part shares its classes between its JVMs by measured time (`testPart` in
+    # app/build.gradle.kts). `app` saves the phone's core, and `unit tests, others` the other caches.
     android:
         name: Android (${{ matrix.part }})
         needs: changes
@@ -581,7 +590,8 @@ jobs:
                     - app
                     - unit tests, families
                     - unit tests, others
-                    - unit tests, foreign traits
+                    - foreign traits, large
+                    - foreign traits, others
         env:
             # Without the shipped build's whole-program link, over a minute for the two libraries.
             CARGO_PROFILE_RELEASE_LTO: 'off'
@@ -593,39 +603,6 @@ jobs:
               run: |
                   ndk=$(sed -n 's/^[[:space:]]*ndkVersion = "\([0-9.]*\)".*/\1/p' apps/android/app/build.gradle.kts)
                   echo "tools=rust-$(rustc --version | cut -d' ' -f2)-ndk-$ndk" >> "$GITHUB_OUTPUT"
-            # The built core and its Kotlin: most changes to the app leave the crates alone, and then no Rust is
-            # built. The key names all that goes into them; a changed profile (`env` above) needs a new name here.
-            - name: Restore the built core
-              id: core
-              uses: actions/cache/restore@v6
-              with:
-                  path: |
-                      apps/android/core/src/main/jniLibs
-                      apps/android/core/src/main/kotlin
-                      target/release/libhushos_native.so
-                  key: android-core-no-lto-${{ steps.with.outputs.tools }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**', 'crates/**', '!crates/hushos-push/**', '!crates/hushos-core/fuzz/**', 'apps/android/scripts/build-core.sh', '.github/actions/android-toolchain/**') }}
-            - uses: Swatinem/rust-cache@v2
-              if: steps.core.outputs.cache-hit != 'true'
-              with:
-                  key: android-${{ steps.with.outputs.tools }}
-                  save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'unit tests, others' }}
-            - uses: ./.github/actions/android-toolchain
-              with:
-                  native: ${{ steps.core.outputs.cache-hit != 'true' }}
-            - name: Build the Rust core and its Kotlin bindings
-              if: steps.core.outputs.cache-hit != 'true'
-              run: |
-                  apps/android/scripts/build-core.sh arm64-v8a
-                  cargo build -p hushos-native --release --locked
-            - name: Save the built core
-              if: steps.core.outputs.cache-hit != 'true' && matrix.part == 'unit tests, others'
-              uses: actions/cache/save@v6
-              with:
-                  path: |
-                      apps/android/core/src/main/jniLibs
-                      apps/android/core/src/main/kotlin
-                      target/release/libhushos_native.so
-                  key: ${{ steps.core.outputs.cache-primary-key }}
             # Gradle, the libraries, and the Android that Robolectric runs the tests on. Saved by main alone:
             # it is most of a gigabyte, and the repository's caches share ten.
             - name: Restore Gradle's downloads
@@ -637,9 +614,78 @@ jobs:
                       ~/.gradle/wrapper
                       ~/.m2/repository/org/robolectric
                   key: android-gradle-${{ hashFiles('apps/android/gradle/**') }}
-            # The part that saves the downloads too, when it is to: the app's are among them.
+            - name: Whether this part is to save them
+              if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true' && matrix.part == 'unit tests, others'
+              run: echo DOWNLOADS=true >> "$GITHUB_ENV"
+            # The built core and its Kotlin: most changes to the app leave the crates alone, and then no Rust is
+            # built. `app` takes the phone's library, and the tests the one for this machine, the only one they can
+            # load. The key names all that goes into them; a changed profile (`env` above) needs a new name here.
+            - name: Restore the built core
+              id: core
+              uses: actions/cache/restore@v6
+              with:
+                  path: |
+                      apps/android/core/src/main/kotlin
+                      ${{ matrix.part == 'app' && 'apps/android/core/src/main/jniLibs' || 'target/release/libhushos_native.so' }}
+                  key: android-core-no-lto-${{ matrix.part == 'app' && 'phone' || 'host' }}-${{ steps.with.outputs.tools }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**', 'crates/**', '!crates/hushos-push/**', '!crates/hushos-core/fuzz/**', 'apps/android/scripts/build-core.sh', '.github/actions/android-toolchain/**') }}
+            - uses: Swatinem/rust-cache@v2
+              if: steps.core.outputs.cache-hit != 'true'
+              with:
+                  key: android-${{ matrix.part == 'app' && 'phone' || 'host' }}-${{ steps.with.outputs.tools }}
+                  save-if: ${{ github.ref == 'refs/heads/main' && (matrix.part == 'app' || matrix.part == 'unit tests, others') }}
+            - uses: ./.github/actions/android-toolchain
+              with:
+                  native: ${{ matrix.part == 'app' && steps.core.outputs.cache-hit != 'true' || env.DOWNLOADS == 'true' }}
+            # Beside cargo, what Gradle does before it needs the bindings. It decides nothing: the step that compiles
+            # does again what is missing, so one that fails or stands still is only ended.
+            - name: Build the Rust core and its Kotlin bindings
+              if: steps.core.outputs.cache-hit != 'true'
+              run: |
+                  (timeout 120 apps/android/gradlew -p apps/android :app:processDebugResources > /tmp/early.log 2>&1 || pkill -9 -f gradle) &
+                  apps/android/scripts/build-core.sh ${{ matrix.part == 'app' && 'arm64-v8a' || 'host' }} || { pkill -9 -f gradle; exit 1; }
+                  wait
+                  echo "::group::Gradle beside it"; cat /tmp/early.log; echo "::endgroup::"
+            - name: Save the built core
+              if: steps.core.outputs.cache-hit != 'true' && (matrix.part == 'app' || matrix.part == 'unit tests, others')
+              uses: actions/cache/save@v6
+              with:
+                  path: |
+                      apps/android/core/src/main/kotlin
+                      ${{ matrix.part == 'app' && 'apps/android/core/src/main/jniLibs' || 'target/release/libhushos_native.so' }}
+                  key: ${{ steps.core.outputs.cache-primary-key }}
+            # What Gradle makes of its own scripts and of the core's Kotlin, which every part compiles before it gets to
+            # the app: 20 to 50 seconds each, for 7 MB. (All that it compiles would be 200 MB and save little more, since
+            # most changes reach the app's Kotlin.) The key names what goes into both; after a change to that, the newest
+            # one still does for the rest. Saved by main alone, and from nothing older, or it would grow with each.
+            - name: Restore what Gradle compiled
+              id: compiled
+              uses: actions/cache/restore@v6
+              with:
+                  path: |
+                      ~/.gradle/caches/build-cache-1
+                      ~/.gradle/caches/*/kotlin-dsl
+                  key: android-compiled-${{ hashFiles('apps/android/core/src/main/kotlin/**', 'apps/android/**/*.kts', 'apps/android/gradle/**', 'apps/android/gradle.properties') }}
+                  restore-keys: ${{ (github.ref != 'refs/heads/main' || matrix.part != 'unit tests, others') && 'android-compiled-' || '' }}
+            # Before anything else is compiled, so that it holds the core alone.
+            - name: Compile the core's Kotlin
+              if: github.ref == 'refs/heads/main' && steps.compiled.outputs.cache-hit != 'true' && matrix.part == 'unit tests, others'
+              working-directory: apps/android
+              run: ./gradlew :core:bundleLibCompileToJarDebug :core:bundleLibRuntimeToJarDebug :core:compressDebugJavaRes
+            - name: Save what Gradle compiled
+              if: github.ref == 'refs/heads/main' && steps.compiled.outputs.cache-hit != 'true' && matrix.part == 'unit tests, others'
+              uses: actions/cache/save@v6
+              with:
+                  path: |
+                      ~/.gradle/caches/build-cache-1
+                      ~/.gradle/caches/*/kotlin-dsl
+                  key: ${{ steps.compiled.outputs.cache-primary-key }}
+            # The part that saves the downloads too, when it is to, the app's being among them: with the phone's core,
+            # which it has no other use for.
+            - name: The phone's core for it
+              if: env.DOWNLOADS == 'true'
+              run: apps/android/scripts/build-core.sh arm64-v8a
             - name: Build the debug app and compile the device tests
-              if: matrix.part == 'app' || (github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true' && matrix.part == 'unit tests, others')
+              if: matrix.part == 'app' || env.DOWNLOADS == 'true'
               working-directory: apps/android
               run: ./gradlew :app:assembleDebug :app:compileDebugAndroidTestKotlin -PcoreAbis=arm64-v8a
             # For a look at the pull request without building it again. Signed with a debug key this runner made
@@ -660,17 +706,18 @@ jobs:
                   HEAD_SHA: ${{ github.event.pull_request.head.sha }}
               run: echo "The debug app (arm64) of $HEAD_SHA, merged with its base, is among this run's artifacts for three days." >> "$GITHUB_STEP_SUMMARY"
             # hostCore would build the library restored above again. A failure's message and trace are in this
-            # step's log (testLogging in app/build.gradle.kts).
+            # step's log (testLogging in app/build.gradle.kts). Three JVMs for `families`, as its longest class sets
+            # how long it takes, and is slower beside three others (157 s, not 145); four for the rest (`others` 125 s, not 148).
             - name: Unit tests
               id: tests
               if: matrix.part != 'app'
               working-directory: apps/android
               env:
-                  TESTS: >-
-                      ${{ matrix.part == 'unit tests, foreign traits' && ':app:testDebugForeignTraits' ||
-                      matrix.part == 'unit tests, families' && ':app:testDebugUnitTest -PtestPart=families' ||
-                      ':app:testDebugUnitTest -PtestPart=others' }}
-              run: ./gradlew $TESTS -x :app:hostCore -PtestForks=3 --continue
+                  TEST_PART: >-
+                      ${{ matrix.part == 'foreign traits, large' && 'foreign-large' ||
+                      matrix.part == 'foreign traits, others' && 'foreign-others' ||
+                      matrix.part == 'unit tests, families' && 'families' || 'others' }}
+              run: ./gradlew :app:testDebugPart -PtestPart="$TEST_PART" -PtestForks=${{ matrix.part == 'unit tests, families' && 3 || 4 }} -x :app:hostCore --continue
             - name: How many tests ran
               if: ${{ !cancelled() && matrix.part != 'app' && steps.tests.outcome != 'skipped' }}
               run: |
@@ -678,8 +725,17 @@ jobs:
                   grep -ho '<testsuite [^>]*' apps/android/app/build/test-results/*/*.xml | tr ' ' '\n' | tr -d '"' |
                       awk -F= '{ n[$1] += $2 } END { printf "%d tests: %d failed, %d skipped\n", n["tests"], n["failures"] + n["errors"], n["skipped"]; exit n["tests"] == 0 }' |
                       tee -a "$GITHUB_STEP_SUMMARY"
+            # Which tests ran and how long each took, for scripts/android-seconds.ts.
+            - name: Keep the reports
+              if: ${{ !cancelled() && matrix.part != 'app' && steps.tests.outcome != 'skipped' }}
+              uses: actions/upload-artifact@v7
+              with:
+                  name: android-tests-${{ matrix.part }}
+                  path: apps/android/app/build/test-results/*/*.xml
+                  retention-days: 3
+                  overwrite: true
             - name: Save Gradle's downloads
-              if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true' && matrix.part == 'unit tests, others'
+              if: env.DOWNLOADS == 'true'
               uses: actions/cache/save@v6
               with:
                   path: |
@@ -690,22 +746,20 @@ jobs:
 
     # The relay's image, on its own: a relay change never waits on the web suites, and a web
     # change never rebuilds the relay. Pull requests that touch it build it without publishing (a
-    # core or crypto change does not: the image took its turn after the Rust tests and was often the
-    # last job to finish, for a build that change can't reach); main publishes `sha-<commit>`, which the owner deploys by hand until the deploy job lands
-    # (docs/push-relay.md, "Deploying"). Nothing here moves its `latest`.
+    # core or crypto change does not: that build can't be reached by it). It builds beside the Rust
+    # tests, as the app's images do beside theirs: on main it is pushed by digest alone, with no
+    # tag, and push-image-publish tags that digest once the tests have passed.
     push-image:
         name: Image push relay
-        needs: [changes, rust]
-        # After the Rust tests, or on main when a pull request run passed them on this tree.
-        if: >-
-            !cancelled() && needs.changes.outputs.relay == 'true' &&
-            (needs.rust.result == 'success' ||
-            (needs.rust.result == 'skipped' && needs.changes.outputs.reused_rust == 'true'))
+        needs: changes
+        if: needs.changes.outputs.relay == 'true'
         runs-on: ubuntu-latest
         timeout-minutes: 30
         permissions:
             contents: read
             packages: write
+        outputs:
+            digest: ${{ steps.build.outputs.digest }}
         steps:
             - uses: actions/checkout@v7
             # ghcr.io/hushos/hushos-push: names are lowercase, beside the app's hushos-web.
@@ -721,21 +775,57 @@ jobs:
                   registry: ghcr.io
                   username: ${{ github.actor }}
                   password: ${{ secrets.GITHUB_TOKEN }}
-            - name: Build (and publish on main)
+            - name: Build (and push by digest on main)
+              id: build
               uses: docker/build-push-action@v7
               with:
                   context: .
                   file: crates/hushos-push/Dockerfile
                   target: relay
                   platforms: linux/amd64
-                  push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+                  outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
                   cache-from: type=gha,scope=image-push
                   cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=image-push' || '' }}
-                  tags: ${{ steps.image.outputs.name }}:sha-${{ github.sha }}
                   labels: |
                       org.opencontainers.image.source=https://github.com/${{ github.repository }}
                       org.opencontainers.image.revision=${{ github.sha }}
                       org.opencontainers.image.licenses=AGPL-3.0-only
+
+    # `sha-<commit>` for the relay's image on main, which the owner deploys by hand until the deploy
+    # job lands (docs/push-relay.md, "Deploying"): the same bytes, by digest, once the Rust tests
+    # passed here, or in a pull request run on this tree. Nothing here moves its `latest`.
+    push-image-publish:
+        name: Publish push relay
+        needs: [changes, rust, push-image]
+        if: >-
+            !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+            needs.push-image.result == 'success' &&
+            (needs.rust.result == 'success' ||
+            (needs.rust.result == 'skipped' && needs.changes.outputs.reused_rust == 'true'))
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        permissions:
+            contents: read
+            packages: write
+        steps:
+            - name: Set up Docker Buildx
+              uses: docker/setup-buildx-action@v4
+            - name: Log in to GHCR
+              uses: docker/login-action@v4
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+            - name: Tag sha-<commit>
+              env:
+                  DIGEST: ${{ needs.push-image.outputs.digest }}
+              run: |
+                  image="ghcr.io/${GITHUB_REPOSITORY,,}-push"
+                  if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                      echo "::error title=Image not published::The relay's build handed over no digest ('$DIGEST')."
+                      exit 1
+                  fi
+                  docker buildx imagetools create --tag "$image:sha-$GITHUB_SHA" "$image@$DIGEST"
 
     # Chromium on Linux, against the production build from the job above, run by `bun run
     # start` (web and jobs worker) as `bun run dev` was before: no first-visit compile, and the
@@ -1363,8 +1453,9 @@ jobs:
     # needs failed always comes with that failure here. No job here needs a Mac, which may never
     # come (kit.yml, webkit.yml).
     ci-ok:
-        name: CI ok
-        if: always()
+        # A skipped check counts as passed for a branch rule, so a draft's goes by another name.
+        name: ${{ github.event.pull_request.draft && 'CI ok (not on a draft)' || 'CI ok' }}
+        if: always() && github.event.pull_request.draft != true
         needs:
             [
                 changes,
@@ -1374,6 +1465,7 @@ jobs:
                 rust,
                 android,
                 push-image,
+                push-image-publish,
                 e2e,
                 e2e-ran,
                 images,

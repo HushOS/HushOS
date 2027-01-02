@@ -4,10 +4,9 @@ import Testing
 
 /*
  * Move to Trash for many: only what the server moved is counted, offered back by the notice's
- * Undo and taken off the lists, each row as its request is confirmed; the batch reaches the data
- * layer in one call (`Vault.trashMany`, the seam a batch route replaces), which sends one request
- * after another and stops when no later one can succeed; and the follow-up (feed, listings,
- * Files) runs once for the batch, after the last answer and the notice.
+ * Undo and taken off the lists, each row as its request is confirmed; one request goes after
+ * another, and none once no later one can succeed; and the follow-up (feed, listings, Files) runs
+ * once for the batch, after the last answer and the notice.
  */
 @MainActor
 @Suite struct TrashBatchTests {
@@ -23,7 +22,6 @@ import Testing
     /* Records what each step got, and in which order the steps ran. */
     @MainActor final class Recorder {
         var events: [String] = []
-        var batches: [[String]] = []
         var dropped: [String] = []
         /* What each call to `drop` took off the lists: one call is one update of the lists. */
         var drops: [[String]] = []
@@ -39,8 +37,7 @@ import Testing
         func steps(withFolder: Set<String> = [], _ send: @escaping @Sendable (Opened) async throws -> Void) -> TrashBatch.Steps {
             TrashBatch.Steps(
                 send: { batch, moved in
-                    await MainActor.run { self.batches.append(batch.map(\.id)) }
-                    return await TrashBatch.oneAfterAnother(batch) { item in
+                    await TrashBatch.oneAfterAnother(batch) { item in
                         try await send(item)
                         await MainActor.run { self.events.append("sent \(item.id)") }
                         await moved([item])
@@ -110,13 +107,6 @@ import Testing
         #expect(recorder.settled == [["work", "photos"]])
         // Each row goes right after its own answer; the notice and one follow-up come after the last.
         #expect(recorder.events == thirteen.flatMap { ["sent \($0.id)", "drop \($0.id)"] } + ["announce", "settle"])
-    }
-
-    @Test func theWholeBatchReachesTheDataLayerInOneCall() async {
-        let recorder = Recorder()
-        _ = await TrashBatch.trash(thirteen, recorder.steps { _ in })
-        // One call with every item, in order: the one place a batch route will take over.
-        #expect(recorder.batches == [thirteen.map(\.id)])
     }
 
     @Test func anOrdinaryRefusalDoesNotStopTheRest() async {
@@ -257,7 +247,8 @@ import Testing
         #expect(recorder.notices.map(\.text) == ["Moved 13 items to Trash"])
         #expect(recorder.dropped == thirteen.map(\.id))
         // Undo puts back what went on its own; f2 and f5 come back with their folder.
-        #expect(recorder.notices.map(\.undo) == [thirteen.map(\.id).filter { $0 != "f2" && $0 != "f5" }])
+        let alone: [String] = thirteen.map(\.id).filter { (id: String) -> Bool in id != "f2" && id != "f5" }
+        #expect(recorder.notices.map(\.undo) == [alone])
         #expect(result.moved.count == 13)
     }
 

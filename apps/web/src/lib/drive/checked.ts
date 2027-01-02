@@ -30,16 +30,17 @@ export async function signedAs(node: DriveNode, wait?: ActWait) {
 
 /*
  * Everything in version 2 of these and of all that is in them, checked before the first of them is made again
- * (checkAhead in packages/drive), each by the drive it is in. `wait`: for what is made of them then.
+ * (checkAhead in packages/drive), each by the drive it is in. `wait`: for what is made of them then. `wanted` throws
+ * once nobody wants it any more.
  */
-export async function checkedAhead(nodes: readonly DriveNode[]) {
+export async function checkedAhead(nodes: readonly DriveNode[], wanted?: () => void) {
     const wait = newWait();
     const drives = new Map<string, Awaited<ReturnType<DriveClient['checkAhead']>>>();
     const untold = refusals();
     for (const id of new Set(nodes.map((node) => node.workspaceId))) {
         const own = nodes.filter((node) => node.workspaceId === id);
         await untold.of(async () => {
-            drives.set(id, await clientFor(id).checkAhead(own, wait));
+            drives.set(id, await clientFor(id).checkAhead(own, wait, wanted));
         });
     }
     untold.over();

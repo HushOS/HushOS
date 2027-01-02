@@ -28,6 +28,10 @@ jobs:
                       package: packages/drive
                       file: src/client.kept.test.ts
                       test: 2000 honest moves are confirmed in one pass that reads 10 pages
+                    - name: pool deadlocks
+                      package: packages/db
+                      file: src/drive.pool.test.ts
+                      test: uploads in three workspaces of one family never deadlock
                     - name: 5 GiB zip
                       package: apps/web
                       file: src/lib/archives/zip-archive.test.ts

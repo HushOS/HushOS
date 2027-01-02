@@ -22,10 +22,14 @@ vi.mock('./groups', async (importOriginal) => {
  * The family's history is a module singleton, so each case adds its roster after the last one
  * (the cases run in order, in this file's own module).
  */
+// Everyone past the testkit's five, up to 257: their keys are made once for the three cases.
+let made: Promise<Awaited<ReturnType<typeof person>>[]> | undefined;
+const others = () => (made ??= Promise.all(Array.from({ length: 252 }, (_, i) => person(i + 6))));
+
 describe('a roster call owing more than 256 grants', () => {
     test.each([256, 257])('a new folder in a family of %i', { timeout: 120_000 }, async (size) => {
         const f = await family();
-        const extra = await Promise.all(Array.from({ length: size - 5 }, (_, i) => person(i + 6)));
+        const extra = (await others()).slice(0, size - 5);
         const members = [
             f.p[0]!.entry(['billing', 'members']),
             f.p[1]!.entry([]),
@@ -67,7 +71,7 @@ describe('a roster call owing more than 256 grants', () => {
         { timeout: 120_000 },
         async () => {
             const f = await family();
-            const extra = await Promise.all(Array.from({ length: 252 }, (_, i) => person(i + 6)));
+            const extra = await others();
             await f.h.roster(
                 f.p[0]!,
                 [

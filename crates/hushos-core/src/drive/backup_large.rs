@@ -14,12 +14,12 @@
 //! wrote, nor another video's, can lead to a part being sealed.
 
 use crate::drive::backup_waiting::{waiting_photo_open, WaitingKey, WaitingPhoto, WaitingPlace};
+use crate::drive::content_root;
 use crate::drive::drive::{
     chunk_encrypt, content_layout, thumbnail_encrypt, Content, ContentLayout, CHUNK_BYTES,
 };
 use crate::primitives::bytes::TAG_BYTES;
 use crate::primitives::error::{input, CoreError, CoreResult};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
@@ -186,7 +186,7 @@ impl LargeBackup {
         let plaintext = Zeroizing::new(plaintext);
         let same =
             match self.hashes.as_chunks::<HASH_BYTES>().0.get(usize::try_from(index).unwrap_or(usize::MAX)) {
-                Some(hash) => Sha256::digest(plaintext.as_slice()).as_slice() == hash,
+                Some(expected) => content_root::hash(&plaintext) == *expected,
                 None => plaintext.is_empty(),
             };
         if !same {

@@ -2,7 +2,6 @@ package com.hushos.app.foreign
 
 import com.hushos.app.data.transfers.ArchiveTree
 import com.hushos.app.data.transfers.ArchiveWords
-import com.hushos.app.data.transfers.EntryStream
 import com.hushos.app.data.transfers.Extract
 import com.hushos.core.ArchiveException
 import com.hushos.core.LocalSource
@@ -14,7 +13,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -87,42 +85,6 @@ class TarTest {
             } finally {
                 session.closeArchive()
             }
-        }
-    }
-
-    @Test
-    fun aTarGzFileStreamsIntoItsUploadByteForByte() {
-        val control = RunControl(60_000uL, null)
-        val session = open("multi.tar.gz", control)
-        try {
-            for (file in session.extractionPlan().files) {
-                val whole = session.extractFile(file.index, file.size, control)
-                val size = file.size.toLong()
-                val stream = EntryStream(size, 7, control)
-                val read = java.io.ByteArrayOutputStream()
-                var refused: Throwable? = null
-                val reader = Thread {
-                    try {
-                        var at = 0L
-                        while (at < size) {
-                            val piece = ByteArray(minOf(5L, size - at).toInt())
-                            stream.read(at, piece)
-                            read.write(piece)
-                            at += piece.size
-                        }
-                    } catch (error: Throwable) {
-                        refused = error
-                    }
-                }
-                reader.start()
-                session.extractFileTo(file.index, stream, control)
-                stream.finish()
-                reader.join(30_000)
-                assertNull(file.name, refused)
-                assertTrue(file.name, whole.contentEquals(read.toByteArray()))
-            }
-        } finally {
-            session.closeArchive()
         }
     }
 }

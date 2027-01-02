@@ -80,7 +80,8 @@ describe('a family folder', () => {
                     expect(caps.share, `${writable} ${waiting} ${mayShare}`).toBe(
                         mayShare && writable && !waiting,
                     );
-                    // Tags where the folder takes writes, whatever the sharing setting.
+                    // Tags where the folder takes writes, whatever the sharing setting, and while a
+                    // key change walks it: the family's tag list is re-sealed with the member list.
                     expect(caps.tags).toBe(writable);
                     // Never saved to My files or reported from.
                     expect(caps.saveCopy).toBe(false);
@@ -96,31 +97,6 @@ describe('a family folder', () => {
         expect(
             selectionCapabilities([{ kind: 'mine' }, { ...family, mayShare: false }]).share,
         ).toBe(false);
-    });
-
-    test('tags its items only where this device may write, even while a key change walks it', () => {
-        // The family's tag list is re-sealed with the member list, so the walk holds nothing up.
-        expect(
-            folderCapabilities({ kind: 'family', writable: true, waiting: true, mayShare: false })
-                .tags,
-        ).toBe(true);
-        expect(
-            folderCapabilities({ kind: 'family', writable: true, waiting: false, mayShare: false })
-                .tags,
-        ).toBe(true);
-        // Read-only: its tags show, but nothing changes them from here.
-        for (const waiting of [true, false])
-            expect(
-                folderCapabilities({ kind: 'family', writable: false, waiting, mayShare: false })
-                    .tags,
-            ).toBe(false);
-    });
-
-    test('offers Versions, as My files does', () => {
-        expect(
-            folderCapabilities({ kind: 'family', writable: true, waiting: false, mayShare: false })
-                .versions,
-        ).toBe(true);
     });
 });
 

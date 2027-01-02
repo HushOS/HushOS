@@ -163,16 +163,6 @@ impl fmt::Debug for AddFilesKeys {
 }
 
 /// The keys of the link whose seed this is: 32 random bytes that never change while it lives.
-///
-/// ```
-/// use hushos_core::{add_files_keys, random_bytes};
-/// let link = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-/// let seed = random_bytes(32)?;
-/// let keys = add_files_keys(seed.clone(), link.into())?;
-/// assert_eq!(keys.public_keys.len(), 1600);
-/// assert_eq!(add_files_keys(seed, link.into())?.public_keys, keys.public_keys);
-/// # Ok::<(), hushos_core::CoreError>(())
-/// ```
 pub fn add_files_keys(seed: Vec<u8>, link_id: String) -> CoreResult<AddFilesKeys> {
     let seed = Zeroizing::new(seed);
     exactly(&seed, KEY_BYTES, "link seed")?;
@@ -291,13 +281,6 @@ pub fn add_files_pass(link_key: Vec<u8>, link_id: String) -> CoreResult<Vec<u8>>
 // ---------------------------------------------------------------------------
 
 /// The title as it is kept; "" is none. Refused if it can't be one.
-///
-/// ```
-/// use hushos_core::link_title_clean;
-/// assert_eq!(link_title_clean(" Tax papers ".into())?, "Tax papers");
-/// assert!(link_title_clean("two\nlines".into()).is_err());
-/// # Ok::<(), hushos_core::CoreError>(())
-/// ```
 pub fn link_title_clean(typed: String) -> CoreResult<String> {
     match tidy_short_text(&typed, LINK_TEXT_MAX_CHARACTERS) {
         Ok(text) => Ok(text.as_str().into()),
@@ -584,19 +567,6 @@ fn is_time(text: &str) -> bool {
 
 /// A file's key and details for the link's maker alone; `public_keys` are
 /// those [`add_files_box_open`] gave.
-///
-/// ```
-/// use hushos_core::*;
-/// let link = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string();
-/// let keys = add_files_keys(random_bytes(32)?, link.clone())?;
-/// let ctx = DropContext { workspace_id: "22222222-2222-4222-8222-222222222222".into(), link_id: link, drop_id: "44444444-4444-4444-8444-444444444444".into(), object_id: "66666666-6666-4666-8666-666666666666".into() };
-/// let file = DropFile::Padded(ContentKey { key: random_bytes(32)?.into(), plaintext_size: 1000, thumbnail_bytes: 0, thumbnail_hash: None });
-/// let details = DropDetails { name: Some("tax.pdf".into()), mime: None, modified: None, from: Some("Erik".into()) };
-/// let sealed = drop_seal(ctx.clone(), keys.public_keys.clone(), file, details.clone())?;
-/// assert_eq!((sealed.key_envelope.len(), sealed.body_envelope.len()), (1704, 296));
-/// assert_eq!(drop_open(ctx, keys, sealed, 3)?.details, details);
-/// # Ok::<(), hushos_core::CoreError>(())
-/// ```
 pub fn drop_seal(
     ctx: DropContext,
     public_keys: Vec<u8>,

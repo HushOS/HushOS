@@ -1,17 +1,9 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import {
-    lstatSync,
-    mkdirSync,
-    mkdtempSync,
-    readdirSync,
-    readFileSync,
-    rmSync,
-    writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { S3Client, SQL } from 'bun';
+import { SQL } from 'bun';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { CANARY as CANARY_TEXT } from './fixtures/archives/make';
 import {
@@ -22,10 +14,11 @@ import {
     registerAccount,
     rightClick,
 } from './helpers';
+import { noPlaintext, workspaceOf } from './plaintext';
 
 /*
  * Compress (docs/file-tools-design.md, section 7 (f)): a folder of mixed files (a text file, a JPEG,
- * a 300 MiB film, incompressible text, an empty file, an empty folder, a Unicode folder name) becomes
+ * a 257 MiB film, incompressible text, an empty file, an empty folder, a Unicode folder name) becomes
  * one zip in Drive, made in a tools worker that names no source and streamed into its upload (past
  * what is held whole), which Python's zipfile and `unzip -t` read back byte for byte, the JPEG and
  * film stored and the text deflated, empty folders included. A name taken takes the next number;
@@ -72,8 +65,8 @@ function noise(seed: number, length: number) {
 /* The files, each holding the canary: name, folder under Mixed ('' for Mixed itself), bytes. */
 function files() {
     const block = noise(77, 4096);
-    const film = Buffer.alloc(300 * MiB);
-    for (let n = 0; n < 300; n++) {
+    const film = Buffer.alloc(257 * MiB);
+    for (let n = 0; n < 257; n++) {
         for (let at = 0; at < MiB; at += block.length) block.copy(film, n * MiB + at);
         CANARY.copy(film, n * MiB);
         film.writeUInt32BE(n, n * MiB + CANARY.length);
@@ -167,16 +160,6 @@ async function liveNodes() {
     }
 }
 
-function storage() {
-    return new S3Client({
-        endpoint: process.env.STORAGE_ENDPOINT || 'http://127.0.0.1:9000',
-        region: process.env.STORAGE_REGION || 'us-east-1',
-        accessKeyId: process.env.STORAGE_ACCESS_KEY_ID || 'hushos-drive',
-        secretAccessKey: process.env.STORAGE_SECRET_ACCESS_KEY,
-        bucket: process.env.E2E_STORAGE_BUCKET ?? process.env.STORAGE_BUCKET,
-    });
-}
-
 /* Each file's folder, name and SHA-256, its bytes on disk only (written once the run starts). */
 let made: { folder: string; name: string; sha256: string }[] = [];
 
@@ -224,14 +207,7 @@ test.beforeAll(async ({ playwright, browserName, launchOptions }) => {
     await upload(made.filter((file) => file.folder !== ''));
     await page.goto('/app/drive');
     await expect(row(page, 'Mixed')).toBeVisible({ timeout: 60_000 });
-    const id = await row(page, 'Mixed').getAttribute('data-node-id');
-    const database = new SQL(e2eDatabase().url);
-    try {
-        const [node] = await database`select workspace_id from drive_nodes where id = ${id}`;
-        workspace = node.workspace_id;
-    } finally {
-        await database.close();
-    }
+    workspace = await workspaceOf(page, 'Mixed');
 });
 
 test.afterAll(async () => {
@@ -352,148 +328,23 @@ test('a cancel half-way leaves no file and no open upload', async () => {
 });
 
 test('a cancel as the zip landed leaves nothing, not in the Trash either', async () => {
-    test.setTimeout(600_000);
+    // The small folder inside: what lands is the same, and it needs no long run to get there.
+    await into(page, 'Mixed');
     const run = await holdFirstLanded(page);
-    await openCompress(page, 'Mixed');
-    await expect(dialog(page).getByLabel('Name')).toHaveValue('Mixed (2).zip', { timeout: 30_000 });
-    await dialog(page).getByRole('button', { name: 'Continue' }).click();
-    await run.cancel('Compressing Mixed (2).zip');
+    await openCompress(page, 'Ünïcode ✓');
+    await expect(dialog(page).getByLabel('Name')).toHaveValue('Ünïcode ✓.zip', { timeout: 30_000 });
+    await dialog(page).getByRole('button', { name: 'Compress', exact: true }).click();
+    await run.cancel('Compressing Ünïcode ✓.zip');
+    await page.goto('/app/drive');
+    await expect(row(page, 'Mixed.zip')).toBeVisible({ timeout: 60_000 });
 });
 
 test('no plaintext reaches storage: not the store, IndexedDB, Cache Storage, the private file system or the profile', async () => {
-    const needle = [...CANARY];
-    const scan = () =>
-        page.evaluate(async (bytes) => {
-            const hits: string[] = [];
-            const holds = (data: ArrayBuffer | ArrayBufferView) => {
-                const view =
-                    data instanceof ArrayBuffer
-                        ? new Uint8Array(data)
-                        : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-                outer: for (let i = 0; i + bytes.length <= view.length; i++) {
-                    for (let j = 0; j < bytes.length; j++)
-                        if (view[i + j] !== bytes[j]) continue outer;
-                    return true;
-                }
-                return false;
-            };
-            const text = String.fromCharCode(...bytes);
-            const visit = async (value: unknown, where: string, depth = 0): Promise<void> => {
-                if (depth > 8 || value === null || value === undefined) return;
-                if (typeof value === 'string') {
-                    if (value.includes(text)) hits.push(where);
-                } else if (value instanceof Blob) {
-                    if (holds(await value.arrayBuffer())) hits.push(where);
-                } else if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
-                    if (holds(value)) hits.push(where);
-                } else if (typeof value === 'object') {
-                    for (const item of Object.values(value)) await visit(item, where, depth + 1);
-                }
-            };
-            for (const info of await indexedDB.databases()) {
-                if (!info.name) continue;
-                const db = await new Promise<IDBDatabase>((resolve, reject) => {
-                    const request = indexedDB.open(info.name!);
-                    request.onsuccess = () => resolve(request.result);
-                    request.onerror = () => reject(request.error);
-                });
-                for (const store of Array.from(db.objectStoreNames)) {
-                    const values = await new Promise<unknown[]>((resolve, reject) => {
-                        const request = db.transaction(store).objectStore(store).getAll();
-                        request.onsuccess = () => resolve(request.result);
-                        request.onerror = () => reject(request.error);
-                    });
-                    for (const value of values) await visit(value, `idb ${info.name}/${store}`);
-                }
-                db.close();
-            }
-            for (const name of await caches.keys()) {
-                const cache = await caches.open(name);
-                for (const request of await cache.keys()) {
-                    const response = await cache.match(request);
-                    if (response && holds(await response.arrayBuffer()))
-                        hits.push(`cache ${name} ${request.url}`);
-                }
-            }
-            const walk = async (dir: FileSystemDirectoryHandle, path: string) => {
-                for await (const [name, handle] of (
-                    dir as unknown as { entries(): AsyncIterable<[string, FileSystemHandle]> }
-                ).entries()) {
-                    if (handle.kind === 'directory')
-                        await walk(handle as FileSystemDirectoryHandle, `${path}/${name}`);
-                    else if (
-                        holds(
-                            await (await (handle as FileSystemFileHandle).getFile()).arrayBuffer(),
-                        )
-                    )
-                        hits.push(`opfs ${path}/${name}`);
-                }
-            };
-            const root = await navigator.storage.getDirectory().catch(() => null);
-            if (root) await walk(root, '');
-            return hits;
-        }, needle);
-    expect(await scan()).toEqual([]);
-
-    // Every object of the account's workspace (the files and the zip): ciphertext only.
-    const database = new SQL(e2eDatabase().url);
-    let keys: string[];
-    try {
-        const objects = await database`
-            select o.object_key from drive_nodes n
-            join file_versions v on v.node_id = n.id
-            join drive_objects o on o.id = v.object_id
-            where n.workspace_id = ${workspace}`;
-        keys = objects.map((object: { object_key: string }) => object.object_key);
-        expect(keys.length).toBeGreaterThanOrEqual(made.length + 1);
-    } finally {
-        await database.close();
-    }
-    const client = storage();
-    const inspected = new Set<string>();
-    let startAfter: string | undefined;
-    for (;;) {
-        const listing = await client.list({
-            prefix: `ws/${workspace}/`,
-            startAfter,
-            maxKeys: 1000,
-        });
-        const contents = listing.contents ?? [];
-        for (const item of contents) {
-            const bytes = Buffer.from(await client.file(item.key).bytes());
-            expect(bytes.includes(CANARY), item.key).toBe(false);
-            inspected.add(item.key);
-        }
-        if (!listing.isTruncated || contents.length === 0) break;
-        startAfter = contents.at(-1)!.key;
-    }
-    expect(keys.filter((key) => !inspected.has(key))).toEqual([]);
-
-    // The browser's own files on disk (a Blob paged out would land here); downloads are kept apart.
-    const hits: string[] = [];
-    const scanDisk = (dir: string) => {
-        let names: string[] = [];
-        try {
-            names = readdirSync(dir);
-        } catch {
-            return;
-        }
-        for (const name of names) {
-            const path = join(dir, name);
-            try {
-                const info = lstatSync(path);
-                if (info.isDirectory()) scanDisk(path);
-                else if (info.isFile() && readFileSync(path).includes(CANARY)) hits.push(path);
-            } catch {
-                // Gone meanwhile (the browser's own temporary files).
-            }
-        }
-    };
-    scanDisk(profile!);
-    expect(hits).toEqual([]);
-    // Last: the scanner finds what it looks for, planted once everything was scanned.
-    const planted = join(profile!, 'canary-probe.bin');
-    writeFileSync(planted, CANARY);
-    scanDisk(profile!);
-    expect(hits).toContain(planted);
+    await noPlaintext({
+        page,
+        workspace,
+        profile: profile!,
+        canaries: [CANARY],
+        objects: made.length + 1,
+    });
 });

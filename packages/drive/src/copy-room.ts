@@ -120,13 +120,24 @@ export function createCopyRoom(options: {
     /*
      * Room for a copy about to be read, until its upload has its bytes (EnqueueInput.room). One that failed
      * still holds its bytes, for another try; where only such are left, that is said rather than waited for.
+     * `stop`: it is waited for no longer, at once, and what it was aborted with is thrown.
      */
-    async function roomForCopy(size: number, current: () => boolean): Promise<CopyRoom> {
+    async function roomForCopy(
+        size: number,
+        current: () => boolean,
+        stop?: AbortSignal,
+    ): Promise<CopyRoom> {
         let has: CopyHold | null = null;
         async function reserve() {
             let waited = false;
             const waits = () => void (waited = true);
-            has = await take({ size, still: current, waits, refused: true });
+            const still = () => current() && !stop?.aborted;
+            stop?.addEventListener('abort', look);
+            has = await take({ size, still, waits, refused: true }).finally(() =>
+                stop?.removeEventListener('abort', look),
+            );
+            if (stop?.aborted) has?.release();
+            stop?.throwIfAborted();
             if (!has) throw options.ended();
             // Over since it was let in.
             if (!current()) {

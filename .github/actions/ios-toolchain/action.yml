@@ -9,7 +9,7 @@ description: >-
 
 inputs:
     xcode-only:
-        description: true to select the Xcode and install nothing (the HushOSKit on macOS job).
+        description: true to select the Xcode and install nothing (kit.yml's HushOSKit jobs).
         default: 'false'
 
 outputs:

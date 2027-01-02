@@ -15,7 +15,8 @@ import { createMemoryFamilyGuard } from '@/lib/trust/contact-guard';
 import { familyGuardOf, type GroupContext } from './context';
 import { createRotationSource } from './rotations';
 import { createMemoryGroupStore, type GroupStore } from './store';
-import { browserLock, account, bytes, pinOf } from './worker-testkit';
+import { firstAccount } from './account-testkit';
+import { browserLock, bytes, pinOf } from './worker-testkit';
 
 /*
  * A family server for the data layer's tests that run against the crypto
@@ -66,10 +67,10 @@ export const DAVE = 'd4d4d4d4-0000-4000-8000-000000000004';
 
 export async function familyServer() {
     const people = {
-        [ALICE]: await account(ALICE),
-        [BOB]: await account(BOB),
-        [CAROL]: await account(CAROL),
-        [DAVE]: await account(DAVE),
+        [ALICE]: await firstAccount(ALICE),
+        [BOB]: await firstAccount(BOB),
+        [CAROL]: await firstAccount(CAROL),
+        [DAVE]: await firstAccount(DAVE),
     };
     const alice = people[ALICE];
     const rosters: RosterCallBody['roster'][] = [];

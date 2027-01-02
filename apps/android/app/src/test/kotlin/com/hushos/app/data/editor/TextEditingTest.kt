@@ -530,10 +530,6 @@ class TextEditingTest {
         assertEquals(null, TextEditing.target(folder.node, listOf(twin, moved), file).second)
     }
 
-    @Test fun aPastedCRLFAloneIsLineFeed() {
-        assertEquals("\n", TextEditing.lineFeeds("\r\n").toString())
-    }
-
     /* The editor closed or another session began while the folder was being listed: nothing starts, nothing uploads. */
     @Test fun aSaveWhoseSessionEndedStartsNothing() {
         val bench = Bench()

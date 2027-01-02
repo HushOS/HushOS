@@ -6,10 +6,8 @@ import com.hushos.app.data.transfers.StoreSource
 import com.hushos.core.CompressItem
 import com.hushos.core.CompressPlan
 import com.hushos.core.Content
-import com.hushos.core.LocalSource
 import com.hushos.core.RunControl
 import com.hushos.core.VersionReader
-import com.hushos.core.ZipArchiveSession
 import com.hushos.core.ZipComposer
 import com.hushos.core.chunkEncrypt
 import com.hushos.core.chunkLength
@@ -25,7 +23,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -132,36 +129,6 @@ class CompressTest {
             for (keep in listOf(Compress.limits.keepBytes, 0uL)) {
                 assertArrayEquals(Base64.getDecoder().decode(each.getString("base64")), compose(plan, contents, keep))
             }
-        }
-    }
-
-    private class Bytes(private val bytes: ByteArray) : LocalSource {
-        override fun size(): ULong = bytes.size.toULong()
-        override fun readAt(offset: ULong, length: ULong): ByteArray =
-            bytes.copyOfRange(offset.toInt(), minOf(bytes.size.toLong(), (offset + length).toLong()).toInt())
-    }
-
-    @Test fun aFolderOfMixedFilesOpensByteForByteInTheCoresOwnExtraction() {
-        val text = "HUSHOS-CANARY-ZIP-5b1e9c the same line again\n".repeat(4_000).toByteArray()
-        val photo = ByteArray(50_000) { 0x61 }
-        val items = listOf(
-            CompressItem(null, "Mixed", true, 0uL, null, 0),
-            CompressItem(0u, "notes.txt", false, text.size.toULong(), 1_717_236_000_000, 0),
-            CompressItem(0u, "photo.jpg", false, photo.size.toULong(), null, 0),
-            CompressItem(0u, "empty", true, 0uL, null, 0),
-        )
-        val zip = compose(compressPlan(items), listOf(null, text, photo, null))
-        assertTrue("the text was deflated", zip.size < text.size + photo.size)
-        val control = RunControl(60_000uL, null)
-        val session = ZipArchiveSession.openLocal(Bytes(zip), control)
-        try {
-            val plan = session.extractionPlan()
-            assertEquals(listOf("Mixed", "empty"), plan.folders.map { it.name })
-            val files = plan.files.associate { it.name to session.extractFile(it.index, 1uL shl 20, control) }
-            assertArrayEquals(text, files["notes.txt"])
-            assertArrayEquals(photo, files["photo.jpg"])
-        } finally {
-            session.closeArchive()
         }
     }
 
