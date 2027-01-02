@@ -135,7 +135,11 @@ public struct VersionsOnScreen: Sendable {
 }
 
 extension TrustedKeys {
-    var all: [Data] { [current] + retired }
+    /* All that says what somebody's signature counts for: the same as before only with the same keys, noted alike. */
+    var all: [Data] {
+        // Between the two lists, what is no key: a key that moved from one to the other counts for something else.
+        [current] + retired + (onlyVersion2.isEmpty ? [] : [Data()] + onlyVersion2.sorted { $0.lexicographicallyPrecedes($1) })
+    }
 }
 
 /* The lists of past keys a read of a file's versions was served so far. By its signature, which says if one is the same. */
