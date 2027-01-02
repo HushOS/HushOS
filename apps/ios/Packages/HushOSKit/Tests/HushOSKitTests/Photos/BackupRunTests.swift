@@ -4545,6 +4545,26 @@ extension OnFakeDrive {
         #expect(try await here.landed("1.MOV", video))
     }
 
+    /* Of such a wave, and the run is stopped before the missing part has gone again. Fails if the parts behind it go again, too. */
+    @Test func whatIsThereBehindAGapOutlivesTheRun() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        let video = Self.film(10), rests = Mutex(0)
+        here.gallery.names["1"] = "1.MOV"
+        here.gallery.take("1", video, 1)
+        (here.system.losesOnly, here.system.keeps) = ([2], [4, 6])
+        await #expect(throws: CancellationError.self) {
+            try await here.run(rest: {
+                if rests.withLock({ $0 += 1; return $0 }) == 3 { throw CancellationError() }
+                try await here.system.goesOn()
+            })
+        }
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        let parts = here.system.puts.map { String($0.drop { $0 != "/" }) }
+        #expect(parts.sorted() == ["/1", "/2", "/3", "/4", "/5", "/5", "/6", "/7", "/8", "/9"])
+        #expect(try await here.landed("1.MOV", video))
+    }
+
     /* A video Photos leaves out of one listing goes on where it was, and so does a yes to "Back up anyway". */
     @Test func whatCantBeListedForAMomentKeepsWhatIsThere() async throws {
         let here = try await Here()
