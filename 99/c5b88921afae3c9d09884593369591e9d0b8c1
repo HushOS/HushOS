@@ -1,0 +1,19 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/PastKeysTest.kt
+  s_3cd822ee08a593::t_1c2d4b8c64274c 446,825-826
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "99c5b88921afae3c9d09884593369591e9d0b8c1",
+  "prompts": {},
+  "sessions": {
+    "s_3cd822ee08a593": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a582b024eda5edc7b",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
