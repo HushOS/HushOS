@@ -9,17 +9,17 @@ import UserNotifications
 struct BackupNotice: BackupNotices {
     private static let question = "photo-backup-asks", week = "photo-backup-week"
 
-    func asks() async -> Bool {
+    func asks(for account: FamilyCopyGate) async -> Bool {
         let away = await UIApplication.shared.applicationState != .active, center = UNUserNotificationCenter.current()
         // On the screen the page says it.
         guard away, await [.authorized, .provisional].contains(center.notificationSettings().authorizationStatus) else { return false }
-        return await Self.add(Self.question, BackupWords.asks, nil)
+        return await Self.add(Self.question, BackupWords.asks, nil, for: account)
     }
-    func wentThrough() async {
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.question, Self.week])
-        _ = await Self.add(Self.week, BackupWords.week, UNTimeIntervalNotificationTrigger(timeInterval: 7 * 86_400, repeats: false))
+    func wentThrough(for account: FamilyCopyGate) async {
+        try? account.perform { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.question, Self.week]) }
+        _ = await Self.add(Self.week, BackupWords.week, UNTimeIntervalNotificationTrigger(timeInterval: 7 * 86_400, repeats: false), for: account)
     }
-    func off() async { Self.clear() }
+    func off(for account: FamilyCopyGate) async { try? account.perform { Self.clear() } }
 
     /* Sign-out, too. */
     static func clear() {
@@ -28,10 +28,14 @@ struct BackupNotice: BackupNotices {
         center.removeDeliveredNotifications(withIdentifiers: [question, week])
     }
 
-    private static func add(_ id: String, _ words: (title: String, body: String), _ later: UNNotificationTrigger?) async -> Bool {
+    private static func add(_ id: String, _ words: (title: String, body: String), _ later: UNNotificationTrigger?, for account: FamilyCopyGate) async -> Bool {
         let content = UNMutableNotificationContent()
         (content.title, content.body, content.threadIdentifier) = (words.title, words.body, "photo-backup")
         content.userInfo = ["target": await TransferNotices.encode(.backup)]
-        return (try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: later))) != nil
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: later)
+        // Handed over while the account stands, or not at all: a sign-out clears after that, and takes it down with the others.
+        return await withCheckedContinuation { said in
+            do { try account.perform { UNUserNotificationCenter.current().add(request) { said.resume(returning: $0 == nil) } } } catch { said.resume(returning: false) }
+        }
     }
 }

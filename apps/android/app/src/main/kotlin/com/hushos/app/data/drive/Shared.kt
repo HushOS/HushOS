@@ -40,6 +40,7 @@ object Shared {
     private const val UPDATES_OWED = "updates-owed"
     private const val PHOTO_LIST = "photo-list"
     private const val PHOTO_BACKUP = "photo-backup"
+    private const val PHOTO_WEEK = "photo-backup-week"
     private const val LOCK_AFTER = "lock-after"
 
     /*
@@ -260,7 +261,7 @@ object Shared {
      */
     fun clearAccount(context: Context): Boolean {
         com.hushos.app.data.vault.SavedHere.forget()
-        val gone = runCatching { prefs(context).edit().remove(SESSION).remove(DEVICE).remove(DEVICE_IDENTITY).remove(PHOTO_LIST).remove(PHOTO_BACKUP).remove(LOCK_AFTER).commit() }.getOrDefault(false)
+        val gone = runCatching { prefs(context).edit().remove(SESSION).remove(DEVICE).remove(DEVICE_IDENTITY).remove(PHOTO_LIST).remove(PHOTO_BACKUP).remove(PHOTO_WEEK).remove(LOCK_AFTER).commit() }.getOrDefault(false)
         AppLock.forget()
         FilesRoots.changed(context)
         return gone
@@ -306,9 +307,16 @@ object Shared {
         }
     }
 
+    /* When `userId` is to hear that photo backup hasn't got to its end for a week (`PhotoBackup.wentThrough`). Null: not at all, or that can't be read. */
+    fun photoWeek(context: Context, userId: String): Long? =
+        runCatching { prefs(context).getString(PHOTO_WEEK, null)?.split(" ")?.takeIf { it[0].equals(userId, ignoreCase = true) }?.get(1)?.toLong() }.getOrNull()
+    fun writePhotoWeek(context: Context, userId: String, at: Long?) {
+        runCatching { prefs(context).edit().apply { if (at == null) remove(PHOTO_WEEK) else putString(PHOTO_WEEK, "$userId $at") }.commit() }
+    }
+
     /* What this phone keeps of photo backup outside the mirror. */
     fun clearPhotos(context: Context) {
-        runCatching { prefs(context).edit().remove(PHOTO_LIST).remove(PHOTO_BACKUP).commit() }
+        runCatching { prefs(context).edit().remove(PHOTO_LIST).remove(PHOTO_BACKUP).remove(PHOTO_WEEK).commit() }
         runCatching { com.hushos.app.data.photos.PickedFolder.release(context, but = emptyList()) }
     }
 

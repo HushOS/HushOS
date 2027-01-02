@@ -68,11 +68,15 @@ public struct BackupTakes: Equatable, Sendable {
 
 /* What the phone itself shows of backup while nobody looks at it (docs/photos-design.md 3.1, 3.3). It names nobody and no folder: anyone may read it. */
 public protocol BackupNotices: Sendable {
+    /*
+     * `account`: whose pass it was. What is shown or taken down is so within `FamilyCopyGate.perform`, which refuses once they
+     * signed out: that took everything down, and nothing may come after it, for nobody or for whoever signs in next.
+     */
     /* New photos wait for the person's answer. False where that wasn't shown: a later pass says it then. */
-    func asks() async -> Bool
+    func asks(for account: FamilyCopyGate) async -> Bool
     /* Backup got to its end, or was turned on: that it hasn't for a week is said a week from now, unless this comes again. */
-    func wentThrough() async
-    func off() async
+    func wentThrough(for account: FamilyCopyGate) async
+    func off(for account: FamilyCopyGate) async
 }
 
 /*
@@ -302,7 +306,7 @@ public struct BackupDesk: Sendable {
         // With it, that the record is owed: whatever stops this, a pass tells it.
         try list.choose(nil)
         await off()
-        await notices.off()
+        await notices.off(for: list.gate)
         do { _ = try await tellRecord() } catch { try Task.checkCancellation() }
     }
     /* That this phone is off, if it still is by the time the record is written. False where the server hasn't said yes to it. */
@@ -388,10 +392,10 @@ public struct BackupDesk: Sendable {
         switch ends {
         case .through:
             try list.notice(nil)
-            await notices.wentThrough()
+            await notices.wentThrough(for: list.gate)
         case .asks(let question?):
             let its = question.folders.map { "\($0.place.space) \($0.place.folder) " + $0.who.map(\.who).sorted().joined(separator: " ") }.sorted().joined(separator: "\n")
-            if try list.noticed() != its, await notices.asks() { try list.notice(its) }
+            if try list.noticed() != its, await notices.asks(for: list.gate) { try list.notice(its) }
         default: break
         }
     }

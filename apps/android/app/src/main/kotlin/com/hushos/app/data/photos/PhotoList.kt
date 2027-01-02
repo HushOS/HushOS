@@ -260,7 +260,7 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
     fun settled(id: String) = mirror.photoRows { put(it, "$ASKED $id", null) }
     /*
      * The photos that were on the phone as backup to a folder was turned on (docs/photos-design.md 3.2), where the person has to
-     * say first whether those HushOS hasn't got are to go up: false. True: she said no, or wanted only what comes from then on.
+     * say first whether those HushOS hasn't got are to go up: false. True: they said no, or wanted only what comes from then on.
      * By the photo and no date: one that came later may be old, and one that was edited later is still one of these.
      */
     fun older(place: PhotoTarget): Map<PhotoRef, Boolean> = mirror.photosRead { older(it, place) }

@@ -115,6 +115,7 @@ class PhotoBackupTest {
     @After
     fun close() {
         Resumable.pause = Thread::sleep
+        Reservations.now = System::currentTimeMillis
         server.close()
         assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
     }
@@ -394,6 +395,52 @@ class PhotoBackupTest {
         assertEquals(PhotoBackup.Outcome.RETRY, pass())
         onPut = {}
         assertEquals(PhotoBackup.Outcome.DONE, pass())
+    }
+
+    /*
+     * The same account signs in again, which ends its old session's jobs. Fails if the week that was running is forgotten with them,
+     * if it begins anew, or if it is said again at each start of the app once it was.
+     */
+    @Test
+    fun aWeekGoesOnInTheNextSession() = runBlocking {
+        val day = 24 * 60 * 60_000L
+        val began = System.currentTimeMillis()
+        Reservations.now = { began }
+        take("one", 1)
+        pass()
+        val old = Shared.session(app)!!
+        Reservations.now = { began + 3 * day }
+        Shared.writeSession(app, Shared.Session(old.origin, "another token", old.userId, old.email))
+        PhotoBackup.over(app, FamilyWalkWork.sessionKey(old))
+        assertNull(week())
+        PhotoBackup.follow(app)
+        assertEquals(4 * day, week()!!.initialDelayMillis)
+        TestListenableWorkerBuilder<PhotoBackupWeek>(app).setInputData(workDataOf(PhotoBackup.SESSION to FamilyWalkWork.sessionKey(Shared.session(app)!!))).build().doWork()
+        PhotoBackup.over(app, FamilyWalkWork.sessionKey(Shared.session(app)!!))
+        PhotoBackup.follow(app)
+        assertNull("said already", week())
+    }
+
+    /*
+     * A pass got to its end as its session did, and somebody is signed in again. Fails if it takes down what that one was shown,
+     * or sets a week for them.
+     */
+    @Test
+    fun whatAPassSetsIsForItsOwnSession() {
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val old = Shared.session(app)!!
+        Shared.writeSession(app, Shared.Session(old.origin, "another token", old.userId, old.email))
+        BackupNotices.week(app)
+        PhotoBackup.wentThrough(app, old)
+        assertNull(week())
+        assertNull(Shared.photoWeek(app, old.userId))
+        assertEquals(1, shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications.size)
+        // The wipe came, and the same session's words are there still: as it is under way.
+        val now = Shared.session(app)!!
+        Reservations.wipe(app.filesDir)
+        PhotoBackup.wentThrough(app, now)
+        assertNull(week())
+        assertNull(Shared.photoWeek(app, old.userId))
     }
 
     /*

@@ -261,7 +261,7 @@ struct PhotoList {
 
     /*
      * The photos that were on the phone as backup to a folder was turned on (docs/photos-design.md 3.2), where the person has to
-     * say first whether those HushOS hasn't got are to go up: false. True: she said no, or wanted only what comes from then on.
+     * say first whether those HushOS hasn't got are to go up: false. True: they said no, or wanted only what comes from then on.
      * By the photo and no date: one that came later may be old, and one that was edited later is still one of these.
      */
     func older(at place: PhotoTarget) throws -> [PhotoRef: Bool] { try mirror.photosOlder(at: place) }
@@ -276,7 +276,7 @@ struct PhotoList {
      */
     func follows(_ place: PhotoTarget, was: String?) throws -> Bool { try mirror.photosFollow(to: place, was: was, gate: gate) }
     func goesTo() throws -> String? { try mirror.photosGoTo() }
-    /* The person's choice, once the record has it. `offs`: what it was as she made the choice; false where backup was turned off since, and it stays off. */
+    /* The person's choice, once the record has it. `offs`: what it was as they made the choice; false where backup was turned off since, and it stays off. */
     @discardableResult func choose(_ choice: BackupChoice, at place: PhotoTarget, offs: Int? = nil) throws -> Bool {
         try mirror.photosChoose(String(decoding: JSONEncoder().encode(choice), as: UTF8.self), at: place, offs: offs, gate: gate)
     }

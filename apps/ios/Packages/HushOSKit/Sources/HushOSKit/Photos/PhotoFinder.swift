@@ -642,7 +642,7 @@ public actor PhotoFinder {
 
     /*
      * The file, if its bytes are the photo's: read from HushOS once, and what they are is kept. One in the Trash too, or a photo
-     * she threw away would come back. NoAnswer where that can't be told now.
+     * they threw away would come back. NoAnswer where that can't be told now.
      */
     private func sameBytes(_ file: Opened, _ reading: Reading, _ reads: inout Reads) async throws -> PhotoCopy? {
         guard let copy = file.photoCopy else { return nil }

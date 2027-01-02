@@ -230,7 +230,7 @@ class BackupDesk internal constructor(
             // What there is to do is said from now on, also where the first run has to wait.
             for ((from, all) in photos) BackupWatch(list, target(place), from).listed(list.wanted(target(place), all, choice.videos))
             begin(choice)
-            PhotoBackup.wentThrough(context)
+            PhotoBackup.wentThrough(context, vault.api.session)
         }
         return saved
     }
@@ -246,7 +246,7 @@ class BackupDesk internal constructor(
             offs++
         }
         begin(null)
-        BackupNotices.clear(context)
+        PhotoBackup.off(context, own.api.session)
         try { PhotoBackup.leaveRecord(own, list(own)) { choice(user) == null } } catch (error: Exception) { error.rethrowIfCancelled() }
     }
     /* Backup was turned off after the choice was made. */

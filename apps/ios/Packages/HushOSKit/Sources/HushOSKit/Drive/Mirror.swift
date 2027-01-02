@@ -489,7 +489,7 @@ final class Mirror: AccountDatabase {
     }
     /*
      * The person's choice, once the record has it: what it is, where it goes and that nothing is owed, in one step. `offs`: what
-     * `photosOffs` said as she made it. False, and nothing is changed, where backup was turned off since: that came after.
+     * `photosOffs` said as they made it. False, and nothing is changed, where backup was turned off since: that came after.
      */
     func photosChoose(_ value: String, at place: PhotoTarget, offs: Int? = nil, gate: FamilyCopyGate) throws -> Bool {
         let now = Self.named(place)

@@ -225,6 +225,8 @@ extension OnFakeDrive {
         /* Another one: a phone that knows nothing of what was sent. */
         var key: Data
         private(set) var vault: Vault!
+        /* Of the vault that is open now. */
+        private(set) var epoch = CopyEpoch()
         private var seq = 100
         /* It gives no answer to what changed, so nobody knows what is there now. */
         var down = false { didSet { account.feed.cap = down ? 0 : 10_000 } }
@@ -269,13 +271,15 @@ extension OnFakeDrive {
         /* What it has shown while nobody looked, in order. `shows`: notices are allowed, and HushOS isn't on the screen. */
         final class Notices: BackupNotices {
             let said = Mutex<[String]>([]), shows = Mutex(true)
-            func asks() async -> Bool {
-                guard shows.withLock(\.self) else { return false }
-                said.withLock { $0.append("asks") }
-                return true
+            /* As it is about to. */
+            nonisolated(unsafe) var before: () -> Void = {}
+            private func says(_ word: String, _ account: FamilyCopyGate) -> Bool {
+                before()
+                return (try? account.perform { said.withLock { $0.append(word) } }) != nil
             }
-            func wentThrough() async { said.withLock { $0.append("through") } }
-            func off() async { said.withLock { $0.append("off") } }
+            func asks(for account: FamilyCopyGate) async -> Bool { shows.withLock(\.self) && says("asks", account) }
+            func wentThrough(for account: FamilyCopyGate) async { _ = says("through", account) }
+            func off(for account: FamilyCopyGate) async { _ = says("off", account) }
         }
         let notices = Notices()
         /* What the screens ask, over the same phone. */
@@ -328,7 +332,8 @@ extension OnFakeDrive {
         func launch() async throws {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [PhotoFinderTests.Store.self]
-            vault = Vault(api: DriveAPI(session: server.session, configuration: configuration), session: server.session, account: CopyEpoch())
+            epoch = CopyEpoch()
+            vault = Vault(api: DriveAPI(session: server.session, configuration: configuration), session: server.session, account: epoch)
             await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]), key: server.workspaceKey)
             await vault.adopt(identity: server.identity)
             await vault.adopt(signers: try server.ownerTrusts())
@@ -1413,6 +1418,22 @@ extension OnFakeDrive {
         #expect(said().isEmpty, "waiting for Wi-Fi is no end")
         try await here.desk.turnOff {}
         #expect(said() == ["off"])
+    }
+
+    /*
+     * The account leaves the phone as its pass comes to an end. Fails if what that shows, or the week it sets, comes after the
+     * sign-out took all of it down.
+     */
+    @Test(arguments: [false, true]) func nothingIsShownOfAnAccountThatLeft(asks: Bool) async throws {
+        let here = try await Here()
+        defer { here.done() }
+        #expect(try await here.desk.choose(BackupChoice(), at: here.place, answering: nil, fromToday: false) == .saved)
+        here.gallery.take("1", "photo 1", 1)
+        if asks { here.share() }
+        here.notices.said.withLock { $0 = [] }
+        here.notices.before = { [epoch = here.epoch] in TemporaryCopies.endAccount(epoch) }
+        _ = try? await here.desk.pass()
+        #expect(here.notices.said.withLock(\.self).isEmpty && here.system.sent == (asks ? 0 : 1))
     }
 
     /* How a run comes to its end. */
