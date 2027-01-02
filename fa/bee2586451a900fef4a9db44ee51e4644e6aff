@@ -1,0 +1,25 @@
+e2e/helpers.ts
+  s_4677cab5ae2f49::t_8469a15576403e 789-799
+docs/fast-open-design.md
+  s_4677cab5ae2f49::t_6f681393feeb6c 122
+apps/web/src/lib/drive/runs/save-run-sends.ts
+  s_4677cab5ae2f49::t_99737ac25cfdc0 24-25,52-54,83-85,105
+apps/web/src/lib/drive/runs/save-run-sends.test.ts
+  s_4677cab5ae2f49::t_e7d3c8471217af 24,87,124,201,224,283
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fabee2586451a900fef4a9db44ee51e4644e6aff",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
