@@ -464,7 +464,7 @@ class FilesChangesTest {
         assertFalse(app.catalogueAll().any { it.id == f })
 
         app.sync()
-        app.purge(app.trash().single { it.item.id == a }.item, TrashGate(null))
+        app.purge(app.trash().single { it.item.id == a }.item, TrashGate(null) { true })
         assertFalse(app.catalogueAll().any { it.id == f })
     }
 

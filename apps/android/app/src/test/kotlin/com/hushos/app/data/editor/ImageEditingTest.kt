@@ -1,7 +1,11 @@
 package com.hushos.app.data.editor
 
+import com.hushos.app.data.vault.ChangesShown
+import com.hushos.app.data.shownChanges
+import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.HeldDeleteUnsupported
 import com.hushos.app.data.drive.NodeView
-import com.hushos.app.data.drive.VersionListView
+import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.drive.VersionView
 import com.hushos.app.data.transfers.FolderCount
 import com.hushos.app.data.transfers.SaveAbortFate
@@ -14,6 +18,9 @@ import com.hushos.app.data.transfers.SaveSource
 import com.hushos.app.data.transfers.SaveSources
 import com.hushos.app.data.trust.Prior
 import com.hushos.app.data.vault.EditSessionSave
+import com.hushos.app.data.vault.FileHistory
+import com.hushos.app.data.vault.HistoryPurge
+import com.hushos.app.data.vault.HistoryTop
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.SaveStale
 import com.hushos.app.data.vault.Vault
@@ -380,8 +387,8 @@ class ImageEditingTest {
     }
 
     /*
-     * A stand-in drive that keeps every version of a file (as after restores and a session's saves) and deletes earlier ones
-     * on request, as DELETE /api/drive/versions/:id does: never the current one.
+     * A stand-in drive that keeps every version of a file (as after restores and a session's saves), counts the file's changes,
+     * and deletes the earlier ones together, as DELETE /api/drive/nodes/:id/history/beneath/:currentId does.
      */
     private class Bench : SaveRunWriter {
         override val account: String? = "me"
@@ -391,15 +398,16 @@ class ImageEditingTest {
         val copies = mutableListOf<Prior?>()
         val planned = mutableListOf<List<PlannedResult>>()
         val thumbnails = mutableListOf<ByteArray?>()
-        val discarded = mutableListOf<String>()
-        /* Every delete sent: the version and the version it was sent to be current. */
-        val deletes = mutableListOf<Pair<String, String?>>()
-        /* Runs after each delete lands (someone saving in between). */
-        var afterDiscard: () -> Unit = {}
+        val changes = mutableMapOf<String, Int>()
+        /* Every delete sent: the version it was sent to be current. */
+        val deletes = mutableListOf<String>()
+        /* Runs once the history was looked at, before the delete is asked for (someone saving in between). */
+        var beforeDelete: () -> Unit = {}
+        /* What the server answers a delete with, which then deletes nothing; and whether one that did loses its answer. */
+        var refuses: Exception? = null
+        var losesAnswer = false
         /* Someone else saves right after this one lands. */
         var theirsAfterLanding: String? = null
-        /* Deleting these versions fails. */
-        val refuseDiscard = mutableSetOf<String>()
         /* Called as an upload's completion is about to be sent, and as a new file lands. */
         var onLanding: () -> Unit = {}
         private var count = 0
@@ -408,6 +416,7 @@ class ImageEditingTest {
             val id = "n${++count}"
             names[id] = name
             versions[id] = contents.map { "v${++count}" to it.encodeToByteArray() }.toMutableList()
+            changes[id] = contents.size
             return file(id)
         }
         fun file(id: String): Opened {
@@ -417,24 +426,28 @@ class ImageEditingTest {
         }
         fun theirs(id: String, text: String): String {
             versions.getValue(id).add("v${++count}" to text.encodeToByteArray())
+            changes[id] = changes.getValue(id) + 1
             return "v$count"
+        }
+        /* An earlier version made the current one again, as a restore on an older server does: under its own id. */
+        fun putBack(id: String, version: String) {
+            val list = versions.getValue(id)
+            list.first { it.first == version }.let { list.remove(it); list.add(it) }
+            changes[id] = changes.getValue(id) + 1
         }
         fun contents(id: String) = versions.getValue(id).map { it.second.decodeToString() }
 
-        fun versionsOf(file: Opened) = object : ImageVersions {
-            override fun list() = versions.getValue(file.id).mapIndexed { at, (id, _) ->
-                VersionListView(id, "o", "", "ready", 3u, "n", null, at == versions.getValue(file.id).size - 1, "2026-12-01T00:00:00Z")
-            }
-            /* As the server's delete: refused (409 stale) once `whileCurrent` isn't the current version, in the same step. */
-            override fun discard(versionId: String, whileCurrent: String?) {
-                deletes += versionId to whileCurrent
-                if (versionId in refuseDiscard) throw IllegalStateException("refused")
-                val list = versions.getValue(file.id)
-                if (whileCurrent != null && list.last().first != whileCurrent) throw VersionMovedOn()
-                check(list.last().first != versionId) { "the current version can't be deleted" }
-                list.removeAll { it.first == versionId }
-                discarded += versionId
-                afterDiscard()
+        fun historyOf(file: Opened) = object : FileHistory {
+            override fun now() = versions.getValue(file.id).let { HistoryTop(it.last().first, changes.getValue(file.id), it.size == 1) }
+            override fun discard(beneath: String, changes: ChangesShown, versions: Int?, allowed: () -> Boolean) {
+                beforeDelete()
+                if (!allowed()) throw IllegalStateException("not any more")
+                deletes += beneath
+                refuses?.let { throw it }
+                val list = this@Bench.versions.getValue(file.id)
+                if (list.last().first != beneath || this@Bench.changes.getValue(file.id) != changes.number) throw ApiError(409, "This file changed. Try again.", "stale")
+                list.removeAll { it.first != beneath }
+                if (losesAnswer) throw Unreachable()
             }
         }
 
@@ -454,6 +467,7 @@ class ImageEditingTest {
                 onBegun(Vault.BegunIds("ws", "up-$n", replacing.id, "v$n"))
                 onCompleting("up-$n")
                 list.add("v$n" to bytes)
+                changes[replacing.id] = changes.getValue(replacing.id) + 1
                 onLanding()
                 theirsAfterLanding?.let { theirsAfterLanding = null; theirs(replacing.id, it) }
                 return file(replacing.id)
@@ -505,10 +519,10 @@ class ImageEditingTest {
     @Test fun replaceAndDeleteLeavesOnlyTheSavedVersion() {
         val bench = Bench()
         val file = bench.add("photo.png", "oldest", "older", "original")
-        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
-        assertEquals(Purged.ALL, done.purged)
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), shownChanges(bench.changes.getValue(file.id)))
+        assertEquals(HistoryPurge.DELETED, done.purged)
         assertEquals(listOf("edited"), bench.contents(file.id))
-        assertEquals(3, bench.discarded.size)
+        assertEquals(1, bench.deletes.size)
         assertEquals("Saved. Earlier versions deleted.", ImageSave.status(done))
         // Planned with its thumbnail, signed as the person's own writing.
         assertEquals(listOf(listOf(PlannedResult.Known(png.size.toULong(), true))), bench.planned)
@@ -524,13 +538,13 @@ class ImageEditingTest {
         val bench = Bench()
         val file = bench.add("photo.png", "original")
         bench.theirsAfterLanding = "theirs"
-        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
-        assertEquals(Purged.NOT_CURRENT, done.purged)
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), shownChanges(bench.changes.getValue(file.id)))
+        assertEquals(HistoryPurge.CHANGED, done.purged)
         assertEquals(listOf("original", "edited", "theirs"), bench.contents(file.id))
-        assertTrue(bench.discarded.isEmpty())
+        assertTrue(bench.deletes.isEmpty())
         assertEquals("Saved, but earlier versions are still there. Delete them in Versions.", ImageSave.status(done))
         // A save that can't name its version deletes nothing either.
-        assertEquals(Purged.NOT_CURRENT, ImageSave.purgeEarlier(null, bench.versionsOf(file)))
+        assertEquals(HistoryPurge.CHANGED, bench.historyOf(file).purgeAfterSave(null, shownChanges(1)) { true })
         assertEquals(3, bench.versions.getValue(file.id).size)
     }
 
@@ -539,20 +553,27 @@ class ImageEditingTest {
         val bench = Bench()
         val file = bench.add("photo.png", "original")
         val theirs = bench.theirs(file.id, "theirs")
-        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), shownChanges(bench.changes.getValue(file.id)))
         assertEquals(TextSaved.Stale(theirs), done.saved)
         assertNull(done.purged)
         assertEquals(listOf("original", "theirs"), bench.contents(file.id))
     }
 
-    /* One earlier version that won't go: the rest still do, and the person is told to delete it from Versions. */
-    @Test fun anEarlierVersionThatWontGoIsSaidAndTheRestGo() {
-        val bench = Bench()
-        val file = bench.add("photo.png", "oldest", "original")
-        bench.refuseDiscard += bench.versions.getValue(file.id)[0].first
-        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
-        assertEquals(Purged.SOME_LEFT, done.purged)
-        assertEquals(listOf("oldest", "edited"), bench.contents(file.id))
+    /* Refused, whoever's they are or however old the server: every one of them stays, and what is said of it fits. */
+    @Test fun aRefusedDeleteKeepsThemAll() {
+        val there = "Saved, but earlier versions are still there. Delete them in Versions."
+        for ((refusal, says) in listOf(
+            ApiError(403, "Only a family manager can delete versions other people saved.", "forbidden") to (HistoryPurge.NOT_YOURS to "Saved, but earlier versions are still there."),
+            HeldDeleteUnsupported() to (HistoryPurge.UNSUPPORTED to there), ApiError(500, "") to (HistoryPurge.LEFT to there),
+        )) {
+            val bench = Bench()
+            val file = bench.add("photo.png", "oldest", "original")
+            bench.refuses = refusal
+            val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), shownChanges(bench.changes.getValue(file.id)))
+            assertEquals(says, done.purged to ImageSave.status(done))
+            assertEquals(listOf("oldest", "original", "edited"), bench.contents(file.id))
+            assertEquals(1, bench.deletes.size)
+        }
     }
 
     /*
@@ -619,10 +640,10 @@ class ImageEditingTest {
         // A stop before anything started sends nothing at all.
         val planned = bench.planned.size
         assertThrows(TextEditing.SessionEnded::class.java) {
-            ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file), { false })
+            ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), shownChanges(bench.changes.getValue(file.id)), { false })
         }
         assertEquals(planned, bench.planned.size)
-        assertTrue(bench.discarded.isEmpty())
+        assertTrue(bench.deletes.isEmpty())
     }
 
     /*
@@ -641,58 +662,71 @@ class ImageEditingTest {
                 when (how) {
                     0 -> ImageSave.version(png, thumb, "image/png", file, folder, from, start(bench), confirmed = confirmed)
                     1 -> ImageSave.newFile(png, thumb, "b.png", "image/png", folder, SaveSources.OwnWriting, start(bench), confirmed = confirmed)
-                    else -> ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, from, start(bench), bench.versionsOf(file), confirmed = confirmed)
+                    else -> ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, from, start(bench), bench.historyOf(file), shownChanges(bench.changes.getValue(file.id)), confirmed = confirmed)
                 }
             }
             val at = "$yes $how"
             assertEquals(at, yes == 5, done.isSuccess)
-            if (how == 2 && yes == 5) assertEquals(Purged.SOME_LEFT, (done.getOrThrow() as ImageSaved).purged)
+            if (how == 2 && yes == 5) assertEquals(HistoryPurge.LEFT, (done.getOrThrow() as ImageSaved).purged)
             assertEquals(at, if (yes == 5 && how != 1) 2 else 1, bench.contents(file.id).size)
             assertEquals(at, if (yes == 5 && how == 1) files + 1 else files, bench.versions.size)
-            assertTrue(at, bench.discarded.isEmpty())
+            assertTrue(at, bench.deletes.isEmpty())
         }
     }
 
-    /* A replacement's deletion stops when the editor goes: the versions not yet deleted stay, and the person is told. */
-    @Test fun aReplaceStoppedMidDeletionSaysSomeAreLeft() {
+    /* The editor goes, or the family does, after the history was looked at: the delete isn't sent. */
+    @Test fun aReplaceStoppedBeforeItsDeleteGoesDeletesNothing() {
         val bench = Bench()
-        val file = bench.add("photo.png", "a", "b", "original")
-        var asked = 0
-        val purged = ImageSave.purgeEarlier(file.node.currentVersion?.id, bench.versionsOf(file)) { ++asked <= 1 }
-        assertEquals(Purged.SOME_LEFT, purged)
-        assertEquals(listOf("b", "original"), bench.contents(file.id))
+        val file = bench.add("photo.png", "a", "original")
+        var on = true
+        bench.beforeDelete = { on = false }
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), shownChanges(2), { on })
+        assertEquals(HistoryPurge.LEFT, done.purged)
+        assertTrue(bench.deletes.isEmpty())
+        assertEquals(listOf("a", "original", "edited"), bench.contents(file.id))
     }
 
     /*
-     * Every delete of Replace and delete is sent only while the version this save made is current (`whileCurrent`), so
-     * the server refuses it in the delete's own transaction once someone else's is. Fails if a purge delete goes without
-     * it (the check would be the client's listing alone, racing the next save).
+     * Somebody saved, and the version from before was put back over theirs: while the question was open, after the save landed, or
+     * once the history was looked at. The current version is the one expected each time, and theirs is beneath it. Fails if it goes
+     * with the rest, by somebody who never saw it.
      */
-    @Test fun everyPurgeDeleteNamesTheVersionTheSaveMade() {
-        val bench = Bench()
-        val file = bench.add("photo.png", "oldest", "older", "original")
-        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
-        val saved = (done.saved as TextSaved.Saved).versionId
-        assertEquals(Purged.ALL, done.purged)
-        assertEquals(3, bench.deletes.size)
-        assertTrue(bench.deletes.all { it.second == saved })
+    @Test fun aVersionNobodyWasAskedAboutIsNeverDeleted() {
+        for (moment in 0..2) {
+            val bench = Bench()
+            val file = bench.add("photo.png", "oldest", "original")
+            val asked = shownChanges(bench.changes.getValue(file.id))
+            val theirs = { bench.versions.getValue(file.id).last().first.let { was -> bench.theirs(file.id, "theirs"); bench.putBack(file.id, was) } }
+            when (moment) {
+                0 -> theirs()
+                1 -> bench.onLanding = { theirs() }
+                else -> bench.beforeDelete = { theirs() }
+            }
+            val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), asked)
+            assertEquals("$moment", HistoryPurge.CHANGED, done.purged)
+            assertEquals("$moment", setOf("oldest", "original", "edited", "theirs"), bench.contents(file.id).toSet())
+        }
     }
 
-    /*
-     * Someone saves after the first earlier version went: the next delete is refused (stale), and nothing more is sent.
-     * Their version and every version left stay; the person is told to delete them from Versions. Fails if the purge
-     * goes on deleting after a refusal, or deletes past someone else's save.
-     */
-    @Test fun aPurgeStopsAtOnceWhenAnotherVersionBecomesCurrent() {
+    /* The question got no count: the save goes on, and its words say that earlier versions are still there. Fails if one of them goes. */
+    @Test fun withoutACountASaveKeepsThemAll() {
         val bench = Bench()
-        val file = bench.add("photo.png", "oldest", "older", "original")
-        bench.afterDiscard = { bench.afterDiscard = {}; bench.theirs(file.id, "theirs") }
-        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
-        assertEquals(Purged.SOME_LEFT, done.purged)
-        assertEquals("Saved, but earlier versions are still there. Delete them in Versions.", ImageSave.status(done))
-        // The first went, the second was refused, the third never sent.
-        assertEquals(2, bench.deletes.size)
-        assertEquals(listOf("older", "original", "edited", "theirs"), bench.contents(file.id))
+        val file = bench.add("photo.png", "oldest", "original")
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), null)
+        assertEquals(setOf("oldest", "original", "edited"), bench.contents(file.id).toSet())
+        assertEquals("Saved, but earlier versions are still there. Delete them in Versions.", ImageEditing.saved(done.purged!!))
+    }
+
+    /* No answer to the delete: what the history holds says whether it landed. Fails if it is sent again, or a delete that didn't land is said to be done. */
+    @Test fun aDeleteWithoutAnAnswerIsLookedAtAndNeverSentAgain() {
+        for (landed in listOf(true, false)) {
+            val bench = Bench()
+            val file = bench.add("photo.png", "oldest", "original")
+            if (landed) bench.losesAnswer = true else bench.refuses = Unreachable()
+            val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), shownChanges(2))
+            assertEquals(if (landed) HistoryPurge.DELETED else HistoryPurge.LEFT, done.purged)
+            assertEquals(1, bench.deletes.size)
+        }
     }
 
     private fun png(vararg chunks: Pair<String, ByteArray>): ByteArray {
@@ -840,10 +874,10 @@ class ImageEditingTest {
     }
 
     /*
-     * A Replace and delete that saved but left earlier versions (some refused, or stopped stale) never lets the editor close
+     * A Replace and delete that saved and left the earlier versions there never lets the editor close
      * silently: a close waits for the person's OK, the close asked for while it saved too. Fails if the editor closes past it.
      */
-    @Test fun aPartialPurgeIsAcknowledgedBeforeTheEditorCloses() {
+    @Test fun whatAReplaceLeftIsAcknowledgedBeforeTheEditorCloses() {
         assertEquals(CloseStep.ACKNOWLEDGE, ImageClose.step(saving = false, edited = false, unacknowledged = true))
         assertEquals(CloseStep.ACKNOWLEDGE, ImageClose.step(saving = false, edited = false, unacknowledged = true, landed = true))
         assertEquals(CloseStep.ACKNOWLEDGE, ImageClose.step(saving = false, edited = true, unacknowledged = true))
@@ -851,12 +885,12 @@ class ImageEditingTest {
         assertEquals(CloseStep.WAIT, ImageClose.step(saving = true, edited = false, unacknowledged = true))
         assertEquals(CloseStep.STAY, ImageClose.step(saving = false, edited = true, unacknowledged = false, landed = false))
         assertEquals(CloseStep.ASK, ImageClose.step(saving = false, edited = true, unacknowledged = false))
-        // What sets it: a purge that didn't take every earlier version.
+        // What sets it: a purge that didn't take the earlier versions.
         val bench = Bench()
         val file = bench.add("photo.png", "oldest", "original")
-        bench.refuseDiscard += bench.versions.getValue(file.id)[0].first
-        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.versionsOf(file))
+        bench.refuses = ApiError(503, "Try again.")
+        val done = ImageSave.replaceAndPurge(png, thumb, "image/png", file, folder, file.node.currentVersion?.id, start(bench), bench.historyOf(file), shownChanges(bench.changes.getValue(file.id)))
         assertTrue(done.saved is TextSaved.Saved)
-        assertEquals(Purged.SOME_LEFT, done.purged)
+        assertEquals(HistoryPurge.LEFT, done.purged)
     }
 }

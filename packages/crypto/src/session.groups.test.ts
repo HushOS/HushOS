@@ -52,15 +52,17 @@ import {
     generateKey,
     openNodeKey,
     openDocumentText,
+    originOpeningKey,
     sealDocumentText,
     sealMetadata,
     sealVersion,
     wrapNodeKey,
+    wrapOriginKey,
     wrapPreviousRootKey,
 } from './drive/drive';
 import { halfId } from './drive/half-id';
 import { packRecordSignature } from './drive/record-signature';
-import { recordStatement } from './drive/signed-records';
+import { recordStatement, type KeptOrigin } from './drive/signed-records';
 import { historyKeyId, openHistoryEntry, sealHistoryEntry, signHistoryList } from './drive/history';
 import { digestOf, lineOf } from './drive/ring';
 import { decode, encode } from './primitives/keys';
@@ -3885,10 +3887,10 @@ describe('group verdicts', () => {
         expect(await verify(row, ALICE, 4)).toEqual(['bad-signature', 'newer-app']);
     });
 
-    test('a member’s record in version 2 needs its half once, until a lock', async () => {
+    test('a member’s record in version 2 needs its half once, until a lock, and one whose keys they changed says that of the change', async () => {
         const f = await family();
         const { alice, bob, ws, groupId } = f;
-        const { signed } = await bobsFolder(f);
+        const { signed, keyEnvelope: wrapped } = await bobsFolder(f);
         const { identity, link } = await upgradeToV3(
             bob.root,
             BOB,
@@ -3898,41 +3900,104 @@ describe('group verdicts', () => {
         const by = { kind: 'account' as const, userId: BOB, keyVersion: identity.keyVersion };
         const { id: nodeId, kind, metadataVersion, metadataEnvelope } = signed;
         const statement = { workspaceId: ws, nodeId, kind, metadataVersion };
-        const message = await recordStatement(
-            { record: 'metadata', statement, envelope: decode(metadataEnvelope) },
-            { form: 'written', writer: by },
-        );
-        const metadataSignature = encode(
-            packRecordSignature({
-                form: 'written',
-                writer: 'account',
-                version: by.keyVersion,
-                linkId: null,
-                originVersion: null,
-                held: false,
-                signature: await signStatement(message, keys.signingKey),
-            }),
-        );
-        const { signature, places } = await signBatch([message], by, keys.mlDsaSecretKey);
-        const [{ count, index, path }] = places as [(typeof places)[number]];
-        const halves = {
-            batches: [{ count, signature: encode(signature) }],
-            records: [{ id: halfId(metadataSignature)!, batch: 0, index, path: encode(path) }],
+        const envelope = decode(metadataEnvelope);
+        /* Bob's signature of the folder's name, or of the change of keys that kept `origin`, and its half. */
+        const signedBy = async (origin?: KeptOrigin) => {
+            const form = origin ? ('rekeyed' as const) : ('written' as const);
+            const message = await recordStatement(
+                { record: 'metadata', statement, envelope },
+                origin ? { form: 'rekeyed', writer: by, origin } : { form: 'written', writer: by },
+            );
+            const row = encode(
+                packRecordSignature({
+                    form,
+                    writer: 'account',
+                    version: by.keyVersion,
+                    linkId: null,
+                    originVersion: origin ? 1 : null,
+                    held: origin?.held ?? false,
+                    signature: await signStatement(message, keys.signingKey),
+                }),
+            );
+            const { signature, places } = await signBatch([message], by, keys.mlDsaSecretKey);
+            const [{ count, index, path }] = places as [(typeof places)[number]];
+            const halves = {
+                batches: [{ count, signature: encode(signature) }],
+                records: [{ id: halfId(row)!, batch: 0, index, path: encode(path) }],
+            };
+            return { row, halves };
         };
+        const { row: metadataSignature, halves } = await signedBy();
         const links = [{ kind: 'upgrade' as const, ...link }];
-        const said = async (given?: typeof halves) => {
+        const known = [writer({ links }, publicIdentityV3(identity))];
+        const listed = async (
+            { writers, ...row }: { writers?: typeof known; metadataVersion?: number } = {},
+            given?: typeof halves,
+        ) => {
             const { nodes } = await alice.call('groupVerify', {
                 groupId,
                 workspaceId: ws,
-                writers: [writer({ links }, publicIdentityV3(identity))],
-                nodes: [{ ...signed, metadataSignature }],
+                writers: writers ?? known,
+                nodes: [{ ...signed, metadataSignature, ...row }],
                 ...(given ? { halves: given } : {}),
             });
-            return nodes[0]!.metadata;
+            return nodes[0]!;
         };
-        expect(await said()).toBe('unchecked');
+        const said = async (given?: typeof halves) => (await listed({}, given)).metadata;
+        // Only the half is missing, which the server may bring.
+        expect(await listed()).toMatchObject({ metadata: 'unchecked', waits: true });
+        // Not where the writer's keys are missing too, nor where no half could make it good.
+        expect(await listed({ writers: [] })).not.toHaveProperty('waits');
+        expect(await listed({ metadataVersion: 2 })).not.toHaveProperty('waits');
         expect(await said(halves)).toBe('verified');
         expect(await said()).toBe('verified');
+        // What he wrote in version 1 and locked again in version 2: the one is good by itself, the other waits.
+        const child = { id: nodeId, parentId: f.area.root.id, keyEnvelope: wrapped };
+        await alice.call('driveOpenNodes', {
+            workspaceId: ws,
+            nodes: [f.rootListing, { ...f.rootListing, ...child, metadataEnvelope }],
+        });
+        const nodeKey = decode(
+            (await bob.call('driveExportKeys', { workspaceId: ws, nodeId, version: null })).nodeKey,
+        );
+        const keyEnvelope = await wrapOriginKey(originOpeningKey(envelope, nodeKey), nodeKey, {
+            workspaceId: ws,
+            nodeId,
+            keyEpoch: 1,
+            record: { kind: 'metadata', metadataVersion },
+            originEnvelope: envelope,
+        });
+        const change = await signedBy({
+            writer: { kind: 'account', userId: BOB, keyVersion: 1 },
+            envelope,
+            signature: decode(signed.metadataSignature!),
+            keyEpoch: 1,
+            keyEnvelope,
+            held: true,
+        });
+        const origin = {
+            envelope: metadataEnvelope,
+            signerId: BOB,
+            signature: signed.metadataSignature!,
+            keyEnvelope: encode(keyEnvelope),
+        };
+        const locked = (given?: typeof halves) =>
+            listed(
+                { keyEpoch: 1, metadataRekey: { signature: change.row, origin } } as never,
+                given,
+            );
+        const before = await locked();
+        expect(before).toMatchObject({
+            metadata: 'verified',
+            metadataRekey: { rekeyer: 'unchecked', bound: true, waits: true },
+        });
+        expect(before).not.toHaveProperty('waits');
+        const after = await locked(change.halves);
+        expect(after.metadataRekey).toEqual({
+            rekeyer: 'verified',
+            bound: true,
+            via: expect.anything(),
+        });
         alice.session.reset();
         await alice.restore();
         await alice.call('identityOpen', { userId: ALICE, identity: alice.identity });

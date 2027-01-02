@@ -86,6 +86,9 @@ internal fun guardEntryOf(json: JSONObject): GuardEntry? = runCatching {
 /* The settings key the guard is sealed under, given the envelope kept beside it (null for none kept); null when none can be had. */
 typealias GuardKeys = (kept: SettingsKeyEnvelope?) -> MarksKey?
 
+/* The key a guard is sealed under, null when none can be had. An ended session is said as that, never as a guard that won't open or be kept. */
+internal inline fun keyOrNull(ask: () -> MarksKey?): MarksKey? = runCatching(ask).getOrElse { if (it is com.hushos.app.data.vault.SessionEnded) throw it else null }
+
 class ContactGuard(
     private val folder: File, private val origin: String, private val userId: String, private val keys: GuardKeys,
     /* Whether the session this guard is kept for is still the one stored (see SettingsMark.signedIn). */
@@ -119,7 +122,7 @@ class ContactGuard(
      */
     fun record(): Record {
         val sealed = sealed() ?: return Record()
-        val key = runCatching { keys(sealed.key) }.getOrNull() ?: throw GuardUnreadable()
+        val key = keyOrNull { keys(sealed.key) } ?: throw GuardUnreadable()
         return open(sealed, key)
     }
 
@@ -165,7 +168,7 @@ class ContactGuard(
         synchronized(LOCK) {
             if (!signedIn() || GENERATION != began) throw GuardUnsaved()
             val held = sealed()
-            val key = runCatching { keys(held?.key) }.getOrNull() ?: throw if (held != null) GuardUnreadable() else GuardUnsaved()
+            val key = keyOrNull { keys(held?.key) } ?: throw if (held != null) GuardUnreadable() else GuardUnsaved()
             val record = if (held == null) Record() else open(held, key)
             body(record)
             try {

@@ -6,6 +6,7 @@ import com.hushos.app.data.transfers.SaveAbortFate
 import com.hushos.app.data.trust.OwnedShare
 import com.hushos.app.data.trust.ServedIdentity
 import com.hushos.app.data.vault.FileVersions
+import com.hushos.app.data.vault.HistoryTop
 import com.hushos.app.data.vault.KNOWS_PAST_KEYS
 import com.hushos.app.data.vault.RotationWork
 import com.hushos.app.data.vault.RotationWorkNode
@@ -78,7 +79,7 @@ internal fun <T> ofDrive(ask: () -> T): T = try {
 class AlreadyEnded(message: String) : NotFound(message)
 /* An old share whose person has a newer one for the same item (409 `conflict`): nothing ended, said in the server's words. */
 class SharedAgain(message: String) : Refused("Still shared", message)
-/* A delete held to a version (`DELETE /versions/:id/beneath/:currentId`, `/nodes/:id/while-only/:versionId`) that the server has no route for: nothing deleted. */
+/* A delete held to a version (`DELETE /nodes/:id/history/beneath/:currentId`, `/nodes/:id/while-only/:versionId`) that the server has no route for: nothing deleted. */
 class HeldDeleteUnsupported : Exception("This server needs updating before it can delete earlier versions safely.")
 /* `page`: something came, but not HushOS's answer (`isJson`): a page of something in between. */
 class Unreachable(val page: Boolean = false) : Exception("Couldn’t reach HushOS. Check your connection and try again.")
@@ -315,7 +316,11 @@ data class WorkspaceView(val workspaceId: String, val changeSeq: Int, val grant:
 data class Listing(val folder: NodeView, val ancestors: List<NodeView>, val children: List<NodeView>, val nextCursor: String?)
 /* `mayDelete`: whether this person may delete it for good, all in it included; true from a server that lets every member. */
 data class TrashEntry(val node: NodeView, val ancestors: List<NodeView>, val parentTrashed: Boolean, val mayDelete: Boolean = true)
-data class EmptyTrashResult(val purged: Int, val remaining: Int)
+data class EmptyTrashResult(
+    val purged: Int, val remaining: Int,
+    /* Earlier versions only: those of files in the Trash counted too; null from a server that doesn't say. */
+    val removable: Int? = null,
+)
 data class TrashListing(val items: List<TrashEntry>, val nextCursor: String?)
 data class NodeChange(val kind: String, val changeSeq: Int, val node: NodeView?, val nodeId: String?) {
     /* Whether it says what changed: a kind from after this app says nothing to it. */
@@ -383,15 +388,35 @@ data class VersionListView(
     private fun said(vararg names: String) = JSONObject(served).let { row -> names.map { row.opt(it)?.toString() } }
 
     companion object {
-        fun from(row: JSONObject, pastKey: JSONObject? = null) =
+        fun from(row: JSONObject, pastKey: String? = null) =
             VersionListView(row.rowId("id"), row.getString("objectId"), row.getString("contentKeyEnvelope"), row.getString("status"),
                 row.getInt("contentSuite").toUInt(), row.getString("contentNonce"),
                 row.optString("plaintextSize").takeIf { !row.isNull("plaintextSize") }, row.getBoolean("current"), row.getString("createdAt"),
                 if (row.isNull("supersededAt")) null else row.optString("supersededAt").takeIf { it.isNotEmpty() }, row.optBoolean("unopened"), row.optBoolean("mayDelete", true),
-                row.optJSONObject("signer")?.optString("id")?.ifEmpty { null }, row.toString(), pastKey?.toString())
+                row.optJSONObject("signer")?.optString("id")?.ifEmpty { null }, row.toString(), pastKey)
     }
 }
-data class StorageBreakdown(val trashBytes: Long, val trashItems: Int, val supersededBytes: Long, val supersededVersions: Int)
+data class StorageBreakdown(
+    val trashBytes: Long, val trashItems: Int, val supersededBytes: Long, val supersededVersions: Int,
+    /* Every version Remove deletes, those of files in the Trash too; null from a server from before it (`removable`). */
+    val removableBytes: Long? = null,
+    /* When the last of those was replaced, as these figures count them. */
+    val removableUpTo: UpTo = UpTo.Unsaid,
+) {
+    sealed interface UpTo {
+        /* A server from before it. */
+        data object Unsaid : UpTo
+        /* There are none. */
+        data object None : UpTo
+        data class Time(val at: String) : UpTo
+    }
+
+    companion object {
+        fun from(json: JSONObject) = StorageBreakdown(json.getString("trashBytes").toLong(), json.getInt("trashItems"), json.getString("supersededBytes").toLong(), json.getInt("supersededVersions"),
+            json.nullableString("removableBytes")?.toLong(),
+            if (!json.has("removableUpTo")) UpTo.Unsaid else json.nullableString("removableUpTo")?.let { UpTo.Time(it) } ?: UpTo.None)
+    }
+}
 data class GrantedTo(val nodeId: String, val granteeId: String, val name: String)
 /* GET /workspaces/:id/grants: a family folder's shares, and its links as item and end date. */
 data class WorkspaceGrants(val shares: List<GrantedTo>, val links: List<Pair<String, String?>>)
@@ -672,15 +697,16 @@ class DriveApi(val session: Shared.Session) : RootApi {
         // Each past key's list is served once, on the first page that needs it. By its signature, which says if it is that one.
         val lists = HashMap<String, String>()
         fun at(key: JSONObject) = key.getString("keyId") + "." + key.getString("signature")
-        fun page(once: String?): JSONObject {
-            val body = certain { answer(open("/nodes/$nodeId/history" + q("workspaceId" to workspaceId, "after" to after, "lists" to once), "GET")) }
-            // Every route answers with JSON: a page in its place (a Wi-Fi sign-in) is no answer.
-            return try { JSONObject(body) } catch (_: JSONException) { throw Unreachable() }
-        }
+        // A past key's record as text, the same one for each version under it, over every page: its list names them all.
+        val texts = HashMap<String, String>()
+        fun page(once: String?) = historyPage(nodeId, workspaceId, after, once)
+        var changes: Int? = null
         while (true) {
             val page = try {
+                // `changes` by the first answer alone: what is asked for again is later, and may count a version more.
+                val first = page("once").also { if (after == null) changes = it.versionChanges() }
                 // Signed again since the page that had it: this one whole, then.
-                page("once").takeUnless { it.getJSONArray("pastKeys").objects().any { key -> key.isNull("listed") && at(key) !in lists } } ?: page(null)
+                first.takeUnless { it.getJSONArray("pastKeys").objects().any { key -> key.isNull("listed") && at(key) !in lists } } ?: page(null)
             } catch (refused: ApiError) {
                 // A server from before it, which tells everybody who may see the file of every version.
                 if (after == null && refused.status == 501) return FileVersions(shown(versions(nodeId, workspaceId)), whole = true)
@@ -689,12 +715,38 @@ class DriveApi(val session: Shared.Session) : RootApi {
             val versions = page.getJSONArray("versions").objects()
             val pastKeys = page.getJSONArray("pastKeys").objects().associateBy { it.getString("keyId") }
             for (key in pastKeys.values) if (key.isNull("listed")) lists[at(key)]?.let { key.put("listed", it) } else lists[at(key)] = key.getString("listed")
-            for (version in versions) listed.add(VersionListView.from(version, if (version.isNull("keyId")) null else pastKeys[version.getString("keyId")]))
+            val records = pastKeys.mapValues { (_, key) -> key.toString().let { texts.getOrPut(it) { it } } }
+            for (version in versions) listed.add(VersionListView.from(version, if (version.isNull("keyId")) null else records[version.getString("keyId")]))
             whole = whole && page.getBoolean("whole")
-            val next = if (page.isNull("nextCursor")) return FileVersions(shown(listed), whole) else page.getString("nextCursor")
+            val next = if (page.isNull("nextCursor")) return FileVersions(shown(listed), whole, changes) else page.getString("nextCursor")
             // It gets no further, or goes round: never taken for the end of the list.
             if (!asked.add(next) || versions.isEmpty()) throw Unreachable()
             after = next
+        }
+    }
+
+    private fun historyPage(nodeId: String, workspaceId: String, after: String?, once: String?): JSONObject {
+        val body = certain { answer(open("/nodes/$nodeId/history" + q("workspaceId" to workspaceId, "after" to after, "lists" to once), "GET")) }
+        // Every route answers with JSON: a page in its place (a Wi-Fi sign-in) is no answer.
+        return try { JSONObject(body) } catch (_: JSONException) { throw Unreachable() }
+    }
+
+    private fun JSONObject.versionChanges(): Int? = if (isNull("versionChanges")) null else getInt("versionChanges")
+
+    /* What stands at the top of a file's history, by its first page alone. Null where this account isn't told of every version. */
+    fun historyTop(nodeId: String, workspaceId: String): HistoryTop? {
+        val page = try { historyPage(nodeId, workspaceId, null, "once") } catch (refused: ApiError) {
+            // From before a file's history was asked for so: it has no delete of all of it either.
+            throw if (refused.status == 501) HeldDeleteUnsupported() else refused
+        }
+        return reading {
+            if (!page.getBoolean("whole")) return@reading null
+            // Tells of every version, and doesn't count their changes: it is from before that delete.
+            val changes = page.versionChanges() ?: throw HeldDeleteUnsupported()
+            val listed = page.getJSONArray("versions").objects()
+            val earlier = page.optJSONObject("earlier")
+            HistoryTop(earlier?.nullableString("currentVersionId") ?: listed.firstOrNull { it.getBoolean("current") }?.getString("id"), changes,
+                alone = listed.size == 1 && page.isNull("nextCursor"), earlier = earlier?.getInt("versions"))
         }
     }
 
@@ -705,9 +757,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             }, if (it.isNull("nextCursor")) null else it.getString("nextCursor"))
         }
 
-    fun storage(workspaceId: String): StorageBreakdown = get("/workspaces/$workspaceId/storage").let {
-        StorageBreakdown(it.getString("trashBytes").toLong(), it.getInt("trashItems"), it.getString("supersededBytes").toLong(), it.getInt("supersededVersions"))
-    }
+    fun storage(workspaceId: String): StorageBreakdown = StorageBreakdown.from(get("/workspaces/$workspaceId/storage"))
 
     /* Whether the server has Photos switched on. */
     internal fun photosOn(): Boolean = get("/capabilities").optBoolean("photos")
@@ -873,16 +923,20 @@ class DriveApi(val session: Shared.Session) : RootApi {
     /* A new password (sealed again on this device) and or end date for a link; its address stays the same. */
     fun updateLink(linkId: String, body: JSONObject): LinkView = LinkView.from(write("/links/$linkId", body, "PATCH").getJSONObject("link"))
 
+    /* Deletes an earlier version for good; the current one cannot be. `onSend` as `purge`'s `before`. */
+    fun discardVersion(versionId: String, workspaceId: String, onSend: () -> Unit) {
+        write(workspaceId, "/versions/$versionId", JSONObject().put("workspaceId", workspaceId), "DELETE", onSend = onSend)
+    }
+
     /*
-     * Deletes an earlier version for good; the current one cannot be. `whileCurrent`: only while that version is the
-     * file's current one, asked in the delete's own transaction (409 `stale` with `currentVersionId` otherwise): what
-     * an image editor's Replace and delete sends. The Versions screen sends none.
+     * Every earlier version of a file deleted for good, or none: only while `currentId` is the file's version and its changes are
+     * as they were shown (`changes`), asked in the delete's own transaction (409 `stale` otherwise). `versions`: how many somebody
+     * was asked about, held to as well. On a route of its own: a server from before has none, and deletes nothing (HeldDeleteUnsupported).
      */
-    fun discardVersion(versionId: String, workspaceId: String, whileCurrent: String? = null) {
-        val body = JSONObject().put("workspaceId", workspaceId)
-        // Held to a version on a route of its own, which a server from before answers 404 (HeldDeleteUnsupported): never
-        // the plain route, which that server would serve under whatever version is current.
-        write(workspaceId, if (whileCurrent != null) "/versions/$versionId/beneath/$whileCurrent" else "/versions/$versionId", body, "DELETE")
+    fun discardHistory(nodeId: String, workspaceId: String, currentId: String, changes: com.hushos.app.data.vault.ChangesShown, versions: Int?, onSend: () -> Unit) {
+        val body = JSONObject().put("workspaceId", workspaceId).put("versionChanges", changes.number)
+        if (versions != null) body.put("versions", versions)
+        write(workspaceId, "/nodes/$nodeId/history/beneath/$currentId", body, "DELETE", onSend = onSend)
     }
 
     fun revokeLink(linkId: String, workspaceId: String) {
@@ -1172,10 +1226,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     /*
      * Deletes forever what a clean-up made, each item only while it is still that (packages/drive/src/api.ts, purge-batch).
+     * `before` as `purge`'s.
      * Sent without `nodeIds`, so a server from before it refuses the body (422; 413 where it is past that server's smaller
      * cap) and deletes nothing: BatchUnsupported.
      */
-    fun purgeMade(workspaceId: String, made: Map<String, MadeAndTrashed>, before: () -> Unit = {}): List<BatchAnswer> =
+    fun purgeMade(workspaceId: String, made: Map<String, MadeAndTrashed>, before: () -> Unit): List<BatchAnswer> =
         purgeBatch(workspaceId, "made", made.map { (id, what) ->
             JSONObject().put("id", id).put("trashedAt", what.trashedAt).put("key", what.made.key).put("count", what.made.count.toInt())
                 .put("digest", what.made.digest)
@@ -1185,12 +1240,12 @@ class DriveApi(val session: Shared.Session) : RootApi {
      * Deletes forever one item set aside and in the trash, only while the server still has it so, at the change number given.
      * Like `purgeMade`, refused by a server from before it.
      */
-    fun purgeFrozen(workspaceId: String, frozen: ItemAt): BatchAnswer? =
-        purgeBatch(workspaceId, "frozen", listOf(JSONObject().put("id", frozen.id).put("changeSeq", frozen.changeSeq.toLong()))).firstOrNull()
+    fun purgeFrozen(workspaceId: String, frozen: ItemAt, before: () -> Unit): BatchAnswer? =
+        purgeBatch(workspaceId, "frozen", listOf(JSONObject().put("id", frozen.id).put("changeSeq", frozen.changeSeq.toLong())), before).firstOrNull()
 
-    private fun purgeBatch(workspaceId: String, kind: String, items: List<JSONObject>, before: () -> Unit = {}): List<BatchAnswer> {
+    private fun purgeBatch(workspaceId: String, kind: String, items: List<JSONObject>, before: () -> Unit): List<BatchAnswer> {
         return try {
-            againOnce { before(); batch(workspaceId, "/workspaces/$workspaceId/purge-batch", JSONObject().put(kind, org.json.JSONArray(items))) }
+            againOnce { batch(workspaceId, "/workspaces/$workspaceId/purge-batch", JSONObject().put(kind, org.json.JSONArray(items)), before) }
         } catch (error: ApiError) {
             throw if (error.status == 422) BatchUnsupported() else error
         } catch (error: BatchRefused) {
@@ -1201,8 +1256,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
     private fun batch(workspaceId: String, path: String, ids: List<String>): List<BatchAnswer> =
         batch(workspaceId, path, JSONObject().put("nodeIds", org.json.JSONArray(ids)))
 
-    private fun batch(workspaceId: String, path: String, sent: JSONObject): List<BatchAnswer> {
+    private fun batch(workspaceId: String, path: String, sent: JSONObject, onSend: () -> Unit = {}): List<BatchAnswer> {
         beforeWrite(workspaceId)
+        onSend()
         val opened = open(path, "POST", sent)
         val connection = opened.connection
         val body = sent.toString().toByteArray()
@@ -1239,7 +1295,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
      * Sent once more when the first got no answer; that one's 404 means the first deleted it. `before`: asked before each
      * send, past the final gate, which can wait for a family check under way: nothing it then finds is sent through.
      */
-    fun purge(nodeId: String, workspaceId: String, before: () -> Unit = {}) {
+    fun purge(nodeId: String, workspaceId: String, before: () -> Unit) {
         fun delete() {
             write(workspaceId, "/nodes/$nodeId", JSONObject().put("workspaceId", workspaceId), "DELETE", onSend = before)
         }
@@ -1251,12 +1307,13 @@ class DriveApi(val session: Shared.Session) : RootApi {
     }
 
     /* One batch of the trash, as the server takes it; `remaining` says whether to ask again. */
-    fun emptyTrash(workspaceId: String, onSend: () -> Unit = {}): EmptyTrashResult =
+    fun emptyTrash(workspaceId: String, onSend: () -> Unit): EmptyTrashResult =
         write(workspaceId, "/workspaces/$workspaceId/trash/empty", JSONObject(), onSend = onSend).let { EmptyTrashResult(it.getInt("purged"), it.getInt("remaining")) }
 
-    /* Removes every file's earlier version now, a batch at a time; the same shape as emptying the trash. */
-    fun discardSuperseded(workspaceId: String): EmptyTrashResult =
-        write(workspaceId, "/workspaces/$workspaceId/versions/discard-superseded", JSONObject()).let { EmptyTrashResult(it.optInt("purged"), it.optInt("remaining")) }
+    /* Every file's earlier versions deleted now, a batch at a time, as the trash is emptied: only those that were `shown`. */
+    fun discardSuperseded(workspaceId: String, shown: RemovalShown, onSend: () -> Unit): EmptyTrashResult =
+        write(workspaceId, "/workspaces/$workspaceId/versions/discard-superseded", JSONObject().apply { if (shown.upTo != null) put("upTo", shown.upTo) }, onSend = onSend)
+            .let { reading { EmptyTrashResult(it.getInt("purged"), it.getInt("remaining"), if (it.isNull("removable")) null else it.getInt("removable")) } }
 
     fun restoreVersion(versionId: String, workspaceId: String): NodeView =
         NodeView.from(write(workspaceId, "/versions/$versionId/restore", JSONObject().put("workspaceId", workspaceId)).getJSONObject("node"))

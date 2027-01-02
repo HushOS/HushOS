@@ -248,6 +248,7 @@ const { groupsRepository, billingRepository, driveRepository, scopedId } =
 const { areaKeyCommitment } = await import('../../crypto/src/groups/area-keys');
 const { tombstoneAt } = await import('../../crypto/src/groups/group-testkit');
 const {
+    addLinkInput,
     closeDatabase,
     createTestAccount,
     createTestFamily,
@@ -257,8 +258,9 @@ const {
 } = await import('../../db/test/helpers');
 const kit = await import('../test/kit');
 const { db } = await import('../../db/src/client');
-const { eq, sql } = await import('drizzle-orm');
-const { groupKeySeals } = await import('../../db/src/schema');
+const { linksOf } = await import('../../db/test/family-links');
+const { and, eq, isNull, sql } = await import('drizzle-orm');
+const { driveAddLinks, driveNodes, groupKeySeals } = await import('../../db/src/schema');
 const groups = await import('./server');
 const billing = await import('@hushos/billing/server');
 
@@ -330,6 +332,22 @@ async function admission(fam: Awaited<ReturnType<typeof kit.family>>, m: Member)
         ...call,
         grants: [await kit.grantWire(fam.groupId, fam.areaId, 1, fam.organizer.who, m.who, at)],
     };
+}
+
+/* One on its way through a link to the family's folder: the call lets it arrive. */
+async function sendingTo(fam: Awaited<ReturnType<typeof kit.family>>) {
+    const [root] = await db
+        .select()
+        .from(driveNodes)
+        .where(and(eq(driveNodes.workspaceId, fam.areaId), isNull(driveNodes.parentId)));
+    const link = addLinkInput({
+        workspaceId: fam.areaId,
+        nodeId: root!.id,
+        makerUserId: fam.organizer.userId,
+    });
+    await db.insert(driveAddLinks).values(link);
+    const file = await linksOf({ ...fam, root } as never).sending(link);
+    return async () => expect(await file.finish()).toEqual({ status: 'received' });
 }
 
 async function refusal(promise: Promise<unknown>) {
@@ -784,6 +802,38 @@ describe('admission with billing on', () => {
                 groupId: null,
                 revokedAt: expect.any(Date),
             });
+        },
+    );
+
+    test.each([
+        ['was ended', 'leave'],
+        ['had ended by itself', null],
+    ] as const)(
+        'more files that come once the last one’s plan %s are said with that, and they stay',
+        async (_how, planStopped) => {
+            const fam = await kit.family();
+            const subscription = await onPlan(fam, 1);
+            const arrives = await sendingTo(fam);
+            subscription.status = 'paused';
+            await billing.reconcileGroup(fam.groupId);
+            // Between the leave's preview and its write.
+            polar.beforeOrders = async () => {
+                await arrives();
+                if (planStopped === null) subscription.ended_at = new Date().toISOString();
+            };
+            await expect(
+                groups.leave(fam.organizer.userId, fam.groupId, {
+                    endsLapsed: [subscription.id],
+                    waiting: [],
+                }),
+            ).rejects.toMatchObject({
+                name: 'FilesWaitingError',
+                planStopped,
+                waiting: [{ files: 1 }],
+            });
+            expect(polar.revokes).toEqual(planStopped ? [subscription.id] : []);
+            expect(await state(fam.groupId, fam.organizer.userId)).toBe('active');
+            expect((await groupsRepository.getGroupRow(fam.groupId))?.dissolvedAt).toBeNull();
         },
     );
 

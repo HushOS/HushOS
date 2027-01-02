@@ -144,10 +144,19 @@ data class AccountDevice(
  * names the family; on the account's own allowance, or on a server older than
  * the pool or without billing, it is null or absent. A pool this build can't
  * read is no pool: the figures still show under today's words.
+ *
+ * `used` and `own` are what takes room: files and the Trash alone where the server says that earlier versions make it by
+ * themselves (`versionsMakeRoom`, never that `filesBytes` is there), and else those too, as `usedBytes` counts.
  */
 data class StorageAllowance(val quotaBytes: Long, val usedBytes: Long, val availableBytes: Long, val pool: StoragePool? = null,
                             /* While `pool` is set: what the account's own files take, exact, and may still take as a begin checks it. */
-                            val ownUsedBytes: Long? = null, val ownFreeBytes: Long? = null) {
+                            val ownUsedBytes: Long? = null, val ownFreeBytes: Long? = null,
+                            /* Files and the Trash without earlier versions, here and of the account's own in a pool; null from a server that doesn't say. */
+                            val filesBytes: Long? = null, val ownFilesBytes: Long? = null, val versionsMakeRoom: Boolean = false) {
+    val used: Long get() = if (versionsMakeRoom) filesBytes ?: usedBytes else usedBytes
+    /* What this account's own files take: in a pool, their part of it. */
+    val own: Long get() = ownUsedBytes?.let { if (versionsMakeRoom) ownFilesBytes ?: it else it } ?: used
+
     /*
      * What an upload can still take, as the server checks it. Never quota less used: in a pool
      * the server leaves other members' uploads in flight out of `usedBytes` (they would give
@@ -161,6 +170,8 @@ data class StorageAllowance(val quotaBytes: Long, val usedBytes: Long, val avail
             json.optJSONObject("pool")?.let(StoragePool::from),
             json.optJSONObject("own")?.optString("usedBytes")?.toLongOrNull(),
             json.optJSONObject("own")?.optString("freeBytes")?.toLongOrNull(),
+            json.optString("filesBytes").toLongOrNull(), json.optJSONObject("own")?.optString("filesBytes")?.toLongOrNull(),
+            json.opt("versionsMakeRoom") == true,
         )
     }
 }

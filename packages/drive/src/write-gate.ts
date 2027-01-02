@@ -183,6 +183,7 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     addLinks: read,
     myAddLinks: read,
     waitingFiles: read,
+    waitingCounts: read,
     sharedWithMe: read,
     sharedByMe: read,
     changes: read,
