@@ -1,0 +1,55 @@
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_b4ba5c438885d4 1325
+packages/drive/src/transfers.harness.ts
+  s_4677cab5ae2f49::t_f72698d21254fc 193-197,280-281,407-412,420-421,442,450-454,519-522,534-535,569,583-588,610-644,655-662,668,672-675,791,826
+packages/crypto/src/drive/signed-upload.ts
+  s_4677cab5ae2f49::t_5242a79727f537 1-95
+packages/drive/src/transfers.signed.test.ts
+  s_4677cab5ae2f49::t_0ae351e9926743 1-141
+packages/crypto/src/session.signed-uploads.test.ts
+  s_4677cab5ae2f49::t_eced4c53d5884a 1-247
+apps/web/src/lib/drive/transfers/transfers.ts
+  s_4677cab5ae2f49::t_57813bdf72ad8e 1,19-20,276-281
+packages/crypto/src/session.drive.test.ts
+  s_4677cab5ae2f49::t_13075f845cb642 2123
+packages/crypto/src/testing.ts
+  s_4677cab5ae2f49::t_62bb3ae77bf7f9 55
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_4a169eadf6f590 211-216
+packages/drive/src/write-gate.ts
+  s_4677cab5ae2f49::t_d913888f4ebb97 75,81,276-280
+apps/web/src/lib/drive/drive-api.test.ts
+  s_4677cab5ae2f49::t_9c836295ce9eaf 57
+packages/drive/src/signed-uploads.ts
+  s_4677cab5ae2f49::t_1030137eedbc38 1-91
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_f78002d3b79d92 6411
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_6ffa7a0b73ae1d 1748-1758
+packages/drive/src/row-now.test.ts
+  s_4677cab5ae2f49::t_22fba41de162cd 208,278
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_b91679dd37051c 260-266,274-275,911-912,914-915,965-966,1068-1072,1088-1089,1546-1547,1550,1562,1587-1591,2383-2390,2406-2407,2414-2426,2429,2439,2443,2446-2457,2540-2543,2644,2820,5185-5189,5194-5211,5220,5222-5229,5231,5233,5238-5245,5354-5365,5367,5372,5374,5607-5608,5617,5636-5647,5661,5665,5673-5680,5694-5711,5723
+packages/drive/src/signed-writes.ts
+  s_4677cab5ae2f49::t_806417dabb1b7d 77
+packages/drive/src/client.kept.test.ts
+  s_4677cab5ae2f49::t_886e0f37696263 185
+packages/drive/src/transfers.ts
+  s_4677cab5ae2f49::t_0a56b841bd0047 15,26,39-44,367-371,574-576,906,1533-1538,1551,1579-1621,1639-1640,2599-2600,2612,2648-2650,2653,2782-2783,2802,2848-2873,2875-2877,2879,2882-2885,2894-2908,2910,2914,2935-2946,2949,2960,3060,3212-3216,3372,3694,3850-3855,3885,3896-3901,3930-3934,4011,4650-4651
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4ccfdab10ff6e629aea5bdefb32c6094c97d3a5a",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
