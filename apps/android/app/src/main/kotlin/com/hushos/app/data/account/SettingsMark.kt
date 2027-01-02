@@ -121,7 +121,8 @@ class SettingsMark(private val folder: File, private val keys: MarksKeys, privat
     /*
      * Raises the marks to at least `to` (with what this process raised before, and what an earlier version kept in the
      * clear, the per-identity settings marks under `encryptionPublicKeys` included), never lowering any. Throws
-     * MarksUnsaved when they could not be kept and MarksUnreadable when the record does not open.
+     * MarksUnsaved when they could not be kept and MarksUnreadable when the record does not open; a session that ended as
+     * the key was asked for is said as that.
      */
     fun raise(userId: String, to: RollbackMarks, encryptionPublicKeys: List<String> = emptyList()): RollbackMarks {
         val user = userId.lowercase()
@@ -136,6 +137,8 @@ class SettingsMark(private val folder: File, private val keys: MarksKeys, privat
         if (kept == null && wanted == NONE && earlierKeys.isEmpty()) return NONE
         val key = try {
             keys(kept?.key, kept == null)
+        } catch (ended: com.hushos.app.data.vault.SessionEnded) {
+            throw ended
         } catch (_: Exception) {
             throw MarksUnsaved()
         } ?: throw if (kept == null) MarksUnsaved() else MarksUnreadable()

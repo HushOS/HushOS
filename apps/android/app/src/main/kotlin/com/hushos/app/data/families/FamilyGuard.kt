@@ -8,6 +8,7 @@ import com.hushos.app.data.trust.ContactGuard
 import com.hushos.app.data.trust.GuardFile
 import com.hushos.app.data.trust.GuardUnreadable
 import com.hushos.app.data.trust.GuardUnsaved
+import com.hushos.app.data.trust.keyOrNull
 import com.hushos.core.GroupPin
 import com.hushos.core.PinHistory
 import com.hushos.core.PinMerge
@@ -74,7 +75,7 @@ class FamilyGuardStore(
     /* Every family's guard: empty when none is stored; GuardUnreadable when one is there and doesn't open. */
     fun record(): Map<String, GroupPin> {
         val sealed = sealed() ?: return emptyMap()
-        val key = runCatching { keys(sealed.key, false) }.getOrNull() ?: throw GuardUnreadable()
+        val key = keyOrNull { keys(sealed.key, false) } ?: throw GuardUnreadable()
         return open(sealed, key)
     }
 
@@ -92,7 +93,7 @@ class FamilyGuardStore(
         synchronized(ContactGuard.LOCK) {
             if (!signedIn() || ContactGuard.GENERATION != began) throw GuardUnsaved()
             val held = sealed()
-            val record = if (held == null) LinkedHashMap() else open(held, runCatching { keys(held.key, false) }.getOrNull() ?: throw GuardUnreadable())
+            val record = if (held == null) LinkedHashMap() else open(held, keyOrNull { keys(held.key, false) } ?: throw GuardUnreadable())
             val current = record[id]
             val merged = when (val merge = mergePin(id, current, pin, history, emptyList())) {
                 is PinMerge.Conflict -> throw FamilyGuardConflict()
@@ -101,7 +102,7 @@ class FamilyGuardStore(
             }
             if (!pinAhead(current, merged)) return current ?: merged
             record[id] = merged
-            val key = runCatching { keys(held?.key, true) }.getOrNull() ?: throw GuardUnsaved()
+            val key = keyOrNull { keys(held?.key, true) } ?: throw GuardUnsaved()
             try {
                 val json = JSONObject().put("v", 1).put("families", JSONObject().also { all -> record.forEach { (family, kept) -> all.put(family, groupPinJson(kept)) } })
                 val envelope = contactGuardSeal(key.key, userId, slot, KIND, json.toString())
