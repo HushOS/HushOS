@@ -402,7 +402,7 @@ data class StorageBreakdown(
     val removableBytes: Long? = null,
     /* When the last of those was replaced, as these figures count them. */
     val removableUpTo: UpTo = UpTo.Unsaid,
-    /* When the last thing now in the Trash was put there, of the same reading: the server's text, only ever sent back as it is. */
+    /* What the Trash was counted at, of the same reading: the server's text, which says nothing here and is only sent back. */
     val trashUpTo: UpTo = UpTo.Unsaid,
 ) {
     sealed interface UpTo {
@@ -410,7 +410,7 @@ data class StorageBreakdown(
         data object Unsaid : UpTo
         /* There are none. */
         data object None : UpTo
-        data class Time(val at: String) : UpTo
+        data class Said(val text: String) : UpTo
     }
 
     companion object {
@@ -418,7 +418,7 @@ data class StorageBreakdown(
             json.nullableString("removableBytes")?.toLong(),
             json.upTo("removableUpTo"), json.upTo("trashUpTo"))
 
-        private fun JSONObject.upTo(name: String): UpTo = if (!has(name)) UpTo.Unsaid else nullableString(name)?.let { UpTo.Time(it) } ?: UpTo.None
+        private fun JSONObject.upTo(name: String): UpTo = if (!has(name)) UpTo.Unsaid else nullableString(name)?.let { UpTo.Said(it) } ?: UpTo.None
     }
 }
 data class GrantedTo(val nodeId: String, val granteeId: String, val name: String)

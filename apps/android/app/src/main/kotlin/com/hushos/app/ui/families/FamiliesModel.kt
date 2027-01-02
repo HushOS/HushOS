@@ -1752,7 +1752,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /*
      * The server said that nothing is left of what was `shown` of My files' Trash: no list asked for before now is shown any more. All
-     * of it read, and empty, where that was everything; held to a time, it may hold something newer, which only a read can tell.
+     * of it read, and empty, where that was everything; held to a question, it may hold something newer, which only a read can tell.
      */
     fun ownTrashEmptied(shown: com.hushos.app.data.drive.TrashShown) {
         ownTrashShown = ++ownTrashReads

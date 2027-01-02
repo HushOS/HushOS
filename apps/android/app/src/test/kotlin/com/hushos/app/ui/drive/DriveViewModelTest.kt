@@ -600,7 +600,7 @@ class DriveViewModelTest {
         assertEquals("deleted before the answer", emptyList<String>(), sent.toList())
         upTo.set("2026-12-09T00:00:00Z")
         model.refreshStorage()
-        eventually("the figures moved on") { (model.state.value.storage?.removableUpTo as? com.hushos.app.data.drive.StorageBreakdown.UpTo.Time)?.at == upTo.get() }
+        eventually("the figures moved on") { (model.state.value.storage?.removableUpTo as? com.hushos.app.data.drive.StorageBreakdown.UpTo.Said)?.text == upTo.get() }
         page.press("Remove")
         eventually("it went") { sent.isNotEmpty() && !model.state.value.removingVersions }
         assertEquals(listOf(shown), sent.toList())
@@ -612,16 +612,16 @@ class DriveViewModelTest {
     /*
      * Empty Trash for My files, from the Trash and from Not enough room. The question is of the figures as it opens, not as the page's
      * were, and every batch goes up to the time that came with them, though more was trashed since. Fails if either asks by an earlier
-     * reading or by the list, if it can be answered before what waits from links is known, if a later time or none is sent, if rows
-     * are deleted one by one, or if what came since isn't shown once it is over.
+     * reading or by the list, if it can be answered before what waits from links is known, if a later mark or none is sent, if rows
+     * are deleted one by one, or if what came since isn't shown and told of once it is over.
      */
     @Test
     fun emptyingTakesWhatItsQuestionShowed() {
         val (link, folder) = List(2) { java.util.UUID.randomUUID().toString() }
         // How many wait from the link to a trashed folder; none: no answer.
         val waits = java.util.concurrent.atomic.AtomicReference<Int?>(1)
-        // What the server says of the Trash: how many, and up to when. None: no answer.
-        val figures = java.util.concurrent.atomic.AtomicReference<Pair<Int, String?>?>(1 to "2026-12-31T08:00:00.000001Z")
+        // What the server says of the Trash: how many, and its mark for that. None: no answer.
+        val figures = java.util.concurrent.atomic.AtomicReference<Pair<Int, String?>?>(1 to "4711")
         val told = java.util.concurrent.atomic.AtomicBoolean(true)
         val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
         val going = java.util.concurrent.atomic.AtomicReference<String?>()
@@ -643,7 +643,7 @@ class DriveViewModelTest {
                 parts.takeLast(2) == listOf("trash", "empty") -> {
                     sent += if (body.has("upTo")) body.get("upTo").toString() else "everything"
                     // The first batch leaves some. Meanwhile something else is trashed, on another device.
-                    if (sent.size % 2 == 1) { figures.set(1 to "2026-12-31T09:59:59.999999Z"); 200 to org.json.JSONObject().put("purged", 1).put("remaining", 1) }
+                    if (sent.size % 2 == 1) { figures.set(1 to "4790"); 200 to org.json.JSONObject().put("purged", 1).put("remaining", 1) }
                     else { going.getAndSet(null)?.let(server::bury); 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0) }
                 }
                 else -> null
@@ -653,7 +653,7 @@ class DriveViewModelTest {
         val sheet = androidx.compose.runtime.mutableStateOf(false)
         val activity = Robolectric.buildActivity(Wordless::class.java).setup().get()
         val every = "Everything in the Trash is deleted for good. This can’t be undone."
-        fun all(items: Int) = TrashShown.of(StorageBreakdown(items * 1_000_000L, items, 0, 0, 0, StorageBreakdown.UpTo.None, StorageBreakdown.UpTo.Time(""))).says
+        fun all(items: Int) = TrashShown.of(StorageBreakdown(items * 1_000_000L, items, 0, 0, 0, StorageBreakdown.UpTo.None, StorageBreakdown.UpTo.Said(""))).says
         fun left(count: Int) = com.hushos.app.data.drive.AddLinkWords.lost(count, "links to what’s in the Trash")!!
         val page = Page(activity)
         activity.setContent {
@@ -663,7 +663,7 @@ class DriveViewModelTest {
         fun rows() = model.state.value.trashes[TrashPlace.Mine]?.takeIf { it.loaded }?.rows?.map { it.item.name }
         for ((at, opens) in listOf("Empty Trash", "Empty trash").withIndex()) {
             val old = server.file(server.root, "Old $at.txt", "old".toByteArray()).also(server::trash)
-            figures.set(1 to "2026-12-31T08:00:00.000001Z")
+            figures.set(1 to "4711")
             model.refreshTrash(pulled = true)
             eventually("$opens: listed") { rows()?.contains("Old $at.txt") == true }
             sheet.value = at == 1
@@ -671,7 +671,7 @@ class DriveViewModelTest {
             eventually("$opens: the page is up") { page.named(opens) != null }
             settle()
             // On another device, while the page is up: the list here doesn't have it.
-            val upTo = "2026-12-31T08:15:0$at.123000Z"
+            val upTo = "472$at"
             figures.set(12 to upTo)
             waits.set(3)
             page.press(opens)
@@ -687,17 +687,18 @@ class DriveViewModelTest {
             assertEquals("nothing went yet", emptyList<String>(), sent.toList())
             // Trashed since the question: the figures move on, also those of the page.
             server.trash(server.file(server.root, "New $at.txt", "new".toByteArray()))
-            figures.set(13 to "2026-12-31T09:00:00.000000Z")
+            figures.set(13 to "4780")
             model.refreshStorage()
             eventually("$opens: the page's figures") { model.state.value.storage?.trashItems == 13 }
             going.set(old)
             page.press("Empty Trash")
             eventually("$opens: over") { sent.size == 2 && model.state.value.trashes[TrashPlace.Mine]?.emptying == null && rows() != null }
             assertEquals("$opens: each batch", listOf(upTo, upTo), sent.toList())
+            eventually("$opens: what came since is told of") { model.state.value.notice?.text == "Trash emptied, except for what changed meanwhile" }
             assertEquals("$opens: what came since", listOf(true, false), listOf("New $at.txt", "Old $at.txt").map { it in rows()!! })
             sent.clear()
         }
-        // No figures, or a server from before the time: no number, and everything.
+        // No figures, or a server from before the mark: no number, and everything.
         for (from in listOf("no answer", "an earlier server")) {
             if (from == "no answer") figures.set(null) else { figures.set(4 to null); told.set(false) }
             page.press("Empty trash")
@@ -705,6 +706,7 @@ class DriveViewModelTest {
             page.press("Empty Trash")
             eventually("$from: over") { sent.size == 2 && model.state.value.trashes[TrashPlace.Mine]?.emptying == null }
             assertEquals(from, listOf("everything", "everything"), sent.toList())
+            eventually("$from: said") { model.state.value.notice?.text == "Trash emptied" }
             sent.clear()
         }
         assertEquals("one by one", emptyList<String>(), server.requests.filter { it.startsWith("DELETE") })
@@ -715,7 +717,7 @@ class DriveViewModelTest {
      * the list from before comes back, by a read asked for earlier or from this phone's copy, or if it stays so once the server answers.
      */
     @Test
-    fun aTrashEmptiedUpToATimeIsReadBeforeItIsShown() {
+    fun aTrashEmptiedUpToAQuestionIsReadBeforeItIsShown() {
         server.trash(photo)
         model.refreshTrash(pulled = true)
         fun mine() = model.state.value.trashes[TrashPlace.Mine]!!
@@ -726,7 +728,7 @@ class DriveViewModelTest {
         }
         server.beforeAnswer = { method, _ -> if (method == "GET" && cut.get()) throw java.io.IOException("cut off") }
         try {
-            val shown = TrashShown.of(StorageBreakdown(1, 1, 0, 0, 0, StorageBreakdown.UpTo.None, StorageBreakdown.UpTo.Time("2026-12-31T08:00:00.000001Z")))
+            val shown = TrashShown.of(StorageBreakdown(1, 1, 0, 0, 0, StorageBreakdown.UpTo.None, StorageBreakdown.UpTo.Said("4711")))
             val emptying = model.emptyOwnTrash(shown)
             eventually("over") { emptying.isCompleted }
             eventually("the read failed") { mine().problem != null }

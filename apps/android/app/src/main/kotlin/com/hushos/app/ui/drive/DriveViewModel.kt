@@ -3795,10 +3795,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     suspend fun trashNow(): TrashShown {
         val session = families.begin() ?: return TrashShown.EVERYTHING
-        val now = families.inVault(session) { ofDrive { it.api.storage(it.workspaceId) } }?.getOrNull() ?: return TrashShown.EVERYTHING
-        _state.update { it.copy(storage = now) }
-        return TrashShown.of(now)
+        return figuresNow(session)?.let(TrashShown::of) ?: TrashShown.EVERYTHING
     }
+
+    /* What takes room, asked for now, and then shown in Settings too; null without an answer, or once `session` is over. */
+    private suspend fun figuresNow(session: com.hushos.app.ui.families.FamilySession): StorageBreakdown? =
+        families.inVault(session) { ofDrive { it.api.storage(it.workspaceId) } }?.getOrNull()?.also { now -> _state.update { it.copy(storage = now) } }
 
     /* This account's tags, then each family folder's that this phone can open (`familyTagPlaces`). */
     fun refreshTags() = viewModelScope.launch {
@@ -4726,7 +4728,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun discardEarlierVersions(shown: RemovalShown, session: com.hushos.app.ui.families.FamilySession): Boolean {
         val stands = { families.current(session) }
         val removed = EarlierVersions.remove(shown, stands, batch = { of -> families.inVault(session) { it.discardEarlierVersions(of, stands) } },
-            figures = { families.inVault(session) { ofDrive { it.api.storage(it.workspaceId) } }?.getOrNull()?.also { now -> _state.update { it.copy(storage = now) } } })
+            figures = { figuresNow(session) })
         if (removed is EarlierVersions.Removed.Over) return false
         refreshStorage(); refreshAccount()
         if (removed is EarlierVersions.Removed.Unsure) { notify(EarlierVersions.UNSURE); return false }
@@ -4778,10 +4780,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         settleTrash(run)
         if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(emptying = null) }
         if (!stands(run)) return@launch
-        if (!left) notify("Trash emptied") else if (!state.value.unreachable) notify("Some items are still in the Trash. Try again.")
-        refreshStorage()
-        refreshAccount()
         roomMade(forRoom)
+        refreshAccount()
+        // Held to the question, the server leaves what came or changed since, and only newer figures tell of that.
+        val now = figuresNow(run.session)
+        if (!stands(run)) return@launch
+        if (!left) notify(TrashWords.emptied(shown, now)) else if (!state.value.unreachable) notify("Some items are still in the Trash. Try again.")
     }
 
     /* What didn't fit as room was asked for, and still waits, goes again. Never by itself into somebody else's drive. */

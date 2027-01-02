@@ -135,19 +135,31 @@ class TrashPlaceTest {
     }
 
     /*
-     * My files': a number is said only with the time that the deletion is held to. Fails if a server that sends no time gets a number
+     * My files': a number is said only with the mark that the deletion is held to. Fails if a server that sends no mark gets a number
      * said, if one is asked about where nothing is there, or if earlier versions that go too aren't told of.
      */
     @Test
-    fun aNumberIsSaidOnlyWithItsTime() {
-        val at = StorageBreakdown.UpTo.Time("2026-12-31T08:15:02.123000Z")
+    fun aNumberIsSaidOnlyWithItsMark() {
+        val at = StorageBreakdown.UpTo.Said("4711")
         fun shown(items: Int, upTo: StorageBreakdown.UpTo, removable: Long = 0) =
             TrashShown.of(StorageBreakdown(3_400_000, items, 0, 0, removable, StorageBreakdown.UpTo.None, upTo)).let { Triple(it.says, it.upTo, it.nothing) }
         val size = formatSpace(3_400_000)
-        assertEquals(Triple("All 12 items ($size) are deleted. This can’t be undone.", at.at, false), shown(12, at))
-        assertEquals(Triple("1 item ($size with earlier versions) is deleted. This can’t be undone.", at.at, false), shown(1, at, removable = 5))
+        assertEquals(Triple("All 12 items ($size) are deleted. This can’t be undone.", at.text, false), shown(12, at))
+        assertEquals(Triple("1 item ($size with earlier versions) is deleted. This can’t be undone.", at.text, false), shown(1, at, removable = 5))
         assertEquals(Triple("Everything in the Trash is deleted for good. This can’t be undone.", null, false), shown(12, StorageBreakdown.UpTo.Unsaid))
         for (none in listOf(shown(0, StorageBreakdown.UpTo.None), shown(0, StorageBreakdown.UpTo.Unsaid))) assertEquals(Triple("The Trash is empty.", null, true), none)
+    }
+
+    /*
+     * My files' Trash emptied, by what takes room right after. Fails if what changed since the question goes untold, if it is told of
+     * where nothing stayed or nobody knows, or if all was asked for and something is said to have been left.
+     */
+    @Test
+    fun emptiedSaysWhatChangedMeanwhile() {
+        fun figures(items: Int) = StorageBreakdown(items * 10L, items, 0, 0, 0, StorageBreakdown.UpTo.None, if (items == 0) StorageBreakdown.UpTo.None else StorageBreakdown.UpTo.Said("4712"))
+        val asked = TrashShown.of(figures(3))
+        assertEquals("Trash emptied, except for what changed meanwhile", TrashWords.emptied(asked, figures(1)))
+        assertEquals(List(3) { "Trash emptied" }, listOf(TrashWords.emptied(asked, figures(0)), TrashWords.emptied(asked, null), TrashWords.emptied(TrashShown.EVERYTHING, figures(1))))
     }
 
     /* A folder that didn't open: never "All", never "Trash emptied", and never an empty Trash. */
