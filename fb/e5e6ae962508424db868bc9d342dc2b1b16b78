@@ -1,0 +1,21 @@
+apps/web/src/components/account/own-words-dialog.test.tsx
+  s_4677cab5ae2f49::t_14e1622006bbec 1,19-22,59-66
+apps/web/src/components/account/own-words-dialog.tsx
+  s_4677cab5ae2f49::t_e85475b0c04067 36-45,52-53
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fbe5e6ae962508424db868bc9d342dc2b1b16b78",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
