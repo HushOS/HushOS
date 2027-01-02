@@ -36,7 +36,7 @@ import {
 import {
     createGroupSession,
     isGroupMessage,
-    servedRekeyedRecord,
+    readRekeyedRecord,
     type GroupRequests,
     type GroupResults,
     type GroupRotationTrust,
@@ -2188,10 +2188,11 @@ export function createCryptoSession() {
                 byHalf: RowVerdict | undefined,
                 whose: string | null,
                 signature: Uint8Array | null,
+                wrong: boolean,
             ): Promise<{ integrity: RowVerdict; waits?: true }> => {
                 if (said !== 'unchecked') return { integrity: said };
                 // Wrong whatever comes.
-                if (byHalf === 'bad-signature') return { integrity: byHalf };
+                if (byHalf === 'bad-signature' && wrong) return { integrity: byHalf };
                 const waits =
                     byHalf !== 'unchecked' ||
                     (await unheardOf(whose, signature && namedVersion(signature)));
@@ -2202,9 +2203,13 @@ export function createCryptoSession() {
                 alone?.rekeyer,
                 of.rekeyer,
                 rekeySignature,
+                true,
             );
+            // Of a record that isn't bound to the present one it isn't the writer's signature that is wrong: that whoever
+            // changed the keys kept it so is for their own half to say.
+            const wrong = alone?.bound === true;
             return {
-                ...(await open(origin, alone?.origin, was.signerId, was.signature)),
+                ...(await open(origin, alone?.origin, was.signerId, was.signature, wrong)),
                 rekey: { rekeyer: by, bound, ...waits },
             };
         };
@@ -4692,10 +4697,15 @@ export function createCryptoSession() {
                             ? null
                             : keyAtEpoch(workspaceId, node.id, node.keyEpoch);
                     const rekeyed = async (
-                        record: RekeyedRecord,
+                        record: RekeyedRecord | null,
                         rekeyer: string | null,
                         sealedUnder: Uint8Array | null = key,
                     ): Promise<{ integrity: RowVerdict; waits?: true; rekey: RekeyCheck }> => {
+                        if (!record)
+                            return {
+                                integrity: 'unchecked',
+                                rekey: { rekeyer: 'unchecked', bound: null },
+                            };
                         if (isKeptInVersion2(record))
                             return keptFor({ record, nodeKey: sealedUnder, rekeyer });
                         const origin = record.origin.signerId;
@@ -4718,7 +4728,7 @@ export function createCryptoSession() {
                     let metadataRekey: RekeyCheck | null = null;
                     if (node.metadataRekey && readsOrigin(node.metadataRekey)) {
                         const checked = await rekeyed(
-                            servedRekeyedRecord(
+                            readRekeyedRecord(
                                 'metadata',
                                 metadataStatement,
                                 node.keyEpoch ?? 0,
@@ -4756,25 +4766,28 @@ export function createCryptoSession() {
                             : null;
                         const under = past ? { listed: past.listed } : {};
                         let its: Omit<DriveVerifiedNode['versions'][number], 'id' | 'listed'>;
-                        if (version.rekey && readsOrigin(version.rekey)) {
-                            its = await rekeyed(
-                                servedRekeyedRecord(
-                                    'version',
-                                    statement,
-                                    past?.epoch ?? node.keyEpoch ?? 0,
-                                    version.contentKeyEnvelope,
-                                    version.rekey,
-                                ),
-                                version.signer,
-                                past?.key,
-                            );
-                        } else
-                            its = await readFor({
-                                ...versionToJudge(statement, version.contentKeyEnvelope),
-                                signer: version.signer,
-                                signature: version.signature,
-                            });
-                        past?.key?.fill(0);
+                        try {
+                            if (version.rekey && readsOrigin(version.rekey))
+                                its = await rekeyed(
+                                    readRekeyedRecord(
+                                        'version',
+                                        statement,
+                                        past?.epoch ?? node.keyEpoch ?? 0,
+                                        version.contentKeyEnvelope,
+                                        version.rekey,
+                                    ),
+                                    version.signer,
+                                    past?.key,
+                                );
+                            else
+                                its = await readFor({
+                                    ...versionToJudge(statement, version.contentKeyEnvelope),
+                                    signer: version.signer,
+                                    signature: version.signature,
+                                });
+                        } finally {
+                            past?.key?.fill(0);
+                        }
                         const open = waitsStill(its, past);
                         const { waits: _own, ...said } = its;
                         versions.push({
@@ -5137,13 +5150,15 @@ export function createCryptoSession() {
                 // A re-keyed source served without its key epoch: its signature columns are the
                 // walker's, so nothing about its writer can be judged, and it is not copied.
                 const origins = [source.metadataRekey, source.rekey].filter((each) => !!each);
+                const untold = () =>
+                    new CryptoError(
+                        'HushOS couldn’t check who wrote this, so it was not locked again. Try again.',
+                    );
                 if (
                     source.keyEpoch === undefined &&
                     (group !== null ? origins.length > 0 : origins.some(keptInVersion2))
                 )
-                    throw new CryptoError(
-                        'HushOS couldn’t check who wrote this, so it was not locked again. Try again.',
-                    );
+                    throw untold();
                 // A re-keyed source is judged on its writer's record, where origins are read.
                 const readsOrigin = (rekey: ServedRekey) =>
                     source.keyEpoch !== undefined &&
@@ -5159,22 +5174,18 @@ export function createCryptoSession() {
                     envelope: string,
                     rekey: ServedRekey | null | undefined,
                     rekeyer: string | null,
-                ) =>
-                    rekey && readsOrigin(rekey)
-                        ? {
-                              rekeyed: {
-                                  record: servedRekeyedRecord(
-                                      record,
-                                      statement,
-                                      source.keyEpoch!,
-                                      envelope,
-                                      rekey,
-                                  ),
-                                  nodeKey: originKey,
-                                  rekeyer,
-                              },
-                          }
-                        : {};
+                ) => {
+                    if (!rekey || !readsOrigin(rekey)) return {};
+                    const kept = readRekeyedRecord(
+                        record,
+                        statement,
+                        source.keyEpoch!,
+                        envelope,
+                        rekey,
+                    );
+                    if (!kept) throw untold();
+                    return { rekeyed: { record: kept, nodeKey: originKey, rekeyer } };
+                };
                 const metadataStatement = {
                     workspaceId,
                     nodeId: source.nodeId,

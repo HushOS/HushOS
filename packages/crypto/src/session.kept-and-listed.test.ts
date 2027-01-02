@@ -137,8 +137,11 @@ const halvesOf = (...of: Signed[]) => ({
 });
 
 describe('a name that the owner’s own key change kept', () => {
-    /* Written in version `by` and locked again by the present keys. */
-    async function kept(by: 1 | 2) {
+    /*
+     * Written in version `by` and locked again by the present keys. `lost`: with a key that doesn't open what was
+     * written, which whoever changed the keys signed for. `forged`: what was written is signed by somebody else.
+     */
+    async function kept(by: 1 | 2, { lost = false, forged = false } = {}) {
         const statement = { ...at, kind: 'file' as const, metadataVersion: 1 };
         const before = await named(oldKey);
         const now = await rekeyEnvelope(before, oldKey, nodeKey, metadataContext(statement));
@@ -146,7 +149,8 @@ describe('a name that the owner’s own key change kept', () => {
             { record: 'metadata', statement, envelope: before },
             { form: 'written', writer: writerOf(owner) },
         );
-        const wrote = by === 2 ? await signed(owner, message) : null;
+        const keys = forged ? friend.keys : owner.keys;
+        const wrote = by === 2 ? await signed({ ...owner, keys }, message) : null;
         // An upgrade keeps the Ed25519 key, so this is the one they had before it.
         const signature =
             wrote?.row ??
@@ -154,7 +158,8 @@ describe('a name that the owner’s own key change kept', () => {
                 await metadataStatement(statement, before),
                 owner.keys.signingKey,
             ));
-        const keyEnvelope = await wrapOriginKey(originOpeningKey(before, oldKey), nodeKey, {
+        const opening = originOpeningKey(before, lost ? nodeKey : oldKey);
+        const keyEnvelope = await wrapOriginKey(opening, nodeKey, {
             ...at,
             keyEpoch: KEY_EPOCH,
             record: { kind: 'metadata', metadataVersion: 1 },
@@ -196,19 +201,22 @@ describe('a name that the owner’s own key change kept', () => {
         };
         return { row, wrote, change };
     }
-    const read = async (row: Awaited<ReturnType<typeof kept>>['row'], ...of: Signed[]) => {
+    type Row = Awaited<ReturnType<typeof kept>>['row'];
+    const readAll = async (rows: Row[], ...of: Signed[]) => {
         const call = await device();
         const halves = halvesOf(...of);
         const { nodes } = await call('driveVerify', {
             workspaceId,
             signers: {},
             halves,
-            nodes: [row],
+            nodes: rows,
         });
-        const { metadata, waits, metadataRekey } = nodes[0]!;
-        const { rekeyer, bound, waits: too } = metadataRekey!;
-        return [metadata, waits === true, rekeyer, too === true, bound];
+        return nodes.map(({ metadata, waits, metadataRekey }) => {
+            const { rekeyer, bound, waits: too } = metadataRekey!;
+            return [metadata, waits === true, rekeyer, too === true, bound];
+        });
     };
+    const read = async (row: Row, ...of: Signed[]) => (await readAll([row], ...of))[0];
 
     test('is theirs, and each of the two signatures waits for its own half', async () => {
         const { row, wrote, change } = await kept(2);
@@ -221,6 +229,34 @@ describe('a name that the owner’s own key change kept', () => {
         ]);
         expect(await read(row, change)).toEqual(['unchecked', true, 'verified', false, true]);
         expect(await read(row, wrote!)).toEqual(['verified', false, 'unchecked', true, true]);
+    });
+
+    test('that doesn’t open isn’t called wrong before the half of whoever kept it so is here', async () => {
+        const { row, wrote, change } = await kept(2, { lost: true });
+        expect(await read(row, wrote!)).toEqual(['unchecked', true, 'unchecked', true, null]);
+        expect(await read(row, wrote!, change)).toEqual([
+            'bad-signature',
+            false,
+            'verified',
+            false,
+            false,
+        ]);
+        // One that somebody else signed is wrong whatever comes.
+        const other = await kept(2, { forged: true });
+        expect(await read(other.row)).toEqual(['bad-signature', false, 'unchecked', true, true]);
+    });
+
+    test('that can’t be read takes nothing from the one beside it', async () => {
+        const { row, wrote, change } = await kept(2);
+        const { metadataRekey: rekey } = row;
+        for (const broken of [{ envelope: '!' }, { keyEnvelope: 'A' }]) {
+            const origin = { ...rekey.origin, ...broken };
+            const other = { ...row, metadataRekey: { ...rekey, origin } };
+            expect(await readAll([other, row], wrote!, change)).toEqual([
+                ['unchecked', false, 'unchecked', false, null],
+                ['verified', false, 'verified', false, true],
+            ]);
+        }
     });
 
     test('is theirs also where it was written before they upgraded', async () => {

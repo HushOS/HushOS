@@ -19,7 +19,7 @@ import {
 } from '../primitives/signatures';
 import { packRecordSignature, readRecordSignature } from '../drive/record-signature';
 import { createHeldHalves, type HeldHalves } from '../drive/held-halves';
-import { edHalf } from '../drive/row-verdict';
+import { edAlone, edHalf } from '../drive/row-verdict';
 import {
     recordStatement,
     type KeptOrigin,
@@ -509,10 +509,12 @@ describe('a version 2 record in a family folder', () => {
         chain: AcceptedRosters | null;
         me?: Person;
         signer?: Person | null;
+        /* By the Ed25519 half alone. */
+        alone?: true;
     };
     /* What a reader who was served what `now` has of Kim judges by, with `row`'s half. */
     const verdictsTo = (row: Row, now: Person, reader: Reader) => {
-        const { chain, me = maya, signer: _whose, ...writer } = reader;
+        const { chain, me = maya, signer: _whose, alone, ...writer } = reader;
         const trusted = new Map<string, TrustedSigner>();
         const keysOf = (who: Person, retired: Person[] = []) => ({
             current: decode(who.served.signingPublicKey),
@@ -538,7 +540,9 @@ describe('a version 2 record in a family folder', () => {
             me: me.userId,
             own: { current: me.served, retired: [] },
             areas: { [AREA]: 1 },
-            proofOf: (ed) => (encode(ed) === encode(edHalf(row.row)) ? row.proof : null),
+            proofOf: alone
+                ? edAlone
+                : (ed) => (encode(ed) === encode(edHalf(row.row)) ? row.proof : null),
         });
     };
     /* What is said of `row`, which names Kim. */
@@ -601,6 +605,13 @@ describe('a version 2 record in a family folder', () => {
         expect(await said(await closedBy(replaced), kim3, { chain })).toBe('unchecked');
         const forged = await closedBy({ ...maya3, userId: kim.userId });
         expect(await said(forged, kim3, { chain })).toBeNull();
+        // Their larger key didn't come: the list waits for it, as the Ed25519 half tells. Another's doesn't, nor does any
+        // while the family's own list isn't here.
+        const without = { chain, served: null };
+        expect(await said(closed, kim3, without)).toBe('unchecked');
+        expect(await said(closed, kim3, { ...without, alone: true })).toBe(true);
+        expect(await said(forged, kim3, { ...without, alone: true })).not.toBe(true);
+        expect(await said(closed, kim3, { chain: null, alone: true })).toBe('unchecked');
         // Nobody who was never on it closes a key here, whoever this person trusts.
         const known = {
             current: kim3.served.signingPublicKey,
