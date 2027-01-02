@@ -94,6 +94,8 @@ export const ITEM_CHANGED = 'This item changed since it was opened. Refresh and 
  */
 export const KEY_UNOPENED =
     'This encrypted key could not be opened. It may belong to a different account or version, or it may be damaged.';
+/* Why a file in suite 4 isn't read where nobody has its list of hashes, and nobody asked for it to be made. */
+export const NO_HASHES = 'This file isn’t available here right now.';
 /*
  * What the worker answers a walk handed a key it reached only through one the
  * rotation replaces (design 2.10, F14): the item is not carried into the new
@@ -101,6 +103,10 @@ export const KEY_UNOPENED =
  */
 export const NOT_CARRIED =
     'This item was added under a key the key change replaces, so it is not carried over.';
+/* A key change was asked for with other keys than this account signs with now: it is asked for again. */
+export const KEYS_MOVED = 'Your keys changed. Try again.';
+/* What goes back of an item in its key change was compared with other keys than this account signs with now. */
+export const COMPARE_AGAIN = 'Your keys changed, so this is compared once more.';
 /*
  * What the worker (and the Rust core) answers a walk handed a family-folder
  * node with a share or link it was not told to carry

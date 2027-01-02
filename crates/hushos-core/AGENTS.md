@@ -143,6 +143,8 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 | `drive/content_root.rs`          | `packages/crypto/src/drive/content-root.ts`                                                                                    | One hash for each stored chunk, and the root the version's signature covers                                                                               |
 | `drive/content_v4.rs`            | `packages/crypto/src/drive/content-v4.ts`                                                                                      | Content suite 4: the version envelope, chunks and thumbnail of a file whose stored bytes are signed                                                       |
 | `drive/upload_sealing.rs`        |                                                                                                                                | `upload_suite`, `UploadSealer`: a file sealed in content suite 4 for upload, a hash for each part, and its version signed over them                       |
+| `drive/upload_steps.rs`          |                                                                                                                                | `UploadProgress`: what an upload in suite 4 does next, after every answer of the server                                                                   |
+| `drive/record_signing.rs`        |                                                                                                                                | `sign_records`: the names and versions of one request, signed in version 2, with the one second signature over them                                       |
 | `drive/upload_times.rs`          |                                                                                                                                | `part_times`: how long this device takes to seal a part, to measure on a phone                                                                            |
 | `drive/content_reading.rs`       | None yet                                                                                                                       | Reading a file in content suite 4: its list of hashes held to the signed root, before any chunk opens                                                     |
 | `drive/hash_reader.rs`           | None yet                                                                                                                       | The list of a file's hashes, made from the file where the server has none                                                                                 |
@@ -494,6 +496,7 @@ Design: docs/identity-pq-design.md.
 - Each of these takes the record and judges it. Never export one that takes a verdict: an app holds the ones made for its screens too.
 - `metadata_integrity`, `version_integrity` and `version_read` take no other half, so one in version 2 is `Unchecked` in the first two whoever signed it, and the third gives no `restore_as`. Never let them say it is bad.
 - What can't be told is `Unchecked` and accuses nobody: a half that isn't here, a key version this device hasn't heard of, a pair the server didn't bring. A half the server left out (`LeftOut`) is not a record without one.
+- A half nobody asked for (`NotAsked`) is another matter: where nothing else is missing the verdict is `Unasked`, and a list, which asks for none, shows nothing for it. What its Ed25519 half shows to be wrong is wrong there too. The core can't tell it from a request without an answer, so an app remembers that it asked and says "Not checked". The web says `unchecked` with `waits` for it. Like the others it names nobody, and nothing is signed again by it.
 - Suite 4 is read by the functions the other suites are read by, and no file is saved in it: `content_suite` stays 3, and whatever seals a file's bytes refuses it. A key change seals its record again as any other's, with a version 1 signature, so what it leaves is `Unchecked` until version 2 signatures are wired. A restore, a copy and a save from a link are refused with `CoreError::UpgradeFirst`.
 - `chunk_hash` uses `sha2` 0.11, which finds the processor's SHA-256 by itself. Everything else stays on 0.10.
 
@@ -512,14 +515,27 @@ Design: docs/identity-pq-design.md.
 
 ### Sealing an upload in suite 4 (`upload_sealing.rs`)
 
-- No app calls it yet, and it has no UniFFI export.
+- No app calls it yet.
 - **Two contents never meet under one key and nonce.** `UploadSealer` makes both itself and seals each part once, whichever way it is asked and whatever became of it. Only an upload that knows the hash of every part beforehand (`part_hashes`) may seal one again, and holds the bytes to that hash first. Nothing takes a part's claim back.
 - After the app ended an upload goes on from what the app saved: `keep`, once, before it is begun (the key, the nonce, the thumbnail as stored, and the list of hashes if there is one), and `keep_hashes`, up to 64 parts at a time, before their addresses are asked for. Each piece is bound to its account, drive, version, upload and number, so none can stand in another's place; `resume` reads as far as they hold. Nothing is written twice.
 - Resumed, an upload with the list seals what it has no hash of again. One that seals each part once **seals nothing more**: with a part in `unhashed`, the file begins anew.
 - `begun_version` takes the envelope an upload was begun with, for that is the one the server holds the signature to.
 - A part has a hash only once it was opened again and compared, and the hash is of the bytes that are sent. Written in pieces, the file is read back and has to be what the writer gave out.
 - `record_to_publish` is an upload's last call: whatever can still say no comes before it. The root is over what this sealer sealed, never one a server names.
+- `sign_records` (`record_signing.rs`) signs all the records of a request together, the file's name and its version, or those of up to 50 files: a request takes 8 batches at most. An older version signed again is no `RecordToSign` yet, for its root has to be proven first.
+- A photo that waits keeps its name record beside the upload (`waiting_name_seal`): given new keys, it is made of that and of `resume`, and no content key leaves the core.
 - `upload_suite` has no way back from suite 4 to suite 3 for an account with version 3 keys.
+
+### What an upload does next (`upload_steps.rs`)
+
+- Both phones go by `UploadProgress` for an upload in suite 4: `next` from what is known, `answered` for each answer of the server and for none. No app reads a refusal's code for itself where the table has a step for it.
+- One hash is kept back until the app says `next(true)`. The request that brings the last one brings the signature, and from then on the server's worker can publish the file without the app.
+- So an upload that is given up or refused is over only once its cancel was answered, and no completion goes out for it unless the server said that it is finishing already. A file that is there after all is said to be there.
+- An upload that was signed is never begun again because of an answer that could also mean that it became a file (`LookForFile`). Nor where no file is found then: it may have been deleted for good since, so the person is asked.
+- A limit: where somebody loses access while the server is finishing their upload, and gets it back before that is done, the file can appear after `LookForFile` found none. Sent again meanwhile, it is there twice.
+- `conflicted` in a state doesn't say why the server kept it: only its completion, asked for again, does.
+- The random test's `Server` answers as `upload-parts.ts`, `server.ts`, `finish-uploads.ts` and `abortRefusal` do. What changes there is changed in it first.
+- Ten answers in a row that bring it no further are `Later`: nothing is lost, and it goes on from its state.
 
 ### Links (`links.rs`)
 
@@ -533,6 +549,7 @@ Design: docs/identity-pq-design.md.
 - `name_can_run` decides which sent files are asked about before they leave. The web has its own list; `fixtures/can-run-cases.json` holds both to the same names.
 - `add_files_box_open` gives the public keys only if the secret in the address names them. Never seal a file to keys that came any other way.
 - A family's links are in the folder's `add-links` document (section 19 there). Only `AreaLedger` opens and writes it, always under the folder's present key; `seal_document` and `open_document` refuse the kind, so no app reads a seed. Its calls hand back the next row to store and the highest version seen, which the app keeps.
+- `AreaLedger::read_back` holds a taken-in file's row against what was sent, opened by its folder's key alone. An earlier version goes in with its past key, as a listed one does. `Unknown` is anything this device can't judge (a later suite, a key it doesn't have, other ids), and says nothing of the file: never turn it into `Shut`. Signatures aren't judged there, so a later form of them changes no answer.
 - What a sent file will be called in the drive (`node`, `version`) comes from `sent_file_ids`. An app stores those and never draws its own, or two devices would add the file twice. The file's key comes from `unheld_node_key`: under that id another device may have been first, and its key stays the ledger's. The ledger gets this one from the row the server published.
 - `drop_open` takes the content suite the server has on the stored object. `UnknownSuite` says that only a later version knows how the file is stored, and nothing of the file: never turn it into `Damaged`. Suite 4 opens there, and `sent_files_open` still answers `UnknownSuite` for it.
 - Anybody with the link can send bytes that are no drop. `drop_open` answers `Sealed` for those, and leaves out a name against the rules while the file still opens.

@@ -4,7 +4,7 @@ import type { FamilyEnd, GroupRole } from '@hushos/crypto';
 import type { FamilySharesMark } from '@hushos/crypto/family-shares';
 import { publicIdentityOf } from '@hushos/crypto/identity-v3';
 import { groupsRepository } from '@hushos/db';
-import { DriveApiError, type DriveApi } from '@hushos/drive/api';
+import { DriveApiError, type DriveApi, type SignatureHalves } from '@hushos/drive/api';
 import {
     createDriveClient,
     type FamilyCarried,
@@ -14,6 +14,8 @@ import {
     type Rpc,
 } from '@hushos/drive/client';
 import * as drive from '@hushos/drive/server';
+import { signing } from '@hushos/drive/signed-writes';
+import { createWriteGate } from '@hushos/drive/write-gate';
 import * as groups from '@hushos/groups/server';
 import { expect } from 'vitest';
 import {
@@ -95,7 +97,26 @@ export type Person = Awaited<ReturnType<typeof person>>;
 /* One device of `who`: its own crypto worker, its own mark of the folder's list, the real server. */
 export async function deviceOf(who: Person, pins: Person[]) {
     const me = who.userId;
-    const opened = await who.device();
+    const device = await who.device();
+    /* The identity this device's worker has open, as the app knows it (lib/trust/contacts.ts). */
+    let inUse: { key: string; version: number } | undefined;
+    const call: Opened['call'] = async (operation, input) => {
+        const answer = await device.call(operation, input);
+        if (operation === 'identityOpen') {
+            const { keyVersion, identityVersion } = answer as {
+                keyVersion: number;
+                identityVersion: number;
+            };
+            inUse = { key: `${keyVersion}`, version: identityVersion };
+        }
+        return answer;
+    };
+    const opened = { ...device, call };
+    const renew = async () => {
+        const before = inUse?.key;
+        await call('identityOpen', { userId: me, ...who.now, refresh: true });
+        return inUse?.key !== before;
+    };
     if (pins.length) {
         const { settings, version } = await opened.settings.read();
         const contacts = Object.fromEntries(
@@ -143,14 +164,32 @@ export async function deviceOf(who: Person, pins: Person[]) {
         ),
         postSuccession: asGroup((id: string, call: never) => groups.postSuccession(me, id, call)),
     } as unknown as GroupsApi;
-    const driveApi = {
+    // As the web sends them (lib/drive/drive-api.ts): signed as the request leaves.
+    const own = {
+        asNow: (signatures: string[]) => opened.call('driveSignatures', { signatures }),
+        ofKeyChange: async (signatures: string[]) =>
+            (await opened.call('driveRotateHalves', { signatures })).halves,
+        keep: (signatures: string[]) => opened.call('driveSignaturesKeep', { signatures }),
+        renew,
+    };
+    const served = {
         capabilities: async () => drive.capabilities(),
         allocateEpochs: asDrive((ws: string, count: number) => drive.allocateEpochs(me, ws, count)),
+        beginUpload: asDrive((ws: string, input: object, halves?: SignatureHalves) =>
+            drive.beginUpload(me, ws, { ...input, halves } as never),
+        ),
+        completeUpload: asDrive(
+            (ws: string, id: string, parts: never, name?: never, halves?: SignatureHalves) =>
+                drive.completeUpload(me, ws, id, parts, name, halves),
+        ),
+        history: asDrive((ws: string, id: string, after?: string | null, once?: boolean) =>
+            drive.listHistory(me, ws, id, after ?? undefined, true, once),
+        ),
         children: asDrive((ws: string, id: string, query: never) =>
             drive.listChildren(me, ws, id, query),
         ),
-        createFolders: asDrive((ws: string, folders: never) =>
-            drive.createFolders(me, ws, folders),
+        createFolders: asDrive((ws: string, folders: never, halves?: SignatureHalves) =>
+            drive.createFolders(me, ws, folders, halves),
         ),
         share: asDrive((ws: string, id: string, input: never) =>
             drive.shareNode(me, ws, id, input),
@@ -166,14 +205,16 @@ export async function deviceOf(who: Person, pins: Person[]) {
         ),
         startRotation: asDrive((ws: string, id: string) => drive.startRotation(me, ws, id)),
         rotationWork: asDrive((ws: string, id: string, after?: string | null) =>
-            drive.rotationWork(me, ws, id, after),
+            drive.rotationWork(me, ws, id, after, undefined, true),
         ),
-        rotateNodes: asDrive((ws: string, id: string, nodes: never) =>
-            drive.rotateNodes(me, ws, id, nodes),
+        rotateNodes: asDrive((ws: string, id: string, nodes: never, halves?: SignatureHalves) =>
+            drive.rotateNodes(me, ws, id, nodes, true, halves),
         ),
         rotationItems: asDrive((ws: string, id: string, items: string[]) =>
-            drive.rotationItems(me, ws, id, items),
+            drive.rotationItems(me, ws, id, items, true),
         ),
+        signatureHalves: asDrive((ws: string, ids: string[]) => drive.signatureHalves(me, ws, ids)),
+        writers: asDrive((ws: string, records: never) => drive.recordWriters(me, ws, records)),
         lookAt: asDrive((ws: string, ask: never) => drive.lookAt(me, ws, ask)),
         freezeNodes: asDrive((ws: string, id: string, nodes: never) =>
             drive.freezeNodes(me, ws, id, nodes),
@@ -183,9 +224,13 @@ export async function deviceOf(who: Person, pins: Person[]) {
         kept: asDrive((ws: string, ask: never) => drive.kept(me, ws, ask)),
         replaced: asDrive((ws: string, ask: never) => drive.replaced(me, ws, ask)),
         confirmReplaced: asDrive((ws: string, items: never) =>
-            drive.confirmReplaced(me, ws, items),
+            drive.confirmReplaced(me, ws, items, true),
         ),
     } as unknown as DriveApi;
+    const driveApi = createWriteGate().wrap(
+        served,
+        signing(() => own),
+    );
     const guard = createMemoryFamilyGuard();
     const marks = new Map<string, FamilySharesMark>();
     const pending = new Map<string, FamilyEnd[]>();
@@ -265,11 +310,12 @@ export async function deviceOf(who: Person, pins: Person[]) {
         drafts: noDrafts,
         rotations,
     };
-    async function open(id: string) {
+    /* `folder`: which of the family's, as its sync lists them. */
+    async function open(id: string, folder = 0) {
         groupId = id;
         const synced = await syncGroup(ctx, id);
         if (synced.status !== 'accepted') throw new Error(synced.status);
-        const state = synced.areas[0]!;
+        const state = synced.areas[folder]!;
         if (state.write !== 'writable') throw new Error(`${state.write}: ${state.error}`);
         client = createDriveClient(opened.call as unknown as Rpc, driveApi, {
             view: async () => ({
@@ -279,19 +325,29 @@ export async function deviceOf(who: Person, pins: Person[]) {
                 root: state.view.root as never,
                 rotation: state.view.rotation as never,
             }),
-            verify: async (ws: string, nodes: unknown) =>
+            verify: async (
+                ws: string,
+                nodes: unknown,
+                signs: boolean,
+                given?: { halves?: SignatureHalves },
+            ) =>
                 (
                     await opened.call('groupVerify', {
                         groupId,
                         workspaceId: ws,
                         writers: await writers(),
                         nodes: nodes as never,
+                        signs: signs === true,
+                        ...(given?.halves ? { halves: given.halves } : {}),
                     })
                 ).nodes as never,
             signers: async () => [],
             rotationTrust: async () => ({ groupId, staged: null, writers: await writers() }),
             familyShares,
             openIdentity: async () => {},
+            renewIdentity: renew,
+            identityInUse: () => inUse?.key,
+            signsVersion2: () => inUse?.version === 3,
         } as never);
         await client.open(me);
         return {

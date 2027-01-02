@@ -47,6 +47,82 @@ import Testing
             #expect(found == reads, "\(link["what"] ?? "")")
         }
     }
+
+    /*
+     * Somebody goes back to a folder inside a link with a password, in which a file was saved again meanwhile. Fails if the
+     * password is asked for again, if the folder doesn't open from the link alone, or if the file is listed as it was.
+     */
+    @Test func aLinkOpenedAnewShowsAFolderInItAsItIsNow() async throws {
+        let link = try #require(try Self.links().first { $0["password"] is String })
+        var answers = try #require(link["answers"] as? [String: Any])
+        let objects = try #require(link["objects"] as? [String: String])
+        VisitedServer.serve(answers: answers, objects: objects)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VisitedServer.self]
+        let vault = try LinkVault(api: PublicAPI(origin: "https://drive.test", configuration: configuration), url: try #require(link["url"] as? String))
+        #expect(try await vault.anew().root == nil)
+        let top = try await vault.open(password: link["password"] as? String)
+        let inner = try #require(try await vault.contents(of: top.id).items.first { $0.isFolder })
+        let before = try #require(try await vault.contents(of: inner.id).items.first)
+
+        let path = "/links/nodes/\(inner.id)/children", newer = UUID().uuidString.lowercased()
+        var listing = try #require(answers[path] as? [String: Any]), children = try #require(listing["children"] as? [[String: Any]])
+        let at = try #require(children.firstIndex { $0["id"] as? String == before.id })
+        var version = try #require(children[at]["currentVersion"] as? [String: Any])
+        version["id"] = newer
+        children[at]["currentVersion"] = version
+        listing["children"] = children
+        answers[path] = listing
+        VisitedServer.serve(answers: answers, objects: objects)
+
+        let (again, root) = try await vault.anew()
+        #expect(root?.id == top.id)
+        let after = try await again.contents(of: inner.id)
+        #expect(after.unreadable.isEmpty)
+        #expect(after.items.first { $0.id == before.id }?.node.currentVersion?.id == newer)
+        #expect(await again.item(inner.id)?.name == inner.name)
+    }
+
+    /*
+     * The link is sealed again while somebody looks at it: under the same password (its item's key changed), then under another.
+     * Fails if the same one is asked for again, if the other one isn't, or if it is asked for on each page somebody goes back to.
+     */
+    @Test func aLinkSealedAgainOpensWithTheSamePasswordOnly() async throws {
+        let link = try #require(try Self.links().first { $0["password"] is String })
+        let password = try #require(link["password"] as? String), parts = try linkParse(url: try #require(link["url"] as? String))
+        var answers = try #require(link["answers"] as? [String: Any]), open = try #require(answers["/links/open"] as? [String: Any])
+        var row = try #require(open["link"] as? [String: Any])
+        let node = try #require(open["node"] as? [String: Any])
+        let ctx = LinkContext(workspaceId: try #require(row["workspaceId"] as? String), nodeId: try #require(node["id"] as? String),
+                              keyEpoch: try #require((row["keyEpoch"] as? NSNumber)?.uint64Value), linkId: try #require(row["id"] as? String))
+        let key = try linkOpen(ctx: ctx, envelope: try base64urlDecode(value: try #require(row["linkEnvelope"] as? String)), secret: try base64urlDecode(value: parts.secret),
+                               password: password, salt: try base64urlDecode(value: try #require(row["linkSalt"] as? String)))
+        func serve(_ envelope: String, _ salt: String) {
+            (row["linkEnvelope"], row["linkSalt"]) = (envelope, salt)
+            open["link"] = row
+            answers["/links/open"] = open
+            VisitedServer.serve(answers: answers, objects: [:])
+        }
+        // A link of the test's own to the same item: only its maker's side can be sealed again.
+        let made = try linkCreate(ctx: ctx, nodeKey: key, password: password)
+        serve(made.linkEnvelope, made.linkSalt)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VisitedServer.self]
+        let vault = try LinkVault(api: PublicAPI(origin: "https://drive.test", configuration: configuration), url: "https://drive.test/s/\(made.token)#\(made.secret)")
+        let top = try await vault.open(password: password)
+
+        let sealed = try base64urlDecode(value: made.secretEnvelope)
+        let same = try linkReseal(ctx: ctx, nodeKey: key, secretEnvelope: sealed, password: password)
+        serve(same.linkEnvelope, same.linkSalt)
+        let (again, root) = try await vault.anew()
+        #expect(root?.id == top.id)
+        let other = try linkReseal(ctx: ctx, nodeKey: key, secretEnvelope: sealed, password: password + "!")
+        serve(other.linkEnvelope, other.linkSalt)
+        let asked = try await again.anew()
+        #expect(asked.root == nil)
+        _ = try await asked.vault.open(password: password + "!")
+        #expect(try await vault.anew().root?.id == top.id)
+    }
 }
 
 /* Answers a link's routes with the fixture's answers, and the store's addresses with its bytes. */

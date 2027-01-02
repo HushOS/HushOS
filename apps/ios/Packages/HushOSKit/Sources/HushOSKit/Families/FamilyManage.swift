@@ -146,7 +146,12 @@ public enum ManageWords {
         let family = family ?? "this family"
         let detail = answer.detail
         switch answer.code {
-        case "invalid": return "Couldn’t save that change. Try again."
+        case "invalid":
+            switch detail["reason"] as? String {
+            case "stand-in": return StandInWords.notOffered
+            case "stand-in-managers": return StandInWords.tooMany
+            default: return "Couldn’t save that change. Try again."
+            }
         case "succession-due": return "A manager needs to finish an earlier change first. Try again later."
         case "left-due": return "Someone left the family. A manager must finish that before anyone joins or roles change."
         case "members-changed", "stale": return "\(family) changed while you were working on it. Try again."
@@ -172,6 +177,8 @@ public enum ManageWords {
         case "root-mid-rotation": return "A family folder is stuck in a key change. Contact the server’s operator."
         case "not-rotating", "area-moved": return "A family folder changed meanwhile. Try again."
         case "no-seal": return noSeal
+        // Only a folder's deletion is refused with this, and only one sent again later says it: the question comes up again otherwise.
+        case FilesWaiting.code: return "A family folder wasn’t deleted: more files came in."
         case "area-limit":
             if let limit = detail["limit"] as? Int { return "A family can have at most \(limit) folders here." }
             return "This family can’t have more folders here."
@@ -664,12 +671,13 @@ extension FamilySync {
 
     /*
      * What goes with a call that landed, before its entry goes: its marks of the folders' lists of shares are this phone's
-     * from now on (one that can't be kept takes nothing back), and the documents it carried on empty are kept to be said.
+     * from now on (one that can't be kept takes nothing back), and the documents it carried on empty are kept to be said. Not the
+     * folder's links: their makers' devices put those back.
      */
     private func landedKept(_ groupId: String, outboxId: String) async throws {
         guard let kept = try records.outboxKept(userId: userId, groupId: groupId, outboxId: outboxId) else { return }
         for (workspaceId, stored) in kept.marks { try? await vault.keepMark(workspaceId, stored.mark) }
-        let words = Set(kept.cleared.map { ManageWords.cleared($0.kind) }).sorted()
+        let words = Set(kept.cleared.filter { $0.kind != LinksSeen.documentKind }.map { ManageWords.cleared($0.kind) }).sorted()
         guard !words.isEmpty else { return }
         try records.keepUnsaid(userId: userId, groupId: groupId, FamilyRecords.UnsaidEnd(outboxId: outboxId, cleared: words.joined(separator: " ")))
     }
@@ -1073,6 +1081,7 @@ extension FamilySync {
             }
             let staged: RosterCall
             do {
+                defer { vault.linksSeen.raise(ledger.linksReadHere()) }
                 staged = try await build(view, revision, identities)
             } catch let refused as StageRefused {
                 return .refused(refused.words)

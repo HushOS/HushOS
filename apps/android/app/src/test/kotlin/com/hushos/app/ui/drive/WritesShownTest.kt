@@ -688,6 +688,23 @@ class WritesShownTest {
         assertEquals(emptyList<PendingRow>(), uploads.rows)
     }
 
+    /* A file's row in its folder while the server makes room for it. Fails if it says that it uploads, or goes on waiting once it does. */
+    @Test
+    fun aRowThatWaitsForRoomSaysSo() {
+        val uploads = PendingUploads()
+        val job = java.util.UUID.randomUUID()
+        fun said(state: WorkInfo.State, fraction: Float, waits: Boolean): String {
+            val info = WorkInfo(job, state, setOf(TransferQueue.TAG, TransferQueue.ADDING, TransferQueue.INTO + trips), progress = androidx.work.workDataOf("fraction" to fraction))
+            uploads.follow(listOf(info), { "Notes.txt" }, if (waits) setOf(job) else emptySet())
+            return pendingWords(uploads.rows.single())
+        }
+        assertEquals("Uploading", said(WorkInfo.State.RUNNING, 0f, waits = false))
+        assertEquals("Making room", said(WorkInfo.State.RUNNING, 0f, waits = true))
+        assertEquals("between two runs", "Making room", said(WorkInfo.State.ENQUEUED, 0.5f, waits = true))
+        assertEquals("under way", "Uploading", said(WorkInfo.State.RUNNING, 0.5f, waits = true))
+        assertEquals("Uploading", said(WorkInfo.State.RUNNING, 0f, waits = false))
+    }
+
     /*
      * The app starts with a job an earlier process queued already landed (its file moved or deleted elsewhere since, for all
      * this phone knows): no row, with its node or without. One seen running first has its row, and so has one this process

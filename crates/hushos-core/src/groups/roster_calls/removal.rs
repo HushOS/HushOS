@@ -85,6 +85,11 @@ pub struct AreaRotation {
     pub documents: Vec<ServedDocument>,
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub family_shares: Option<FamilySharesRotation>,
+    /// The highest version of the folder's list of its links that this device kept
+    /// ([`AreaLedger::links_read_here`]), 0 before the first. Taken before the folder is read: a list another
+    /// call read meanwhile is newer than the one in `documents`, which is no older one for that.
+    #[cfg_attr(feature = "uniffi", uniffi(default = 0))]
+    pub links_seen: u64,
 }
 
 /// What carries a rotated root's shares and links (the worker's
@@ -329,7 +334,9 @@ pub(super) fn rotation_wire(
                 (_, None) => unreachable!("a list that did not open is unreadable"),
             }
         } else {
-            open_or_replace(document, from_key, workspace_id, &links_seen)?
+            open_or_replace(document, from_key, workspace_id, |read| {
+                links_seen(read.max(rotation.links_seen))
+            })?
         };
         if empty {
             replaced
@@ -776,7 +783,7 @@ impl AreaLedger {
     /// };
     /// let rotation = AreaRotation {
     ///     workspace_id: "f0f0f0f0-0000-4000-8000-00000000000f".into(), target_epoch: 2, root, change_seq: 1, documents: vec![],
-    ///     family_shares: None,
+    ///     family_shares: None, links_seen: 0,
     /// };
     /// let refused = ledger
     ///     .area_rotation_body(me, identity, "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), 5, rotation, 1, HashMap::new())
@@ -816,6 +823,13 @@ impl AreaLedger {
     /// folder the committed member list does not name as live ([`NOT_ON_LIST`]),
     /// and as [`AreaLedger::roles_body`].
     ///
+    /// `waiting`: what the person was told waits in the folder, sent through
+    /// links, link by link; the server deletes nothing if more waits by then.
+    /// It goes into the body as given, outside what is signed, and so into the
+    /// kept entry: every resend says the same. Empty when they were asked and
+    /// nothing waits; `None` from an app that doesn't ask, and the body is then
+    /// as before the server counted them.
+    ///
     /// ```
     /// use hushos_core::*;
     /// use std::collections::HashMap;
@@ -824,11 +838,12 @@ impl AreaLedger {
     /// let identity = identity_create(me.user_id.clone(), vec![7u8; 32], 1)?;
     /// let refused = ledger
     ///     .area_delete_body(me, identity, "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), 5,
-    ///         "f0f0f0f0-0000-4000-8000-00000000000f".into(), HashMap::new())
+    ///         "f0f0f0f0-0000-4000-8000-00000000000f".into(), None, HashMap::new())
     ///     .unwrap_err();
     /// assert_eq!(refused.to_string(), "Unlock your account first.");
     /// # Ok::<(), hushos_core::CoreError>(())
     /// ```
+    #[allow(clippy::too_many_arguments)]
     pub fn area_delete_body(
         &self,
         me: OwnIdentities,
@@ -836,6 +851,7 @@ impl AreaLedger {
         group_id: String,
         expected_revision: u64,
         workspace_id: String,
+        waiting: Option<Vec<WaitingTold>>,
         kems: HashMap<String, String>,
     ) -> CoreResult<RosterCall> {
         uuid(&workspace_id, "workspace id")?;
@@ -843,7 +859,7 @@ impl AreaLedger {
             Ok(caller) => caller,
             Err(first) => return Ok(first),
         };
-        self.stage(caller, &group_id, expected_revision, Change::Retire { workspace_id }, kems)
+        self.stage(caller, &group_id, expected_revision, Change::Retire { workspace_id, waiting }, kems)
     }
 
     /// A new family folder (route 21, New family folder), the worker's

@@ -1,6 +1,7 @@
 package com.hushos.app.ui.drive
 
 import android.net.Uri
+import com.hushos.app.data.drive.CopyUse
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.sentBy
@@ -27,6 +28,10 @@ fun Offline.Entry.leaving() = Leaving(name, mimeFor(name, mime), id, versionId, 
 
 /*
  * A copy ready for another app, the row it was made from, which may be newer than the one tapped, and what it goes as. `version`: the
- * earlier one it is of, as it was read, which may be newer than the list it was picked from.
+ * earlier one it is of, as it was read, which may be newer than the list it was picked from. Whoever asked for it lets go of it (`use`).
  */
-data class Fetched(val uri: Uri, val row: Opened, val file: Leaving, val version: com.hushos.app.data.drive.VersionListView? = null)
+data class Fetched(val uri: Uri, val row: Opened, val file: Leaving, val version: com.hushos.app.data.drive.VersionListView? = null,
+    private val copy: CopyUse? = null) : AutoCloseable { override fun close() { copy?.close() } }
+
+/* A kept file's copy, or that of one behind a link, ready for another app or the reader: whoever asked for it lets go of it. */
+class KeptCopyFile(val uri: Uri, private val copy: CopyUse) : AutoCloseable { override fun close() = copy.close() }

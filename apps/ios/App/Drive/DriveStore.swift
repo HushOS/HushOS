@@ -118,11 +118,13 @@ final class DriveStore {
         /* Whether it was ever read, and why the last read of it failed: never shown as empty before either. */
         var loaded: Bool { read.loaded }
         var problem: String?
-        /* Rows being restored or deleted, and the whole Trash being emptied ("4 of 12"): each shows it is under way. */
+        /* Rows being restored or deleted, and the whole Trash being emptied ("4 of 12"; none of none where the server deletes it): each shows it is under way. */
         var working: Set<String> = []
         var emptying: (done: Int, total: Int)?
         /* A batch restore where some came back and some didn't: stays on screen until dismissed or retried. */
         var restoreProblem: RestoreProblem?
+        /* What of it waits from links, which keeps a folder longer. */
+        var waits = TrashWaits()
 
         mutating func drop(_ ids: Set<String>) { read.drop(ids) }
     }
@@ -585,7 +587,7 @@ final class DriveStore {
     var waitingRows: [String: WaitingRow] = [:]
     var inviting: InviteAsk?
     var creatingFolder: NewFolderAsk?
-    var deletingFolder: DeleteFolderAsk?
+    var deletingFolder = DeletionAsk<DeleteFolderAsk>()
     var turningDown: TurnDownAsk?
     var cancellingInvitation: CancelInvitationAsk?
     var managedErrors: [String: String] = [:]
@@ -647,6 +649,8 @@ final class DriveStore {
     var familyRefreshed: [String: Int] = [:]
     /* While somebody takes a family over: whether this account can still sign there, as its last check found (OwnKeys). */
     var familyStopKeys: [String: OwnKeys] = [:]
+    /* Whether the server lets a family name a stand-in (noteStandIns). */
+    var standInsOffered = false
     /* Moved by every trust reload (refreshSigners): pins saved or changed on another device are read again on it. */
     var trustGeneration = 0
     /* When the last pass over every family began checking them. A list read alone doesn't move it. */
@@ -666,6 +670,10 @@ final class DriveStore {
     /* The folders out of a share on screen, for the same look; a viewer over them, which goes first (ClosesWithShare). */
     @ObservationIgnored var sharedFoldersOnScreen: Set<NodeRef> = []
     var viewerOpen = false
+    /* Which tap on a file was the last, and the copy its viewer is opened for. */
+    @ObservationIgnored let tapped = TappedCopies()
+    /* What comes down for `opening`, by its file: the end of one that was called off never takes the ring of the next. */
+    @ObservationIgnored private var bringing: [NodeRef: UUID] = [:]
     /* The shares no longer listed, until they are again. */
     @ObservationIgnored private var sharesEnded: Set<NodeRef> = []
     /* Those of them the app has told of, and what it named: whatever else was open through that share closes without a second notice. */
@@ -2350,6 +2358,8 @@ final class DriveStore {
             guard stands() else { return false }
             trashes[place, default: TrashState()].read.show(list)
             trashes[place, default: TrashState()].problem = nil
+            // Beside the list, which doesn't wait for it.
+            Task { await readTrashWaits(place, list.rows, session) }
             return true
         } catch {
             guard stands(), !ErrorWords.isCancellation(error), !staleRefusal(error) else { return false }
@@ -2413,7 +2423,7 @@ final class DriveStore {
         return atTop ? trashTop(row).name : row.above.first?.name
     }
 
-    /* "Was in Work · Trashed today": where it was and when it went, so Restore isn't a guess (Android's words). */
+    /* "Was in Work · Trashed today": where it was and when it went, so Restore isn't a guess (Android's words). Under it, what keeps it there longer. */
     func trashLine(_ row: TrashRow) -> String {
         let trashed = parseDate(row.item.node.trashedAt).map { date -> String in
             let calendar = Calendar.current
@@ -2421,7 +2431,9 @@ final class DriveStore {
             if calendar.isDateInYesterday(date) { return "yesterday" }
             return changedLabel(date) ?? ""
         }
-        return [wasIn(row).map { "Was in \($0)" }, trashed.map { "Trashed \($0)" }].compactMap { $0 }.joined(separator: " · ")
+        let line = [wasIn(row).map { "Was in \($0)" }, trashed.map { "Trashed \($0)" }].compactMap { $0 }.joined(separator: " · ")
+        let waits = trashes[isFamily(row.item) ? trashFamily.map { .family($0.id) } ?? .mine : .mine]?.waits
+        return [line, waits.flatMap { AddLinkWords.stays($0.files(in: row)) }].compactMap(\.self).joined(separator: "\n")
     }
 
     /* Every item this session has opened, for search across folders. */
@@ -3392,13 +3404,17 @@ final class DriveStore {
         await settle([folder])
     }
 
-    /* Deleted forever, once asked: only what a look on this phone found nothing opens. */
-    func deleteForever(_ item: UnreadableItem, in folder: String) async {
+    /*
+     * Deleted forever, once asked: only what a look on this phone found nothing opens. `waiting`: what the question said waits in it.
+     * Refused for what came since, it is where it was, and `asking` puts the next question, about it as it is now, or can't.
+     */
+    func deleteForever(_ item: UnreadableItem, in folder: String, waiting: [WaitingTold], asking: (UnreadableItem, AskedAgain) -> Bool) async {
         guard trashingIds.insert(item.id.nodeId).inserted else { return }
         defer { trashingIds.remove(item.id.nodeId) }
         guard let run = beginDelete(in: item.id.workspaceId) else { return }
+        var inside: WaitsInside?
         do {
-            let outcome = try await vault.deleteForever(item, allowed: { [weak self] in await self?.mayDelete(run) ?? false })
+            let outcome = try await vault.deleteForever(item, waiting: waiting, allowed: { [weak self] in await self?.mayDelete(run) ?? false })
             guard stands(run) else { return }
             if outcome != .opens { unreadable[folder]?.removeAll { $0.id == item.id } }
             switch outcome {
@@ -3406,11 +3422,17 @@ final class DriveStore {
             case .opens: notify("It opens again")
             case .inTrash: notify("It opens again. It’s in the Trash.")
             }
+        } catch let waits as WaitsInside {
+            inside = waits
         } catch {
             guard stands(run) else { return }
             if let why = ErrorWords.say(error, otherwise: "Try again.") { notify("Couldn’t delete it. " + why) }
         }
         await settle([folder])
+        guard let inside, stands(run) else { return }
+        trashingIds.remove(item.id.nodeId)
+        if let now = inside.item, asking(now, AskedAgain(inside.refusal, told: waiting)) { return }
+        notify("Couldn’t delete it. \(AddLinkWords.moreCame)")
     }
 
     /* Rows the server agreed are gone: off every folder on screen, Recent and search, without a listing. */
@@ -3694,6 +3716,7 @@ final class DriveStore {
         } catch {
             if !stands(run) || ErrorWords.isCancellation(error) || staleRefusal(error) { return .stopped }
             if isSessionEnd(error) { report(error); return .stopped }
+            if let refusal = error as? FilesWaiting { return .waiting(refusal) }
             let reason = TrashWords.problem(error) ?? reason(error)
             if case DriveAPIError.transport = error { offline = true; return .offline(reason) }
             return .failed(reason)
@@ -3782,99 +3805,136 @@ final class DriveStore {
         await settleTrash(run, folders: restoredFolders(result), restored: !result.back.isEmpty)
     }
 
-    /* Deletes rows forever, one or several; what sits inside a picked folder goes with it, so it is not asked for twice. */
-    func purge(_ rows: [TrashRow], in place: TrashPlace) async {
+    /*
+     * Deletes rows forever, one or several; what sits inside a picked folder goes with it, so it is not asked for twice. `waiting`: what
+     * the question said waits in them, which every request carries. `asking` puts the next question, about those refused for more, or can't.
+     */
+    func purge(_ rows: [TrashRow], in place: TrashPlace, waiting: [WaitingTold], asking: ([TrashRow], AskedAgain) -> Bool) async {
         let rows = takingTrash(rows, in: place)
         guard !rows.isEmpty, let run = beginTrash(place) else { return }
         trashes[place]?.working.formUnion(rows.map(\.id))
-        let result = await TrashRuns.purge(rows, send: { row in await self.sendTrash(row, run) { try await $0.purge(row.item, from: run.place, allowed: $1) } }, landed: { ids in
+        let result = await TrashRuns.purge(rows, send: { row in await self.sendTrash(row, run) { try await $0.purge(row.item, from: run.place, waiting: waiting, allowed: $1) } }, landed: { ids in
             self.trashes[place]?.working.subtract(ids)
             self.trashes[place]?.drop(ids)
             self.restoredMarks.remove(Set(rows.filter { ids.contains($0.id) }.map(\.item.ref)))
         })
         trashes[place]?.working.subtract(rows.map(\.id))
         if result.stopped { return }
-        let failed = rows.count - result.gone.count
-        if failed == 0 {
+        let failed = result.failed(of: rows)
+        if failed == 0, !result.kept.isEmpty {
+            // The next question says what went.
+        } else if failed == 0 {
             notify(rows.count == 1 ? "Deleted “\(rows[0].item.name)” forever" : "\(rows.count) items deleted forever")
         } else {
             notify((rows.count == 1 ? "Couldn’t delete “\(rows[0].item.name)”. " : "\(failed) of \(rows.count) couldn’t be deleted. ") + (result.reason ?? "Try again."))
         }
         await settleTrash(run)
         await followInfo()
+        askAgain(run, rows, result, told: waiting, asking)
     }
 
-    /* Empty trash asked where the Trash isn't on screen. Nil once the session ended, or without an answer on what waits there. */
-    func askToEmptyTrash() async -> EmptyTrashAsk? {
+    /* Once the list is read again: about the rows that stayed for what came in since. Where that can't be asked any more, it is said instead. */
+    private func askAgain(_ run: TrashRun, _ asked: [TrashRow], _ result: TrashRuns.Purged, told: [WaitingTold], _ asking: ([TrashRow], AskedAgain) -> Bool) {
+        guard let again = result.again(told: told), stands(run) else { return }
+        // Put back or deleted elsewhere meanwhile.
+        let still = (trashes[run.place]?.list.rows ?? []).filter { result.kept.contains($0.id) }
+        if still.isEmpty || asking(still, again) { return }
+        let what = asked.count == 1 ? "Couldn’t delete “\(asked[0].item.name)”." : "\(still.count) of \(asked.count) couldn’t be deleted."
+        notify("\(what) \(AddLinkWords.moreCame)")
+    }
+
+    /* Nil without an answer, as once the session ended. */
+    private func trashFigures(_ session: Session) async -> StorageBreakdown? { (try? await inSession(session) { try await $0.storageBreakdown() }) ?? nil }
+
+    /*
+     * What emptying My files' Trash asks, by what the server has there now, whatever is listed here. Nil once the session ended.
+     * `after`: what the server refused to empty last, for files that came in through links since.
+     */
+    func askToEmptyTrash(after refused: EmptyTrashAsk.Refused? = nil) async -> EmptyTrashAsk? {
         guard let session = beginSession() else { return nil }
-        // Pulled first, as pulling the Trash down does: the list may be read from the catalogue, which another device's trashing hasn't reached.
-        let asked = await EmptyTrashAsk.of(read: {
-            guard await sync(session: session), await readTrash(.mine) else { return nil }
-            return trashes[.mine]?.list
-        }, waiting: {
-            if case .known(let files) = await waitingLoss(trash: nil) { files } else { nil }
-        }, refused: trashRefused)
-        return current(session) ? asked : nil
+        let asked = await EmptyTrashAsk.of(after: refused, figures: { await trashFigures(session) }, waiting: { await waitingLoss(emptying: $0) })
+        guard current(session) else { return nil }
+        if asked.shown.nothing {
+            notify(TrashShown.none)
+            // What is listed went elsewhere: off the screen now, whether or not the read after it gets an answer.
+            await vault.trashFoundEmpty()
+            guard current(session) else { return nil }
+            trashes[.mine, default: TrashState()].read.emptied(of: asked.shown)
+            closeTrashReads()
+            await sync(session: session)
+            await refreshTrash()
+        }
+        return asked
     }
 
     /*
-     * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
-     * bar can say "4 of 12" and only the row going spins. In My files the server's batches then take whatever the list
-     * didn't show, until nothing is left or nothing moves; in the family's nothing is asked for that isn't listed here, nor
-     * that the question didn't count (`counted`). Before My files' list was read, those batches take all of it: this phone's
-     * copy says nothing of what to delete. So they do where the Trash isn't on screen (`whole`: Not enough room), with no row to
-     * show going. Whether nothing is left; what is, and why, is said.
+     * Empties My files' Trash of what was `shown`, in the server's batches: the list here may lack some of it, and hold what came since.
+     * It goes on when its screen or sheet closes. Whether none of it is left, and how it went is said: `also` after it went well.
+     * Refused for files that came in through links since, it stops, and `asking` puts the question as it is by then, or can't.
      */
     @discardableResult
-    func emptyTrash(in place: TrashPlace = .mine, counted: [TrashRow]? = nil, whole: Bool = false) async -> Bool {
-        guard trashes[place]?.emptying == nil, let run = beginTrash(place) else { return false }
-        var list = trashes[place]?.list ?? TrashList()
-        if place != .mine, let counted {
-            let ids = Set(counted.map(\.id))
-            list = TrashList(rows: list.rows.filter { ids.contains($0.id) }, unopened: list.unopened, unread: list.unread)
-        }
-        let whole = whole && place == .mine
-        if whole { list = TrashList() }
-        let plan = EmptyTrashPlan(list, refused: trashRefused)
-        // What My files' list doesn't show goes last, with the server's batches.
-        let unseen = place == .mine ? plan.unread.count : 0
-        trashes[place, default: TrashState()].emptying = (0, TrashRuns.tops(plan.going).count + unseen)
+    func emptyOwnTrash(_ shown: TrashShown, also: String = "", asking: (EmptyTrashAsk) -> Bool) async -> Bool {
+        let place = TrashPlace.mine
+        guard !shown.nothing, trashes[place]?.emptying == nil, let run = beginTrash(place) else { return false }
+        trashes[place, default: TrashState()].emptying = (0, 0)
         defer { trashes[place]?.emptying = nil }
-        let result = await TrashRuns.purge(plan.going, send: { row in await self.sendTrash(row, run) { try await $0.purge(row.item, from: run.place, allowed: $1) } }, starting: { row, done, total in
+        let here: @Sendable () async -> Bool = { [weak self] in await self?.stands(run) ?? false }
+        let drained = await TrashRuns.drain { try await inSession(run.session) { try await $0.emptyTrash(shown, allowed: here) } }
+        if let why = drained.why { report(why) }
+        guard stands(run) else { return false }
+        let marked = trash.map(\.item.ref).filter(restoredMarks.has)
+        // Before anything is read again, and if that fails: what went is off the screen, and no list asked for before now shows over it.
+        if drained.empty { trashes[place, default: TrashState()].read.emptied(of: shown) } else if drained.touched { trashes[place, default: TrashState()].read.emptiedInPart() }
+        if drained.touched || drained.empty { closeTrashReads() }
+        await settleTrash(run)
+        if !marked.isEmpty, stands(run), trashes[place]?.loaded == true, let standings = try? await inSession(run.session, { await $0.standings(of: marked) }), stands(run) {
+            restoredMarks.emptied(marked, still: Set(trash.map(\.item.ref)), standings: standings)
+        }
+        if let refusal = drained.refused {
+            guard let asked = await askToEmptyTrash(after: .init(shown, refusal, gone: drained.gone)), stands(run) else { return false }
+            if !asked.shown.nothing, !asking(asked) { notify("Some items are still in the Trash. \(AddLinkWords.moreCame)") }
+            return false
+        }
+        let now = drained.empty ? await trashFigures(run.session) : nil
+        guard stands(run) else { return false }
+        // Done, or what is left and why; offline, the offline line already says why.
+        if drained.empty { notify(TrashWords.emptied(now: now) + also) } else if !offline { notify("Some items are still in the Trash. Try again.") }
+        return drained.empty
+    }
+
+    /* No list of My files' Trash asked for before now shows. */
+    private func closeTrashReads() {
+        for list in ["trash:\(TrashPlace.mine)", Self.keptTrash] { listingOrder.close(list) }
+    }
+
+    /*
+     * Empties a family's Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
+     * bar can say "4 of 12" and only the row going spins. Nothing is asked for that isn't listed here, nor that the question didn't
+     * count (`counted`). `waiting` and `asking` as `purge`'s: what was refused is asked about as picked rows, since that is all that is left.
+     */
+    func emptyTrash(inFamily groupId: String, counted: [TrashRow], waiting: [WaitingTold], asking: ([TrashRow], AskedAgain) -> Bool) async {
+        let place = TrashPlace.family(groupId)
+        guard trashes[place]?.emptying == nil, let run = beginTrash(place) else { return }
+        let ids = Set(counted.map(\.id)), list = trashes[place]?.list ?? TrashList()
+        let plan = EmptyTrashPlan(TrashList(rows: list.rows.filter { ids.contains($0.id) }, unopened: list.unopened, unread: list.unread), refused: trashRefused)
+        trashes[place, default: TrashState()].emptying = (0, TrashRuns.tops(plan.going).count)
+        defer { trashes[place]?.emptying = nil }
+        let result = await TrashRuns.purge(plan.going, send: { row in await self.sendTrash(row, run) { try await $0.purge(row.item, from: run.place, waiting: waiting, allowed: $1) } }, starting: { row, done, total in
             self.trashes[place]?.working = [row.id]
-            self.trashes[place]?.emptying = (done, total + unseen)
+            self.trashes[place]?.emptying = (done, total)
         }, landed: { ids in
             self.trashes[place]?.drop(ids)
             self.restoredMarks.remove(Set(plan.going.filter { ids.contains($0.id) }.map(\.item.ref)))
         })
         trashes[place]?.working = []
-        if result.stopped { return false }
-        var left = result.gone.count < plan.going.count
-        if place == .mine, !left {
-            left = true
-            let here: @Sendable () async -> Bool = { [weak self] in await self?.stands(run) ?? false }
-            do {
-                left = try await !TrashRuns.drain { try await inSession(run.session) { try await $0.emptyTrash(allowed: here) } }
-            } catch {
-                report(error)
-            }
-        }
-        guard stands(run) else { return false }
-        // Said by the server, so it stands before anything is read again, and if that fails: no list asked for before now shows over it.
-        if place == .mine, !left {
-            if whole { restoredMarks.remove(Set((trashes[place]?.list.rows ?? []).map(\.item.ref))) }
-            trashes[place, default: TrashState()].read.emptied()
-            for list in ["trash:\(place)", Self.keptTrash] { listingOrder.close(list) }
-        }
+        if result.stopped { return }
         await settleTrash(run)
-        guard stands(run) else { return false }
-        // Done, or what is left and why; offline, the offline line already says why.
-        if place == .mine {
-            if !left { notify("Trash emptied") } else if !offline { notify("Some items are still in the Trash. Try again.") }
-        } else if !left || !offline {
-            notify(TrashWords.emptied(plan, gone: result.gone))
-        }
-        return !left
+        guard stands(run) else { return }
+        let failed = result.failed(of: plan.going)
+        // Offline, the offline line already says why. What is asked about again isn't said to have failed.
+        if failed == 0 ? result.kept.isEmpty : !offline { notify(TrashWords.emptied(plan, gone: result.gone.union(result.kept))) }
+        trashes[place]?.emptying = nil
+        askAgain(run, plan.going, result, told: waiting, asking)
     }
 
     /*
@@ -4147,16 +4207,6 @@ final class DriveStore {
                                             familyWorkspace: isFamily(item) ? item.node.workspaceId : nil, shareWorkspace: share)
     }
 
-    /*
-     * Where the current version of `row` is copied (its own folder, made under `gate`): a copy made
-     * again for a newer row than the one asked for (Vault.downloadCurrent) goes to that row's path.
-     */
-    private func copyPath(_ row: Opened, gate: FamilyCopyGate) throws -> URL {
-        guard let directory = openedFolder(row, version: nil) else { throw CocoaError(.fileWriteInvalidFileName) }
-        try gate.perform { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
-        return directory.appendingPathComponent(row.name)
-    }
-
     /* Told as a version is about to be asked for, and then of its file's versions where they were read again. */
     typealias VersionsAsked = () -> (ShownVersions?) -> Void
 
@@ -4180,51 +4230,72 @@ final class DriveStore {
     }
 
     /*
-     * As `download`, but the failure comes back to the caller (the viewer and Send a copy say it in
-     * place). When the vault learned a newer version than `item` shows, that version comes down
-     * instead, once, and `adopted` hears of the row it is of, so the viewer shows the newer content
-     * rather than a refusal on every Try again.
+     * Decrypts to a temporary file named as the user sees it, for Quick Look and the share sheet: a use of that copy, which goes with
+     * its last one (`CopyUse`). A failure comes back to the caller (the viewer and Send a copy say it in place). When the vault learned
+     * a newer version than `item` shows, that version comes down instead, once, and `adopted` hears of the row it is of, so the viewer
+     * shows the newer content rather than a refusal on every Try again.
      */
-    func fetch(_ asked: Opened, version picked: VersionListView? = nil, renewed: VersionsAsked? = nil, adopted: ((Opened) -> Void)? = nil) async throws -> URL {
+    func fetch(_ asked: Opened, version picked: VersionListView? = nil, renewed: VersionsAsked? = nil, adopted: ((Opened) -> Void)? = nil) async throws -> CopyUse {
         // A family file's copy is kept to the family as it stands now: a wipe while it comes down leaves nothing.
         let gate = copyGate(asked)
         let (item, version) = try await readable(asked, picked, gate, renewed)
         if item.node != asked.node { adopted?(item) }
-        guard let directory = openedFolder(item, version: version) else { throw CocoaError(.fileWriteInvalidFileName) }
-        try gate.perform { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
-        let file = directory.appendingPathComponent(item.name)
-        if FileManager.default.fileExists(atPath: file.path) {
-            try gate.check()
-            return file
-        }
-        if version == nil, try await Offline.copyKept(item, family: familyPlace(of: item)?.groupId, to: file, gate: gate) { return file }
-        opening[item.ref] = 0
-        holdBackground()
-        defer {
-            opening[item.ref] = nil
-            releaseBackground()
-        }
+        if version != nil { return try await brought(item, version, gate) }
         do {
-            // A family's or a share's file the vault doesn't hold yet (on screen from the last session's vault): its folder is
-            // listed first under this one, so a retry once its family is back finds the row whenever the screens' listings land.
-            try await vault.holdForCopy(item)
-            if version == nil {
-                // The version the path is named after, and no other; a newer one the vault holds comes down to its own path.
-                let (row, copied) = try await vault.downloadCurrent(item, gate: gate, to: { row in try await self.copyPath(row, gate: gate) }) { fraction in
-                    Task { @MainActor in self.opening[item.ref] = fraction }
-                }
-                try gate.check()
-                if row.node != item.node { adopted?(row) }
-                return copied
-            }
-            try await vault.download(item.id, ref: item.ref, version: version, to: file, gate: gate) { fraction in Task { @MainActor in self.opening[item.ref] = fraction } }
-            // Nothing is handed on (the viewer, Send a copy, Open in) once its family was forgotten.
-            try gate.check()
+            let (row, copy) = try await vault.current(item) { row in try await self.brought(row, nil, gate) }
+            if row.node != item.node { adopted?(row) }
+            return copy
         } catch {
             heard(error)
             throw error
         }
-        return file
+    }
+
+    /* The copy of this version of `item`, and no other: made here, unless it is there or somebody makes it already. */
+    private func brought(_ item: Opened, _ version: VersionListView?, _ gate: FamilyCopyGate) async throws -> CopyUse {
+        guard let folder = openedFolder(item, version: version) else { throw CocoaError(.fileWriteInvalidFileName) }
+        let copy = TemporaryCopies.use(folder, item.name, gate: gate)
+        let (vault, family) = (vault, familyPlace(of: item)?.groupId)
+        do {
+            // Whoever began it may have looked only for what is kept: then it is fetched.
+            var whole = false
+            while !whole {
+                do {
+                    try await copy.whole { copy in
+                        if version == nil, try await Offline.copyKept(item, family: family, to: copy.file, gate: copy.gate) { return }
+                        try await self.bring(item.ref) { progress in
+                            // A family's or a share's file the vault doesn't hold yet (on screen from the last session's vault): its folder is
+                            // listed first under this one, so a retry once its family is back finds the row whenever the screens' listings land.
+                            try await vault.holdForCopy(item)
+                            try await vault.download(item.id, ref: item.ref, version: version, expectedVersionId: version == nil ? item.node.currentVersion?.id : nil,
+                                                     to: copy.file, gate: copy.gate, progress: progress)
+                        }
+                    }
+                    whole = true
+                } catch is Offline.NotKept {}
+            }
+            // Nothing is handed on (the viewer, Send a copy, Open in) once its family was forgotten.
+            try gate.check()
+        } catch {
+            // Asked for again, it goes on where it stopped.
+            TemporaryCopies.brokeOff(copy)
+            if version != nil { heard(error) }
+            throw error
+        }
+        TemporaryCopies.brokeOff(nil)
+        return copy
+    }
+
+    /* `work` with the ring on its file's row, and background time. */
+    private func bring(_ item: NodeRef, _ work: @Sendable (@escaping @Sendable (Double) -> Void) async throws -> Void) async throws {
+        let mine = UUID()
+        (bringing[item], opening[item]) = (mine, 0)
+        holdBackground()
+        defer {
+            if bringing[item] == mine { (bringing[item], opening[item]) = (nil, nil) }
+            releaseBackground()
+        }
+        try await work { fraction in Task { @MainActor in if self.bringing[item] == mine { self.opening[item] = fraction } } }
     }
 
     /*
@@ -4252,44 +4323,6 @@ final class DriveStore {
     /* The gate a copy of `item` is made under (FamilyCopyGate): a family folder's item's, else one that lets it through. */
     private func copyGate(_ item: Opened) -> FamilyCopyGate {
         vault.copyGate(familyWorkspace: isFamily(item) ? item.node.workspaceId : nil)
-    }
-
-    /* Decrypts to a temporary file named as the user sees it, for Quick Look and the share sheet. */
-    func download(_ item: Opened, version: VersionListView? = nil) async -> URL? {
-        // Keyed by the version itself, so a file replaced elsewhere is fetched again rather than served from an old copy.
-        guard let directory = openedFolder(item, version: version) else { return nil }
-        let gate = copyGate(item)
-        guard (try? gate.perform({ try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) })) != nil else { return nil }
-        let file = directory.appendingPathComponent(item.name)
-        if FileManager.default.fileExists(atPath: file.path) { return (try? gate.check()) == nil ? nil : file }
-        if version == nil {
-            do { if try await Offline.copyKept(item, family: familyPlace(of: item)?.groupId, to: file, gate: gate) { return file } } catch {
-                report(error)
-                return nil
-            }
-        }
-        // Opening a file is not a transfer to announce: the row shows a small ring while it comes down.
-        opening[item.ref] = 0
-        holdBackground()
-        defer {
-            opening[item.ref] = nil
-            releaseBackground()
-        }
-        do {
-            if version == nil {
-                let (_, copied) = try await vault.downloadCurrent(item, gate: gate, to: { row in try await self.copyPath(row, gate: gate) }) { fraction in
-                    Task { @MainActor in self.opening[item.ref] = fraction }
-                }
-                try gate.check()
-                return copied
-            }
-            try await vault.download(item.id, ref: item.ref, version: version, to: file, gate: gate) { fraction in Task { @MainActor in self.opening[item.ref] = fraction } }
-            try gate.check()
-            return file
-        } catch {
-            report(error)
-            return nil
-        }
     }
 
     /* `otherwise`: what the person was doing, for an error with no words of its own (the drive refused). Said each time they do it. */

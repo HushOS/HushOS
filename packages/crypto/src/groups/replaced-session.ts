@@ -15,6 +15,7 @@ import { halfId, hasHalf } from '../drive/half-id';
 import { longerSignature } from '../drive/row-verdict';
 import { recordOfRow } from '../drive/signed-records';
 import { whichOpens } from '../drive/stored-file';
+import { bytesAt, type FileAddress } from '../drive/stored-pieces';
 import { CryptoError } from '../primitives/errors';
 import { decode } from '../primitives/keys';
 import {
@@ -89,7 +90,8 @@ export type SettleReplaced = {
     workspaceId: string;
     id: string;
     changeSeq: number;
-    files: readonly { versionId: string; url: string | null; contentNonce: string }[];
+    /* `url` null: the server has no stored file of it. */
+    files: readonly ({ versionId: string; contentNonce: string } & (FileAddress | { url: null }))[];
 };
 
 /* What goes back of an item in the key change of it, at the change number it was compared at. */
@@ -136,6 +138,8 @@ export function createReplacedSession(host: {
         workspaceId: string,
         group: GroupRotationTrust,
     ) => { verdicts: RecordVerdicts; active: (userId: string) => boolean };
+    /* The version of the lists this account signs (ring.ts). */
+    signs?: () => 1 | 2;
 }) {
     type Asking = {
         workspaceId: string;
@@ -189,12 +193,18 @@ export function createReplacedSession(host: {
      */
     async function writerOf(
         verdicts: RecordVerdicts,
-        at: { statement: MetadataStatement | VersionStatement; keyEpoch: number; envelope: string },
+        at: {
+            statement: MetadataStatement | VersionStatement;
+            keyEpoch: number;
+            envelope: string;
+            /* A version's, as its row has it. */
+            contentRoot?: string | null | undefined;
+        },
         by: SignedBy,
         key: Uint8Array,
         missing: (by: SignedBy) => boolean,
     ): Promise<{ writer: string | null; integrity: GroupIntegrity; untold: boolean }> {
-        const { statement, keyEpoch, envelope } = at;
+        const { statement, keyEpoch, envelope, contentRoot } = at;
         if (missing(by)) {
             const writer = by.rekey ? by.rekey.origin.signerId : by.signer;
             return { writer, integrity: 'unchecked', untold: true };
@@ -208,6 +218,7 @@ export function createReplacedSession(host: {
                 keyEpoch,
                 envelope,
                 by.rekey,
+                contentRoot,
             );
             const { bound, origin } = await verdicts.rekeyed(record, key, by.signer);
             return {
@@ -223,7 +234,13 @@ export function createReplacedSession(host: {
                     : metadataStatements(statement, decode(envelope)),
             by.signer,
             by.signature,
-            () => recordOfRow(named ? 'version' : 'metadata', statement, decode(envelope)),
+            () =>
+                recordOfRow(
+                    named ? 'version' : 'metadata',
+                    statement,
+                    decode(envelope),
+                    contentRoot,
+                ),
         );
         const untold = UNTOLD.has(integrity) && longerSignature(by.signature) !== null;
         return { writer: by.signer, integrity, untold };
@@ -295,6 +312,9 @@ export function createReplacedSession(host: {
                     },
                     keyEpoch: part.keyEpoch,
                     envelope: part.envelope,
+                    // The file's, whichever of its records is asked about: what a signature says of other bytes
+                    // doesn't hold.
+                    contentRoot: version.contentRoot,
                 },
                 part as SignedPart,
                 key,
@@ -394,6 +414,7 @@ export function createReplacedSession(host: {
             workspaceKeys: [...keys.workspaceKeys, ...earlier],
             page,
             changing: input.changing,
+            signs: host.signs?.(),
             checked: (nodeId, entry) => {
                 writers ??= host.writers(workspaceId, group);
                 return listBy(writers.verdicts, workspaceId, nodeId, entry);
@@ -475,11 +496,11 @@ export function createReplacedSession(host: {
                 if (versions[versionId]) continue;
                 const file = input.files.find((each) => each.versionId === versionId);
                 if (!file) continue;
-                if (file.url === null) {
+                if ('url' in file && file.url === null) {
                     versions[versionId] = 'neither';
                     continue;
                 }
-                const { url } = file;
+                const address = file as FileAddress;
                 const version = asked.item.versions.find((each) => each.id === versionId)!;
                 const { key, own } = asked.held.versions.get(versionId)!;
                 const kept = await recordOf(asked, versionId, key, true);
@@ -495,7 +516,7 @@ export function createReplacedSession(host: {
                             workspaceId,
                             objectId: version.objectId,
                             contentNonce: decode(file.contentNonce, 16),
-                            read: (start, end) => readRange(url, start, end),
+                            read: (start, end) => readRange(address, start, end),
                         },
                         present,
                         kept,
@@ -532,9 +553,11 @@ export function createReplacedSession(host: {
 
 class Unreachable extends Error {}
 /* Those bytes of a stored file, or null where it has none there. One that isn't there opens under nothing. */
-async function readRange(url: string, start: number, end: number) {
-    const response = await fetch(url, {
-        headers: { Range: `bytes=${start}-${end}` },
+async function readRange(address: FileAddress, start: number, end: number) {
+    const at = placeIn(address, start, end);
+    if (!at) return null;
+    const response = await fetch(at.url, {
+        headers: { Range: `bytes=${at.start}-${at.end}` },
         cache: 'no-store',
     }).catch(() => {
         throw new Unreachable();
@@ -549,4 +572,15 @@ async function readRange(url: string, start: number, end: number) {
             throw new Unreachable();
         }),
     );
+}
+/* Pieces that aren't a file's say nothing of it: that is no answer, never a file without those bytes. */
+function placeIn(address: FileAddress, start: number, end: number) {
+    if ('url' in address) return { url: address.url, start, end };
+    try {
+        const at = bytesAt(address.pieces, start, end);
+        return at && { ...at, url: address.pieces[at.piece]!.url };
+    } catch (error) {
+        if (error instanceof CryptoError) throw new Unreachable();
+        throw error;
+    }
 }

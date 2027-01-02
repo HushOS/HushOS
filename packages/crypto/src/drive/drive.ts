@@ -1,5 +1,5 @@
 import sodium from 'libsodium-wrappers';
-import { CryptoError, UnopenedError } from '../primitives/errors';
+import { CryptoError, UnknownSuiteError, UnopenedError } from '../primitives/errors';
 import { paddedLength } from '../primitives/padding';
 import { encryptKey, decryptKey } from '../primitives/aead';
 import { encode } from '../primitives/keys';
@@ -30,13 +30,21 @@ export const DRIVE_ENVELOPE_SUITE = 1;
 export const CONTENT_SUITE = 3;
 export const UNPADDED_CONTENT_SUITE = 2;
 export const LEGACY_CONTENT_SUITE = 1;
-/* What only content-v4.ts reads, and here so that signatures.ts can name it without that. */
+/*
+ * Laid out and padded as suite 3, with every stored chunk under a hash its writer signed. Its records, chunks and
+ * thumbnails are opened by content-v4.ts alone: what opens those of suites 1 to 3 here refuses it, as it would leave
+ * out the check of the bytes. stored-content.ts opens any file by its suite.
+ */
 export const SIGNED_CONTENT_SUITE = 4;
+export { UnknownSuiteError };
 export const READABLE_CONTENT_SUITES: readonly number[] = [
     LEGACY_CONTENT_SUITE,
     UNPADDED_CONTENT_SUITE,
     CONTENT_SUITE,
+    SIGNED_CONTENT_SUITE,
 ];
+/* How a node's key and name are sealed: the only one there is (@hushos/drive's DRIVE_ENVELOPE_SUITE). */
+export const NODE_ENVELOPE_SUITE = 1;
 export const CHUNK_SIZE = 8 * 1024 * 1024;
 export const CHUNK_TAG_BYTES = 16;
 export const ENVELOPE_NONCE_BYTES = 24;
@@ -175,7 +183,13 @@ function epoch(value: number, what: string) {
     return value;
 }
 function checkSuite(value: number) {
-    if (!READABLE_CONTENT_SUITES.includes(value))
+    if (READABLE_CONTENT_SUITES.includes(value)) return value;
+    if (Number.isSafeInteger(value) && value > SIGNED_CONTENT_SUITE) throw new UnknownSuiteError();
+    throw new CryptoError('This file was stored in a way this app does not support.');
+}
+/* A suite whose records and bytes open here, with no hash to hold them to. */
+function unsignedSuite(value: number) {
+    if (checkSuite(value) === SIGNED_CONTENT_SUITE)
         throw new CryptoError('This file was stored in a way this app does not support.');
     return value;
 }
@@ -704,7 +718,7 @@ export async function sealVersion(
     ctx: ContentKeyContext,
 ) {
     if (record.contentKey.length !== KEY_BYTES) throw new CryptoError('Invalid content key.');
-    if (checkSuite(ctx.suite) === LEGACY_CONTENT_SUITE) {
+    if (unsignedSuite(ctx.suite) === LEGACY_CONTENT_SUITE) {
         if (record.thumbnailBytes !== 0)
             throw new CryptoError('This file was stored without room for a thumbnail.');
         return wrapContentKey(record.contentKey, nodeKey, ctx);
@@ -727,7 +741,7 @@ export async function openVersion(
     nodeKey: Uint8Array,
     ctx: ContentKeyContext,
 ): Promise<OpenedVersion> {
-    if (checkSuite(ctx.suite) === LEGACY_CONTENT_SUITE)
+    if (unsignedSuite(ctx.suite) === LEGACY_CONTENT_SUITE)
         return {
             contentKey: await openContentKey(envelope, nodeKey, ctx),
             plaintextSize: null,
@@ -751,9 +765,10 @@ export async function openVersion(
 /* The longest metadata envelope: the padded maximum, its nonce and its tag. */
 export const METADATA_ENVELOPE_MAX_BYTES =
     ENVELOPE_NONCE_BYTES + METADATA_MAX_BYTES + CHUNK_TAG_BYTES;
-/* A version envelope's length in its suite: the key alone under suite 1, the record under 2 and 3. */
+/* A version envelope's length in its suite: the key alone under suite 1, the record under the others. */
 export function versionEnvelopeBytes(suite: number) {
-    return checkSuite(suite) === LEGACY_CONTENT_SUITE ? KEY_ENVELOPE_BYTES : VERSION_ENVELOPE_BYTES;
+    if (checkSuite(suite) === SIGNED_CONTENT_SUITE) return SIZES.versionEnvelopeV4;
+    return suite === LEGACY_CONTENT_SUITE ? KEY_ENVELOPE_BYTES : VERSION_ENVELOPE_BYTES;
 }
 
 function key32(key: Uint8Array, what: string) {
@@ -974,7 +989,7 @@ export function trailerLength(thumbnailBytes: number) {
 /* Padmé lives in ./padding, which loads nothing else, so a public page can show it. */
 export { paddedLength };
 /*
- * What the chunks of an object cover: under suite 3 the file and then zeros,
+ * What the chunks of an object cover: under suites 3 and 4 the file and then zeros,
  * so that chunks and trailer together come to a Padmé bucket; under suites 1
  * and 2 the file alone.
  */
@@ -1084,7 +1099,7 @@ export function chunkNonce(contentNonce: Uint8Array, index: number) {
 export function chunkContext(ctx: ChunkContext) {
     return context([
         'hushos/drive/content',
-        checkSuite(ctx.suite),
+        unsignedSuite(ctx.suite),
         id(ctx.workspaceId, 'workspace id'),
         id(ctx.objectId, 'object id'),
         ctx.index,
@@ -1094,7 +1109,7 @@ export function chunkContext(ctx: ChunkContext) {
 }
 export function thumbnailContext(ctx: ThumbnailContext) {
     // Suite 1 has no trailer; suites 2 and 3 bind their own number, so a trailer is one suite's.
-    if (checkSuite(ctx.suite) === LEGACY_CONTENT_SUITE)
+    if (unsignedSuite(ctx.suite) === LEGACY_CONTENT_SUITE)
         throw new CryptoError('This file was stored without room for a thumbnail.');
     return context([
         'hushos/drive/thumbnail',

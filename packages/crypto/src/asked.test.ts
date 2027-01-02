@@ -1,5 +1,6 @@
 import { readdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import sodium from 'libsodium-wrappers';
 import { API, SignatureKind, SymbolFlags, type Type } from 'typescript/unstable/sync';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import linkCases from '../../../crates/hushos-core/fixtures/link-writer-cases.json';
@@ -11,7 +12,7 @@ import {
     type MakerContext,
 } from './drive/add-files';
 import { sealRecordBefore } from './drive/add-files-testkit';
-import { openDocumentText, sealDocumentText } from './drive/drive';
+import { openDocumentText, sealDocumentText, contentLength, encryptChunk } from './drive/drive';
 import {
     linkKeysDigest,
     linkWordStatement,
@@ -30,6 +31,16 @@ import {
 } from './drive/link-writer';
 import { familyCase, filled } from './drive/link-writer-testkit';
 import {
+    hashesOf,
+    openChunk,
+    opensLastChunk,
+    openThumbnail,
+    openVersionRecord,
+    sealVersionRecord,
+    type StoredContent,
+} from './drive/stored-content';
+import { signedFile } from './testing';
+import {
     asOf,
     bytes,
     cases,
@@ -47,7 +58,8 @@ import {
     signHistoryList,
 } from './drive/history';
 import { halfId, packRecordSignature, type RecordSignature } from './drive/record-signature';
-import { versionTwoIntegrity } from './drive/row-verdict';
+import { lineOn } from './drive/ring';
+import { leavesOpen, versionTwoIntegrity } from './drive/row-verdict';
 import {
     keptIntegrity,
     mixedIntegrity,
@@ -83,6 +95,7 @@ import {
     type AcceptedRosters,
 } from './groups/group-trust';
 import { groupKeptIntegrity } from './groups/kept-records';
+import { keptWriter, versionItHolds } from './groups/kept-writer';
 import { remembered, replacementsOf } from './groups/succession-path';
 import {
     acceptedOf,
@@ -117,6 +130,7 @@ import {
 import {
     digest,
     integrityOf,
+    metadataStatement,
     rekeyerIntegrityOf,
     signHybrid,
     signStatement,
@@ -368,7 +382,60 @@ const replacedOnce = async () => {
     return { userId, now: publicIdentityV3(identity), links };
 };
 
+/* A small file in suite 4, with a thumbnail, and its list as a reader holds it. */
+const fileAt = { workspaceId: uuid(1), nodeId: uuid(2), versionId: uuid(3), objectId: uuid(4) };
+async function aSignedFile() {
+    const nodeKey = random(32);
+    const file = await signedFile(fileAt, nodeKey, random(900), random(300));
+    const checked = (await hashesOf(file.content, file.hashes, file.root))!;
+    return { ...file, nodeKey, checked };
+}
+
 const TABLE: Record<string, Record<string, Asked>> = {
+    'drive/stored-content': {
+        openVersionRecord: async () => {
+            const { envelope, nodeKey } = await aSignedFile();
+            await ask(openVersionRecord, [decode(envelope), nodeKey, { ...fileAt, suite: 4 }]);
+        },
+        sealVersionRecord: async () => {
+            const { content, nodeKey } = await aSignedFile();
+            await ask(sealVersionRecord, [content, nodeKey, fileAt]);
+        },
+        hashesOf: async () => {
+            const { content, hashes, root } = await aSignedFile();
+            await ask(hashesOf, [content, hashes, root], (list) => list !== null);
+        },
+        openChunk: async () => {
+            const { content, checked, object } = await aSignedFile();
+            // The part itself is handed over, so each of the two gets its own.
+            await ask(
+                (file: StoredContent, index: number) =>
+                    openChunk(file, checked, index, object.slice()),
+                [content, 0],
+            );
+            // What its caller does with the buffer once it was handed over changes nothing, in an older suite either.
+            const older = { ...content, suite: 3, thumbnailBytes: 0 };
+            const plain = random(contentLength(3, content.plaintextSize, 0));
+            const ctx = { ...older, index: 0, chunkCount: 1 };
+            const sealed = await encryptChunk(plain, older.contentKey, older.contentNonce, ctx);
+            const room = new Uint8Array(sealed.length + 8);
+            room.set(sealed, 8);
+            for (const part of [sealed, room.subarray(8)]) {
+                const opening = openChunk(older, null, 0, part);
+                // Nothing is left in it, or what is left is the caller's own again.
+                if (part.length) part.fill(0);
+                expect(await opening).toEqual(plain);
+            }
+        },
+        openThumbnail: async () => {
+            const { content, object } = await aSignedFile();
+            await ask(openThumbnail, [content, object]);
+        },
+        opensLastChunk: async () => {
+            const { content, object } = await aSignedFile();
+            await ask(opensLastChunk, [content, object]);
+        },
+    },
     'primitives/signatures': {
         digest: () => ask(digest, [message]),
         signStatement: () => ask(signStatement, [message, signers[0]!.signer.signingKey]),
@@ -463,6 +530,10 @@ const TABLE: Record<string, Record<string, Asked>> = {
         halfId: () => ask(halfId, [new Uint8Array(64).fill(7)], encode),
     },
     'drive/row-verdict': {
+        leavesOpen: () => {
+            const signature = encode(packed(random(64), signedBy));
+            return ask(leavesOpen, ['unchecked', [signature], async () => 'verified']);
+        },
         versionTwoIntegrity: () => {
             const [signed, { form, writer: by }, signature, proof, trusted] =
                 record('both halves good');
@@ -600,6 +671,21 @@ const TABLE: Record<string, Record<string, Asked>> = {
                 [list, listed, signature, proof, { writer, ...keys }],
                 (held) => held instanceof Uint8Array && encode(held),
             );
+        },
+    },
+    'drive/ring': {
+        lineOn: async () => {
+            const version = {
+                id: uuid(1),
+                objectId: uuid(2),
+                contentSuite: 3,
+                contentKeyEnvelope: encode(random(72)),
+                plaintextSize: null,
+                signer: uuid(3),
+                signature: encode(random(64)),
+                rekey: null,
+            };
+            for (const listVersion of [1, 2] as const) await ask(lineOn, [version, listVersion]);
         },
     },
     'drive/add-files': {
@@ -745,6 +831,48 @@ const TABLE: Record<string, Record<string, Asked>> = {
                 [record, nodeKey, idOf(writer), named, proofFor],
                 (said) => said.origin.integrity === 'verified' && said.bound && said,
             );
+        },
+    },
+    'groups/kept-writer': {
+        keptWriter: async () => {
+            const [signed, { writer }, signature, , by] = record();
+            if (writer.kind !== 'account') throw new Error('Not this case.');
+            const own = { signerId: writer.userId, signature: packed(signature!, writer) };
+            const keys = {
+                keyVersion: writer.keyVersion,
+                signingPublicKey: encode(by!.current.signingPublicKey),
+                mlDsaPublicKey: encode(by!.current.mlDsaPublicKey),
+            };
+            const known = {
+                signer: { current: by!.current.signingPublicKey, retired: [] },
+                keys: { current: keys, retired: [] },
+            };
+            await ask(keptWriter, [signed, own, async () => known], (said) => said?.held && said);
+        },
+        versionItHolds: async () => {
+            const pair = sodium.crypto_sign_keypair();
+            const statement = {
+                workspaceId: uuid(1),
+                nodeId: uuid(2),
+                kind: 'file' as const,
+                metadataVersion: 1,
+            };
+            const envelope = random(80);
+            const signature = sodium.crypto_sign_detached(
+                await metadataStatement(statement, envelope),
+                pair.privateKey,
+            );
+            const keys = {
+                keyVersion: 3,
+                signingPublicKey: encode(pair.publicKey),
+                mlDsaPublicKey: null,
+            };
+            await ask(versionItHolds, [
+                { record: 'metadata' as const, statement, envelope },
+                signature,
+                { signer: { current: pair.publicKey, retired: [], onlyVersion2: [] } },
+                { current: keys, retired: [] },
+            ]);
         },
     },
     'groups/group-trust': {

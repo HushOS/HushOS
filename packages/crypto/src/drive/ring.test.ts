@@ -5,12 +5,14 @@ import { decode, encode } from '../primitives/keys';
 import { generateKey } from './drive';
 import {
     historyKeyId,
+    listedVersion,
     openHistoryEntry,
     sealHistoryEntry,
     signHistoryList,
     type ListSigner,
 } from './history';
-import { MOST_WITH_A_FILE, rekeyRing, type ServedHistory } from './ring';
+import { signedFile } from '../testing';
+import { digestOf, MOST_WITH_A_FILE, rekeyRing, type ServedHistory } from './ring';
 
 /*
  * The device's part of a file's past keys (ring.ts) on a server that doesn't say what it has. What the file's next
@@ -147,6 +149,70 @@ test('the key that ends has no list yet, but for one that takes the place of a l
     expect(ring.entries.map(({ keyEnvelope }) => keyEnvelope !== null)).toEqual([true, true]);
 });
 
+/* Signed all the same, the server would refuse the file each time: a batch has to be asked for again. */
+test('a list is signed in the version its lines were asked for in, or the keys have changed since', async () => {
+    const of = await file();
+    const open = [{ keyId: await idOf(of.own), count: 1, digest: encode(lineOf(9)), listed: null }];
+    const now = { userId: OWNER, keyVersion: 1, signingKey: signing[OWNER]!.privateKey };
+    const upgraded = { signer: { ...now, inVersion2: { kept: () => 'in version 2' } } };
+    const moved = 'Your keys changed. Try again.';
+    await expect(rekeyed(of, { open }, upgraded)).rejects.toThrow(moved);
+    await expect(rekeyed(of, { open, list: 2 })).rejects.toThrow(moved);
+    const { ring } = await rekeyed(of, { open, list: 2 }, upgraded);
+    expect(ring.closes.map(({ signature }) => signature)).toEqual(['in version 2']);
+    // What a comparison found has to be signed again is compared once more.
+    const sign = new Map([[of.keyId, { count: 1, digest: lineOf(9) }]]);
+    const back = { keys: new Map(), entries: new Map(), names: new Map(), sign };
+    await expect(rekeyed(of, { list: 2 }, { ...upgraded, back })).rejects.toThrow(
+        'this is compared once more',
+    );
+});
+
+test('on a list of version 2 a file whose stored pieces are signed is named with their root', async () => {
+    const of = await file();
+    const ids = { versionId: OWNER, objectId: OTHER };
+    const stored = await signedFile({ ...at, ...ids }, of.own, new Uint8Array(100));
+    const version = {
+        id: ids.versionId,
+        objectId: ids.objectId,
+        contentSuite: 4,
+        contentKeyEnvelope: stored.envelope,
+        contentRoot: stored.root,
+        plaintextSize: null,
+        signer: OTHER,
+        signature: encode(new Uint8Array(64).fill(3)),
+        rekey: null,
+    };
+    const signer = { userId: OWNER, keyVersion: 1, signingKey: signing[OWNER]!.privateKey };
+    const over: Uint8Array[] = [];
+    const kept = (_signature: Uint8Array, statement: Uint8Array) => {
+        over.push(statement);
+        return 'in version 2';
+    };
+    await rekeyed(
+        of,
+        { unnamed: [version], list: 2 },
+        { signer: { ...signer, inVersion2: { kept } } },
+    );
+    const line = await listedVersion(2, {
+        ...ids,
+        contentSuite: 4,
+        contentKeyEnvelope: decode(stored.envelope),
+        bytes: { root: stored.root },
+        signerId: OTHER,
+        signature: new Uint8Array(64).fill(3),
+        rekeySignature: null,
+    });
+    const list = {
+        version: 2,
+        ...at,
+        closes: { key: await historyKeyId(of.own) },
+        signer: { userId: OWNER, keyVersion: 1 },
+    };
+    const said = await signHistoryList(list, 1, await digestOf(line!), signer.signingKey);
+    expect(over).toEqual([said.statement]);
+});
+
 test('a list beside an envelope says nothing: what the entry holds goes along', async () => {
     const of = await file();
     const { closed } = await unsealed(of, OWNER);
@@ -257,6 +323,7 @@ test.each([
         workspaceId: at.workspaceId,
         targetEpoch: 4,
         granterUserId: OWNER,
+        writers: async () => null,
         node: {
             id: at.nodeId,
             kind,

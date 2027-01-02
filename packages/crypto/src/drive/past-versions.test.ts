@@ -1,13 +1,21 @@
 import sodium from 'libsodium-wrappers';
-import { beforeEach, expect, test } from 'vitest';
+import { beforeEach, describe, expect, test } from 'vitest';
 import { openVersionUnder } from '../groups/rotation-records';
 import { CryptoError } from '../primitives/errors';
 import { decode, encode } from '../primitives/keys';
+import { mlDsa87Keypair } from '../primitives/pq-v3';
+import { signBatch, type BatchProof } from '../primitives/signature-batch';
 import type { DriveSignedVersion } from '../session';
 import { sealVersion } from './drive';
+import type { PersonKeys } from '../trust/writer-keys';
+import { createHeldHalves } from './held-halves';
 import { historyKeyId, sealHistoryEntry, signHistoryList, type ListSigner } from './history';
+import { listsInVersion2 } from './list-signers';
 import { underPastKey, type PastKey } from './past-versions';
-import { digestOf, lineOf, listOf } from './ring';
+import { packRecordSignature } from './record-signature';
+import { digestOf, lineOf, lineOn, listOf } from './ring';
+import { sealVersionRecord } from './stored-content';
+import { edAlone, type ProofOf } from './row-verdict';
 
 /* A file at epoch 2 with a past key from epoch 1, closed by the owner over one version. */
 const at = {
@@ -165,4 +173,143 @@ test('without the past key it doesn’t open, and nothing is confirmed', async (
     version = { ...(await under(random(32), 3)), pastKey: good };
     expect((await underPastKey(at, present, version, () => signers))!.key).toBeNull();
     expect(decode(good.keyId)).toHaveLength(16);
+});
+
+/* The same list as an account on version 3 keys closes a key with it: one signature of version 2, and a lattice half. */
+describe('a list of version 2', () => {
+    const larger = mlDsa87Keypair(new Uint8Array(32).fill(5));
+    let half: BatchProof;
+    const person = (keyVersion = 2): PersonKeys => ({
+        current: {
+            keyVersion,
+            signingPublicKey: encode(owner.publicKey),
+            mlDsaPublicKey: encode(larger.publicKey),
+        },
+        retired: [],
+    });
+    const by =
+        (proofOf: ProofOf, keys = person(), held?: Parameters<typeof listsInVersion2>[2]) =>
+        (): ListSigner => ({
+            // A list of version 2 is never held to these.
+            keys: [owner.publicKey],
+            linksLoaded: true,
+            inVersion2: listsInVersion2(keys, proofOf, held),
+        });
+    async function closedInVersion2(
+        { as = 2, over = version }: { as?: number; over?: typeof version } = {},
+        signingKey = owner.privateKey,
+    ) {
+        const keyId = await historyKeyId(old);
+        const listed = listOf(new Uint8Array(0), [
+            (await lineOn({ ...over, plaintextSize: null }, 2))!,
+        ]);
+        const signer = { userId: OWNER, keyVersion: as };
+        const { signature, statement, statementDigest } = await signHistoryList(
+            { version: 2, ...at, closes: { key: keyId }, signer },
+            1,
+            await digestOf(listed),
+            signingKey,
+        );
+        const batch = await signBatch(
+            [random(40), statement],
+            { kind: 'account', ...signer },
+            larger.secretKey,
+        );
+        half = { ...batch.places[1]!, signature: batch.signature };
+        const row = packRecordSignature({
+            form: 'written',
+            writer: 'account',
+            version: as,
+            linkId: null,
+            originVersion: null,
+            held: false,
+            signature,
+        });
+        version.pastKey = {
+            keyId: encode(keyId),
+            keyEnvelope: await entry(statementDigest),
+            keyEpoch: 2,
+            ofEpoch: 1,
+            listed: encode(listed),
+            signerId: OWNER,
+            signerKeyVersion: as,
+            signature: encode(row),
+        };
+    }
+    const found = async (signerOf: () => ListSigner) => {
+        const under = (await underPastKey(at, present, version, signerOf, by(edAlone)))!;
+        return [under.listed, under.waits === true];
+    };
+    beforeEach(() => closedInVersion2());
+
+    test('has its version on it with the half that goes with it', async () => {
+        expect(await found(by(() => half))).toEqual(['listed', false]);
+    });
+
+    test('waits for a half that isn’t here, and says nothing meanwhile', async () => {
+        expect(await found(by(() => null))).toEqual(['unchecked', true]);
+        // Once one was good in this session, it is.
+        const held = createHeldHalves();
+        await found(by(() => half, person(), held));
+        expect(await found(by(() => null, person(), held))).toEqual(['listed', false]);
+    });
+
+    test('with another’s half, or signed by another’s key, is nobody’s', async () => {
+        const good = half;
+        expect(await found(by(() => ({ ...good, signature: random(4627) })))).toEqual([
+            'unlisted',
+            false,
+        ]);
+        await closedInVersion2({}, sodium.crypto_sign_keypair().privateKey);
+        expect(await found(by(() => half))).toEqual(['unlisted', false]);
+        expect(await found(by(() => null))).toEqual(['unlisted', false]);
+    });
+
+    test('doesn’t have one that was put under the key later, or another’s record of it', async () => {
+        const { pastKey } = version;
+        for (const change of [await under(old, 2), { signature: encode(random(64)) }]) {
+            version = { ...version, ...change, pastKey };
+            expect(await found(by(() => half))).toEqual(['unlisted', false]);
+        }
+    });
+
+    test('has a file in suite 4 on it with the stored bytes its row names, and says nothing where the row names none', async () => {
+        const ctx = { ...at, versionId: version.id, objectId: version.objectId };
+        const record = { suite: 4, contentKey, plaintextSize: 5, thumbnailBytes: 0 };
+        const sealed = await sealVersionRecord({ ...record, thumbnailHash: null }, old, ctx);
+        const contentRoot = encode(random(32));
+        const row = { contentSuite: 4, contentKeyEnvelope: encode(sealed), contentRoot };
+        version = { ...version, ...row };
+        await closedInVersion2();
+        const signed = version;
+        expect(await found(by(() => half))).toEqual(['listed', false]);
+        version = { ...signed, contentRoot: encode(random(32)) };
+        expect(await found(by(() => half))).toEqual(['unlisted', false]);
+        const { contentRoot: _, ...bare } = signed;
+        version = bare as typeof version;
+        expect(await found(by(() => half))).toEqual(['unchecked', false]);
+    });
+
+    test('by keys of theirs that aren’t here, or that others alone say are theirs, isn’t told', async () => {
+        expect(await found(by(() => half, person(3)))).toEqual(['unchecked', true]);
+        expect(await listed(() => ({ keys: [owner.publicKey], linksLoaded: true }))).toBe(
+            'unchecked',
+        );
+        const { current } = person();
+        const without = { current: { ...current, mlDsaPublicKey: null }, retired: [] };
+        expect((await found(by(() => half, without)))[0]).toBe('unchecked');
+        const others = encode(sodium.crypto_sign_keypair().publicKey);
+        const claimed = { ...current, signingPublicKey: others, claimed: true };
+        expect((await found(by(() => half, { current: claimed, retired: [] })))[0]).toBe(
+            'unchecked',
+        );
+        // Said of their own keys it is wrong.
+        const own = { ...current, signingPublicKey: others };
+        expect((await found(by(() => half, { current: own, retired: [] })))[0]).toBe('unlisted');
+    });
+
+    test('a row that names another key version than the signature does is nobody’s', async () => {
+        version.pastKey.signerKeyVersion = 1;
+        expect(await found(by(() => half))).toEqual(['unlisted', false]);
+    });
 });

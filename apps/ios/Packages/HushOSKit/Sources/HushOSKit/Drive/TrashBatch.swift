@@ -308,6 +308,7 @@ public enum TrashBatch {
         guard (200 ..< 300).contains(status) else {
             let message = body?["message"] as? String
             let code = body?["code"] as? String
+            if let waits = FilesWaiting(status: status, body: body) { throw waits }
             if status == 501 || (status == 404 && code != "not-found") { throw Unsupported() }
             if status == 404 { throw DriveAPIError.notFound(message ?? "This item no longer exists.") }
             // A family manager paused changes: nothing ended (DriveAPI's `held`, as the single routes say it).

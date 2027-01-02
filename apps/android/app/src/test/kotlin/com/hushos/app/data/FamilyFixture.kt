@@ -184,6 +184,7 @@ class FamilyFixture(val server: FakeDrive) {
     @Volatile var leaveRefusal: Pair<Int, JSONObject>? = null
     /* What each leave asked to end (`endsLapsed`). */
     val leaves = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
+    val leaveBodies = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
     @Volatile var notMember = false
     /* Route 25 lists the family folder (false: deleted elsewhere, the family still listed). */
     @Volatile var areaListed = true
@@ -372,6 +373,7 @@ class FamilyFixture(val server: FakeDrive) {
             method == "POST" && path == "groups/$groupId/leave" -> {
                 if (notMember) return notMemberAnswer()
                 val ends = body.optJSONArray("endsLapsed")
+                leaveBodies.add(JSONObject(body.toString()))
                 leaves.add((0 until (ends?.length() ?: 0)).map { ends!!.getString(it) })
                 leaveRefusal?.let { return it }
                 // Left: from now on the server answers not-member and lists the family nowhere.
@@ -695,6 +697,19 @@ class FamilyFixture(val server: FakeDrive) {
         val accepted = creatorChain()
         chain = chain + rosterSign(rosterNext(accepted, accepted.roster().members, creator.id, null, null, null,
             mapOf("sharing" to com.hushos.core.sharingPolicyValue(policy))), groupSeed, creator.keys)
+    }
+
+    /* Sam, on his own device, names `userId` the stand-in. */
+    fun samNamesStandIn(userId: String) {
+        val accepted = creatorChain()
+        chain = chain + rosterSign(rosterNext(accepted, accepted.roster().members, creator.id, null, null, null, mapOf("standIn" to userId.lowercase())), groupSeed, creator.keys)
+    }
+
+    /* Sam, on his own device, lets `userId` manage the family. */
+    fun samGivesManaging(userId: String) {
+        val accepted = creatorChain()
+        val members = accepted.roster().members.map { if (it.userId.equals(userId, ignoreCase = true)) it.copy(roles = listOf(GroupRole.MEMBERS)) else it }
+        chain = chain + rosterSign(rosterNext(accepted, members, creator.id, null, null, null), groupSeed, creator.keys)
     }
 
     /* Sam, on his own device, gives `userId` billing: another manager's handover landing meanwhile. */

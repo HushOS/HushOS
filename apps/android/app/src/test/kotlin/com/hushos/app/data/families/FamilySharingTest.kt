@@ -828,12 +828,12 @@ class FamilySharingTest {
             val path = segments.joinToString("/")
             when {
                 method == "POST" && path == "drive/nodes/${family.fileId}/shares" -> 409 to JSONObject().put("code", "too-many-shares").put("message", "too many")
-                method == "POST" && path == "drive/nodes/${family.fileId}/links" -> 409 to JSONObject().put("code", "too-many-links").put("message", "too many")
+                method == "POST" && path == "drive/nodes/${family.fileId}/links" -> 409 to JSONObject().put("code", "too-many-links").put("message", "This family has 1,000 links that change files. Turn one off first.")
                 else -> served?.invoke(method, segments, query, body)
             }
         }
         assertEquals(TOO_MANY_SHARES, runCatching { phone.vault.share(file, grace, "viewer") }.exceptionOrNull()?.message)
-        assertEquals(TOO_MANY_LINKS, runCatching { phone.vault.createLink(file, null, null) }.exceptionOrNull()?.message)
+        assertEquals("This family has 1,000 links that change files. Turn one off first.", runCatching { phone.vault.createLink(file, null, null) }.exceptionOrNull()?.message)
     }
 
     private fun owed() = FamilySharesStore.of(org.robolectric.RuntimeEnvironment.getApplication()).read(family.member.id, family.workspaceId).owed

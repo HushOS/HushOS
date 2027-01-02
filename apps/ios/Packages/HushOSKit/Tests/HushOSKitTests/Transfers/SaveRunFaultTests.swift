@@ -167,13 +167,13 @@ final class FaultWorld: @unchecked Sendable {
             return (fates, told)
         }
     }
-    /* As the server does: each only while it is exactly what `made` says (nil: whatever it holds). */
-    func purge(_ ids: [String], as made: [String: MadeAndTrashed]?) -> [String: SaveItemFate] {
+    /* As the server does: each only while it is exactly what `made` says */
+    func purge(_ ids: [String], as made: [String: MadeAndTrashed]) -> [String: SaveItemFate] {
         lock.withLock {
             let now = nodes.filter { !gone($0.key) }.map { MadeItem(id: $0.key, parentId: $0.value.parent, metadataVersion: 1, versionId: $0.value.version) }
             var fates: [String: SaveItemFate] = [:]
             for id in ids {
-                if let made, nodes[id]?.state == "trash", !stillMade(id, made[id], nodes[id]?.at, among: now) {
+                if nodes[id]?.state == "trash", !stillMade(id, made[id], nodes[id]?.at, among: now) {
                     fates[id] = .changed
                 } else if var node = nodes[id], node.state == "trash" {
                     node.state = "purged"
@@ -193,8 +193,7 @@ final class FaultWorld: @unchecked Sendable {
         return nodes[node.parent] != nil ? gone(node.parent) : false
     }
     var published: [String] { lock.withLock { nodes.keys.filter { !gone($0) }.sorted() } }
-    /* How many items folder `id` holds, or nil when it isn't there. */
-    func holds(_ id: String) -> Int? { lock.withLock { gone(id) ? nil : nodes.values.filter { $0.parent == id }.count } }
+    func isThere(_ id: String) -> Bool { lock.withLock { !gone(id) } }
     func lineage(_ id: String) -> [String] {
         lock.withLock {
             var out: [String] = []
@@ -286,8 +285,8 @@ struct FaultyDrive: SaveRunWriter {
     }
     func fresh(_ file: Opened, in folder: Opened) async throws -> Opened? { file }
     func listed(_ id: String, in folder: Opened) async throws -> Opened? { nil }
-    func lookFolder(_ id: String, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> FolderCount? {
-        try await call(.listing, { world.holds(id).map { FolderCount.items($0) } }, refused: refuse)
+    func isThere(_ id: String, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> Bool {
+        try await call(.listing, { world.isThere(id) }, refused: refuse)
     }
     func refreshFolder(_ folder: Opened) async throws -> Opened { folder }
     func keyChangePause(_ workspaceId: String, attempt: Int) async throws {}
@@ -302,7 +301,7 @@ struct FaultyDrive: SaveRunWriter {
         for (id, at) in answer.told { told(id, at) }
         return answer.fates
     }
-    func purge(_ ids: [String], as made: [String: MadeAndTrashed]?, in workspaceId: String,
+    func purge(_ ids: [String], as made: [String: MadeAndTrashed], in workspaceId: String,
                while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] {
         guard stillOn() else { return Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }) }
         return try await call(.purge, { world.purge(ids, as: made) }, refused: { Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }) })

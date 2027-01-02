@@ -452,13 +452,13 @@ struct StorageFullSheet: View {
     @State private var billing: BillingSummary?
     @State private var breakdown: StorageBreakdown?
     @State private var busy: String?
-    /* What emptying the Trash would take of what came through links to it. Nil until known. */
+    /* What emptying the Trash would take of what came through links couldn't be told, or is from too many of them: nothing was asked. */
     @State private var loss: WaitingLoss?
-    @State private var tries = 0
+    @State private var onScreen = false
     /* What each question is about, as it was pressed: what goes is held to that. */
     @State private var emptying = DeletionAsk<EmptyTrashAsk>()
     @State private var removing: EarlierVersions.Asked?
-    /* Something pressed here didn't free all of it, or nobody can tell. */
+    /* Something pressed here didn't free all of it, nobody can tell, or it was freed elsewhere. */
     @State private var unsettled = false
 
     private var waiting: [TransferRowModel] { rows.filter(\.noRoom) }
@@ -472,7 +472,7 @@ struct StorageFullSheet: View {
 
     /* What was pressed, with what it said then. */
     private enum Way {
-        case trash
+        case trash(TrashShown)
         case versions(EarlierVersions.Asked)
     }
 
@@ -485,14 +485,14 @@ struct StorageFullSheet: View {
                 Section {
                     if trash > 0 {
                         Button { askToEmpty() } label: { option("trash", "Empty trash", busy == "trash" ? "Emptying…" : "Frees \(formatSpace(trash))") }
-                            .disabled(busy != nil || loss == nil || loss == .failed)
-                            .confirmationDialog(emptying.what.map { TrashWords.emptyTitle($0.plan, in: .mine) } ?? "", isPresented: $emptying.shown, titleVisibility: .visible, presenting: emptying.what) { _ in
-                                Button("Empty Trash", role: .destructive) { free(.trash) }
+                            .disabled(busy != nil)
+                            .confirmationDialog(TrashShown.asks, isPresented: asks(again: false), titleVisibility: .visible, presenting: emptying.what) { asked in
+                                Button("Empty Trash", role: .destructive) { free(.trash(asked.shown)) }
                             } message: { asked in
-                                Text([TrashWords.emptying(asked.plan, in: .mine), WaitingLoss.known(asked.waiting).words(asked.plan.going.count == 1 ? "its link" : "their links")].compactMap(\.self).joined(separator: " "))
+                                Text(asked.words)
                             }
                             .alpineRow()
-                        if let loss, loss != .known(0) { WaitingLossLine(loss: loss, through: "links to what’s in the Trash") { tries += 1 }.alpineRow() }
+                        if loss != nil { WaitingLossLine(loss: loss) { askToEmpty() }.disabled(busy != nil).alpineRow() }
                     }
                     if let versions, let removable = breakdown?.removable {
                         Button { removing = versions } label: { option("clock.arrow.circlepath", "Remove earlier versions", busy == "versions" ? "Removing…" : removable.bytes > 0 ? "Frees \(removable.all ? "" : "at least ")\(formatSpace(removable.bytes))" : "") }
@@ -527,10 +527,15 @@ struct StorageFullSheet: View {
             } message: { asked in
                 Text(asked.words)
             }
-            .task(id: tries) {
-                loss = nil
-                loss = await store.waitingLoss(trash: nil)
+            // Refused for files that came in through links since: asked again, from here, since the row may be gone by then.
+            .alert(TrashShown.asks, isPresented: asks(again: true), presenting: emptying.what) { asked in
+                Button("Cancel", role: .cancel) {}
+                if asked.loss.isKnown { Button("Empty Trash", role: .destructive) { free(.trash(asked.shown)) } } else if asked.loss == .failed { Button("Try again") { askToEmpty(after: asked.after) } }
+            } message: { asked in
+                Text(asked.words)
             }
+            .onAppear { onScreen = true }
+            .onDisappear { onScreen = false }
             // Separate tasks, so a slow billing answer never holds back the ways to free room.
             .task { allowance = try? await Auth.storage() }
             .task { billing = try? await Auth.billing() }
@@ -562,16 +567,29 @@ struct StorageFullSheet: View {
         .contentShape(Rectangle())
     }
 
-    /* Both what is in it and what waits there are read for each question. Without the second nothing is asked, and its line offers another try. */
-    private func askToEmpty() {
+    private func asks(again: Bool) -> Binding<Bool> {
+        Binding(get: { emptying.shown && (emptying.what?.after != nil) == again }, set: { if !$0 { emptying.shown = false } })
+    }
+
+    /* Its figures and what waits there are read for each question. Without the second nothing is asked, and its line offers another try. */
+    private func askToEmpty(after refused: EmptyTrashAsk.Refused? = nil) {
         let token = emptying.begin(), session = store.sessionKey
         busy = "asking"
+        loss = nil
         Task {
-            let asked = await store.askToEmptyTrash()
+            let asked = await store.askToEmptyTrash(after: refused)
             busy = nil
             guard session == store.sessionKey else { return }
-            loss = asked.map { .known($0.waiting) } ?? .failed
-            if let asked { emptying.counted(asked, token) }
+            if asked?.shown.nothing == true {
+                emptying.over(token)
+                // Emptied elsewhere, so there may be room by now: Try again is offered beside what could still be removed.
+                unsettled = true
+                breakdown = (try? await store.vault.storageBreakdown()) ?? breakdown
+                allowance = (try? await Auth.storage()) ?? allowance
+            } else if let asked, asked.loss.isKnown || asked.after != nil { emptying.counted(asked, token) } else {
+                emptying.over(token)
+                loss = asked?.loss ?? .failed
+            }
         }
     }
 
@@ -587,7 +605,7 @@ struct StorageFullSheet: View {
         Task { [store] in
             // Not all of it went: that was said, and the sheet stays to try again.
             let ok = switch way {
-            case .trash: await store.emptyTrash(whole: true)
+            case .trash(let shown): await store.emptyOwnTrash(shown, also: again) { onScreen && emptying.follow($0) }
             case .versions(let asked): await store.discardEarlierVersions(asked, also: again)
             }
             busy = nil
@@ -599,7 +617,6 @@ struct StorageFullSheet: View {
                 return
             }
             send(going)
-            if case .trash = way { store.notify("Trash emptied" + again) }
             dismiss()
         }
     }
@@ -1163,9 +1180,12 @@ struct ReplaceKeysSheet: View {
 /* Password and DELETE, as on every client; then "Your account is deleted". */
 struct DeleteAccountSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(DriveStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var password = ""
     @State private var phrase = ""
+    /* What was sent through links into the folders that go with the account and isn't added yet. */
+    @State private var asked = AskedLoss()
     @State private var pending = false
     @State private var error = ""
     @State private var step = StepUpModel(.delete)
@@ -1174,6 +1194,9 @@ struct DeleteAccountSheet: View {
         NavigationStack {
             Form {
                 SheetIntro(text: "Every file, earlier version, share and link is deleted. This can’t be undone.")
+                if asked.loss?.words(after: asked.before, families: true) != nil {
+                    Section { WaitingLossLine(loss: asked.loss, after: asked.before, families: true) { asked.again() }.disabled(pending).alpineRow() }
+                }
                 if !error.isEmpty { Section { Text(error).foregroundStyle(Alpine.danger).alpineRow() } }
                 Section { PasswordField(label: "Password", text: $password, content: nil).alpineRow() }
                 Section {
@@ -1183,14 +1206,13 @@ struct DeleteAccountSheet: View {
                 Section {
                     Button { submit() } label: {
                         // Off, it fades to the same quiet fill as every other button, never a washed-out red.
-                        let ready = !pending && !password.isEmpty && phrase == "DELETE"
-                        Text(pending ? "Deleting…" : "Delete forever")
+                        Text(pending ? "Deleting…" : asked.endsLinks ? "Turn off links and delete" : "Delete forever")
                             .foregroundStyle(ready ? Alpine.onFill : Theme.offInk).frame(maxWidth: .infinity)
                             .capsuleLabel(Theme.control)
                             .background(ready ? Alpine.dangerFill : Theme.quiet, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .disabled(pending || password.isEmpty || phrase != "DELETE")
+                    .disabled(!ready)
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 }
             }
@@ -1200,20 +1222,38 @@ struct DeleteAccountSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .task { await step.prepare() }
+            .task(id: asked.tries) {
+                let turn = asked.tries
+                if asked.loss == nil { asked.read(await store.waitingLossOfAccount(), try: turn) }
+            }
         }
     }
+
+    /* Once what waits was asked, whatever came of it: the server decides where that isn't known. */
+    private var ready: Bool { !pending && !password.isEmpty && phrase == "DELETE" && asked.loss != nil }
 
     private func submit() {
         let sending: StepSending?
         do { sending = try step.prove() } catch { if !(error is StepUp.Unready) { self.error = ErrorWords.say(error) ?? "" }; return }
         pending = true
         error = ""
+        let (told, endLinks) = (asked.told, asked.endsLinks)
         Task {
             do {
                 let twoStep = try await step.answer(sending)
-                try await Auth.deleteAccount(password: password, twoStep: twoStep)
+                try await Auth.deleteAccount(password: password, twoStep: twoStep, waiting: told, endLinks: endLinks)
                 dismiss()
                 await model.deleted()
+            } catch let refusal as FilesWaiting {
+                // The step's answer is used up, as after any refusal.
+                _ = await step.failed(refusal)
+                asked.refused(refusal)
+                // Its plan is over by then, as the server's words say, and is read again.
+                if refusal.planStopped {
+                    self.error = refusal.says ?? ""
+                    store.forgetPlan()
+                    store.accountGeneration += 1
+                }
             } catch {
                 if let words = await step.failed(error) { self.error = words }
             }

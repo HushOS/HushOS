@@ -2183,8 +2183,8 @@ describe('a save run', () => {
         w.server.live.add('theirs');
         const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
         const make = w.deps.makeFolder;
-        w.deps.makeFolder = async (parent, name, signAs, minted) => {
-            await make(parent, name, signAs, minted);
+        w.deps.makeFolder = async (parent, name, signAs, minted, wanted) => {
+            await make(parent, name, signAs, minted, wanted);
             return folder('theirs');
         };
         const stopped = (await run
@@ -2201,8 +2201,8 @@ describe('a save run', () => {
         const v = world();
         const other = await startRun(v.deps, { targets: [folder('f')], results: [] });
         const vmake = v.deps.makeFolder;
-        v.deps.makeFolder = async (parent, name, signAs, minted) => {
-            const made = await vmake(parent, name, signAs, minted);
+        v.deps.makeFolder = async (parent, name, signAs, minted, wanted) => {
+            const made = await vmake(parent, name, signAs, minted, wanted);
             return { ...made, workspaceId: 'ws-elsewhere' };
         };
         await expect(other.folder('Out', own)).rejects.toMatchObject({ reason: 'failed' });
@@ -2213,11 +2213,17 @@ describe('a save run', () => {
         const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
         const make = w.deps.makeFolder;
         const recordedAtSend: string[][] = [];
-        w.deps.makeFolder = async (parent, name, signAs, minted) =>
-            make(parent, name, signAs, async (id) => {
-                await minted(id);
-                recordedAtSend.push([...(w.runs.rows.get(run.id)?.nodeIds ?? [])]);
-            }).then(() => {
+        w.deps.makeFolder = async (parent, name, signAs, minted, wanted) =>
+            make(
+                parent,
+                name,
+                signAs,
+                async (id) => {
+                    await minted(id);
+                    recordedAtSend.push([...(w.runs.rows.get(run.id)?.nodeIds ?? [])]);
+                },
+                wanted,
+            ).then(() => {
                 // Created, but the answer never came back.
                 throw new TypeError('Failed to fetch');
             });
@@ -2375,6 +2381,11 @@ describe('a save run', () => {
         const [again] = await reopen();
         expect(again).toMatchObject({ id: row!.id, nodeIds: ['slow'] });
         expect(again!.chosen).toBeUndefined();
+        // Still named there, which is how the question knows to say where it goes.
+        expect(again!.uncertain?.map(({ id }) => id)).toEqual(['slow']);
+        // A Delete pressed in a tab that still asks from before it was found does nothing.
+        expect(await cleanUpInterrupted(w.deps, row!)).toBe('changed');
+        expect(w.server.trash.has('slow')).toBe(false);
         // Delete: what someone put in it was never the run's, so it all stays in the Trash.
         expect(await cleanUpInterrupted(w.deps, again!)).toBe('kept-in-trash');
         expect(w.server.trash.has('slow')).toBe(true);
@@ -2383,7 +2394,7 @@ describe('a save run', () => {
 
         // Not found once CREATION_SETTLE_MS has passed: never made, and the row goes quietly.
         w.server.trash.delete('slow');
-        await w.runs.put({ ...again!, chosen: 'delete' });
+        await w.runs.put({ ...row!, chosen: 'delete' });
         clock += CREATION_SETTLE_MS;
         expect(await reopen()).toEqual([]);
         await quietlySettled();
@@ -2981,13 +2992,19 @@ describe('a save run', () => {
         const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
         let create: () => void = () => {};
         const make = w.deps.makeFolder;
-        w.deps.makeFolder = (parent, name, signAs, minted) =>
-            make(parent, name, signAs, async (id) => {
-                await minted(id);
-                await new Promise<void>((resolve) => {
-                    create = resolve;
-                });
-            });
+        w.deps.makeFolder = (parent, name, signAs, minted, wanted) =>
+            make(
+                parent,
+                name,
+                signAs,
+                async (id) => {
+                    await minted(id);
+                    await new Promise<void>((resolve) => {
+                        create = resolve;
+                    });
+                },
+                wanted,
+            );
         const making = run.folder('Out', own);
         await tick();
         await tick();
@@ -3005,8 +3022,8 @@ describe('a save run', () => {
         const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
         const out = await run.folder('Out', own);
         const make = w.deps.makeFolder;
-        w.deps.makeFolder = async (parent, name, signAs, minted) => {
-            if (parent.id !== out.id) return make(parent, name, signAs, minted);
+        w.deps.makeFolder = async (parent, name, signAs, minted, wanted) => {
+            if (parent.id !== out.id) return make(parent, name, signAs, minted, wanted);
             await minted('inner');
             w.server.live.add('inner');
             throw new DriveApiError('An item with this id already exists.', 'conflict', 409);
@@ -3582,8 +3599,8 @@ describe('a save run', () => {
         const w = world();
         const run = await startRun(w.deps, { targets: [folder('f')], results: [] });
         const make = w.deps.makeFolder;
-        w.deps.makeFolder = async (parent, name, signAs, minted) => {
-            const made = await make(parent, name, signAs, minted);
+        w.deps.makeFolder = async (parent, name, signAs, minted, wanted) => {
+            const made = await make(parent, name, signAs, minted, wanted);
             w.signOut();
             w.runs.rows.clear();
             return made;

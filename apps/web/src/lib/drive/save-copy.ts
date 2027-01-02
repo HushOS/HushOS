@@ -146,7 +146,7 @@ export async function queueFileCopy(
         while (await room.fit(roomOf(copy.node))) copy = await resolved();
         const { node, name, still, ...into } = copy;
         const size = contentSize(node);
-        const reader = openReader(node, true);
+        const reader = openReader(node, true, true);
         try {
             const { bytes, truncated } = await orStopped(
                 readAll(reader, SAVE_COPY_MAX_BYTES),
@@ -217,8 +217,7 @@ export async function saveCopy(
         const [made] = await driveClient.createFolderPath(into, [name], {
             signAs: (await formsOf(node)).metadata,
             attributes: attributesFor(node),
-            // The last thing before it is sent.
-            onMinted: () => stop?.throwIfAborted(),
+            stillWanted: () => stop?.throwIfAborted(),
         });
         tick();
         const children = ahead

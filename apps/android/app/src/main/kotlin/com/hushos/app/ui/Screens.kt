@@ -1,6 +1,12 @@
 package com.hushos.app.ui
 
 import com.hushos.app.ui.sharing.RunAsk
+import com.hushos.app.ui.sharing.AskedAgain
+import com.hushos.app.ui.sharing.AskedLoss
+import com.hushos.app.ui.sharing.LossLine
+import com.hushos.app.ui.sharing.WaitingLoss
+import com.hushos.app.ui.sharing.rememberAsking
+import com.hushos.app.ui.sharing.rememberLoss
 import com.hushos.app.ui.drive.Leaving
 import com.hushos.app.ui.drive.Fetched
 import androidx.compose.foundation.layout.FlowRow
@@ -98,6 +104,7 @@ import com.hushos.app.ui.drive.ItemHeader
 import com.hushos.app.ui.drive.NodeRow
 import com.hushos.app.ui.drive.OFFERED_TAG_COLOURS
 import com.hushos.app.ui.drive.RestoreProblem
+import com.hushos.app.ui.drive.TrashAgain
 import com.hushos.app.ui.drive.TrashPlace
 import com.hushos.app.ui.drive.TrashState
 import com.hushos.app.ui.drive.TrashWords
@@ -106,6 +113,7 @@ import com.hushos.app.ui.drive.onTagColour
 import com.hushos.app.ui.drive.tagColour
 import com.hushos.app.ui.drive.whenText
 import com.hushos.core.fileKindRank
+import com.hushos.core.WaitingTold
 import com.hushos.tokens.AlpineSpace
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -128,7 +136,10 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.hushos.app.data.drive.NameOrder
+import com.hushos.app.data.drive.AddLinkWords
+import com.hushos.app.data.drive.TrashShown
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.TrashItem
 import com.hushos.app.data.trust.SharedByMe
 import kotlinx.coroutines.launch
 
@@ -147,7 +158,7 @@ fun openWith(context: android.content.Context, uri: android.net.Uri, file: Leavi
 }
 
 fun openWith(context: android.content.Context, copy: Fetched, model: DriveViewModel) =
-    openWith(context, copy.uri, copy.file, model, copy.row.node.workspaceId, copy.version?.let { copy.row to it })
+    copy.use { openWith(context, copy.uri, copy.file, model, copy.row.node.workspaceId, copy.version?.let { copy.row to it }) }
 
 /* The file's size from its provider, or null when it doesn't say. */
 private fun sizeOf(context: android.content.Context, uri: android.net.Uri): Long? = runCatching {
@@ -157,7 +168,7 @@ private fun sizeOf(context: android.content.Context, uri: android.net.Uri): Long
 }.getOrNull()
 
 /* To another app, asked about first where it should be (AddLinksModel.handOver): the person's default for this type, or Android's own chooser. */
-fun openElsewhere(context: android.content.Context, uri: android.net.Uri, file: Leaving, model: DriveViewModel) = model.addLinks.handOver(listOf(file), RunAsk.Way.OPEN) {
+fun openElsewhere(context: android.content.Context, uri: android.net.Uri, file: Leaving, model: DriveViewModel) = model.addLinks.handOver(listOf(uri to file), RunAsk.Way.OPEN) {
     val type = file.mime
     // Straight to the app Android picks for this type: the person's default, or Android's own
     // "Just once / Always" when there is none, so a default sticks.
@@ -167,18 +178,23 @@ fun openElsewhere(context: android.content.Context, uri: android.net.Uri, file: 
     // A kind nobody named (no type, or raw bytes) counts as none: apps that claim raw bytes (Google
     // Wallet's pass importer, for one) take the file and close without a word.
     val unknown = type == null || type == "application/octet-stream"
-    if (unknown) return@handOver model.noApp(uri, file)
+    if (unknown) {
+        model.noApp(uri, file)
+        return@handOver false
+    }
     try {
         from.startActivity(intent)
+        true
     } catch (error: android.content.ActivityNotFoundException) {
         // No app for this kind: HushOS says so and offers Send a copy, not the system's bare "No apps can perform this action".
         model.noApp(uri, file)
+        false
     }
 }
 
 /* Copies to the share sheet, asked about first where they should be. `still`: whether they may leave now, asked last. */
-fun sendFiles(context: android.content.Context, files: List<Pair<android.net.Uri, Leaving>>, model: DriveViewModel, still: () -> Boolean = { true }) = model.addLinks.handOver(files.map { it.second }, RunAsk.Way.SEND) {
-    if (!still()) return@handOver
+fun sendFiles(context: android.content.Context, files: List<Pair<android.net.Uri, Leaving>>, model: DriveViewModel, still: () -> Boolean = { true }) = model.addLinks.handOver(files, RunAsk.Way.SEND) {
+    if (!still()) return@handOver false
     val from = startsFrom(context)
     val types = files.map { it.second.mime }
     val send = if (files.size == 1) Intent(Intent.ACTION_SEND).setType(types[0] ?: "*/*").putExtra(Intent.EXTRA_STREAM, files[0].first)
@@ -187,7 +203,7 @@ fun sendFiles(context: android.content.Context, files: List<Pair<android.net.Uri
     send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     val chooser = shareChooser(from, send, files.singleOrNull()?.second?.name ?: "${files.size} files")
     if (from !is android.app.Activity) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    runCatching { from.startActivity(chooser) }
+    runCatching { from.startActivity(chooser) }.isSuccess
 }
 
 /* The screen it was asked from, or the app where that one is gone since (the phone was turned under a question). */
@@ -248,6 +264,8 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
     val shown = state.trashes[place] ?: TrashState()
     val rows = shown.rows
     val plan = EmptyTrashPlan.of(shown.list) { model.trashRefused(state, it) }
+    // Where the next question goes, when the server refuses the answer to this one for files that came in through links.
+    val asking = rememberAsking<TrashAgain>(place)
     var confirmEmpty by rememberSaveable { mutableStateOf(false) }
     var selected by retain { mutableStateOf<com.hushos.app.data.vault.TrashItem?>(null) }
     var deleting by retain { mutableStateOf<com.hushos.app.data.vault.TrashItem?>(null) }
@@ -358,11 +376,11 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
                         model, state, entry.item,
                         onClick = { if (idle) { if (picked.isNotEmpty()) toggle() else selected = entry } },
                         onLongClick = { if (idle) toggle() },
-                        note = if (failed) "Couldn’t be restored" else trashLine(entry), noteIsProblem = failed, working = spinning, selected = entry.item.id in picked,
+                        note = if (failed) "Couldn’t be restored" else trashLine(entry, AddLinkWords.stays(model.addLinks.waitingIn(entry))), noteIsProblem = failed, working = spinning, selected = entry.item.id in picked,
                     )
                 }
                 // Why some rows offer nothing and stay, or why some folders' Trash is missing.
-                TrashWords.stays(plan)?.let { stays ->
+                TrashWords.stays(plan, waits = model.addLinks.keepsTrash != false)?.let { stays ->
                     item(key = "stays") {
                         Text(stays, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(AlpineSpace.S4))
                     }
@@ -374,7 +392,7 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
     selected?.let { entry ->
         Sheet(onDismissRequest = { selected = null }) {
             Column(Modifier.padding(bottom = AlpineSpace.S4)) {
-                ItemHeader(model, state, entry.item, subtitle = trashLine(entry))
+                ItemHeader(model, state, entry.item, subtitle = trashLine(entry, AddLinkWords.stays(model.addLinks.waitingIn(entry))))
                 HorizontalDivider(Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S1), color = alpine.divider)
                 if (entry.item.id in ids) {
                     TrashSheetRow(
@@ -388,81 +406,91 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
         }
     }
     deleting?.let { entry ->
-        val loss = com.hushos.app.ui.sharing.rememberLoss(entry.item.id) { model.addLinks.lossOfTrash(listOf(entry)) }
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("Delete “${entry.item.name}” forever?") },
-            text = { TrashQuestion(TrashWords.delete(listOf(entry), place), loss, "its link") },
-            confirmButton = { TextButton(enabled = loss.known, onClick = { model.purgeTrash(place, listOf(entry)); deleting = null }) { Text("Delete forever", color = if (loss.known) alpine.danger else alpine.inkMuted) } },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
-        )
+        DeleteForeverQuestion(model, listOf(entry), TrashWords.delete(listOf(entry), place), cancel = { deleting = null }) { told -> deleting = null; model.purgeTrash(place, listOf(entry), told, asking) }
     }
-    if (confirmMany && deletable.isNotEmpty()) {
-        val loss = com.hushos.app.ui.sharing.rememberLoss(deletable.map { it.item.id }) { model.addLinks.lossOfTrash(deletable) }
-        AlertDialog(
-            onDismissRequest = { confirmMany = false },
-            title = { Text(if (deletable.size == 1) "Delete “${deletable[0].item.name}” forever?" else "Delete ${deletable.size} items forever?") },
-            text = { TrashQuestion(TrashWords.deletePicked(chosen, place), loss, if (deletable.size == 1) "its link" else "their links") },
-            confirmButton = { TextButton(enabled = loss.known, onClick = { model.purgeTrash(place, deletable); confirmMany = false; picked = emptySet() }) { Text("Delete forever", color = if (loss.known) alpine.danger else alpine.inkMuted) } },
-            dismissButton = { TextButton(onClick = { confirmMany = false }) { Text("Cancel") } },
-        )
-    }
+    if (confirmMany && deletable.isNotEmpty())
+        DeleteForeverQuestion(model, deletable, TrashWords.deletePicked(chosen, place), cancel = { confirmMany = false }) { told ->
+            confirmMany = false; picked = emptySet(); model.purgeTrash(place, deletable, told, asking)
+        }
     if (confirmEmpty && place is TrashPlace.Family && TrashWords.empties(plan, place)) {
-        val loss = com.hushos.app.ui.sharing.rememberLoss(place to plan.going.map { it.item.id }) { model.addLinks.lossOfTrash(plan.going) }
-        EmptyTrashQuestion(TrashWords.emptyTitle(place, inFamily = true), TrashWords.emptying(plan), loss, if (plan.going.size == 1) "its link" else "their links", loss.known, cancel = { confirmEmpty = false }) {
-            model.emptyTrash(place, plan.going); confirmEmpty = false
+        val loss = rememberLoss(place to plan.going.map { it.item.id }) { model.addLinks.lossOfTrash(plan.going) }
+        EmptyTrashQuestion(TrashWords.emptyTitle(place, inFamily = true), TrashWords.emptying(plan), loss, loss.known, cancel = { confirmEmpty = false }) {
+            confirmEmpty = false; model.emptyTrash(place, plan.going, loss.told, asking)
         }
     }
-    if (confirmEmpty && place == TrashPlace.Mine) EmptyOwnTrashQuestion(model, cancel = { confirmEmpty = false }) { asked -> confirmEmpty = false; model.emptyOwnTrash(asked) }
+    if (confirmEmpty && place == TrashPlace.Mine) EmptyOwnTrashQuestion(model, cancel = { confirmEmpty = false }) { asked -> confirmEmpty = false; model.emptyOwnTrash(asked, asking = asking) }
+    // Refused for what came in through links: asked again, once nothing else is being asked.
+    if (deleting == null && !confirmMany && !confirmEmpty) when (val refused = asking.question) {
+        null -> {}
+        is TrashAgain.Everything -> EmptyOwnTrashQuestion(model, refused, cancel = asking::close) { asked -> asking.close(); model.emptyOwnTrash(asked, asking = asking) }
+        is TrashAgain.Rows -> DeleteForeverQuestion(model, refused.rows, TrashWords.delete(refused.rows, place), cancel = asking::close, refused.again) { told ->
+            asking.close(); model.purgeTrash(place, refused.rows, told, asking)
+        }
+    }
 }
 
 /*
  * What the question below was opened with. It stays as the phone is turned or folded: nobody presses a number they haven't read. Read
  * anew for the next question, and for each try at what waits from links.
  */
-private class OwnTrashAsked {
-    val loss = com.hushos.app.ui.sharing.AskedLoss()
-    var shown by mutableStateOf<com.hushos.app.data.drive.TrashShown?>(null)
+private class OwnTrashAsked(private val refused: TrashAgain.Everything?) {
+    val loss = AskedLoss(refused?.again)
+    var shown by mutableStateOf<TrashShown?>(null)
         private set
     private var readIn: Int? = null
 
     suspend fun read(model: DriveViewModel) {
         val now = loss.tries
         if (readIn != now) { shown = model.trashNow(); readIn = now }
-        if (loss.loss == null) loss.loss = model.addLinks.lossOfTrash(null)
+        if (loss.loss != null) return
+        val figures = shown ?: return
+        if (figures.nothing) { loss.loss = WaitingLoss.NONE; return }
+        val found = model.addLinks.lossOfOwnTrash(figures.upTo)
+        // Links switched off: the server no longer says what waits, but refuses what would take it. What it said then is all there is.
+        if (found == null && refused != null) shown = TrashShown.refused(refused.upTo, refused.again.refusal.waiting)
+        loss.loss = found ?: refused?.let { WaitingLoss.of(it.again.refusal.waiting) } ?: WaitingLoss.NONE
     }
 }
 
 /*
  * Asked wherever My files' Trash can be emptied. Its figures are read anew each time this opens, and it can't be answered until then:
- * what `empty` is given is what this said. What waits from links is read after them, so that a folder trashed meanwhile counts too.
+ * what `empty` is given is what this said. What waits from links is read after them, by the same mark, so neither counts a folder the
+ * other doesn't. `refused`: asked again, after that refusal.
  */
 @Composable
-internal fun EmptyOwnTrashQuestion(model: DriveViewModel, cancel: () -> Unit, empty: (com.hushos.app.data.drive.TrashShown) -> Unit) {
-    val asked = retain { OwnTrashAsked() }
+internal fun EmptyOwnTrashQuestion(model: DriveViewModel, refused: TrashAgain.Everything? = null, cancel: () -> Unit, empty: (TrashShown) -> Unit) {
+    val asked = retain(refused) { OwnTrashAsked(refused) }
     val (loss, shown) = asked.loss to asked.shown
     LaunchedEffect(asked, loss.tries) { asked.read(model) }
-    EmptyTrashQuestion(TrashWords.emptyTitle(TrashPlace.Mine, inFamily = model.families.trashFamily != null), (shown ?: com.hushos.app.data.drive.TrashShown.EVERYTHING).says,
-        loss, "links to what’s in the Trash", enabled = loss.known && shown?.nothing == false, cancel) { shown?.let(empty) }
+    EmptyTrashQuestion(TrashWords.emptyTitle(TrashPlace.Mine, inFamily = model.families.trashFamily != null), (shown ?: TrashShown.EVERYTHING).says,
+        loss, enabled = loss.known && shown?.nothing == false, cancel) { shown?.let { empty(it.telling(loss.told)) } }
 }
 
 @Composable
-private fun EmptyTrashQuestion(title: String, words: String, loss: com.hushos.app.ui.sharing.AskedLoss, through: String, enabled: Boolean, cancel: () -> Unit, empty: () -> Unit) = AlertDialog(
+private fun EmptyTrashQuestion(title: String, words: String, loss: AskedLoss, enabled: Boolean, cancel: () -> Unit, empty: () -> Unit) =
+    TrashQuestion(title, words, loss, "Empty Trash", enabled, cancel, empty)
+
+/* `delete` is given what this said waits in them. `refused`: asked again, after that refusal. */
+@Composable
+private fun DeleteForeverQuestion(model: DriveViewModel, rows: List<TrashItem>, words: String, cancel: () -> Unit, refused: AskedAgain? = null, delete: (List<WaitingTold>) -> Unit) {
+    val loss = rememberLoss(rows.map { it.item.id }, refused) { model.addLinks.lossOfTrash(rows) }
+    TrashQuestion(if (rows.size == 1) "Delete “${rows[0].item.name}” forever?" else "Delete ${rows.size} items forever?", words, loss, "Delete forever", loss.known, cancel) { delete(loss.told) }
+}
+
+/* What a deletion says, and what it takes of what was sent through links and isn't added yet. */
+@Composable
+private fun TrashQuestion(title: String, words: String, loss: AskedLoss, action: String, enabled: Boolean, cancel: () -> Unit, delete: () -> Unit) = AlertDialog(
     onDismissRequest = cancel,
     title = { Text(title) },
-    text = { TrashQuestion(words, loss, through) },
-    confirmButton = { TextButton(enabled = enabled, onClick = empty) { Text("Empty Trash", color = if (enabled) Alpine.colors.danger else Alpine.colors.inkMuted) } },
+    text = {
+        Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+            Text(words)
+            LossLine(loss)
+        }
+    },
+    confirmButton = { TextButton(enabled = enabled, onClick = delete) { Text(action, color = if (enabled) Alpine.colors.danger else Alpine.colors.inkMuted) } },
     dismissButton = { TextButton(onClick = cancel) { Text("Cancel") } },
 )
-
-/* What a deletion says, and what it takes of what was sent through a link and isn't added yet. */
-@Composable
-private fun TrashQuestion(words: String, loss: com.hushos.app.ui.sharing.AskedLoss, through: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-        Text(words)
-        com.hushos.app.ui.sharing.LossLine(loss, through)
-    }
-}
 
 /*
  * A batch restore that partly failed, as the board draws it: it stays until dismissed,
@@ -496,11 +524,11 @@ private fun RestoreProblemBanner(problem: RestoreProblem, retry: () -> Unit, dis
     }
 }
 
-/* "Was in Work · Trashed today": where it was and when it went, so Restore isn't a guess. */
-private fun trashLine(entry: com.hushos.app.data.vault.TrashItem): String {
+/* "Was in Work · Trashed today": where it was and when it went, so Restore isn't a guess. Under it, what keeps it there longer. */
+private fun trashLine(entry: com.hushos.app.data.vault.TrashItem, stays: String?): String {
     val trashed = entry.item.node.trashedAt?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
         ?.let { whenText(it) }?.let { if (it.startsWith("Today")) "today" else if (it == "Yesterday") "yesterday" else it }
-    return listOfNotNull(entry.wasIn?.let { "Was in $it" }, trashed?.let { "Trashed $it" }).joinToString(" · ")
+    return listOfNotNull(entry.wasIn?.let { "Was in $it" }, trashed?.let { "Trashed $it" }).joinToString(" · ") + (stays?.let { "\n$it" } ?: "")
 }
 
 /* A trashed item's sheet row: the action and, under it, where it goes. */

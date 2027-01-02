@@ -1,6 +1,7 @@
 use super::*;
 use crate::account::device_record::{FamilyGuard, ServedAcceptance, ServedChain};
 use crate::account::identity::{identity_create, identity_open};
+use crate::drive::add_links::LinksRead;
 use crate::drive::drive::{metadata_open, node_open, WorkspaceGrant};
 use crate::groups::group_trust::{
     accept_rosters, pin_after, roster_check_next, GroupAnchor, GroupPin, RosterChain, VerifiedPin,
@@ -1865,6 +1866,7 @@ fn rotations() -> Vec<AreaRotation> {
             change_seq: 4,
             documents: vec![document(AREA, "tags", 3, &AREA_KEY, TAGS)],
             family_shares: None,
+            links_seen: 0,
         },
         AreaRotation {
             workspace_id: third(),
@@ -1873,6 +1875,7 @@ fn rotations() -> Vec<AreaRotation> {
             change_seq: 5,
             documents: vec![ServedDocument { kind: "tags".into(), version: 1, envelope: vec![7; 80] }],
             family_shares: None,
+            links_seen: 0,
         },
     ]
 }
@@ -2065,7 +2068,15 @@ fn a_removal_carries_the_folder_s_links_and_is_not_stopped_by_junk_in_their_plac
     let call = staged(f.remove(&ledger, 2, all)).unwrap();
     assert_eq!(call.replaced, vec![ReplacedDocument { workspace_id: third(), kind: "add-links".into() }]);
     // What opened counts as read here, whatever comes of the removal; junk says nothing of how new the list is.
-    assert_eq!((ledger.links_seen(AREA, 0), ledger.links_seen(&third(), 0)), (3, 0));
+    let read = vec![LinksRead { workspace_id: AREA.into(), version: 3 }];
+    assert_eq!(ledger.links_read_here(), read);
+    // Also where the call then can't be made.
+    let ledger = f.ledger(true, true);
+    let mut all = rotations();
+    all[0].documents = vec![document(AREA, "add-links", 3, &AREA_KEY, LINKS)];
+    all[1].documents = vec![ServedDocument { kind: "settings".into(), version: 8, envelope: vec![7; 300] }];
+    assert!(f.remove(&ledger, 2, all).is_err());
+    assert_eq!(ledger.links_read_here(), read);
     let body = body_of(&call);
     let grants = open_grants(&f, &after_body(&f, &body), &body["grants"]);
     for (area, version, text) in [(AREA.to_string(), 4, LINKS), (third(), 9, r#"{"format":1,"links":{}}"#)] {
@@ -2082,11 +2093,15 @@ fn a_removal_carries_the_folder_s_links_and_is_not_stopped_by_junk_in_their_plac
 fn a_removal_carries_no_list_of_links_older_than_the_one_read_here() {
     const LINKS: &str = r#"{"format":1,"links":{},"of":"before"}"#;
     let f = family();
-    for (seen, goes_on) in [(3, LINKS), (4, r#"{"format":1,"links":{}}"#)] {
+    const NONE: &str = r#"{"format":1,"links":{}}"#;
+    // Read since the unlock, or kept by the app from before it: either counts.
+    for (here, kept, goes_on) in [(3, 0, LINKS), (4, 0, NONE), (0, 3, LINKS), (0, 4, NONE), (4, 3, NONE)] {
+        let seen = format!("{here} here, {kept} kept");
         let ledger = f.ledger(true, true);
-        ledger.links_seen(AREA, seen);
+        ledger.links_seen(AREA, here);
         let mut all = rotations();
         all[0].documents = vec![document(AREA, "add-links", 3, &AREA_KEY, LINKS)];
+        all[0].links_seen = kept;
         let call = staged(f.remove(&ledger, 2, all)).unwrap();
         let emptied = call.replaced.iter().any(|one| one.workspace_id == AREA);
         assert_eq!(emptied, goes_on != LINKS, "{seen}");
@@ -2097,6 +2112,23 @@ fn a_removal_carries_no_list_of_links_older_than_the_one_read_here() {
         let wire = wires.iter().find(|wire| wire["workspaceId"] == json!(AREA)).unwrap();
         let (_, _, _, documents) = opened_rotation(wire, key);
         assert_eq!(documents, vec![("add-links".to_string(), 4, goes_on.to_string())], "{seen}");
+    }
+}
+
+/* A call says only what it was given: what it lacks is for the server to name and for the app to read. */
+#[test]
+fn a_removal_given_no_list_of_links_names_none_and_makes_none_of_what_was_read_before() {
+    let f = family();
+    let ledger = f.ledger(true, true);
+    ledger.links_seen(AREA, 4);
+    let mut all = rotations();
+    all[0].links_seen = 5;
+    let call = staged(f.remove(&ledger, 2, all)).unwrap();
+    assert_eq!(ledger.links_read_here(), vec![LinksRead { workspace_id: AREA.into(), version: 4 }]);
+    assert!(call.replaced.iter().all(|one| one.kind == "tags"));
+    for wire in body_of(&call)["rotations"].as_array().unwrap() {
+        let kinds: Vec<_> = wire["documents"].as_array().unwrap().iter().map(|one| &one["kind"]).collect();
+        assert_eq!(kinds, ["tags"]);
     }
 }
 
@@ -2155,6 +2187,7 @@ fn a_deletion_carries_exactly_one_tombstone_and_nothing_else() {
         GROUP.into(),
         7,
         AREA.into(),
+        None,
         f.kems(),
     ))
     .unwrap();
@@ -2175,11 +2208,46 @@ fn a_deletion_carries_exactly_one_tombstone_and_nothing_else() {
             GROUP.into(),
             7,
             workspace_id.into(),
+            None,
             f.kems(),
         ))
     };
     assert_eq!(delete(SECOND), NOT_ON_LIST);
     assert_eq!(delete("f0f0f0f0-0000-4000-8000-00000000000f"), NOT_ON_LIST);
+}
+
+/* The server deletes nothing where more waits than the body says, and a deletion kept offline is sent from its entry. */
+#[test]
+fn a_deletion_says_what_waited_there_and_says_it_again_from_its_entry() {
+    let f = family();
+    let ledger = f.ledger(true, true);
+    let delete = |waiting: Vec<WaitingTold>| {
+        let (me, identity) = (f.me(), f.p[0].envelope.clone());
+        let call =
+            ledger.area_delete_body(me, identity, GROUP.into(), 7, AREA.into(), Some(waiting), f.kems());
+        staged(call).unwrap()
+    };
+    let link = |link_id: &str, files: u32, until: &str| WaitingTold {
+        link_id: link_id.into(),
+        files,
+        until: until.into(),
+    };
+    let call = delete(vec![
+        link("0c0c0c0c-0000-4000-8000-000000000001", 3, "2027-01-02T09:00:00.123450Z"),
+        link("0c0c0c0c-0000-4000-8000-000000000002", 1, "2026-12-30T23:59:59.000000Z"),
+    ]);
+    // As the web's client sends it on the same route, and as the server's schema takes it.
+    assert_eq!(
+        body_of(&call)["waiting"],
+        json!([
+            { "linkId": "0c0c0c0c-0000-4000-8000-000000000001", "files": 3, "until": "2027-01-02T09:00:00.123450Z" },
+            { "linkId": "0c0c0c0c-0000-4000-8000-000000000002", "files": 1, "until": "2026-12-30T23:59:59.000000Z" },
+        ])
+    );
+    let OutboxCall::Send { body, .. } = f.open(&ledger, &call).unwrap() else { panic!("not sent again") };
+    assert_eq!(body, call.body);
+    // Asked, and nothing waits: said as well. Left out, the server takes the app for one that can't ask.
+    assert_eq!(body_of(&delete(vec![]))["waiting"], json!([]));
 }
 
 /*

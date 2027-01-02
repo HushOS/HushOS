@@ -203,6 +203,7 @@ Files: `Drive/OfflineFamilies.swift` (the records), `Families/FamilyKeeps.swift`
 
 The rules are in `docs/families-clients.md`, "The stand-in".
 
+- Naming one: `FamilySync.changeStandIn` (`Families/FamilyStandIn.swift`) over `changePolicies`, which the sharing setting goes through too. The row's entry is `StandInItem` in `App/Families/FamilyStandIn.swift`, the question one of `FamilyRoleDialogs`. Tests: `StandInTests`, `StandInPoliciesTests`.
 - `Families/Here.swift` (`Here`, `HereFamilies`) holds one act at a time and says "I'm here". `Families/NewestList.swift` holds the newest list, in `FamilySync`, and `FamilyLooks` tells of a new one or a finished check.
 - The iPhone's acts are in `App/Families/HereNow.swift` (`Here.personCame`): back from the background while active, unlocked by hand, signed in by hand, a notice tapped. The Mac's are in `apps/macos/App/HereOnMac.swift`.
 - `DriveStore.readTakeoverAgain` reads the list and the family again after a stop or news. `familyStopKeys` is the menu's answer to who can stop one, asked only while the family shown has a take-over (`noteStopKeys`).
@@ -277,6 +278,7 @@ See `docs/optional-verification.md` 3.4, 7.2.
     - the documents to read once more before it is sent (`recheck`);
     - those it carries on empty, said once it lands (`UnsaidEnd` kind `cleared`, `KeptEnd.cleared`, `DriveStore.sayKeptEnds`), beside whatever else the call came to;
     - this phone's marks of the folders' lists of shares, kept once it lands.
+- The folder's list of its links goes along by [the shared rule](../../../docs/families-clients.md#the-folders-links-for-adding-files). The version kept is `LinksSeen` (`local/groups/<user>.links-seen.json`, `Vault.linksSeen`), read first in `areaRotation`, raised after each `build` of the staging gate and by `rebuilt`, a failed one too.
 - Tests: `FamilyRebuildTests`.
 - What a full call left owed is `fillDueGrants`, best effort (`GroupDetail.due`); a not-member from routes 3, 6 or 22 lets go of the family (`.wiped`). `resumeOutbox` fills `due.grants` at every open too, so a fill that got no answer (or a kill between the landing and it) finishes then. Test: `FullCallTests`.
 - `not-member` is `removedInTurn`, published.

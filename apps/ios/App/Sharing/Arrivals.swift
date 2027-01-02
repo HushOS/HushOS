@@ -4,8 +4,8 @@ import UIKit
 
 /*
  * What came through this person's links that let people add files (docs/editable-links-design.md 3), on screen: how many are
- * being added to a folder, what couldn't be and what to do with it, what a deletion would take of it, and the question before
- * a file that can run leaves HushOS. The rounds are the kit's (TakingIn), one a minute while the app is in front.
+ * being added to a folder, what couldn't be and what to do with it, and the question before a file that can run leaves HushOS. What a deletion would
+ * take of it is WaitingLoss.swift. The rounds are the kit's (TakingIn), one a minute while the app is in front.
  */
 
 extension DriveStore {
@@ -303,82 +303,6 @@ private struct PlacePicker: View {
     }
 }
 
-// MARK: What a deletion takes with it
-
-/* Files sent through this person's links and not added yet, that go with a folder: asked each time, before the question. */
-enum WaitingLoss: Equatable {
-    case known(Int), failed
-
-    /* Beside what else the question says. `through`: "its link". */
-    func words(_ through: String) -> String? {
-        switch self {
-        case .known(let files): AddLinkWords.lost(files, through: through)
-        case .failed: "Couldn’t check for files sent through \(through)."
-        }
-    }
-}
-
-extension DriveStore {
-    func waitingLoss(_ goes: (WaitingCount) -> Bool) async -> WaitingLoss {
-        do { return .known(try await vault.waitingCounts().filter(goes).reduce(0) { $0 + $1.files }) } catch { return .failed }
-    }
-
-    /* Of these rows of the Trash; nil for the whole of one's own, which the server empties with what the list doesn't show. */
-    func waitingLoss(trash rows: [TrashRow]?) async -> WaitingLoss {
-        guard let rows else {
-            // Of the vault: `myWorkspace` is known only once My files were opened, and an unlock can come back to Settings.
-            guard let mine = try? await vault.displayWorkspaceId().lowercased() else { return .failed }
-            return await waitingLoss { $0.workspaceId == mine && !$0.trashed.isEmpty }
-        }
-        let folders = Set(rows.filter(\.item.isFolder).map { $0.id.lowercased() })
-        return folders.isEmpty ? .known(0) : await waitingLoss { !folders.isDisjoint(with: $0.trashed) }
-    }
-
-    /* With an item that doesn't open here: it is still in its folder, so by the way down to each link's. */
-    func waitingLoss(with item: UnreadableItem) async -> WaitingLoss {
-        item.isFolder ? await waitingLoss { $0.isIn(item.id) } : .known(0)
-    }
-
-    /* In a family's folders, by the family's own list of them: one may not be open on this phone. */
-    func waitingLoss(family groupId: String) async -> WaitingLoss {
-        do {
-            let waiting = try await vault.waitingCounts()
-            guard !waiting.isEmpty else { return .known(0) }
-            guard let folders = try await inFamily(nil, { try await $0.folderWorkspaces(of: groupId) }) else { return .failed }
-            return .known(waiting.filter { folders.contains($0.workspaceId) }.reduce(0) { $0 + $1.files })
-        } catch { return .failed }
-    }
-}
-
-extension DriveStore {
-    /* Delete family folder pressed: asked once what it would take with it is known. */
-    func askDeleteFolder(_ ask: DeleteFolderAsk) {
-        guard let session = beginSession() else { return }
-        Task {
-            var ask = ask
-            let folder = ask.workspaceId.lowercased()
-            ask.loss = await waitingLoss { $0.workspaceId == folder }
-            if current(session), manages(ask.groupId) { deletingFolder = ask }
-        }
-    }
-}
-
-/* In a sheet that stays open: said once known, with another try. */
-struct WaitingLossLine: View {
-    let loss: WaitingLoss?
-    let through: String
-    let again: () -> Void
-
-    var body: some View {
-        if let words = loss?.words(through) {
-            VStack(alignment: .leading, spacing: Alpine.Space.s1) {
-                Text(words).font(Theme.Text.callout).foregroundStyle(loss == .failed ? Alpine.danger : Alpine.ink)
-                if loss == .failed { Button("Try again", action: again).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary).buttonStyle(.borderless) }
-            }
-        }
-    }
-}
-
 // MARK: A file that can run
 
 /* How a file leaves HushOS. */
@@ -406,28 +330,54 @@ extension DriveStore {
     /*
      * The one way out of HushOS for a file: `go` hands it to another app, or saves it, once the person said yes where it came
      * through a link and can run on a computer. `file` is what goes, so a row fetched as something else than was tapped, or a
-     * kept copy, is asked about as what it is.
+     * kept copy, is asked about as what it is. `session`: the one it was asked for in, which may have ended while the file came
+     * down: then nothing is asked and nothing goes.
      */
-    func handOver(_ file: Leaving, _ way: WayOut, go: @escaping @MainActor () -> Void) {
+    func handOver(_ file: Leaving, _ way: WayOut, in session: Session?, go: @escaping @MainActor () -> Void) {
+        guard let session, stands(session) else { return }
         guard runAgreed.asks(file) else { return go() }
-        guard let session = beginSession() else { return }
         let question = UIAlertController(title: way.title(file.name), message: RunAgreed.words(file), preferredStyle: .alert)
         question.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         question.addAction(UIAlertAction(title: way.action, style: .default) { [weak self] _ in
             // Asked under one session, answered under none or another: nothing goes.
-            guard let self, self.current(session) else { return }
+            guard let self, self.stands(session) else { return }
             self.runAgreed.agree(file)
             go()
         })
         TextPrompt.topController()?.present(question, animated: true)
     }
 
+    /* `session` goes on and the app lock isn't up: what was waited for may still be shown, or handed to another app. */
+    func stands(_ session: Session) -> Bool { current(session) && !LockWindow.covers }
+
     /* A copy to the system's share sheet. */
-    func sendCopy(_ copy: URL, as file: Leaving) {
-        handOver(file, .send) {
-            // Looked for as it goes: a family let go of meanwhile took its copy with it, and nothing is handed on.
-            guard FileManager.default.fileExists(atPath: copy.path) else { return }
-            TextPrompt.topController()?.present(UIActivityViewController(activityItems: [copy], applicationActivities: nil), animated: true)
+    func sendCopy(_ copy: CopyUse, as file: Leaving, in session: Session?) {
+        handOver(file, .send, in: session) { HandedCopy.present(copy) }
+    }
+}
+
+/*
+ * A readable copy as another app is given it: marked as handed over from here on, never while anything is still asked or waited for.
+ * It stays until the system says that is over, and longer where the other app may read it after that.
+ */
+@MainActor
+enum HandedCopy {
+    static func present(_ copy: CopyUse) {
+        let sheet = sheet(copy)
+        // Asked once it is marked: a family let go of meanwhile, or a lock, took its copy with it, and nothing is handed on.
+        guard copy.stands else { return }
+        TextPrompt.topController()?.present(sheet, animated: true)
+    }
+
+    static func sheet(_ copy: CopyUse, done: @escaping () -> Void = {}) -> UIActivityViewController {
+        let (file, handed) = (copy.file, copy.handed())
+        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        // Its own end, or its going without one (the app lock closes it), lets go of the copy with it.
+        sheet.completionWithItemsHandler = { activity, completed, _, _ in
+            if CopyUse.readsLater(file, activity?.rawValue, completed: completed) { handed?.given() }
+            handed?.letGo()
+            done()
         }
+        return sheet
     }
 }

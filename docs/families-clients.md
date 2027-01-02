@@ -142,6 +142,10 @@ Making someone else the organizer is two calls: billing to them, then this accou
 
 `docs/groups-design.md` 3.7 is the design.
 
+- **Naming one** is a change of the `standIn` policy, through the staging gate as the sharing setting is.
+    - Offered to whoever manages the family, for an active member who doesn't, where `/drive/capabilities` says `identityV3`, asked at each entry to the page: no answer leaves what was known, a no takes the offer away. Unread, or with a policy this app doesn't know, it isn't offered. Ending it needs no switch.
+    - The question names whom they replace, and isn't offered while this device has no name for them. It says that the 30 days begin when the stand-in asks. Ending it asks nothing: it takes nothing from anybody.
+    - Judged on the list just synced, at every attempt: who manages, who is there, who is named. Somebody the question didn't name is never replaced; somebody named since stays when an earlier one is let go of.
 - **"I'm here" ends a take-over** (route 32), and only what a person does sends it: HushOS on screen again after it was away, unlocked by hand, signed in to by hand, a notice tapped. Nothing in the background does.
 - An act is noted when it happens, for the account signed in then. The drive may open seconds later: were it another account's by then, it says nothing, also through the last account's families while those are still read.
 - It goes by the newest list of families (route 2), whoever in the app read it, never by what is on screen. No timer starts anything.
@@ -208,6 +212,14 @@ The rules are `docs/family-sharing-design.md`'s ("A list written out of turn").
 - In a walk, while the list waits, items with a share or link wait, with everything below them, and the rest get their new keys. None of those is tried, so none counts as an item that can’t take the new keys. So do they wait on a device whose mark has no number and meets `OLDER_LIST`. The walk ends as a wait, not a failure: no attempt counted, tried again in two minutes while the app is open (by the background work too, when it runs then) and at the next hourly check with it closed, and said with the key change: "A manager’s device needs to update this folder’s sharing first. Until then it can’t be shared, or a share ended, from here." (a manager's device whose repairs kept losing: "HushOS tries again by itself."). An item's own key change answers busy.
 - A walk a removal has to finish walks again on a wait, ending what the list can't vouch for and leaving the list as it is.
 - Shares still live that a repair left off are said once to that manager: "Some shares of “Beach” in “Family” will end. If someone loses access, share with them again.", or "Some shares in “Family” will end. …" when an item can't be named or there are more than three. Nothing when none. Said once the edit the repair was part of is through, without the shares that edit lists: one just made is live before the list names it. The phones keep them on disk until the family is on screen, since a check with the app closed may do the repair, and wipe them with the account.
+
+### The folder's links for adding files
+
+`docs/editable-links-design.md` 19. Their list is the folder's `add-links` document.
+
+- Every key change of a folder reads it and carries it on, built again after a refusal included.
+- A device keeps the highest version of it that it read, per account and folder, until sign-out. Only a list that opened raises it, whether or not the change lands or can be made at all (the core's `links_read_here`), never a number the server said. Where the store can't be read at that moment it stays as it is.
+- A key change is given that version (`links_seen`), taken before the folder is read. An older list goes on empty, as one that doesn't open does. Nobody is told: its makers' devices put the links back.
 
 ### Shares in a walk
 

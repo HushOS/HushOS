@@ -846,27 +846,31 @@ extension Vault {
      * Deleted forever: exactly this row, in its own workspace, and only from the Trash it was confirmed in (`place`). A
      * family folder takes it only while this device may write there, asked again as it is sent (`finalGate`). `allowed` is
      * what the screens know and the ledger doesn't (a session that ended, a family check that got no answer since), asked
-     * in that same gate (`SendPermit`), right before the request goes.
+     * in that same gate (`SendPermit`), right before the request goes. `waiting`: what the person was told waits in what they
+     * delete, all of it (`FilesWaiting` is thrown where there is more).
      */
-    public func purge(_ item: Opened, from place: TrashPlace, allowed: @escaping @Sendable () async -> Bool) async throws {
+    public func purge(_ item: Opened, from place: TrashPlace, waiting: [WaitingTold] = [], allowed: @escaping @Sendable () async -> Bool) async throws {
         try await writing {
             let workspaceId = item.node.workspaceId
             try await requireIn(place, item)
             _ = try await familyTarget(workspaceId)
             try await sendingIntoFamily(workspaceId)
-            try await SendPermit.$current.withValue(allowed) { try await api.purge(nodeId: item.id, workspaceId: workspaceId) }
+            try await SendPermit.$current.withValue(allowed) { try await api.purge(nodeId: item.id, workspaceId: workspaceId, waiting: waiting) }
             remove(item.id, in: workspaceId)
         }
     }
 
-    /* One batch of this account's own Trash; `allowed` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
-    public func emptyTrash(allowed: @escaping @Sendable () async -> Bool) async throws -> EmptyTrashResult {
+    /* One batch of what was `shown` of this account's own Trash; `allowed` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
+    public func emptyTrash(_ shown: TrashShown, allowed: @escaping @Sendable () async -> Bool) async throws -> EmptyTrashResult {
         return try await writing {
             let own = try await workspaceId()
             defer { emptyings += 1 }
-            return try await SendPermit.$current.withValue(allowed) { try await api.emptyTrash(workspaceId: own) }
+            return try await SendPermit.$current.withValue(allowed) { try await api.emptyTrash(workspaceId: own, shown) }
         }
     }
+
+    /* The server's figures say that nothing is in this account's own Trash: what the catalogue lists there is asked of the server too, as after an emptying. */
+    public func trashFoundEmpty() { emptyings += 1 }
 
     /* What fills the space beside the files: the trash and earlier versions, as the server counts them. */
     public func storageBreakdown() async throws -> StorageBreakdown {

@@ -21,6 +21,7 @@ use crate::drive::ring::{
 };
 use crate::drive::row_verdict::version_two_integrity;
 use crate::drive::signature_halves::is_longer;
+use crate::drive::signed_records::Asked;
 use crate::groups::group_trust::GroupIntegrity;
 use crate::groups::group_verdicts::{RecordReader, RecordStatement, RecordVerdict};
 use crate::groups::rotation_records::{RotatingVersion, ServedRekey};
@@ -592,7 +593,7 @@ impl VersionToRead {
     }
 
     /* Under the file's present key, or the past one it is served with. */
-    fn open(&self, present: &Secret) -> CoreResult<ContentKey> {
+    pub(crate) fn open(&self, present: &Secret) -> CoreResult<ContentKey> {
         let version = &self.version;
         version_envelope_len(version.content_suite)?;
         // A key change found that no key opened it: none is tried, whatever the file's is by now.
@@ -761,9 +762,9 @@ pub fn version_read(
     // said of its writer, whoever that is.
     if let Some(signature) = of.signature.as_deref().filter(|signature| is_longer(signature)) {
         let statement = version.record_statement();
-        let known = signer.map(|_| None);
+        let (known, signer_id) = (signer.map(|_| None), of.signer.as_deref());
         let found =
-            version_two_integrity(&statement, &of.envelope, of.signer.as_deref(), signature, None, known);
+            version_two_integrity(&statement, &of.envelope, signer_id, signature, Asked::Proof(None), known);
         // One that is damaged has no other half to wait for: nothing changes that it is nobody's.
         let prior = record_signature_read(signature.to_vec()).is_err().then_some(Integrity::Resealed);
         return version.read(Some(&node_key), &signer_of, |_, _| signed(found.into()), |_| prior);

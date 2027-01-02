@@ -1,30 +1,34 @@
 import { encryptKey } from '../primitives/aead';
 import { CryptoError, UnopenedError } from '../primitives/errors';
 import {
+    CHUNK_TAG_BYTES,
     ENVELOPE_NONCE_BYTES,
-    KEY_ENVELOPE_BYTES,
-    LEGACY_CONTENT_SUITE,
     METADATA_PAD_STEP,
-    VERSION_ENVELOPE_BYTES,
     contentKeyContext,
     metadataContext,
     openMetadata,
     openEnvelopeBytes,
-    openVersion,
     originOpeningKey,
     rekeyEnvelope,
     sealMetadata,
-    sealVersion,
+    versionEnvelopeBytes,
     wrapNodeKey,
     wrapOriginKey,
 } from '../drive/drive';
 import { readName } from '../drive/kept';
 import type { ListSigner } from '../drive/history';
-import { recordOfRow } from '../drive/signed-records';
+import { edHalf } from '../drive/half-id';
+import { FORMS, type InVersion2, type SignedAgain } from '../drive/own-signatures';
+import { longerSignature } from '../drive/row-verdict';
+import { recordOfRow, recordStatement } from '../drive/signed-records';
+import { isByLink } from '../drive/record-signature';
+import { keptWriter } from './kept-writer';
+import type { Vouched } from './group-trust';
 import { openPastKey } from '../drive/past-versions';
+import { openVersionRecord, sealVersionRecord } from '../drive/stored-content';
 import type { PastRepair } from '../drive/replaced-history';
 import { rekeyRing, type Ring, type ServedHistory } from '../drive/ring';
-import { decode, encode } from '../primitives/keys';
+import { copyOf, decode, encode } from '../primitives/keys';
 import { LINK_KDF_VERSION, openLinkSecret, sealLinkKeyWith, sealLinkSecret } from '../drive/links';
 import { decodeKemPublicKey } from '../primitives/identity-signatures';
 import { SHARED_IN_FAMILY } from '../protocol';
@@ -313,12 +317,30 @@ export type RotationSigner = () => {
     signingKey: Uint8Array;
     keyVersion: number;
     hybridKeys(): HybridSigningKey;
+    /* On version 3 keys, which sign version 2 and nothing else (docs/identity-v3-design.md 4). */
+    inVersion2?: InVersion2 | null;
 };
 
 /* A statement signed by the rotation's identity, base64url. */
 async function sign(signer: RotationSigner, statement: Uint8Array) {
     return encode(await signStatement(statement, signer().signingKey));
 }
+/* The same of a statement of version 2, which its batch is made of later. */
+async function signInVersion2(
+    { signingKey, inVersion2 }: ReturnType<RotationSigner>,
+    statement: Uint8Array,
+    as: SignedAgain,
+) {
+    return inVersion2!.kept(await signStatement(statement, signingKey), statement, as);
+}
+const writerOf = ({ userId, keyVersion }: ReturnType<RotationSigner>) => ({
+    kind: 'account' as const,
+    userId: userId.toLowerCase(),
+    keyVersion,
+});
+/* Whether its writer can be named in what `by` signs. A link is named by its own signature alone, for version 2 to say. */
+const isNamed = (by: RotationSigner, signerId: string | null, signature: string) =>
+    !!signerId || (!!by().inVersion2 && isByLink(decode(signature)));
 /* The statement of `form` (see SignatureForm) over a record, signed by the rotation's identity. */
 async function signMetadata(
     signer: RotationSigner,
@@ -326,22 +348,35 @@ async function signMetadata(
     envelope: Uint8Array,
     form: SignatureForm = 'ordinary',
 ) {
-    return sign(signer, await metadataStatementAs(form, ctx, envelope));
+    const by = signer();
+    if (!by.inVersion2) return sign(signer, await metadataStatementAs(form, ctx, envelope));
+    const as = { form: FORMS[form], writer: writerOf(by) };
+    return signInVersion2(
+        by,
+        await recordStatement(recordOfRow('metadata', ctx, envelope), as),
+        as,
+    );
 }
 async function signVersion(
     signer: RotationSigner,
     ctx: VersionStatement,
     envelope: Uint8Array,
+    /* As its row has it: a key change leaves the stored bytes as they are. */
+    contentRoot: string | null | undefined,
     form: SignatureForm = 'ordinary',
 ) {
-    return sign(signer, await versionStatementAs(form, ctx, envelope));
+    const by = signer();
+    if (!by.inVersion2) return sign(signer, await versionStatementAs(form, ctx, envelope));
+    const as = { form: FORMS[form], writer: writerOf(by) };
+    const record = recordOfRow('version', ctx, envelope, contentRoot);
+    return signInVersion2(by, await recordStatement(record, as), as);
 }
 
 /*
  * Opens a version's envelope under an open node key, or the past key it is
  * served with (past-versions.ts): the content key, the plaintext size (from
- * the envelope under suite 2, from the row under suite 1) and the trailer's
- * length. The caller owns the key it gets back.
+ * the row under suite 1, from the envelope under every other) and the trailer's
+ * length, with its hash in suite 4. The caller owns the key it gets back.
  */
 export async function openVersionUnder(
     nodeKey: Uint8Array,
@@ -354,14 +389,13 @@ export async function openVersionUnder(
     if (version.unopened)
         throw new UnopenedError('This item could not be opened. It may be damaged.', version.id);
     const open = (key: Uint8Array) =>
-        openVersion(
-            decode(
-                version.contentKeyEnvelope,
-                suite === LEGACY_CONTENT_SUITE ? KEY_ENVELOPE_BYTES : VERSION_ENVELOPE_BYTES,
-            ),
-            key,
-            { workspaceId, nodeId, versionId: version.id, objectId: version.objectId, suite },
-        );
+        openVersionRecord(decode(version.contentKeyEnvelope, versionEnvelopeBytes(suite)), key, {
+            workspaceId,
+            nodeId,
+            versionId: version.id,
+            objectId: version.objectId,
+            suite,
+        });
     const opened = await open(nodeKey).catch(async (error: unknown) => {
         if (!version.pastKey || !(error instanceof CryptoError)) throw error;
         const past = await openPastKey({ workspaceId, nodeId }, nodeKey, version.pastKey);
@@ -377,6 +411,7 @@ export async function openVersionUnder(
         contentKey: opened.contentKey as Uint8Array<ArrayBuffer>,
         plaintextSize,
         thumbnailBytes: opened.thumbnailBytes,
+        thumbnailHash: opened.thumbnailHash,
         suite,
     };
 }
@@ -396,8 +431,12 @@ type ResealInput = {
     judge: RecordJudge;
     /* The identity that signs what the rotation writes. */
     by: RotationSigner;
+    /* What is known here of somebody who wrote a record: version 2 names them by their key version. */
+    writers: (userId: string) => Promise<Vouched | null>;
     /* Suite 1 versions only: the size the row carries, which the legacy path re-seals. */
     plaintextSize?: number | null;
+    /* The root a version in suite 4 has in its row (content-root.ts). None for anything else. */
+    contentRoot: string | null;
 };
 
 async function sealRaw(plaintext: Uint8Array, key: Uint8Array, aad: Uint8Array) {
@@ -440,17 +479,33 @@ async function rawRecord({ record, statement, envelope, old, aad, plaintextSize 
         } catch (error) {
             if (!(error instanceof CryptoError)) throw error;
         }
-        // To the step the server asks of every name.
-        const padded = new Uint8Array(
-            Math.ceil(raw.length / METADATA_PAD_STEP) * METADATA_PAD_STEP,
-        );
-        padded.fill(0x20);
-        padded.set(raw);
-        return padded;
+        return paddedName(raw);
     } finally {
         raw.fill(0);
     }
 }
+/* To the step the server asks of every name. */
+function paddedName(raw: Uint8Array) {
+    const padded = new Uint8Array(Math.ceil(raw.length / METADATA_PAD_STEP) * METADATA_PAD_STEP);
+    padded.fill(0x20);
+    padded.set(raw);
+    return padded;
+}
+async function padName(given: Pick<ResealInput, 'envelope' | 'aad' | 'old' | 'fresh'>) {
+    const [envelope, aad] = [copyOf(given.envelope), copyOf(given.aad)];
+    const [old, fresh] = [copyOf(given.old), copyOf(given.fresh)];
+    const secret = [old, fresh];
+    try {
+        secret.push(await openEnvelopeBytes(envelope, old, aad));
+        const padded = paddedName(secret.at(-1)!);
+        secret.push(padded);
+        return await sealRaw(padded, fresh, aad);
+    } finally {
+        for (const each of secret) each.fill(0);
+    }
+}
+const isPaddedName = (envelope: Uint8Array) =>
+    (envelope.length - ENVELOPE_NONCE_BYTES - CHUNK_TAG_BYTES) % METADATA_PAD_STEP === 0;
 
 /*
  * One record re-sealed the way rotations wrote it before re-keyed records,
@@ -472,7 +527,7 @@ export async function legacyRecord(
                 record === 'metadata'
                     ? metadataStatements(statement as MetadataStatement, envelope)
                     : versionStatements(statement as VersionStatement, envelope),
-            signed: () => recordOfRow(record, statement, envelope),
+            signed: () => recordOfRow(record, statement, envelope, input.contentRoot),
             signer: input.signer,
             signature: input.signature,
         })) ?? 'resealed';
@@ -487,7 +542,13 @@ export async function legacyRecord(
         const signature =
             record === 'metadata'
                 ? await signMetadata(by, statement as MetadataStatement, next, signAs)
-                : await signVersion(by, statement as VersionStatement, next, signAs);
+                : await signVersion(
+                      by,
+                      statement as VersionStatement,
+                      next,
+                      input.contentRoot,
+                      signAs,
+                  );
         return { envelope: next, signature, rekey: null };
     }
     if (record === 'metadata') {
@@ -510,24 +571,16 @@ export async function legacyRecord(
     });
     try {
         // The same record, sealed under the fresh key in the object's own suite.
-        const next = await sealVersion(
-            {
-                contentKey: opened.contentKey,
-                plaintextSize: opened.plaintextSize,
-                thumbnailBytes: opened.thumbnailBytes,
-            },
-            fresh,
-            {
-                workspaceId: v.workspaceId,
-                nodeId: v.nodeId,
-                versionId: v.versionId,
-                objectId: v.objectId,
-                suite: opened.suite,
-            },
-        );
+        const next = await sealVersionRecord(opened, fresh, v);
         return {
             envelope: next,
-            signature: await signVersion(by, { ...v, contentSuite: opened.suite }, next, form),
+            signature: await signVersion(
+                by,
+                { ...v, contentSuite: opened.suite },
+                next,
+                input.contentRoot,
+                form,
+            ),
             rekey: null,
         };
     } finally {
@@ -545,12 +598,19 @@ export async function legacyRecord(
  * becomes its own origin; anything else is re-sealed (decision D6). `judge`
  * says what legacy signature goes beside a re-key, judged on the writer's
  * record: none in a family folder.
+ *
+ * A name from before names were padded is padded, as the server takes no other, and is then not what
+ * anybody signed: re-sealed, whoever's it is. None of those has a writer's signature to lose, as the server took
+ * padded names alone before it took the first signature.
  */
 export async function rekeyRecord(
     input: ResealInput,
 ): Promise<{ envelope: Uint8Array } & RotatedRecord> {
     const { record, statement, envelope, old, fresh, targetEpoch, by } = input;
-    const next = await rekeyEnvelope(envelope, old, fresh, input.aad);
+    const asItIs = record === 'version' || isPaddedName(envelope);
+    const next = asItIs
+        ? await rekeyEnvelope(envelope, old, fresh, input.aad)
+        : await padName(input);
     const statementsOver = (bytes: Uint8Array) => async () =>
         record === 'metadata'
             ? metadataStatements(statement as MetadataStatement, bytes)
@@ -558,7 +618,7 @@ export async function rekeyRecord(
     const legacyOver = async (form: SignatureForm) =>
         record === 'metadata'
             ? signMetadata(by, statement as MetadataStatement, next, form)
-            : signVersion(by, statement as VersionStatement, next, form);
+            : signVersion(by, statement as VersionStatement, next, input.contentRoot, form);
     const resealed = async (
         dropOrigin: boolean,
     ): Promise<{ envelope: Uint8Array } & RotatedRecord> => ({
@@ -577,12 +637,14 @@ export async function rekeyRecord(
                   kind: 'version' as const,
                   versionId: (statement as VersionStatement).versionId,
               };
-    let origin: RecordOrigin;
+    let origin: Omit<RecordOrigin, 'signerId'> & { signerId: string | null };
+    if (!asItIs) return resealed(!!input.rekey);
     if (input.rekey) {
         const served = input.rekey.origin;
         // The rekeyed statement names the writer: an origin whose writer is gone, or that names a
         // writer with no signature (no state an honest server serves), is dropped.
-        if (!served.signerId || !served.signature) return resealed(true);
+        if (!served.signature || !isNamed(by, served.signerId, served.signature))
+            return resealed(true);
         const carried: RekeyedRecord = {
             record,
             statement,
@@ -605,12 +667,12 @@ export async function rekeyRecord(
             signature: carried.origin.signature!,
             keyEnvelope: wrapped,
         };
-    } else if (input.signer && input.signature) {
+    } else if (input.signature && isNamed(by, input.signer, input.signature)) {
         const opening = originOpeningKey(envelope, old);
         try {
             origin = {
                 envelope,
-                signerId: input.signer,
+                signerId: input.signer ?? null,
                 signature: decode(input.signature),
                 keyEnvelope: await wrapOriginKey(opening, fresh, {
                     workspaceId: statement.workspaceId,
@@ -624,22 +686,62 @@ export async function rekeyRecord(
             opening.fill(0);
         }
     } else return resealed(false);
+    const me = by();
+    if (me.inVersion2) {
+        const kept = await keptWriter(
+            recordOfRow(record, statement, origin.envelope, input.contentRoot),
+            { signerId: origin.signerId, signature: origin.signature },
+            input.writers,
+        );
+        // Nobody who can be named in words that are signed: it says that it was locked again, and no more.
+        if (!kept) return resealed(!!input.rekey);
+        const { writer, version: originVersion, held } = kept;
+        const as = {
+            form: 'rekeyed' as const,
+            writer: writerOf(me),
+            origin: {
+                writer,
+                envelope: origin.envelope,
+                signature: edHalf(origin.signature),
+                keyEpoch: targetEpoch,
+                keyEnvelope: origin.keyEnvelope,
+                held,
+            },
+        };
+        const again = await recordStatement(
+            recordOfRow(record, statement, next, input.contentRoot),
+            as,
+        );
+        return {
+            envelope: next,
+            signature: null,
+            rekey: {
+                originKeyEnvelope: encode(origin.keyEnvelope),
+                signature: await signInVersion2(me, again, {
+                    form: 'rekeyed',
+                    originVersion,
+                    held,
+                }),
+            },
+        };
+    }
+    const named = { ...origin, signerId: origin.signerId! };
     const bytes =
         record === 'metadata'
             ? await metadataRekeyedStatement(
                   { ...(statement as MetadataStatement), keyEpoch: targetEpoch },
                   next,
-                  origin,
+                  named,
               )
             : await versionRekeyedStatement(
                   { ...(statement as VersionStatement), keyEpoch: targetEpoch },
                   next,
-                  origin,
+                  named,
               );
     // Judged on the writer's record, the origin, never on what a previous re-keyer signed.
     const legacy = await input.judge({
         statements: statementsOver(origin.envelope),
-        signed: () => recordOfRow(record, statement, origin.envelope),
+        signed: () => recordOfRow(record, statement, origin.envelope, input.contentRoot),
         signer: origin.signerId,
         signature: encode(origin.signature),
     });
@@ -707,6 +809,8 @@ export async function rekeyNode(input: {
     parentKey: Uint8Array;
     ownerKind: 'group' | 'personal';
     signer: RotationSigner;
+    /* As in ResealInput. */
+    writers: (userId: string) => Promise<Vouched | null>;
     /* Whose signature may close a past key here (ring.ts). */
     closer: (userId: string) => ListSigner | Promise<ListSigner>;
     /* `old` is a key it had before the one it has now, going back in this change. */
@@ -761,10 +865,29 @@ export async function rekeyNode(input: {
      * record is made of that again (`againAt`), as if that batch had never been.
      */
     const before = (rekey: ServedRekey | null | undefined) =>
-        node.againAt && rekey?.origin.signerId && rekey.origin.signature ? rekey.origin : null;
+        node.againAt &&
+        rekey?.origin.signature &&
+        isNamed(by, rekey.origin.signerId, rekey.origin.signature)
+            ? rekey.origin
+            : null;
     // The one switch (rekeyedFor): outside it, exactly what rotations wrote before.
     const inScope = rekeyedFor({ ownerKind: input.ownerKind });
-    const resealRecord = inScope ? rekeyRecord : legacyRecord;
+    /*
+     * And in every scope what version 2 has signed, or signs now: who wrote it rests on what they signed, which is
+     * carried along, and the change is signed by itself with nothing beside it that could be tried instead.
+     */
+    const resealRecord = (record: Omit<ResealInput, 'writers'>) => {
+        const { writers } = input;
+        if (inScope) return rekeyRecord({ ...record, writers });
+        const signatures = [
+            record.signature,
+            record.rekey?.signature,
+            record.rekey?.origin.signature,
+        ];
+        return by().inVersion2 || signatures.some((each) => each && longerSignature(each))
+            ? rekeyRecord({ ...record, judge: async () => null, writers })
+            : legacyRecord({ ...record, writers });
+    };
     const metadataAad = metadataContext({
         workspaceId,
         nodeId,
@@ -800,7 +923,14 @@ export async function rekeyNode(input: {
             kind: node.kind,
             metadataVersion: node.metadataVersion,
         };
-        const reseal = { record: 'metadata' as const, aad: metadataAad, fresh, judge, by };
+        const reseal = {
+            record: 'metadata' as const,
+            contentRoot: null,
+            aad: metadataAad,
+            fresh,
+            judge,
+            by,
+        };
         const at = { keyEpoch: node.keyEpoch, targetEpoch };
         const { metadataEnvelope: served, metadataRekey: rekey } = node;
         const kept = input.replaced?.name;
@@ -900,7 +1030,7 @@ export async function rekeyNode(input: {
             continue;
         }
         // The same record in the object's own suite: its length is the suite's.
-        const length = suite === LEGACY_CONTENT_SUITE ? KEY_ENVELOPE_BYTES : VERSION_ENVELOPE_BYTES;
+        const length = versionEnvelopeBytes(suite);
         const aad = contentKeyContext({
             workspaceId,
             nodeId,
@@ -941,6 +1071,7 @@ export async function rekeyNode(input: {
             signature: from.writer ? from.writer.signature : (kept ?? version).signature,
             rekey: from.writer ? null : (kept ?? version).rekey,
             plaintextSize: version.plaintextSize,
+            contentRoot: version.contentRoot ?? null,
             keyEpoch: (kept ?? node).keyEpoch,
             targetEpoch,
             old: from.key,

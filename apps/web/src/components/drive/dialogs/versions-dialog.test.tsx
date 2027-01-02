@@ -29,6 +29,7 @@ const world = vi.hoisted(() => {
         listed: 0,
         said: [] as string[],
         answer: () => {},
+        downloaded: [] as unknown[],
         history,
         /* What the server answers a listing with. */
         list: history('v2', 'v1') as () => Promise<unknown[]>,
@@ -53,7 +54,9 @@ vi.mock('@/lib/families/families-shell', () => ({
     },
 }));
 vi.mock('@/components/drive/dialogs/version-history', () => ({ VersionHistory: () => null }));
-vi.mock('@/lib/drive/transfers/downloads', () => ({ downloadNodes: () => {} }));
+vi.mock('@/lib/drive/transfers/downloads', () => ({
+    downloadAsShown: (node: unknown) => world.downloaded.push(node),
+}));
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
 vi.mock('@/lib/drive/drive', () => {
     const send = (what: string) => async (_node: unknown, id: string) => {
@@ -118,6 +121,25 @@ async function deleting() {
     await user.click(await screen.findByRole('button', { name: 'Delete earlier version' }));
     return () => user.click(screen.getByRole('button', { name: 'Delete version' }));
 }
+
+test('an earlier version is downloaded with what was found of it, not of the version there is now', async () => {
+    const [now, before] = await world.history('v2', 'v1')();
+    world.list = async () => [now, { ...before, integrity: 'unsigned', rekeyed: null }];
+    const integrity = { metadata: 'verified', version: 'verified' };
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <VersionsDialog
+                node={{ ...payroll, integrity } as DriveNode}
+                open
+                onOpenChange={() => {}}
+            />
+        </QueryClientProvider>,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Download earlier version' }));
+    expect(world.downloaded).toMatchObject([
+        { currentVersion: { id: 'v1' }, integrity: { version: 'unsigned' } },
+    ]);
+});
 
 test('confirmed once a sign-out has started: nothing is deleted', async () => {
     const confirm = await deleting();

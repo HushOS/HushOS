@@ -379,6 +379,8 @@ struct TrashView: View {
     @State private var selection: Set<String> = []
     /* Delete forever and Empty Trash, asked first: what the question on screen is about, with what goes of what came through links. */
     @State private var ask = DeletionAsk<Counted>()
+    /* On screen: only there is anything asked again. */
+    @State private var onScreen = false
     /* The row tapped: its sheet with Restore and Delete forever. */
     @State private var opened: TrashRow?
 
@@ -418,21 +420,25 @@ struct TrashView: View {
     /* "Restore", or "Restore to Files" when its own folder is in the Trash too. */
     private func restoreTitle(_ row: TrashRow) -> String { row.parentTrashed ? "Restore to \(store.trashTop(row).name)" : "Restore" }
 
-    /* `picked`: the rows that go, and all that were picked. `all`: the rows that go; the whole of one's own is emptied by the server. */
-    private enum Question { case one(TrashRow), picked([TrashRow], of: [TrashRow]), all(EmptyTrashPlan) }
+    /*
+     * `rows`: those that go, one or those asked about again. `picked`: the rows that go, and all that were picked. `all`: a family's whole
+     * Trash. `own`: My files', which the server empties.
+     */
+    private enum Question { case rows([TrashRow]), picked([TrashRow], of: [TrashRow]), all(EmptyTrashPlan), own(EmptyTrashAsk) }
     private struct Counted {
         let question: Question
         let loss: WaitingLoss
+        /* The server refused the last answer, for files that came in through links since. */
+        var after: AskedAgain? = nil
     }
 
     /* Asks, once what waits for these folders is known. */
     private func count(_ question: Question) {
         let place = place, session = store.sessionKey
-        // The whole of one's own is emptied by the server, with what this list doesn't show.
-        let rows: [TrashRow]? = switch question {
-        case .one(let row): [row]
-        case .picked(let rows, _): rows
-        case .all(let plan): place == .mine ? nil : plan.going
+        let rows: [TrashRow] = switch question {
+        case .rows(let rows), .picked(let rows, _): rows
+        case .all(let plan): plan.going
+        case .own: []
         }
         let token = ask.begin()
         Task {
@@ -442,13 +448,48 @@ struct TrashView: View {
         }
     }
 
-    private func words(_ said: String, _ rows: Int?) -> String {
-        [said, ask.what?.loss.words(rows == 1 ? "its link" : "their links")].compactMap(\.self).joined(separator: " ")
+    /* My files' by what the server has there now, a family's by what is listed. */
+    private func countAll(_ plan: EmptyTrashPlan) {
+        if place == .mine { countOwn() } else { count(.all(plan)) }
     }
 
-    private var deleting: TrashRow? { if case .one(let row) = ask.what?.question { row } else { nil } }
+    /* `after`: what the server refused to empty last, when this is asked again. */
+    private func countOwn(after refused: EmptyTrashAsk.Refused? = nil) {
+        let session = store.sessionKey, token = ask.begin()
+        Task {
+            guard let asked = await store.askToEmptyTrash(after: refused), !asked.shown.nothing, place == .mine, session == store.sessionKey else { return ask.over(token) }
+            ask.counted(counted(asked), token)
+        }
+    }
+
+    private func counted(_ asked: EmptyTrashAsk) -> Counted { Counted(question: .own(asked), loss: asked.loss, after: asked.after?.again) }
+
+    private func words(_ said: String) -> String { [said, ask.what?.loss.words(after: ask.what?.after)].compactMap(\.self).joined(separator: " ") }
+
+    private func delete(_ rows: [TrashRow]) {
+        let place = place, told = ask.what?.loss.told ?? []
+        endSelecting()
+        Task { await store.purge(rows, in: place, waiting: told) { asksAgain($0, $1, in: place) } }
+    }
+
+    private func emptyOwn(_ shown: TrashShown) {
+        endSelecting()
+        Task { await store.emptyOwnTrash(shown) { asksAgain(counted($0), in: .mine) } }
+    }
+
+    private func asksAgain(_ rows: [TrashRow], _ again: AskedAgain, in place: TrashPlace) -> Bool {
+        asksAgain(Counted(question: .rows(rows), loss: .of(again.refusal.waiting), after: again), in: place)
+    }
+
+    /* The question after one the server refused the answer of: false where the same Trash isn't on screen any more, or something else is asked there. */
+    private func asksAgain(_ counted: Counted, in place: TrashPlace) -> Bool { onScreen && place == self.place && opened == nil && ask.follow(counted) }
+
+    private var deleting: [TrashRow]? { if case .rows(let rows) = ask.what?.question { rows } else { nil } }
     private var deletingPicked: (going: [TrashRow], picked: [TrashRow])? { if case .picked(let going, let picked) = ask.what?.question { (going, picked) } else { nil } }
     private var emptying: EmptyTrashPlan? { if case .all(let plan) = ask.what?.question { plan } else { nil } }
+    private var emptyingOwn: EmptyTrashAsk? { if case .own(let asked) = ask.what?.question { asked } else { nil } }
+    /* Asked again, My files' is asked from the page: the button it was pressed on may be gone with the selection. */
+    private var emptyingAgain: EmptyTrashAsk? { emptyingOwn.flatMap { $0.after == nil ? nil : $0 } }
     private func shows(_ this: Bool) -> Binding<Bool> { Binding(get: { ask.shown && this }, set: { if !$0 { ask.shown = false } }) }
 
     private func restore(_ row: TrashRow) {
@@ -463,7 +504,7 @@ struct TrashView: View {
                 if place == .mine, store.unloaded, !state.loaded {
                     UnloadedView().bareRow(top: Alpine.Space.s12)
                 } else if let problem = state.problem {
-                    EmptyStateView(title: "The Trash couldn’t be opened", message: "\(problem) Nothing in it has been deleted.") {
+                    EmptyStateView(title: "The Trash couldn’t be opened", message: state.read.stale ? problem : "\(problem) Nothing in it has been deleted.") {
                         Button { Task { await retry() } } label: { Text("Try again") }.buttonStyle(SecondaryCapsuleStyle())
                     }
                     .bareRow(top: Alpine.Space.s12)
@@ -476,7 +517,7 @@ struct TrashView: View {
             ForEach(state.rows) { row in trashRow(row, state) }
             // Nothing listed to select, yet something in it: what doesn't open here, which Empty Trash takes.
             if plan.changeable.isEmpty, state.emptying == nil, TrashWords.empties(plan, in: place) {
-                asking(Button("Empty Trash", role: .destructive) { count(.all(plan)) }.foregroundStyle(Alpine.danger), plan)
+                asking(Button("Empty Trash", role: .destructive) { countAll(plan) }.foregroundStyle(Alpine.danger), plan)
             }
         }
         .alpineRow() } header: {
@@ -484,7 +525,7 @@ struct TrashView: View {
             header(state).accessibilityElement(children: .contain).accessibilityRemoveTraits(.isHeader)
         } footer: {
             // Why some rows offer nothing and stay, or why some folders' Trash is missing.
-            if let stays = TrashWords.stays(plan) { Text(stays).foregroundStyle(Alpine.inkMuted) }
+            if let stays = TrashWords.stays(plan, waits: state.waits.offered != false) { Text(stays).foregroundStyle(Alpine.inkMuted) }
         } }
         .alpineGrouped()
         .listStyle(.insetGrouped)
@@ -515,24 +556,27 @@ struct TrashView: View {
         // Selecting, the system's bottom bar takes the tab bar's place, as in Files' and Photos' Recently Deleted.
         .toolbar(selecting ? .hidden : .automatic, for: .tabBar)
         .toolbar { if selecting { selectionBar(state, plan) } }
-        .alert(deleting.map { "Delete “\($0.item.name)” forever?" } ?? "", isPresented: shows(deleting != nil)) {
+        .alert(deleting.map { $0.count == 1 ? "Delete “\($0[0].item.name)” forever?" : "Delete \($0.count) items forever?" } ?? "", isPresented: shows(deleting != nil)) {
             Button("Cancel", role: .cancel) {}
-            if ask.what?.loss == .failed { Button("Try again") { if let row = deleting { count(.one(row)) } } } else {
-                Button("Delete forever", role: .destructive) {
-                    let place = place
-                    if let row = deleting { Task { await store.purge([row], in: place) } }
-                }
-            }
+            if let rows = deleting { answers("Delete forever") { count(.rows(rows)) } delete: { delete(rows) } }
         } message: {
-            Text(deleting.map { words(TrashWords.delete([$0], in: place), 1) } ?? "")
+            Text(deleting.map { words(TrashWords.delete($0, in: place)) } ?? "")
         }
+        .alert(TrashShown.asks, isPresented: shows(emptyingAgain != nil)) {
+            Button("Cancel", role: .cancel) {}
+            if let asked = emptyingAgain { answers("Empty Trash") { countOwn(after: asked.after) } delete: { emptyOwn(asked.shown) } }
+        } message: {
+            Text(emptyingAgain?.words ?? "")
+        }
+        .onAppear { onScreen = true }
+        .onDisappear { onScreen = false }
         .sheet(item: $opened) { row in
             TrashItemSheet(row: row, title: restoreTitle(row), detail: restoreDetail(row)) {
                 opened = nil
                 restore(row)
             } delete: {
                 opened = nil
-                count(.one(row))
+                count(.rows([row]))
             }
             .environment(store)
         }
@@ -572,9 +616,11 @@ struct TrashView: View {
                     HStack {
                         Text("Emptying the Trash…").font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink)
                         Spacer()
-                        Text("\(emptying.done) of \(emptying.total)").font(Theme.Text.callout.monospacedDigit()).foregroundStyle(Alpine.inkMuted)
+                        if emptying.total > 0 { Text("\(emptying.done) of \(emptying.total)").font(Theme.Text.callout.monospacedDigit()).foregroundStyle(Alpine.inkMuted) }
+                        // With no row left the list itself shows one.
+                        else if !state.rows.isEmpty { ProgressView() }
                     }
-                    ProgressView(value: emptying.total == 0 ? 1 : Double(emptying.done) / Double(emptying.total)).tint(Alpine.primary)
+                    if emptying.total > 0 { ProgressView(value: Double(emptying.done) / Double(emptying.total)).tint(Alpine.primary) }
                 }
                 .padding(.horizontal, Alpine.Space.s1)
                 .accessibilityElement(children: .combine)
@@ -633,7 +679,7 @@ struct TrashView: View {
                 SwipeAction("Restore", symbol: "arrow.uturn.backward") { restore(row) }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                if row.mayDelete { SwipeAction("Delete forever", symbol: "trash.slash", fill: Alpine.dangerFill) { count(.one(row)) } }
+                if row.mayDelete { SwipeAction("Delete forever", symbol: "trash.slash", fill: Alpine.dangerFill) { count(.rows([row])) } }
             }
             .contextMenu {
                 Group {
@@ -644,26 +690,35 @@ struct TrashView: View {
                             Text(restoreDetail(row) ?? "")
                         } icon: { Image(systemName: "arrow.uturn.backward") }
                     }
-                    if row.mayDelete { Button("Delete forever", systemImage: "trash.slash", role: .destructive) { count(.one(row)) } }
+                    if row.mayDelete { Button("Delete forever", systemImage: "trash.slash", role: .destructive) { count(.rows([row])) } }
                 }.menuItems()
             }
             .itemRow()
         }
     }
 
+    /* What may be answered to a question: to delete only what was counted, or another try at counting. From more links than one deletion can name, neither. */
+    @ViewBuilder private func answers(_ title: String, again: @escaping () -> Void, delete: @escaping () -> Void) -> some View {
+        switch ask.what?.loss {
+        case .known: Button(title, role: .destructive, action: delete)
+        case .failed: Button("Try again", action: again)
+        case .many, nil: EmptyView()
+        }
+    }
+
     /* The button that empties the Trash, with what it asks first. */
     private func asking(_ button: some View, _ plan: EmptyTrashPlan) -> some View {
         let counted = emptying ?? plan
-        return button.confirmationDialog(TrashWords.emptyTitle(counted, in: place), isPresented: shows(emptying != nil), titleVisibility: .visible) {
-            if ask.what?.loss == .failed { Button("Try again") { count(.all(plan)) } } else {
-                Button("Empty Trash", role: .destructive) {
-                    let place = place
-                    endSelecting()
-                    Task { await store.emptyTrash(in: place, counted: counted.going) }
-                }
+        return button.confirmationDialog(place == .mine ? TrashShown.asks : TrashWords.emptyTitle(counted), isPresented: shows(emptying != nil || (emptyingOwn != nil && emptyingAgain == nil)), titleVisibility: .visible) {
+            answers("Empty Trash") { countAll(plan) } delete: {
+                if let own = emptyingOwn { return emptyOwn(own.shown) }
+                guard let family = place.groupId else { return }
+                let told = ask.what?.loss.told ?? []
+                endSelecting()
+                Task { await store.emptyTrash(inFamily: family, counted: counted.going, waiting: told) { asksAgain($0, $1, in: .family(family)) } }
             }
         } message: {
-            Text(words(TrashWords.emptying(counted, in: place), counted.going.count))
+            if let emptyingOwn { Text(emptyingOwn.words) } else if let family = place.groupId { Text(words(TrashWords.emptying(counted, in: family))) }
         }
     }
 
@@ -688,24 +743,17 @@ struct TrashView: View {
         ToolbarSpacer(.flexible, placement: .bottomBar)
         if all ? TrashWords.empties(plan, in: place) : !deletable.isEmpty { ToolbarItem(placement: .bottomBar) {
             asking(Button(all ? "Empty Trash" : "Delete forever", role: .destructive) {
-                count(all ? .all(plan) : .picked(deletable, of: picked))
+                if all { countAll(plan) } else { count(.picked(deletable, of: picked)) }
             }.tint(Alpine.danger), plan)
             // On the button, so iOS 26's popover points at it, not at the top of the list.
             .confirmationDialog(
                 deletingPicked?.going.count == 1 ? "Delete this item forever?" : "Delete \(deletingPicked?.going.count ?? 0) items forever?",
                 isPresented: shows(deletingPicked != nil), titleVisibility: .visible
             ) {
-                if ask.what?.loss == .failed { Button("Try again") { count(.picked(deletable, of: picked)) } } else {
-                    Button("Delete forever", role: .destructive) {
-                        // The rows the question named and counted, not those picked by now.
-                        guard let going = deletingPicked?.going else { return }
-                        let place = place
-                        endSelecting()
-                        Task { await store.purge(going, in: place) }
-                    }
-                }
+                // The rows the question named and counted, not those picked by now.
+                answers("Delete forever") { count(.picked(deletable, of: picked)) } delete: { if let going = deletingPicked?.going { delete(going) } }
             } message: {
-                Text(deletingPicked.map { words(TrashWords.delete(picked: $0.picked, in: place), $0.going.count) } ?? "")
+                Text(deletingPicked.map { words(TrashWords.delete(picked: $0.picked, in: place)) } ?? "")
             }
             .disabled(off)
         } }
@@ -975,7 +1023,7 @@ private struct TrashItemSheet: View {
                 FileMark(item: row.item, box: 48)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(row.item.name).font(Theme.Text.headline).foregroundStyle(Alpine.ink).lineLimit(1)
-                    Text(store.trashLine(row)).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
+                    Text(store.trashLine(row)).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(2)
                 }
             }
             .padding(.horizontal, Alpine.Space.s6).padding(.top, Alpine.Space.s6).padding(.bottom, Alpine.Space.s3)
@@ -986,7 +1034,7 @@ private struct TrashItemSheet: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Alpine.ground)
-        .presentationDetents([.height(row.mayDelete ? 250 : 190)])
+        .presentationDetents([.height((row.mayDelete ? 250 : 190) + (store.trashLine(row).contains("\n") ? 18 : 0))])
         .presentationDragIndicator(.visible)
     }
 

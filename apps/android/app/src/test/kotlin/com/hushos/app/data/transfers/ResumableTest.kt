@@ -2,6 +2,7 @@ package com.hushos.app.data.transfers
 
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.vault.SessionEnded
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertArrayEquals
@@ -54,6 +55,17 @@ class ResumableTest {
         var tries = 0
         assertThrows(ApiError::class.java) { Resumable.run(sleep = {}) { tries++; throw ApiError(404, "gone") } }
         assertEquals(1, tries)
+    }
+
+    /* A file nobody waits for any more, with no network. Fails if it is tried on for the ten minutes an outage may last. */
+    @Test
+    fun `a download that may write no more stops trying`() {
+        var over = false
+        var waits = 0
+        assertThrows(SessionEnded::class.java) {
+            Resumable.download(File(dir(), "f.bin"), 3uL, chunk, online = { false }, sleep = { waits++; over = true }, guard = { step -> if (over) throw SessionEnded(); step() }) { throw Unreachable() }
+        }
+        assertEquals(1, waits)
     }
 
     @Test

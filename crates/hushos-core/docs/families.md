@@ -930,13 +930,18 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
 | `removal_body(.., user_id, rotations, ends_lapsed, account_key_version, kems)` | 19    | `ends_lapsed` rides on the route and in the body when non-empty |
 | `mark_left_body(.., user_ids, rotations, account_key_version, kems)`           | 7     | None is `NOBODY_LEFT`                                           |
 | `area_rotation_body(.., rotation, account_key_version, kems)`                  | 24    |                                                                 |
-| `area_delete_body(.., workspace_id, kems)`                                     | 30    | The folder must be live                                         |
+| `area_delete_body(.., workspace_id, waiting, kems)`                            | 30    | The folder must be live                                         |
 
 - All answer `RosterCall`.
 - `account_key_version` is the account key's (as for `open_family_area`).
     - Each rotation's self-grant names it.
     - Never the identity's key version. A master-key rotation or a succession moves the two apart, and the server refuses it (`self-grant-key-version`).
 - `StagedCall.replaced` names documents carried on empty.
+- `AreaLedger::links_read_here` gives the folders' lists of links that opened since the unlock, each at its highest version. The app keeps them after every staging and rebuild, one that failed too, and gives what it kept as `AreaRotation.links_seen`.
+- `waiting` (`WaitingTold`: link, files, until) is what the person was told waits in the folder, sent through links. The web adds it in `stageChange`.
+    - It is outside what is signed. The kept entry holds it, so a resend says the same.
+    - `until` stays the server's text.
+    - Asked and nothing waits: an empty list, sent as one. `None`, from an app that doesn't ask: no field. The server's words differ (`waitingWords`).
 
 ### Rotations
 
@@ -957,7 +962,7 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
 - Document text (`document_plaintext`):
     - Only the padding spaces are trimmed.
     - It is judged by `serde::de::IgnoredAny`, iteratively. That takes what JSON.parse takes and a `serde_json::Value` refuses: lone surrogate escapes, numbers past an f64, any depth.
-    - A `tags` document JSON.parse refuses goes on empty. Any other kind is refused.
+    - A `tags` or `add-links` document that doesn't open or JSON.parse refuses goes on empty, and so does an `add-links` older than the version read here or kept by the app. Any other kind is refused.
 - The self-grant is sealed under the account root at the account key version passed in.
 - The entry keeps `rotationKeys` (each folder's area and root key) for a rebuild.
 

@@ -30,11 +30,13 @@ use crate::drive::drive::{
     CONTENT_NONCE_BYTES, CONTENT_SUITE,
 };
 use crate::drive::photo::{photo_seal, PhotoContext, PhotoDetails, PhotoOwner};
-use crate::drive::signed_records::{record_sign, record_statement, RecordForm, SignedRecord, StoredBytes};
+use crate::drive::signed_records::{record_statement, RecordForm, SignedRecord, StoredBytes};
+use crate::drive::upload_steps::{AddressedPart, PartHeader};
 use crate::primitives::bytes::{decode, encode, random, KEY_BYTES, TAG_BYTES};
 use crate::primitives::error::{input, upgrade_first, CoreError, CoreResult};
 use crate::primitives::signature_batch::RecordWriter;
 use crate::primitives::signatures::VersionStatement;
+use base64::prelude::{Engine as _, BASE64_STANDARD};
 use chacha20::cipher::StreamCipher as _;
 use chacha20::XChaCha20;
 use md5::Md5;
@@ -81,6 +83,7 @@ fn not_whole() -> CoreError {
 /// assert!(matches!(upload_suite(4, Some(vec![3, 4])), Err(CoreError::UnknownSuite(_))));
 /// # Ok::<(), CoreError>(())
 /// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn upload_suite(identity_version: u32, takes: Option<Vec<u32>>) -> CoreResult<u32> {
     let takes = |suite| takes.as_ref().map(|suites| suites.contains(&suite));
     match identity_version {
@@ -96,12 +99,13 @@ fn no_hash() -> CoreError {
     input("This part isn't sealed yet.")
 }
 /* What was kept is damaged, or another's: of another account, drive or version, or from before the account key changed. */
-fn cannot_go_on() -> CoreError {
+pub(crate) fn cannot_go_on() -> CoreError {
     CoreError::Sealed("This upload can’t go on. Upload the file again.".into())
 }
 
 /// A file about to be uploaded.
 #[derive(Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct UploadFile {
     pub workspace_id: String,
     /// The id the stored object will have.
@@ -116,12 +120,14 @@ pub struct UploadFile {
 
 /// What the server is told of a sealed part when it is asked for the address to send it to.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PartAsk {
     /// From 1, as a file store counts.
     pub part_number: u64,
     /// Base64url, 32 bytes.
     pub sha256: String,
-    /// Base64url, 16 bytes. For an upload whose store checks its parts by this one; left out for any other.
+    /// Base64url, 16 bytes. Sent along always: some stores check a part by this one, and the server leaves it out for the
+    /// others.
     pub md5: String,
 }
 
@@ -134,6 +140,7 @@ struct PartHashes {
 
 /// An upload's version as it is begun or put in: its envelope, which only the upload's sealer makes.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct UploadVersion {
     at: VersionContext,
     /* The upload's own: another of the same file has another. */
@@ -141,6 +148,7 @@ pub struct UploadVersion {
     envelope: Vec<u8>,
 }
 
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl UploadVersion {
     /// Each one is other bytes, and the server compares a begin that is sent again: save this one, and send the same.
     pub fn envelope(&self) -> Vec<u8> {
@@ -149,21 +157,17 @@ impl UploadVersion {
 }
 
 /// What an upload's version is signed as: its envelope and the root over the very parts its sealer sealed. Nothing else
-/// makes one, so no root that a server answers is ever signed.
+/// makes one, so no root that a server answers is ever signed. [`crate::sign_records`] signs it.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct UploadRecord {
-    record: SignedRecord,
+    pub(crate) record: SignedRecord,
 }
 
 impl UploadRecord {
-    /// What the ML-DSA half is over, for [`crate::batch_sign`].
+    /// What its signatures are over. Not for the apps, which sign with [`crate::sign_records`].
     pub fn statement(&self, form: RecordForm, writer: RecordWriter) -> CoreResult<Vec<u8>> {
         record_statement(self.record.clone(), form, writer)
-    }
-
-    /// The Ed25519 half.
-    pub fn sign(&self, signing_seed: Vec<u8>, form: RecordForm, writer: RecordWriter) -> CoreResult<Vec<u8>> {
-        record_sign(signing_seed, self.record.clone(), form, writer)
     }
 }
 
@@ -191,7 +195,8 @@ impl UploadRecord {
 /// // Now, and no sooner, whatever could still stop it has been asked.
 /// let record = upload.record_to_publish(&version)?;
 /// let me = RecordWriter::Account { user_id: "00000001-abcd-4abc-8abc-abcdefabcdef".into(), key_version: 1 };
-/// assert_eq!(record.sign(random_bytes(32)?, RecordForm::Written, me)?.len(), 64);
+/// let record = RecordToSign::Upload { record, form: RecordForm::Written };
+/// assert_eq!(sign_records(random_bytes(32)?, random_bytes(32)?, me, vec![record])?.signatures.len(), 1);
 ///
 /// // With the hashes of the file's parts, the same part may be sealed again, and no other.
 /// let upload = UploadSealer::new(UploadFile { part_hashes: Some(chunk_hash(b"hello".to_vec())), ..file })?;
@@ -199,6 +204,7 @@ impl UploadRecord {
 /// assert!(matches!(upload.part(0, b"jello".to_vec()), Err(CoreError::Changed(_))));
 /// # Ok::<(), CoreError>(())
 /// ```
+#[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct UploadSealer {
     content: Content,
     layout: ContentLayout,
@@ -248,74 +254,12 @@ struct Parts {
     sealed: BTreeMap<u64, PartHashes>,
 }
 
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl UploadSealer {
     /// Refused for a file of more than 10,000 parts, which no file store takes.
+    #[cfg_attr(feature = "uniffi", uniffi::constructor)]
     pub fn new(file: UploadFile) -> CoreResult<Arc<UploadSealer>> {
         Self::under(random(KEY_BYTES), random(CONTENT_NONCE_BYTES), file)
-    }
-
-    /* Beside `new` only for the fuzz target, which holds the bytes to the web's (`fuzzing::upload_sealer`). */
-    pub(crate) fn under(key: Vec<u8>, nonce: Vec<u8>, file: UploadFile) -> CoreResult<Arc<UploadSealer>> {
-        let UploadFile { workspace_id, object_id, plaintext_size, thumbnail, part_hashes } = file;
-        let thumbnail = thumbnail.map(Zeroizing::new).filter(|bytes| !bytes.is_empty());
-        let thumbnail_bytes = thumbnail.as_ref().map_or(0, |bytes| bytes.len());
-        let thumbnail_bytes = u32::try_from(thumbnail_bytes).map_err(|_| input("Invalid thumbnail size."))?;
-        let mut content = Content {
-            workspace_id,
-            object_id,
-            suite: SIGNED_CONTENT_SUITE,
-            key: key.into(),
-            nonce,
-            plaintext_size,
-            thumbnail_bytes,
-            thumbnail_hash: None,
-            hashes: None,
-        };
-        let layout = Self::layout_of(&content, part_hashes.as_deref())?;
-        let mut stored = vec![];
-        if let Some(thumbnail) = thumbnail {
-            stored = signed_thumbnail_encrypt(content.clone(), thumbnail.to_vec())?.sealed;
-            Self::hold_thumbnail(&mut content, &stored, Some(&thumbnail))?;
-        }
-        let (seals, parts) = (part_hashes.map_or(Seals::Once, Seals::Recorded), Mutex::default());
-        Ok(Arc::new(UploadSealer { content, layout, thumbnail: stored, seals, kept: 0, parts }))
-    }
-
-    /* The thumbnail as it is stored gets its hash once it opened, to `plain` where that is still known. */
-    fn hold_thumbnail(content: &mut Content, stored: &[u8], plain: Option<&[u8]>) -> CoreResult<()> {
-        let length = match content.thumbnail_bytes as usize {
-            0 => 0,
-            bytes => bytes + TAG_BYTES,
-        };
-        if stored.len() != length {
-            return Err(not_whole());
-        }
-        if stored.is_empty() {
-            return Ok(());
-        }
-        let hash = hash(stored).to_vec();
-        let opened = signed_thumbnail_decrypt(content.clone(), hash.clone(), stored.to_vec())
-            .map(Zeroizing::new)
-            .map_err(|_| not_whole())?;
-        if plain.is_some_and(|plain| *plain != opened[..]) {
-            return Err(not_whole());
-        }
-        content.thumbnail_hash = Some(hash);
-        Ok(())
-    }
-
-    /* Of a file that can be uploaded, with as many hashes as it has parts if it has any: asked before anything is sealed. */
-    fn layout_of(content: &Content, part_hashes: Option<&[u8]>) -> CoreResult<ContentLayout> {
-        let layout = signed_content_layout(content.plaintext_size, content.thumbnail_bytes)?;
-        if layout.chunk_count > MOST_PARTS {
-            return Err(input("This file is too large."));
-        }
-        let own = content.plaintext_size.div_ceil(CHUNK_BYTES) as usize;
-        if part_hashes.is_some_and(|hashes| hashes.len() != own * CHUNK_HASH_BYTES) {
-            return Err(input("These are not the hashes of this file."));
-        }
-        signed_chunk_context(content, 0, layout.chunk_count)?;
-        Ok(layout)
     }
 
     /// What to save of an upload so that it can go on after the app ended ([`UploadSealer::resume`]): sealed for this
@@ -410,6 +354,7 @@ impl UploadSealer {
     /// assert!(matches!(upload.part(0, b"jello".to_vec()), Err(CoreError::Changed(_))));
     /// # Ok::<(), CoreError>(())
     /// ```
+    #[cfg_attr(feature = "uniffi", uniffi::constructor)]
     pub fn resume(
         account_key: Vec<u8>,
         at: WaitingPlace,
@@ -433,19 +378,6 @@ impl UploadSealer {
         Ok(Arc::new(upload))
     }
 
-    /* A piece of kept hashes, or none where it isn't one of this file's. */
-    fn kept_hashes(&self, piece: &[u8]) -> Option<Vec<(u64, PartHashes)>> {
-        let (parts, rest) = piece.as_chunks::<KEPT_BYTES>();
-        let read = |part: &[u8; KEPT_BYTES]| {
-            let (index, hashes) = part.split_first_chunk::<8>()?;
-            let (sha256, md5) = hashes.split_first_chunk::<CHUNK_HASH_BYTES>()?;
-            let index = u64::from_be_bytes(*index);
-            let hashes = PartHashes { sha256: *sha256, md5: md5.try_into().ok()? };
-            (index < self.layout.chunk_count).then_some((index, hashes))
-        };
-        parts.iter().map(read).collect::<Option<_>>().filter(|_| rest.is_empty())
-    }
-
     /// How many pieces of [`UploadSealer::keep_hashes`] this upload was resumed with, and so the number of the next.
     pub fn kept_pieces(&self) -> u32 {
         self.kept
@@ -461,36 +393,6 @@ impl UploadSealer {
     /// part once.
     pub fn seals(&self) -> bool {
         !matches!(self.seals, Seals::Never)
-    }
-
-    fn its_drive(&self, key: &WaitingKey) -> CoreResult<()> {
-        if self.content.workspace_id.eq_ignore_ascii_case(&key.workspace) {
-            return Ok(());
-        }
-        Err(input("This upload is another file's."))
-    }
-
-    fn opened(workspace_id: String, plaintext: &[u8]) -> CoreResult<UploadSealer> {
-        let (key, kept) = plaintext.split_at_checked(KEY_BYTES).ok_or_else(cannot_go_on)?;
-        let kept: Kept = serde_json::from_slice(kept).map_err(|_| cannot_go_on())?;
-        let nonce = decode("nonce", &kept.nonce, Some(CONTENT_NONCE_BYTES))?;
-        let thumbnail = decode("thumbnail", &kept.thumbnail, None)?;
-        let part_hashes = kept.part_hashes.map(|hashes| decode("part hashes", &hashes, None)).transpose()?;
-        let mut content = Content {
-            workspace_id,
-            object_id: kept.object_id,
-            suite: SIGNED_CONTENT_SUITE,
-            key: key.to_vec().into(),
-            nonce,
-            plaintext_size: kept.size,
-            thumbnail_bytes: kept.thumbnail_bytes,
-            thumbnail_hash: None,
-            hashes: None,
-        };
-        let layout = Self::layout_of(&content, part_hashes.as_deref())?;
-        Self::hold_thumbnail(&mut content, &thumbnail, None)?;
-        let (seals, parts) = (part_hashes.map_or(Seals::Never, Seals::Recorded), Mutex::default());
-        Ok(UploadSealer { content, layout, thumbnail, seals, kept: 0, parts })
     }
 
     pub fn layout(&self) -> ContentLayout {
@@ -513,7 +415,7 @@ impl UploadSealer {
     }
 
     /// The version under its file's key: what the upload begins with, and another when the file got a new key meanwhile.
-    pub fn version(&self, at: VersionContext, node_key: Vec<u8>) -> CoreResult<UploadVersion> {
+    pub fn version(&self, at: VersionContext, node_key: Vec<u8>) -> CoreResult<Arc<UploadVersion>> {
         let node_key = Zeroizing::new(node_key);
         let envelope = signed_version_seal(at.clone(), node_key.to_vec(), self.version_record(&at)?)?;
         // One that doesn't open to this key would lose the file, however well its parts are sealed.
@@ -527,21 +429,11 @@ impl UploadSealer {
         at: VersionContext,
         node_key: Vec<u8>,
         envelope: Vec<u8>,
-    ) -> CoreResult<UploadVersion> {
+    ) -> CoreResult<Arc<UploadVersion>> {
         if signed_version_open(at.clone(), node_key, envelope.clone())? != self.version_record(&at)? {
             return Err(cannot_go_on());
         }
-        Ok(UploadVersion { at, content_nonce: self.content_nonce(), envelope })
-    }
-
-    fn version_record(&self, at: &VersionContext) -> CoreResult<SignedVersionRecord> {
-        let Content { workspace_id, object_id, key, plaintext_size, thumbnail_bytes, thumbnail_hash, .. } =
-            self.content.clone();
-        let its = |id: &str, own: &str| id.eq_ignore_ascii_case(own);
-        if !its(&at.workspace_id, &workspace_id) || !its(&at.object_id, &object_id) {
-            return Err(input("This upload is another file's."));
-        }
-        Ok(SignedVersionRecord { key, plaintext_size, thumbnail_bytes, thumbnail_hash })
+        Ok(Arc::new(UploadVersion { at, content_nonce: self.content_nonce(), envelope }))
     }
 
     /// Part `index` whole, as it is sent, from the file's bytes in it ([`crate::chunk_length`] of them; none where it is
@@ -621,22 +513,12 @@ impl UploadSealer {
     /// not the app asks for it.** So everything that can still say no comes before it: that the source is still the file
     /// it was and has ended, that its folder may be written to, that nobody pressed Cancel, and the note on the device that
     /// this file may be there from now on.
-    pub fn record_to_publish(&self, version: &UploadVersion) -> CoreResult<UploadRecord> {
+    pub fn record_to_publish(&self, version: &UploadVersion) -> CoreResult<Arc<UploadRecord>> {
         let UploadVersion { at, content_nonce, envelope } = version.clone();
         if content_nonce != self.content.nonce {
             return Err(input("This upload is another file's."));
         }
-        let parts = self.lock();
-        // Keyed by index, and none past the end is ever noted: as many as there are parts are all of them, in order.
-        if parts.sealed.len() as u64 != self.layout.chunk_count {
-            return Err(input("Parts of this file aren't sealed yet."));
-        }
-        let object = StoredObject {
-            object_id: self.content.object_id.clone(),
-            content_nonce: self.content.nonce.clone(),
-            object_bytes: self.layout.ciphertext_size,
-        };
-        let root = content_root(object, parts.sealed.values().flat_map(|part| part.sha256).collect())?;
+        let root = self.root().ok_or_else(|| input("Parts of this file aren't sealed yet."))?;
         let statement = VersionStatement {
             workspace_id: at.workspace_id,
             node_id: at.node_id,
@@ -644,9 +526,172 @@ impl UploadSealer {
             object_id: at.object_id,
             content_suite: SIGNED_CONTENT_SUITE,
         };
-        Ok(UploadRecord {
-            record: SignedRecord::Version { statement, envelope, bytes: StoredBytes::Root { root } },
-        })
+        let record = SignedRecord::Version { statement, envelope, bytes: StoredBytes::Root { root } };
+        Ok(Arc::new(UploadRecord { record }))
+    }
+}
+
+impl UploadSealer {
+    /* Beside `new` only for the fuzz target, which holds the bytes to the web's (`fuzzing::upload_sealer`). */
+    pub(crate) fn under(key: Vec<u8>, nonce: Vec<u8>, file: UploadFile) -> CoreResult<Arc<UploadSealer>> {
+        let UploadFile { workspace_id, object_id, plaintext_size, thumbnail, part_hashes } = file;
+        let thumbnail = thumbnail.map(Zeroizing::new).filter(|bytes| !bytes.is_empty());
+        let thumbnail_bytes = thumbnail.as_ref().map_or(0, |bytes| bytes.len());
+        let thumbnail_bytes = u32::try_from(thumbnail_bytes).map_err(|_| input("Invalid thumbnail size."))?;
+        let mut content = Content {
+            workspace_id,
+            object_id,
+            suite: SIGNED_CONTENT_SUITE,
+            key: key.into(),
+            nonce,
+            plaintext_size,
+            thumbnail_bytes,
+            thumbnail_hash: None,
+            hashes: None,
+        };
+        let layout = Self::layout_of(&content, part_hashes.as_deref())?;
+        let mut stored = vec![];
+        if let Some(thumbnail) = thumbnail {
+            stored = signed_thumbnail_encrypt(content.clone(), thumbnail.to_vec())?.sealed;
+            Self::hold_thumbnail(&mut content, &stored, Some(&thumbnail))?;
+        }
+        let (seals, parts) = (part_hashes.map_or(Seals::Once, Seals::Recorded), Mutex::default());
+        Ok(Arc::new(UploadSealer { content, layout, thumbnail: stored, seals, kept: 0, parts }))
+    }
+
+    /* The thumbnail as it is stored gets its hash once it opened, to `plain` where that is still known. */
+    fn hold_thumbnail(content: &mut Content, stored: &[u8], plain: Option<&[u8]>) -> CoreResult<()> {
+        let length = match content.thumbnail_bytes as usize {
+            0 => 0,
+            bytes => bytes + TAG_BYTES,
+        };
+        if stored.len() != length {
+            return Err(not_whole());
+        }
+        if stored.is_empty() {
+            return Ok(());
+        }
+        let hash = hash(stored).to_vec();
+        let opened = signed_thumbnail_decrypt(content.clone(), hash.clone(), stored.to_vec())
+            .map(Zeroizing::new)
+            .map_err(|_| not_whole())?;
+        if plain.is_some_and(|plain| *plain != opened[..]) {
+            return Err(not_whole());
+        }
+        content.thumbnail_hash = Some(hash);
+        Ok(())
+    }
+
+    /* Of a file that can be uploaded, with as many hashes as it has parts if it has any: asked before anything is sealed. */
+    fn layout_of(content: &Content, part_hashes: Option<&[u8]>) -> CoreResult<ContentLayout> {
+        let layout = signed_content_layout(content.plaintext_size, content.thumbnail_bytes)?;
+        if layout.chunk_count > MOST_PARTS {
+            return Err(input("This file is too large."));
+        }
+        let own = content.plaintext_size.div_ceil(CHUNK_BYTES) as usize;
+        if part_hashes.is_some_and(|hashes| hashes.len() != own * CHUNK_HASH_BYTES) {
+            return Err(input("These are not the hashes of this file."));
+        }
+        signed_chunk_context(content, 0, layout.chunk_count)?;
+        Ok(layout)
+    }
+
+    /* A piece of kept hashes, or none where it isn't one of this file's. */
+    fn kept_hashes(&self, piece: &[u8]) -> Option<Vec<(u64, PartHashes)>> {
+        let (parts, rest) = piece.as_chunks::<KEPT_BYTES>();
+        let read = |part: &[u8; KEPT_BYTES]| {
+            let (index, hashes) = part.split_first_chunk::<8>()?;
+            let (sha256, md5) = hashes.split_first_chunk::<CHUNK_HASH_BYTES>()?;
+            let index = u64::from_be_bytes(*index);
+            let hashes = PartHashes { sha256: *sha256, md5: md5.try_into().ok()? };
+            (index < self.layout.chunk_count).then_some((index, hashes))
+        };
+        parts.iter().map(read).collect::<Option<_>>().filter(|_| rest.is_empty())
+    }
+
+    fn its_drive(&self, key: &WaitingKey) -> CoreResult<()> {
+        if self.content.workspace_id.eq_ignore_ascii_case(&key.workspace) {
+            return Ok(());
+        }
+        Err(input("This upload is another file's."))
+    }
+
+    fn opened(workspace_id: String, plaintext: &[u8]) -> CoreResult<UploadSealer> {
+        let (key, kept) = plaintext.split_at_checked(KEY_BYTES).ok_or_else(cannot_go_on)?;
+        let kept: Kept = serde_json::from_slice(kept).map_err(|_| cannot_go_on())?;
+        let nonce = decode("nonce", &kept.nonce, Some(CONTENT_NONCE_BYTES))?;
+        let thumbnail = decode("thumbnail", &kept.thumbnail, None)?;
+        let part_hashes = kept.part_hashes.map(|hashes| decode("part hashes", &hashes, None)).transpose()?;
+        let mut content = Content {
+            workspace_id,
+            object_id: kept.object_id,
+            suite: SIGNED_CONTENT_SUITE,
+            key: key.to_vec().into(),
+            nonce,
+            plaintext_size: kept.size,
+            thumbnail_bytes: kept.thumbnail_bytes,
+            thumbnail_hash: None,
+            hashes: None,
+        };
+        let layout = Self::layout_of(&content, part_hashes.as_deref())?;
+        Self::hold_thumbnail(&mut content, &thumbnail, None)?;
+        let (seals, parts) = (part_hashes.map_or(Seals::Never, Seals::Recorded), Mutex::default());
+        Ok(UploadSealer { content, layout, thumbnail, seals, kept: 0, parts })
+    }
+
+    fn version_record(&self, at: &VersionContext) -> CoreResult<SignedVersionRecord> {
+        let Content { workspace_id, object_id, key, plaintext_size, thumbnail_bytes, thumbnail_hash, .. } =
+            self.content.clone();
+        let its = |id: &str, own: &str| id.eq_ignore_ascii_case(own);
+        if !its(&at.workspace_id, &workspace_id) || !its(&at.object_id, &object_id) {
+            return Err(input("This upload is another file's."));
+        }
+        Ok(SignedVersionRecord { key, plaintext_size, thumbnail_bytes, thumbnail_hash })
+    }
+
+    pub(crate) fn hash_of(&self, index: u64) -> Option<[u8; CHUNK_HASH_BYTES]> {
+        self.lock().sealed.get(&index).map(|part| part.sha256)
+    }
+
+    /* The root over what this sealer sealed, once that is every part. */
+    pub(crate) fn root(&self) -> Option<String> {
+        let parts = self.lock();
+        // Keyed by index, and none past the end is ever noted: as many as there are parts are all of them, in order.
+        if parts.sealed.len() as u64 != self.layout.chunk_count {
+            return None;
+        }
+        let object = StoredObject {
+            object_id: self.content.object_id.clone(),
+            content_nonce: self.content.nonce.clone(),
+            object_bytes: self.layout.ciphertext_size,
+        };
+        content_root(object, parts.sealed.values().flat_map(|part| part.sha256).collect()).ok()
+    }
+
+    /// An address the server gave is for a part of this file as it was sealed: its length and, in one of the three forms
+    /// that are known, its hash. [`CoreError::UnknownSuite`] for a header that isn't one of them.
+    pub(crate) fn check_address(&self, part: &AddressedPart) -> CoreResult<()> {
+        let count = self.layout.chunk_count;
+        let index = part.part_number.checked_sub(1).filter(|index| *index < count);
+        let index = index.ok_or_else(|| input("Invalid part number."))?;
+        let hashes = *self.lock().sealed.get(&index).ok_or_else(no_hash)?;
+        let length = chunk_plaintext_len(self.layout.content_length, index)
+            + (TAG_BYTES + self.behind(index).len()) as u64;
+        if part.length != length {
+            return Err(input("This address is for another part."));
+        }
+        for PartHeader { name, value } in &part.headers {
+            let own = match name.to_ascii_lowercase().as_str() {
+                "x-amz-checksum-sha256" => BASE64_STANDARD.encode(hashes.sha256),
+                "x-amz-content-sha256" => hashes.sha256.iter().map(|byte| format!("{byte:02x}")).collect(),
+                "content-md5" => BASE64_STANDARD.encode(hashes.md5),
+                _ => return Err(CoreError::UnknownSuite("Update HushOS to upload.".into())),
+            };
+            if *value != own {
+                return Err(input("This address is for another part."));
+            }
+        }
+        Ok(())
     }
 
     fn lock(&self) -> MutexGuard<'_, Parts> {
@@ -714,6 +759,11 @@ impl UploadSealer {
             return Ok(());
         }
         Err(not_whole())
+    }
+
+    /* Whether a part that has a hash can be sealed a second time, to the same bytes. */
+    pub(crate) fn seals_again(&self) -> bool {
+        self.seals.recorded().is_some()
     }
 }
 
@@ -786,12 +836,14 @@ impl Writing {
 /// One part sealed in pieces, each to be written to a file. In order: the file's bytes in it to `seal`, in pieces of any
 /// size, then `rest` until it gives nothing, then `check`. **The file isn't sent before its [`PartCheck`] finished:** until
 /// then the part has no hash, and so no address.
+#[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct PartWriter {
     upload: Arc<UploadSealer>,
     index: u64,
     state: Mutex<Writing>,
 }
 
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl PartWriter {
     /// The next of the file's bytes in the part, sealed.
     pub fn seal(&self, piece: Vec<u8>) -> CoreResult<Vec<u8>> {
@@ -836,7 +888,9 @@ impl PartWriter {
         let (upload, index) = (self.upload.clone(), self.index);
         Ok(Arc::new(PartCheck { upload, index, given, state: Mutex::new(Some(reading)) }))
     }
+}
 
+impl PartWriter {
     fn lock(&self) -> MutexGuard<'_, Writing> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -888,6 +942,7 @@ struct Reading {
 /// assert!(upload.part(0, file).is_err(), "the file on the disk is what is sent, however often");
 /// # Ok::<(), CoreError>(())
 /// ```
+#[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct PartCheck {
     upload: Arc<UploadSealer>,
     index: u64,
@@ -895,6 +950,7 @@ pub struct PartCheck {
     state: Mutex<Option<Reading>>,
 }
 
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl PartCheck {
     pub fn take(&self, piece: Vec<u8>) -> CoreResult<()> {
         let mut state = self.lock();
@@ -920,7 +976,9 @@ impl PartCheck {
             .ok_or_else(not_whole)?;
         self.upload.note(self.index, hashes)
     }
+}
 
+impl PartCheck {
     fn lock(&self) -> MutexGuard<'_, Option<Reading>> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -931,7 +989,7 @@ fn over() -> CoreError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::drive::content_reading::tests::{listed, CHUNK};
     use crate::*;
@@ -957,6 +1015,42 @@ mod tests {
         let VersionContext { workspace_id, object_id, .. } = at();
         let thumbnail = (thumbnail > 0).then(|| random(thumbnail));
         UploadFile { workspace_id, object_id, plaintext_size: size as u64, thumbnail, part_hashes: None }
+    }
+    /* An upload whose `count` parts are sealed as far as anybody can tell: for what comes after the sealing. */
+    fn sealed_parts(upload: &UploadSealer) {
+        for index in 0..upload.layout().chunk_count {
+            let part = random(32);
+            upload.note(index, PartHashes { sha256: hash(&part), md5: Md5::digest(&part).into() }).unwrap();
+        }
+    }
+    /* With so many parts at least: padding leaves some numbers of them out. */
+    pub(crate) fn hashed_upload(least: u64) -> Arc<UploadSealer> {
+        let plaintext_size = (least - 1) * CHUNK_BYTES + 1;
+        let upload = UploadSealer::new(UploadFile { plaintext_size, ..file(0, 0) }).unwrap();
+        sealed_parts(&upload);
+        upload
+    }
+    /* An upload with all of its hashes, and the same after the app ended with the one of `lost` gone. */
+    pub(crate) fn resumed_without(
+        count: u64,
+        lost: u64,
+        recorded: bool,
+    ) -> (Arc<UploadSealer>, Arc<UploadSealer>) {
+        let size = hashed_upload(count).content.plaintext_size;
+        let part_hashes = recorded.then(|| random(size.div_ceil(CHUNK_BYTES) as usize * CHUNK_HASH_BYTES));
+        let upload =
+            UploadSealer::new(UploadFile { plaintext_size: size, part_hashes, ..file(0, 0) }).unwrap();
+        sealed_parts(&upload);
+        let key = vec![9; 32];
+        let kept = upload.keep(key.clone(), place()).unwrap();
+        let others = (0..count).filter(|index| *index != lost).collect();
+        let piece = upload.keep_hashes(key.clone(), place(), 0, others).unwrap();
+        (upload, UploadSealer::resume(key, place(), kept, vec![piece]).unwrap())
+    }
+    /* Seals a part of `upload` again, as it was in `whole`. */
+    pub(crate) fn seal_as(whole: &UploadSealer, upload: &UploadSealer, index: u64) {
+        let hashes = whole.lock().sealed[&index];
+        upload.note(index, hashes).unwrap();
     }
     fn recorded(plain: &[u8], thumbnail: usize) -> Arc<UploadSealer> {
         let part_hashes = Some(plain.chunks(CHUNK).flat_map(hash).collect());
@@ -1164,21 +1258,23 @@ mod tests {
     fn kept_hashes_are_read_as_far_as_they_are_this_uploads_and_in_order() {
         let account_key = vec![9; 32];
         let plain = random(3 * CHUNK + 5000);
-        let made = |elsewhere: &WaitingPlace| {
+        let made = || {
             let upload = recorded(&plain, 0);
             let kept = upload.keep(account_key.clone(), place()).unwrap();
             let piece = |index: u64| {
                 upload.part(index, bytes_of(&plain, index)).unwrap();
-                upload.keep_hashes(account_key.clone(), elsewhere.clone(), index as u32, vec![index]).unwrap()
+                upload.keep_hashes(account_key.clone(), place(), index as u32, vec![index]).unwrap()
             };
             let pieces: Vec<_> = (0..3).map(piece).collect();
             (upload, kept, pieces)
         };
-        let (upload, kept, pieces) = made(&place());
+        let (upload, kept, pieces) = made();
         let [a, b, c] = [0, 1, 2].map(|n: usize| pieces[n].clone());
         // The same file, account, drive and version, but another upload.
-        let (_, _, foreign) = made(&place());
-        let (_, _, moved) = made(&WaitingPlace { version_id: at().node_id, ..place() });
+        let (_, _, foreign) = made();
+        // And this very one, as another version's.
+        let elsewhere = WaitingPlace { version_id: at().node_id, ..place() };
+        let moved = upload.keep_hashes(account_key.clone(), elsewhere, 1, vec![1]).unwrap();
         let mut damaged = b.clone();
         damaged[30] ^= 1;
         for (pieces, holds) in [
@@ -1187,7 +1283,7 @@ mod tests {
             (vec![a.clone(), c.clone()], 1),
             (vec![a.clone(), a.clone(), c.clone()], 1),
             (vec![a.clone(), foreign[1].clone(), c.clone()], 1),
-            (vec![a.clone(), moved[1].clone(), c.clone()], 1),
+            (vec![a.clone(), moved, c.clone()], 1),
             (vec![a.clone(), damaged, c.clone()], 1),
             (vec![a.clone(), b[..b.len() - 1].to_vec()], 1),
             (vec![a.clone(), b.clone(), vec![]], 2),

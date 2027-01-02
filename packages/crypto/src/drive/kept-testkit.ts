@@ -8,11 +8,11 @@ import {
     metadataContext,
     rekeyEnvelope,
     sealMetadata,
-    sealVersion,
     wrapNodeKey,
     wrapPreviousRootKey,
 } from './drive';
 import type { KeptInput, KeptItem } from './kept';
+import { sealVersionRecord } from './stored-content';
 import type { LookInput, LookItem, LookVersion } from './look';
 import type { ReplacedInput, ReplacedItem, ReplacedPart } from './replaced';
 
@@ -38,6 +38,8 @@ export const [OWNER, CAROL, DAVE] = ['owner', 'carol', 'dave'].map(idOf) as [
     string,
     string,
 ];
+
+const A_FILE = { plaintextSize: 5, thumbnailBytes: 0, thumbnailHash: null };
 
 type Step = KeptInput['page']['steps'][number];
 type Key = KeptItem['keys'][number];
@@ -329,26 +331,21 @@ export async function keptDrive(label: string, options: { family?: boolean } = {
     async function version(
         node: Held,
         name: string,
-        sealed: { key?: Uint8Array; envelope?: string } = {},
+        sealed: { key?: Uint8Array; envelope?: string; suite?: number } = {},
     ) {
+        const { suite = CONTENT_SUITE } = sealed;
         const id = idOf(`${label} ${name} version`);
         const objectId = idOf(`${label} ${name} object`);
         const contentKeyEnvelope =
             sealed.envelope ??
             encode(
-                await sealVersion(
-                    { contentKey: keyOf(`${label} ${name}`), plaintextSize: 5, thumbnailBytes: 0 },
+                await sealVersionRecord(
+                    { ...A_FILE, contentKey: keyOf(`${label} ${name}`), suite },
                     sealed.key ?? node.nowKey,
-                    {
-                        workspaceId,
-                        nodeId: node.id,
-                        versionId: id,
-                        objectId,
-                        suite: CONTENT_SUITE,
-                    },
+                    { workspaceId, nodeId: node.id, versionId: id, objectId },
                 ),
             );
-        const made: LookVersion = { id, objectId, contentSuite: CONTENT_SUITE, contentKeyEnvelope };
+        const made: LookVersion = { id, objectId, contentSuite: suite, contentKeyEnvelope };
         node.versions.push(made);
         return made;
     }
@@ -464,12 +461,11 @@ export async function keptDrive(label: string, options: { family?: boolean } = {
     async function record(node: Held, version: LookVersion, contentKey: Uint8Array) {
         const { id: versionId, objectId, contentSuite: suite } = version;
         return encode(
-            await sealVersion({ contentKey, plaintextSize: 5, thumbnailBytes: 0 }, node.nowKey, {
+            await sealVersionRecord({ ...A_FILE, contentKey, suite }, node.nowKey, {
                 workspaceId,
                 nodeId: node.id,
                 versionId,
                 objectId,
-                suite,
             }),
         );
     }

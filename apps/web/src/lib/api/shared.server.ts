@@ -882,6 +882,9 @@ export const identitySchema = t.Union([
     }),
 ]);
 
+/* Of the account key that what a request brings is sealed under. */
+export const accountKeyVersionSchema = t.Integer({ minimum: 1, maximum: 2147483646 });
+
 /* The settings key wrapped under the account root: a 24-byte nonce and the 48-byte sealed key. */
 export const settingsKeySchema = t.Object({
     nonce: t.String({ minLength: 32, maxLength: 32, pattern: '^[A-Za-z0-9_-]+$' }),

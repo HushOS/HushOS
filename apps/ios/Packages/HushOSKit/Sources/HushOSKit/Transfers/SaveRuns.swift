@@ -141,16 +141,12 @@ public struct SaveRunRow: Codable, Equatable, Sendable {
      * a Delete chosen from an older read finds it kept and removes nothing.
      */
     public var chosen: String?
-    /* How many items the folders it names held when a later look found them: the row is offered again with it. */
-    public var holds: Int?
     /*
      * The folders the run saves into (its targets), where every one of its nodes is made. Someone who isn't a member of the
      * space hears "not found" for an item out of reach as for one not there: only while each of these is still found is such
      * an answer taken for gone.
      */
     public var destinations: [String]?
-    /* One folder of `holds` was found but its items couldn't be counted (in the Trash): never offered as empty. */
-    public var uncounted: Bool?
     /*
      * What each of its nodes is, by id: itself and all the run put below it, as made (the core's `madeWith`), for a clean-up
      * to delete forever that and nothing more. One with none is only ever put in the Trash.
@@ -182,12 +178,6 @@ extension Made: @retroactive Codable {
         try held.encode(count, forKey: .count)
         try held.encode(digest, forKey: .digest)
     }
-}
-
-/* What a look at a folder found: how many items it holds, or that it is there and its items can't be counted (in the Trash). */
-public enum FolderCount: Equatable, Sendable {
-    case items(Int)
-    case uncounted
 }
 
 /*
@@ -529,11 +519,10 @@ public protocol SaveRunWriter: Sendable {
     /* `file` as the server lists its folder now (its keys after a key change), or nil when it is no longer there. */
     func fresh(_ file: Opened, in folder: Opened) async throws -> Opened?
     /*
-     * How many items the folder `id` holds now (`.uncounted` when it is there but its items can't be listed: in the Trash),
-     * or nil when it isn't there; throws when there was no answer, or the session (`stillOn`, asked before every page)
-     * ended. Only looks: an answered "delete" waiting for a folder never deletes one found.
+     * Whether the folder `id` is there now, in the Trash included; throws when there was no answer, or the session
+     * (`stillOn`) ended. Only looks: an answered "delete" waiting for a folder never deletes one found.
      */
-    func lookFolder(_ id: String, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> FolderCount?
+    func isThere(_ id: String, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> Bool
     /* `id` as the server lists it in `folder` now, or nil: a creation answered 409 for its own id. */
     func listed(_ id: String, in folder: Opened) async throws -> Opened?
     /* `folder` and the chain above it as the server holds them now (a family's checked again first), to seal afresh under. */
@@ -550,8 +539,8 @@ public protocol SaveRunWriter: Sendable {
     /* `told`: each item this very request moved, and when. */
     func trash(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool,
                told: @escaping @Sendable (String, String) -> Void) async throws -> [String: SaveItemFate]
-    /* `made`: what the run made of each and when it trashed it, deleted only while both are still so; nil when the person asked for all in them to go. */
-    func purge(_ ids: [String], as made: [String: MadeAndTrashed]?, in workspaceId: String,
+    /* `made`: what the run made of each and when it trashed it, deleted only while both are still so. */
+    func purge(_ ids: [String], as made: [String: MadeAndTrashed], in workspaceId: String,
                while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate]
     /* Whether the server lets this person delete forever there: a member (their own Drive, a family's folder). */
     /* Nil when that isn't known (no answer, or a family folder whose family hasn't synced yet): the row is kept, asked again later. */
@@ -858,8 +847,8 @@ public enum SaveRuns {
     /*
      * A row with nothing made: its uploads aborted, and it goes once none is left without an answer. An answered "delete"
      * waiting for folders that may still land: only looked for. One found is never deleted unasked, days later and perhaps
-     * filled since: the answer goes and the row is offered again with what it holds. None found once creationSettle has
-     * passed: never made, and the row goes. No answer: looked for again at the next open.
+     * filled since: the answer goes and the row is offered again. None found once creationSettle has passed: never
+     * made, and the row goes. No answer: looked for again at the next open.
      */
     private static func settleQuietly(_ row: SaveRunRow, writer: SaveRunWriter, journal: SaveRunJournal, now: Date) async {
         // Read again first, and again before writing: still this session's, and the row on disk still the one read
@@ -878,27 +867,16 @@ public enum SaveRuns {
             journal.swap(row, left.isEmpty ? nil : next)
             return
         }
-        var holds: Int?
-        var uncounted = false
         for id in row.nodeIds {
-            let found: FolderCount?
-            do { found = try await writer.lookFolder(id, in: row.workspaceId, while: { journal.stillOn }) } catch { return }
+            let there: Bool
+            do { there = try await writer.isThere(id, in: row.workspaceId, while: { journal.stillOn }) } catch { return }
             guard journal.live else { return }
-            switch found {
-            case nil: break
-            // Found, its items not countable (in the Trash): never said to hold nothing.
-            case .uncounted?:
-                holds = holds ?? 0
-                uncounted = true
-            case .items(let count)?: holds = (holds ?? 0) + count
-            }
-        }
-        // Compared and written in one hold of the journal's lock (swap): a Keep in between is never undone.
-        if let holds {
+            guard there else { continue }
+            // Compared and written in one hold of the journal's lock (swap): a Keep in between is never undone.
             var again = row
             again.chosen = nil
-            again.holds = holds
-            again.uncounted = uncounted ? true : nil
+            // It is there, so no longer uncertain: an answer given to an older read of the row isn't one to this.
+            again.uncertain?.removeValue(forKey: id)
             journal.swap(row, again)
             return
         }
@@ -937,9 +915,8 @@ public enum SaveRuns {
         // Nothing asked of the server once the session or account changed (a sign-out), checked before every request.
         guard journal.stillOn else { return .left }
         let mayExist = Set((row.uncertain ?? [:]).filter { now.timeIntervalSince($0.value) < creationSettle }.keys)
-        // Offered as a folder found since, with how many items it holds (`holds`): the answer was for them all.
         let cleaned = await clean(row, writer: writer, journal: journal, versions: [], completing: nil, published: nil, mayExist: mayExist,
-                                  everything: row.holds != nil || row.uncounted == true, stillOn: { journal.stillOn },
+                                  stillOn: { journal.stillOn },
                                   onTrashed: { times in
                                       var next = row
                                       next.trashed = times
@@ -956,8 +933,6 @@ public enum SaveRuns {
             answered.uploadIds = []
             answered.uncertain = (row.uncertain ?? [:]).filter { waitingOn.contains($0.key) }
             answered.chosen = "delete"
-            answered.holds = nil
-            answered.uncounted = nil
             journal.swap(row, answered)
         }
         return cleaned.cleanup
@@ -1022,12 +997,11 @@ public enum SaveRuns {
     /* Aborts every upload the row names, removes its nodes; the row goes unless something is left. */
     /*
      * `completing`: the uploads whose completion was sent (nil for an interrupted run: any may have been); only those
-     * can land after an abort that got no answer. `remains`: new files or folders that may still be there. `everything`: the
-     * person was told that all a folder holds goes with it.
+     * can land after an abort that got no answer. `remains`: new files or folders that may still be there.
      */
     static func clean(_ row: SaveRunRow, writer: SaveRunWriter, journal: SaveRunJournal, versions: Set<String>,
                       completing: Set<String>?, published: Set<String>?, asked: [String: DriveAPI.AbortFate] = [:],
-                      mayExist: Set<String> = [], everything: Bool = false, stillOn: @escaping @Sendable () -> Bool,
+                      mayExist: Set<String> = [], stillOn: @escaping @Sendable () -> Bool,
                       onTrashed: @escaping @Sendable ([String: String]) -> Void = { _ in }) async
         -> (cleanup: SaveCleanup, kept: Int, uncertain: Int, remains: SaveCleanup?, waiting: Bool, onlyWaitingOn: [String]?, held: Bool) {
         var unsettled = false
@@ -1095,7 +1069,7 @@ public enum SaveRuns {
         let notFound = SentIds()
         guard stillOn() else { return signedOutNow() }
         let discarded = await discard(row.nodeIds, in: row.workspaceId, writer: writer, notFound: notFound, stillOn: stillOn, held: held,
-                                      published: published, destinations: row.destinations ?? [], made: everything ? nil : row.made ?? [:],
+                                      published: published, destinations: row.destinations ?? [], made: row.made ?? [:],
                                       trashed: row.trashed ?? [:], onTrashed: onTrashed)
         removed = discarded == .deleted || discarded == .nothing || discarded.keeps
         guard stillOn() else { return signedOutNow() }
@@ -1122,10 +1096,10 @@ public enum SaveRuns {
         return (cleanup, kept, uncertain, remains, waiting, onlyWaitingOn, pausedHere)
     }
 
-    /* `made`: what each of `ids` is deleted as (SaveRunRow.made); nil when the person was told all in it goes. */
+    /* `made`: what each of `ids` is deleted as (SaveRunRow.made); one it doesn't name stays in the Trash. */
     static func discard(_ ids: [String], in workspaceId: String, writer: SaveRunWriter, notFound: SentIds? = nil,
                         stillOn: @escaping @Sendable () -> Bool, held: HeldFlag? = nil, published: Set<String>? = nil,
-                        destinations: [String] = [], made: [String: Made]?, trashed before: [String: String] = [:],
+                        destinations: [String] = [], made: [String: Made], trashed before: [String: String] = [:],
                         onTrashed: @escaping @Sendable ([String: String]) -> Void = { _ in }) async -> SaveCleanup {
         guard !ids.isEmpty else { return .nothing }
         do {
@@ -1174,12 +1148,10 @@ public enum SaveRuns {
             // Deleted forever only while it is still what the run made, which the server decides as it deletes it: anyone may
             // have added to it, saved over it or renamed it meanwhile, or put it back and trashed it again. What this run has no
             // record of making or trashing is never asked for.
-            let said = made.map { made in
-                Dictionary(uniqueKeysWithValues: inTrash.compactMap { id in
-                    made[id].flatMap { what in times[id].map { (id, MadeAndTrashed(made: what, trashedAt: $0)) } }
-                })
-            }
-            let going = inTrash.filter { said == nil || said?[$0] != nil }
+            let said = Dictionary(uniqueKeysWithValues: inTrash.compactMap { id in
+                made[id].flatMap { what in times[id].map { (id, MadeAndTrashed(made: what, trashedAt: $0)) } }
+            })
+            let going = inTrash.filter { said[$0] != nil }
             if going.isEmpty { return .keptInTrash }
             let purged = try await writer.purge(going, as: said, in: workspaceId, while: stillOn)
             if going.contains(where: { purged[$0] == .held }) {
@@ -1206,9 +1178,7 @@ public enum SaveRuns {
         guard !destinations.isEmpty else { return false }
         for id in destinations {
             guard stillOn() else { return false }
-            let found: FolderCount?
-            do { found = try await writer.lookFolder(id, in: workspaceId, while: stillOn) } catch { return false }
-            guard found != nil else { return false }
+            guard let there = try? await writer.isThere(id, in: workspaceId, while: stillOn), there else { return false }
         }
         return stillOn()
     }
@@ -2118,25 +2088,16 @@ extension Vault: SaveRunWriter {
     }
 
     /* From the server itself, never the catalogue (which may not have heard of a key change or another device's save yet). */
-    public func lookFolder(_ id: String, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> FolderCount? {
-        // The server's listing pages, counted as they come: nothing opened, remembered or cached here.
+    public func isThere(_ id: String, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> Bool {
+        // Only while this session lasts: a sign-out stops the look, unanswered.
+        guard stillOn() else { throw CancellationError() }
         do {
-            var items = 0
-            var after: String?
-            repeat {
-                // Each page only while this session lasts: a sign-out stops the look, unanswered.
-                guard stillOn() else { throw CancellationError() }
-                let page = try await api.children(of: id, workspaceId: workspaceId, after: after)
-                items += page.children.count
-                after = page.nextCursor
-            } while after != nil
-            return .items(items)
+            _ = try await api.children(of: id, workspaceId: workspaceId, after: nil)
+            return true
         } catch DriveAPIError.notFound {
-            return nil
+            return false
         } catch DriveAPIError.trashed {
-            // In the Trash: there, and the person decides what goes. Its items can't be listed, so how many it holds isn't
-            // known (never taken for none).
-            return .uncounted
+            return true
         }
     }
 
@@ -2271,11 +2232,10 @@ extension Vault: SaveRunWriter {
     }
 
     /* As trash: a write in its own scope, through the family's gate. */
-    public func purge(_ ids: [String], as made: [String: MadeAndTrashed]?, in workspaceId: String,
+    public func purge(_ ids: [String], as made: [String: MadeAndTrashed], in workspaceId: String,
                       while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] {
         try await deletingForGood(in: workspaceId, { stillOn() }) {
-            guard let made else { return try await purgeNow(ids, in: workspaceId, stillOn) }
-            return try await purgeMade(ids, as: made, in: workspaceId, stillOn)
+            try await purgeMade(ids, as: made, in: workspaceId, stillOn)
         }
     }
 
@@ -2297,6 +2257,10 @@ extension Vault: SaveRunWriter {
                 } catch is TrashBatch.Unsupported {
                     for id in waiting { fates[id] = .unchecked }
                     break
+                } catch is FilesWaiting {
+                    // More than this run made is in it: in the Trash for good too.
+                    for id in waiting { fates[id] = .changed }
+                    break
                 } catch DriveAPIError.held {
                     for id in waiting { fates[id] = .held }
                     break
@@ -2316,34 +2280,6 @@ extension Vault: SaveRunWriter {
                 }
                 let busy = answers.filter { if case .refused(_, "busy", _) = $0 { true } else { false } }.map(\.id)
                 waiting = busy.count < waiting.count ? busy : []
-            }
-        }
-        return fates
-    }
-
-    private func purgeNow(_ ids: [String], in workspaceId: String, _ stillOn: () -> Bool) async throws -> [String: SaveItemFate] {
-        var fates: [String: SaveItemFate] = [:]
-        for id in ids {
-            guard stillOn() else {
-                fates[id] = .refused
-                continue
-            }
-            do {
-                try await api.purge(nodeId: id, workspaceId: workspaceId)
-                remove(id, in: workspaceId)
-                fates[id] = .done
-            } catch DriveAPIError.notFound {
-                fates[id] = .gone
-            } catch DriveAPIError.held {
-                fates[id] = .held
-            } catch DriveAPIError.forbidden {
-                fates[id] = .denied
-            } catch DriveAPIError.transport(let why) {
-                throw DriveAPIError.transport(why)
-            } catch let error as CatchingUp {
-                throw error
-            } catch {
-                fates[id] = .refused
             }
         }
         return fates

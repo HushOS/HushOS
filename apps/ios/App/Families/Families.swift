@@ -110,6 +110,7 @@ extension DriveStore {
         lettingIn = nil
         letInOpening = nil
         familyStopKeys = [:]
+        standInsOffered = false
         roleChanges.reset()
         for groupId in familyStates.keys { familyGenerations.published(groupId) }
         familyRevisions = FamilyRevisions()
@@ -961,10 +962,10 @@ extension DriveStore {
     func confirmLeave(name: String) {
         guard var dialog = leaving, let plans = dialog.confirm() else { return }
         leaving = dialog
-        let groupId = dialog.groupId
+        let (groupId, told, endLinks) = (dialog.groupId, dialog.asked.told, dialog.asked.endsLinks)
         Task {
             do {
-                let outcome = try await inFamilyLanding(nil, { try await $0.leave(groupId, endsLapsed: plans) }, land: { result in
+                let outcome = try await inFamilyLanding(nil, { try await $0.leave(groupId, endsLapsed: plans, waiting: told, endLinks: endLinks) }, land: { result in
                     if case .success(.left(let removed, _)) = result { await self.landLeave(groupId, removed) }
                 })
                 guard var current = leaving, current.groupId == groupId else { return }
@@ -979,6 +980,12 @@ extension DriveStore {
                     leftFamily = LeftFamily(groupId: groupId)
                 } else {
                     leaving = current
+                    // Its plan is over by then, and is read again.
+                    if case .filesWaiting(let refusal) = outcome, refusal.planStopped {
+                        forgetPlan()
+                        accountGeneration += 1
+                        await readFamilyPlan(groupId)
+                    }
                 }
             } catch {
                 if endsSession(error) {
@@ -1536,6 +1543,7 @@ struct FamilyPage: View {
             guard let summary else { return }
             if store.manages(groupId) { await store.loadManaged(summary) } else { await store.letGoOfRemovals(summary) }
         }
+        .task(id: store.manages(groupId)) { if store.manages(groupId) { await store.noteStandIns() } }
         // The plan, with this account's own figures for what is free: again after every finished check of the family.
         .task(id: "\(summary?.state ?? "")-\(store.familyRefreshed[groupId] ?? 0)") {
             if summary?.state == "active" { await store.readFamilyPlan(groupId) }
@@ -1914,6 +1922,9 @@ struct FamilyPage: View {
                                         store.askRole(RoleAsk(groupId: groupId, member: ref, kind: .manage))
                                     }
                                 }
+                                StandInItem(groupId: groupId, view: view, member: member, ref: ref) { id in
+                                    served(id).map { FamilyMemberRef(userId: id, email: $0.email ?? "", name: $0.name) }
+                                }
                                 // Not while a handover is left half done: Finish handing over is the way on from there.
                                 if view.members.contains(where: { $0.userId.lowercased() == me && $0.roles.contains("billing") }), !member.roles.contains("billing"),
                                    FamilySync.handoverToFinish(view, me: me) == nil {
@@ -2112,9 +2123,6 @@ private struct FamilyTechnicalSheet: View {
  */
 struct LeaveFamilySheet: View {
     @Environment(DriveStore.self) private var store
-    /* What was sent through their own links into its folders and isn't added yet: nobody else can open it. Nil until known. */
-    @State private var loss: WaitingLoss?
-    @State private var tries = 0
     let name: String
     /* Route 3's members, when read: only a list naming one active member says leaving ends the family. */
     let members: [GroupDetail.Member]?
@@ -2122,10 +2130,13 @@ struct LeaveFamilySheet: View {
     var body: some View {
         let dialog = store.leaving
         let busy = dialog?.busy == true
+        let refused = dialog?.asked.before != nil
+        let ends = FamilyLeave.ends(members, refused: refused)
         VStack(alignment: .leading, spacing: Alpine.Space.s3) {
             Text("Leave \(name)?").font(Theme.Text.headline).foregroundStyle(Alpine.ink)
-            Text(FamilyLeave.body(family: name, members: members, kept: dialog.map { Offline.keeps(family: $0.groupId) } ?? false)).font(Theme.Text.callout).foregroundStyle(Alpine.ink)
-            WaitingLossLine(loss: loss, through: "your links") { tries += 1 }
+            Text(FamilyLeave.body(family: name, members: members, refused: refused, kept: dialog.map { Offline.keeps(family: $0.groupId) } ?? false)).font(Theme.Text.callout).foregroundStyle(Alpine.ink)
+            // What was sent through links into its folders and isn't added yet goes with the last one in it.
+            if ends { WaitingLossLine(loss: dialog?.asked.loss, after: dialog?.asked.before, families: true) { store.leaving?.asked.again() }.disabled(busy) }
             if let plans = dialog?.plans, !plans.isEmpty {
                 Text(FamilyLapsedPlan.endsWhenYouLeave(family: name, plans: plans)).font(Theme.Text.callout).foregroundStyle(Alpine.ink)
             }
@@ -2134,9 +2145,9 @@ struct LeaveFamilySheet: View {
             }
             Spacer(minLength: 0)
             VStack(spacing: Alpine.Space.s2) {
-                Button { store.confirmLeave(name: name) } label: { Text(busy ? "Leaving" : "Leave family").frame(maxWidth: .infinity) }
+                Button { store.confirmLeave(name: name) } label: { Text(busy ? "Leaving" : dialog?.asked.endsLinks == true ? "Turn off links and leave" : "Leave family").frame(maxWidth: .infinity) }
                     .buttonStyle(DangerCapsuleStyle())
-                    .disabled(busy || loss == nil || loss == .failed)
+                    .disabled(busy || (ends && dialog?.asked.loss == nil))
                 Button { store.dismissLeave() } label: { Text("Cancel").frame(maxWidth: .infinity) }
                     .buttonStyle(SecondaryCapsuleStyle())
                     .disabled(busy)
@@ -2145,9 +2156,10 @@ struct LeaveFamilySheet: View {
         .padding(Alpine.Space.s4)
         .presentationDetents([.medium, .large])
         .interactiveDismissDisabled(busy)
-        .task(id: tries) {
-            loss = nil
-            if let groupId = store.leaving?.groupId { loss = await store.waitingLoss(family: groupId) }
+        .task(id: ends ? dialog?.asked.tries : nil) {
+            guard ends, let asking = store.leaving, asking.asked.loss == nil else { return }
+            let loss = await store.waitingLoss(family: asking.groupId)
+            if store.leaving?.groupId == asking.groupId { store.leaving?.asked.read(loss, try: asking.asked.tries) }
         }
     }
 }

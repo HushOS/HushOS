@@ -247,11 +247,15 @@ private fun Opened(model: DriveViewModel, state: DriveState) {
                     if (owed) { model.askAboutUpdate(); return@repeatOnLifecycle }
                     // What came through links is taken in only while the app is on screen.
                     model.addLinks.takingIn.inFront = true
+                    com.hushos.app.data.TransferQueue.onScreen = true
                     try {
                         // Back in front: kept folders (shared ones too) are looked at now, not at the next tick.
                         model.onForeground()
                         while (true) { kotlinx.coroutines.delay(10_000); model.liveSync() }
-                    } finally { model.addLinks.takingIn.inFront = false }
+                    } finally {
+                        model.addLinks.takingIn.inFront = false
+                        com.hushos.app.data.TransferQueue.onScreen = false
+                    }
                 }
             }
             // Its screen takes the tabs' place once nothing is open over them: an editor, or a sheet, dialog or menu (each a
@@ -291,8 +295,8 @@ private fun Opened(model: DriveViewModel, state: DriveState) {
         // Open with leaves the viewer first: with no app for the type, the notice offering Send a copy is drawn
         // on the screen beneath, which the viewer would otherwise cover.
         MarkdownViewer(reading, close = model::closeReading, openElsewhere = {
-            model.closeReading()
             openElsewhere(context, reading.uri, reading.file, model)
+            model.closeReading()
         }, unreadable = { missing -> model.unreadable(context, reading, missing) },
             edit = com.hushos.app.ui.drive.editsReading(model, state, reading)?.let { { com.hushos.app.ui.drive.editsReading(model, model.state.value, reading)?.let { row -> model.startEditing(row) } } },
             updateOwed = model.updateOwed) {
@@ -794,6 +798,9 @@ fun NoticeBar(notice: Notice, model: DriveViewModel, modifier: Modifier = Modifi
     }
 }
 
+/* Between two asks for room, or two runs of them, with nothing of it sent. */
+private val TransferItem.roomIsMade get() = makingRoom && (waiting || fraction <= 0f)
+
 /* What kind of transfer a row is, in the board's terms: up, down, or kept on this phone. */
 private fun direction(item: TransferItem) = when (item.kind) { "keep" -> "keep"; "download" -> "down"; else -> "up" }
 
@@ -804,6 +811,7 @@ fun transferHeadline(list: List<TransferItem>, offline: Boolean): String {
     val running = list.filter { !it.done }
     if (running.isNotEmpty()) {
         if (offline && running.all { it.waiting }) return "Waiting for a connection"
+        if (running.all { it.roomIsMade }) return com.hushos.app.data.transfers.MakingRoom.WORDS
         val dirs = running.map(::direction).toSet()
         // A kept folder is one job for everything in it, named as itself.
         if (running.size == 1 && running[0].folder) return "Keeping “${running[0].name}” on this phone"
@@ -827,7 +835,10 @@ fun transferHeadline(list: List<TransferItem>, offline: Boolean): String {
 }
 
 /* A failure's reason, in words that say what to do. */
-fun transferReason(item: TransferItem): String = com.hushos.app.data.TransferQueue.reasonWords(item.message)
+fun transferReason(item: TransferItem): String =
+    // A paste's own words may name its file, which says nothing of room.
+    if (item.unpasted != null && !item.noRoom && com.hushos.app.data.TransferQueue.isNoRoom(item.message)) item.message.orEmpty()
+    else com.hushos.app.data.TransferQueue.reasonWords(item.message)
 
 /* A row's own line: waiting, how far, or how it ended. */
 private fun statusLine(item: TransferItem, offline: Boolean): String = when {
@@ -836,6 +847,7 @@ private fun statusLine(item: TransferItem, offline: Boolean): String = when {
     // A family upload waiting out a key change in its folder (FamilyUploads), as iOS and the web say it.
     // (queued again, or paused in its run between looks with nothing sent yet).
     item.keyChange && !offline && (item.waiting || item.fraction <= 0f) -> com.hushos.app.data.families.FamilyUploads.FINISHING
+    item.roomIsMade && !offline -> com.hushos.app.data.transfers.MakingRoom.WORDS
     item.waiting -> if (offline) "Waiting for a connection" else "Waiting"
     // A kept folder: how many of its files are done, the bar measuring bytes.
     item.files != null -> "${item.files.first} of ${item.files.second} files" + if (item.fraction > 0f) " · ${(item.fraction * 100).toInt()}%" else ""
@@ -930,7 +942,7 @@ fun TransferSheet(model: DriveViewModel, transfers: List<TransferItem>, offline:
             if (onlyRoom || retryable.size >= 2 || finished || running.size > 1) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (onlyRoom) Button(onClick = makeRoom) { Text("Make room") }
                 // One failed row already has its own Retry; the foot offers Retry failed from two (as iOS).
-                else if (retryable.size >= 2) SecondButton(onClick = { retryable.forEach { it.retry?.invoke() } }) { Text("Retry failed") }
+                else if (retryable.size >= 2) SecondButton(onClick = { model.goAgain(retryable) }) { Text("Retry failed") }
                 if (finished) TextButton(onClick = model::clearFinished) { Text("Clear finished") }
                 Spacer(Modifier.weight(1f))
                 if (running.size > 1) TextButton(onClick = { cancelling = running }) { Text("Cancel all", color = alpine.danger) }
@@ -990,7 +1002,7 @@ internal fun StorageFull(model: DriveViewModel, state: DriveState, waiting: List
         }
         Text(lapsed + (if (makeRoom) "$needs, and ${formatSpace(state.allowance!!.free)} is free. Trash counts too." else "$what, and $free is free. Trash and earlier versions count too."), style = MaterialTheme.typography.bodyMedium,
             color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = AlpineSpace.S3))
-        if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null) { emptying = true }
+        if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty Trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null) { emptying = true }
         if (removal != null) RoomOption(Icons.Outlined.History, "Remove earlier versions",
             if (busy == "versions") "Removing…" else if (removal.removable.bytes > 0) "Frees ${if (removal.removable.all) "" else "at least "}${formatSpace(removal.removable.bytes)}" else null, enabled = busy == null) {
             removing = removal
@@ -1006,7 +1018,12 @@ internal fun StorageFull(model: DriveViewModel, state: DriveState, waiting: List
     }
     // Some left: the sheet stays, with what is said of it.
     removing?.let { shown -> com.hushos.app.ui.account.RemoveVersionsQuestion(shown, cancel = { removing = null }) { removing = null; model.removeEarlierVersions(shown, forRoom = ids()) } }
-    if (emptying) EmptyOwnTrashQuestion(model, cancel = { emptying = false }) { asked -> emptying = false; model.emptyOwnTrash(asked, forRoom = ids()) }
+    val asking = com.hushos.app.ui.sharing.rememberAsking<com.hushos.app.ui.drive.TrashAgain>(com.hushos.app.ui.drive.TrashPlace.Mine)
+    if (emptying) EmptyOwnTrashQuestion(model, cancel = { emptying = false }) { asked -> emptying = false; model.emptyOwnTrash(asked, forRoom = ids(), asking) }
+    else (asking.question as? com.hushos.app.ui.drive.TrashAgain.Everything)?.let { refused ->
+        // Left at that, what went before the refusal made room all the same.
+        EmptyOwnTrashQuestion(model, refused, cancel = { asking.close(); if (refused.again.gone > 0) model.roomMade(refused.forRoom) }) { asked -> asking.close(); model.emptyOwnTrash(asked, forRoom = ids(), asking) }
+    }
 }
 
 @Composable

@@ -3,6 +3,7 @@ import * as groups from '@hushos/groups/server';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { closeDatabase, resetDatabase } from '../../../../../packages/db/test/helpers';
 import { deviceOf, family, type Device, type Person } from '@/lib/families/db-testkit';
+import { goneFrom } from '@/lib/groups/departures';
 import { joinStatus } from '@/lib/groups/join';
 import { markDepartedLeft, stageChange } from '@/lib/groups/outbox';
 import { continueFoldIn, removeMember, runDue } from '@/lib/groups/removal';
@@ -65,6 +66,33 @@ describe('a departure and members’ new keys, on one member list', () => {
         ];
         return () => calls.flatMap((call) => call.mock.calls.map((sent) => sent.at(-1)));
     };
+
+    test('somebody removed is gone, somebody who left once that is marked, and nobody else', async () => {
+        const f = await family();
+        const { synced } = await f.a.open(f.groupId);
+        const people = [f.alice, f.bob, f.mallory];
+        const gone = async () => {
+            const isGone = await goneFrom(f.a.ctx, f.groupId);
+            return people.map(({ userId }) => isGone(userId));
+        };
+        expect(await gone()).toEqual([false, false, false]);
+        expect(
+            await removeMember(f.a.ctx, f.groupId, { confirmed: entryOf(synced.view, f.bob) }),
+        ).toEqual({ status: 'removed' });
+        expect(await gone()).toEqual([false, true, false]);
+        await groups.leave(f.mallory.userId, f.groupId);
+        expect(await gone()).toEqual([false, true, false]);
+        expect((await work(f.a, f.groupId)).done).toContain('mark-left');
+        expect(await gone()).toEqual([false, true, true]);
+    });
+
+    test('a member who doesn’t manage the family, or is out of it, says of nobody that they are gone', async () => {
+        const f = await family();
+        const { synced } = await f.a.open(f.groupId);
+        await expect(goneFrom(f.m.ctx, f.groupId)).rejects.toThrow('manages');
+        await removeMember(f.a.ctx, f.groupId, { confirmed: entryOf(synced.view, f.bob) });
+        await expect(goneFrom(f.b.ctx, f.groupId)).rejects.toThrow();
+    });
 
     test('the only manager’s own new keys', async () => {
         const f = await family();

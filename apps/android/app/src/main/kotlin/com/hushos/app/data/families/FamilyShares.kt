@@ -1332,15 +1332,29 @@ internal const val MANAGERS_ONLY = "Only someone who manages the family can chan
  * is. Only a manager: refused here before anything is staged, and by the core too. A list carrying a policy this app
  * doesn't know is never changed here. Another manager's change first (`stale`) is built over, three times at most.
  */
-fun FamilySync.setSharing(summary: GroupSummary, to: SharingPolicy): PolicyEnd = exclusive(summary.id) {
+fun FamilySync.setSharing(summary: GroupSummary, to: SharingPolicy): PolicyEnd =
+    changePolicies(summary) { if (it.sharing == to) null else mapOf("sharing" to sharingPolicyValue(to)) }
+
+/* Nothing to sign: the list says so already, by another manager or by this change, whose answer was lost. */
+private class AlreadySet : Exception()
+
+/*
+ * A settings change: `changes` says what, asked of the very list it is signed over, each time it is made; null where that is
+ * so already. `StageRefused` refuses it in its words.
+ */
+internal fun FamilySync.changePolicies(summary: GroupSummary, changes: (FamilyView) -> Map<String, String>?): PolicyEnd = exclusive(summary.id) {
     notMemberLetsGo(summary.id, { PolicyEnd.Wiped }) {
         repeat(3) {
-            val staged = stageCall(summary) { view, revision, _ ->
-                val me = view.members.firstOrNull { it.userId.equals(userId, ignoreCase = true) }
-                if (me == null || "members" !in me.roles) throw StageRefused(MANAGERS_ONLY)
-                if (view.unknownPolicies) throw StageRefused(UPDATE_TO_CHANGE)
-                ledger.policiesBody(vault.ownIdentities(), com.hushos.app.data.account.Auth.identity(vault.context, vault.api.session), summary.id,
-                    revision, mapOf("sharing" to sharingPolicyValue(to)))
+            val staged = try {
+                stageCall(summary) { view, revision, _ ->
+                    val me = view.members.firstOrNull { it.userId.equals(userId, ignoreCase = true) }
+                    if (me == null || "members" !in me.roles) throw StageRefused(MANAGERS_ONLY)
+                    if (view.unknownPolicies) throw StageRefused(UPDATE_TO_CHANGE)
+                    ledger.policiesBody(vault.ownIdentities(), com.hushos.app.data.account.Auth.identity(vault.context, vault.api.session), summary.id,
+                        revision, changes(view) ?: throw AlreadySet())
+                }
+            } catch (_: AlreadySet) {
+                return@notMemberLetsGo PolicyEnd.Landed
             }
             val sent = when (staged) {
                 is Staged.Call -> try {
@@ -1661,15 +1675,14 @@ fun familyShareMark(verified: Boolean?): String? = if (verified == false) "Unver
 const val SHARE_TO_MEMBER = "They’re in your family, so they can already open this."
 const val SHARED_BY_OTHER = "Someone in your family already shared this with them. Only they or a family manager can change it."
 
-/* The server's caps on one item: 1,000 active shares and 1,000 active links (409 `too-many-shares`, `too-many-links`). */
+/* The server's caps: 1,000 active shares on one item (409 `too-many-shares`), and on links, of an item or a whole family (`too-many-links`): it says which. */
 const val TOO_MANY_SHARES = "It’s shared with as many people as it can be. Stop sharing with someone first."
-const val TOO_MANY_LINKS = "This has as many links as it can have. Turn one off first."
 
 fun familyShareRefusal(error: ApiError): Exception? = when {
     error.status != 409 -> null
     error.code == "member" -> com.hushos.app.data.drive.Refused("Nothing was shared", SHARE_TO_MEMBER)
     error.code == "shared-by-other" -> com.hushos.app.data.drive.Refused("Nothing was shared", SHARED_BY_OTHER)
     error.code == "too-many-shares" -> com.hushos.app.data.drive.Refused("Nothing was shared", TOO_MANY_SHARES)
-    error.code == "too-many-links" -> com.hushos.app.data.drive.Refused("No link was made", TOO_MANY_LINKS)
+    error.code == "too-many-links" -> com.hushos.app.data.drive.Refused("No link was made", error.message ?: "Turn a link off first.")
     else -> null
 }

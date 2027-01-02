@@ -214,6 +214,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 
 The rules are in `docs/families-clients.md`, "The stand-in".
 
+- Naming one: `changeStandIn` (`data/families/FamilyStandIn.kt`) over `changePolicies`, which the sharing setting goes through too. The row's entry and the question's words are in `ui/families/StandIn.kt`. Tests: `StandInTest`, `StandInMenuTest`.
 - `data/families/Here.kt` (`Here`, `HereFamilies`) holds one act at a time and says "I'm here". `data/families/NewestList.kt` holds the newest list, in the session's `FamilySessionState`, which all its vaults share: the app's, a transfer job's and the Files app's.
 - The acts all go through `DriveViewModel.personCame`: `MainActivity.onStart` when `Foreground.entered` says that the app was away (a rotation isn't), `unlock`, a sign-in by hand (`cameIn`), a tapped notice. The Files app's and the share sheet's unlocks don't come there.
 - Its clock is `elapsedRealtime`: `System.nanoTime` stands still while the phone sleeps, and an act would hold for longer than its ten minutes.
@@ -494,9 +495,10 @@ Then the family's own key: with nothing else due and no folder's key change runn
 - `gather` puts route 29's top folder, as a walk maps it (`rotating`), under the next key version. Its shares and links go whole, with their records (`AreaRotation.familyShares`), and `family-shares` is among the documents carried.
 - The epoch is drawn after it was read (`Vault.drawFamilyEpoch`, a family write decided at its entry).
 - Document kinds come from `folderKinds`, the one answer for staging, rebuilds and rechecks:
-    - `tags`;
+    - `tags`, `family-shares` and `add-links`;
     - every kind the call's rotation of that folder already carries;
     - any kind a 409 names. A kind once named is never dropped by a later rebuild or recheck.
+- The version of `add-links` this phone keeps is `LinksSeen` (`<user>_<workspace>.links-seen` among the family records), by [the shared rule](../../../docs/families-clients.md#the-folders-links-for-adding-files): read first in `gather`, raised after each `build` of the staging gate and each rebuild, a failed one too.
 - Live folders are the committed chain's (`FamilySync.liveAreas`), never route 25's list.
 - The rotating builders get `Vault.accountKeyVersion()`, never the identity's.
 

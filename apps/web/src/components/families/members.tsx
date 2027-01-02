@@ -70,6 +70,7 @@ import { SeatHelp, SeatNote } from './family-billing';
 import { FamilyCheckDialog, type FamilyMemberRef } from './family-check';
 import { activeEntry, type FamilyEntry } from '@/lib/groups/kept-removals';
 import { RemoveDialog } from './remove-dialog';
+import { StandInItem, StandInQuestion, useStandIn } from './stand-in';
 
 /*
  * The family page's three lists (docs/optional-verification.md 6.8, 6.9): who
@@ -866,6 +867,16 @@ export function MemberList({
     const rolesOf = (member: FamilyMember, at: GroupView | null = view): GroupRole[] =>
         (at?.members.find((entry) => entry.userId === member.userId)?.roles ??
             member.roles) as GroupRole[];
+    const standIn = useStandIn({
+        userId,
+        groupId,
+        family,
+        members,
+        names,
+        view,
+        manager,
+        onBusy: setBusy,
+    });
     // The organizer first, then everyone else in the order the server gives.
     const organizer = (member: FamilyMember) => (rolesOf(member).includes('billing') ? 0 : 1);
     const active = members
@@ -1130,6 +1141,11 @@ export function MemberList({
                                                         Let them manage the family
                                                     </DropdownMenuItem>
                                                 ))}
+                                            <StandInItem
+                                                standIn={standIn}
+                                                member={member}
+                                                checking={checking}
+                                            />
                                             {manager &&
                                                 iAmOrganizer &&
                                                 !roles.includes('billing') && (
@@ -1211,6 +1227,7 @@ export function MemberList({
                     )}
                 </AlertDialogContent>
             </AlertDialog>
+            <StandInQuestion standIn={standIn} family={family} checking={checking} />
             {checkingWith && (
                 <FamilyCheckDialog
                     userId={userId}

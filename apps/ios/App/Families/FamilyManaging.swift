@@ -69,8 +69,10 @@ struct DeleteFolderAsk: Identifiable, Equatable {
     let workspaceId: String
     let name: String
     let family: String
-    /* What was sent through this person's links into it and isn't added yet, read as it was asked. */
-    var loss: WaitingLoss = .known(0)
+    /* What was sent through links into it and isn't added yet, read as it was asked. */
+    var loss: WaitingLoss = .nothing
+    /* The server refused the last answer, for what came in since. */
+    var after: AskedAgain?
     var id: String { "\(groupId)|\(workspaceId)" }
 }
 
@@ -92,12 +94,14 @@ struct ManageChangeAsk: Identifiable {
 }
 
 /* A manager's role change of someone (the web's MemberList menu), and the handover's last step left half done. */
-enum RoleKind: Equatable { case manage, stop, organizer, finish }
+enum RoleKind: Equatable { case manage, stop, organizer, finish, standIn, noStandIn }
 
 struct RoleAsk: Identifiable, Equatable {
     let groupId: String
     let member: FamilyMemberRef
     let kind: RoleKind
+    /* Whom `standIn` replaces, as the question says. */
+    var replaces: FamilyMemberRef?
     var id: String { "\(groupId)|\(member.userId.lowercased())|\(kind)" }
 }
 
@@ -252,6 +256,8 @@ extension DriveStore {
                     case .stop: return try await sync.changeRole(summary, userId: person, first: who, change: .take)
                     case .organizer: return try await sync.handOver(summary, to: person, first: who, names: names)
                     case .finish: return try await sync.finishHandingOver(summary, to: person, first: who, names: names)
+                    case .standIn: return try await sync.changeStandIn(summary, .name(person, replaces: ask.replaces?.userId), names: names)
+                    case .noStandIn: return try await sync.changeStandIn(summary, .stop(person), names: names)
                     }
                 })
             } catch {
@@ -284,6 +290,8 @@ extension DriveStore {
             case .manage: notify("\(who) can manage the family")
             case .stop: notify("\(who) no longer manages the family")
             case .organizer, .finish: notify("\(who) is the organizer")
+            case .standIn: notify("\(who) is the stand-in")
+            case .noStandIn: notify("\(who) is no longer the stand-in")
             }
         case .pending(let reason): notify("Saved on this device. \(reason)")
         case .refused(let words), .waiting(let words): notify("Couldn’t change that. \(words)")
@@ -637,6 +645,8 @@ extension DriveStore {
                 case .refused(let words):
                     creatingFolder?.busy = false
                     creatingFolder?.error = words
+                // Only said of a deletion.
+                case .filesWaiting: creatingFolder?.busy = false
                 case .wiped:
                     creatingFolder = nil
                     await refreshFamilies(force: true, session: session)
@@ -710,13 +720,14 @@ extension DriveStore {
 
     /*
      * Delete family folder, as the session's own work: said once it lands, kept on this phone when no answer came, its
-     * refusal said; the family is read again so the row goes.
+     * refusal said; the family is read again so the row goes. Refused for files that came in through links since, `asking` puts
+     * the question again, or can't.
      */
-    func deleteFamilyFolder(_ ask: DeleteFolderAsk) {
+    func deleteFamilyFolder(_ ask: DeleteFolderAsk, asking: @escaping (DeleteFolderAsk) -> Bool) {
         guard let summary = familyList?.first(where: { $0.id == ask.groupId }), let session = beginSession() else { return }
         Task {
             do {
-                let answer = try await familyChange(session, of: summary.id, { try await $0.deleteFolder(summary, workspaceId: ask.workspaceId) })
+                let answer = try await familyChange(session, of: summary.id, { try await $0.deleteFolder(summary, workspaceId: ask.workspaceId, waiting: ask.loss.told) })
                 // What the gate's kept calls came to, before this one's own words.
                 await sayKeptEnds(session)
                 guard current(session), case .answered(let end) = answer else { return }
@@ -728,6 +739,10 @@ extension DriveStore {
                     notify("Saved on this phone. \(words)")
                 case .refused(let words):
                     notify("Couldn’t delete “\(ask.name)”. \(words)")
+                case .filesWaiting(let refusal):
+                    var again = ask
+                    (again.loss, again.after) = (.of(refusal.waiting), AskedAgain(refusal, told: ask.loss.told))
+                    if !asking(again) { notify("Couldn’t delete “\(ask.name)”. \(AddLinkWords.moreCame)") }
                 case .wiped:
                     await refreshFamilies(force: true, session: session)
                 }
@@ -1190,6 +1205,7 @@ struct LetInDialog: ViewModifier {
 /* What the family page adds for its managers: the dialogs, the changed-account steps and the notices to read. */
 struct FamilyManageDialogs: ViewModifier {
     @Environment(DriveStore.self) private var store
+    @State private var onScreen = false
     let groupId: String
     /* Whether the page is the one on screen: only it presents (FamilyPage.shown). */
     let shown: Bool
@@ -1211,16 +1227,20 @@ struct FamilyManageDialogs: ViewModifier {
             } message: { ask in
                 Text("They’ll need a new invitation to join \(ask.family).")
             }
-            .alert(store.deletingFolder.map { "Delete “\($0.name)”?" } ?? "",
-                   isPresented: Binding(get: { shown && store.deletingFolder?.groupId == groupId }, set: { if !$0 { store.deletingFolder = nil } }),
-                   presenting: store.deletingFolder) { ask in
-                if ask.loss == .failed { Button("Try again") { store.askDeleteFolder(ask) } } else {
-                    Button("Delete", role: .destructive) { store.deleteFamilyFolder(ask) }
+            .alert(store.deletingFolder.what.map { "Delete “\($0.name)”?" } ?? "",
+                   isPresented: Binding(get: { shown && store.deletingFolder.shown && store.deletingFolder.what?.groupId == groupId }, set: { if !$0 { store.deletingFolder.shown = false } }),
+                   presenting: store.deletingFolder.what) { ask in
+                if ask.loss == .failed { Button("Try again") { store.askDeleteFolder(ask) } } else if ask.loss.isKnown {
+                    Button("Delete", role: .destructive) {
+                        store.deleteFamilyFolder(ask) { onScreen && store.deletingFolder.follow($0) }
+                    }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { ask in
-                Text(["Everyone in \(ask.family) loses it now, and it can’t be restored. Copies people kept stay with them.", ask.loss.words("your links")].compactMap(\.self).joined(separator: " "))
+                Text(["Everyone in \(ask.family) loses it now, and it can’t be restored. Copies people kept stay with them.", ask.loss.words(after: ask.after)].compactMap(\.self).joined(separator: " "))
             }
+            .onAppear { onScreen = true }
+            .onDisappear { onScreen = false }
             .alert(store.cancellingInvitation.map { $0.invitation.email.isEmpty ? "Cancel this invitation?" : "Cancel the invitation to \($0.invitation.email)?" } ?? "",
                    isPresented: Binding(get: { shown && store.cancellingInvitation?.groupId == groupId }, set: { if !$0 { store.cancellingInvitation = nil } }),
                    presenting: store.cancellingInvitation) { ask in
@@ -1261,6 +1281,9 @@ struct FamilyRoleDialogs: ViewModifier {
         case .manage: return "Let \(who) manage the family?"
         case .stop: return "Stop \(who) managing the family?"
         case .organizer, .finish: return "Make \(who) the organizer?"
+        case .standIn: return "Make \(who) the stand-in?"
+        // Never asked (stopStandIn).
+        case .noStandIn: return ""
         }
     }
 
@@ -1270,6 +1293,10 @@ struct FamilyRoleDialogs: ViewModifier {
         case .manage: return "\(who) can invite people, let them in and change who manages \(family)."
         case .stop: return "\(who) keeps the family folders, but can’t change who’s in \(family) any more."
         case .organizer, .finish: return "\(who) takes over the family’s billing."
+        case .standIn:
+            let replaced = ask.replaces.map { " \(who) replaces \(firstName($0.name))." } ?? ""
+            return "\(who) can ask to take over. If nobody who manages \(family) opens HushOS in the 30 days after that, \(who) can manage it. Everyone in the family sees this.\(replaced)"
+        case .noStandIn: return ""
         }
     }
 
@@ -1278,6 +1305,7 @@ struct FamilyRoleDialogs: ViewModifier {
         case .manage: return "Let them manage"
         case .stop: return "Stop managing"
         case .organizer, .finish: return "Make organizer"
+        case .standIn, .noStandIn: return "Make stand-in"
         }
     }
 
