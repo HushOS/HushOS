@@ -468,6 +468,10 @@ struct StorageFullSheet: View {
     /* Only once it is known whether they take any. */
     private var versions: EarlierVersions.Asked? { allowance.flatMap { breakdown?.asked(toFreeRoomOf: $0) } }
 
+    private var needed: Int64 { waiting.compactMap(\.needs).reduce(0, +) }
+    /* Room came from elsewhere since: nothing needs to go, only to be sent again. */
+    private var enough: Bool { needed > 0 && (allowance?.free ?? 0) >= needed }
+
     private var nothingToFree: Bool { trash == 0 && versions == nil && breakdown != nil && allowance != nil }
 
     /* What was pressed, with what it said then. */
@@ -499,7 +503,7 @@ struct StorageFullSheet: View {
                             .disabled(busy != nil).alpineRow()
                     }
                 } footer: {
-                    if nothingToFree {
+                    if nothingToFree, !enough {
                         Text("Move files you don’t need to the Trash, empty it, then try again.").foregroundStyle(Alpine.inkMuted)
                     }
                 }
@@ -511,7 +515,7 @@ struct StorageFullSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Not now") { dismiss() } }
                 // Room may have come from elsewhere: this deletes nothing.
-                if (nothingToFree || unsettled) && !waiting.isEmpty {
+                if (nothingToFree || unsettled || enough) && !waiting.isEmpty {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Try again") {
                             send(waiting)
@@ -542,12 +546,11 @@ struct StorageFullSheet: View {
     private var explanation: String {
         // What the server checks uploads against (StorageAllowance.free), never quota less used.
         let free = allowance.map { formatSpace($0.free) + ($0.pool == nil ? "" : " in the family’s storage") } ?? "little room"
-        let needed = waiting.compactMap(\.needs).reduce(0, +)
         let what = waiting.count == 1 ? "“\(waiting[0].name)”" : waiting.isEmpty ? "This upload" : "These \(waiting.count) files"
         let needs = needed > 0 ? " need\(waiting.count == 1 ? "s" : "") \(formatSpace(needed))," : " doesn’t fit, "
         // A plan whose payment failed, or that is paused, is why the room is Free's: said first (never while pooled).
         let lapsed = allowance.flatMap { PlanDisplay(allowance: $0, billing: billing).lapsed }.map { $0.room + " " } ?? ""
-        return "\(lapsed)\(what)\(needs) and \(free) is free. \(makeRoom ? "Trash counts too." : "Trash and earlier versions count too.")"
+        return "\(lapsed)\(what)\(needs) and \(free) is free.\(enough ? "" : makeRoom ? " Trash counts too." : " Trash and earlier versions count too.")"
     }
 
     private func option(_ symbol: String, _ title: String, _ detail: String) -> some View {
