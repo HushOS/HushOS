@@ -553,7 +553,7 @@ export function ImageEditor({
                 return;
             }
             try {
-                reader = openReader(file, true);
+                reader = openReader(file, true, true);
                 const { bytes } = await readAll(
                     reader,
                     IMAGE_EDIT_MAX_BYTES + 1,

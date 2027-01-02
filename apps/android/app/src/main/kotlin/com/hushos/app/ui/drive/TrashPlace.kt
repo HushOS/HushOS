@@ -1,11 +1,13 @@
 package com.hushos.app.ui.drive
 
 import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.FilesWaiting
 import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.TrashItem
 import com.hushos.app.data.vault.TrashList
+import com.hushos.app.ui.sharing.AskedAgain
 
 /*
  * One Trash for My files and for the family folders (TrashScreen): what differs between them is the place, given to the
@@ -52,6 +54,16 @@ data class TrashState(
     }
 }
 
+/* The question after one whose answer the server refused, for the files that came in meanwhile. */
+sealed interface TrashAgain {
+    val again: AskedAgain
+
+    /* About the rows it refused. */
+    data class Rows(val rows: List<TrashItem>, override val again: AskedAgain) : TrashAgain
+    /* About My files' Trash, whole. `upTo`: the mark of the refused emptying; `forRoom`: the uploads that waited for it. */
+    data class Everything(val upTo: String?, override val again: AskedAgain, val forRoom: Set<String>) : TrashAgain
+}
+
 /* Why a row can't be restored or deleted on this phone. */
 enum class TrashRefused {
     /* Its folder's keys changed: opening the folder checks them again. */
@@ -69,6 +81,8 @@ object TrashRuns {
         data class Failed(val reason: String) : Sent
         /* No network: every later request would fail the same way, so none is sent. */
         data class Offline(val reason: String) : Sent
+        /* More files wait in it, sent through links, than was told: nothing of it went, and whoever asked is asked again. */
+        data class Waiting(val refusal: FilesWaiting) : Sent
         data object Stopped : Sent
     }
 
@@ -101,6 +115,8 @@ object TrashRuns {
                 Sent.Done -> { back.add(row); if (toTop) moved.add(row); landed(row) }
                 is Sent.Failed -> failed.add(row to sent.reason)
                 is Sent.Offline -> { failed.add(row to sent.reason); offline = sent.reason }
+                // Said of no restore.
+                is Sent.Waiting -> failed.add(row to (sent.refusal.says ?: "Try again."))
                 Sent.Stopped -> return Restored(back, moved, failed, false, stopped = true)
             }
         }
@@ -113,31 +129,41 @@ object TrashRuns {
         return rows.filterNot { it.inside(ids) }
     }
 
-    /* `gone`: every row given that is deleted now, those inside a deleted folder included. */
-    data class Purged(val gone: Set<String>, val reason: String?, val stopped: Boolean)
+    /*
+     * `gone`: every row given that is deleted now, those inside a deleted folder included. `kept`: those the server refused for what
+     * came in since the question, and with each what is inside it; `refusals`: what it said of them.
+     */
+    data class Purged(val gone: Set<String>, val reason: String?, val stopped: Boolean, val kept: Set<String> = emptySet(), val refusals: List<FilesWaiting> = emptyList()) {
+        /* What didn't go for any other reason. */
+        fun failed(rows: List<TrashItem>): Int = rows.count { it.item.id !in gone && it.item.id !in kept }
+    }
 
-    /* Deletes rows forever one after another; `starting` hears each request's row before it goes, `landed` what went with it. */
+    /* Deletes rows forever one after another, a refused one among them too; `starting` hears each request's row before it goes, `landed` what went with it. */
     suspend fun purge(
         rows: List<TrashItem>, starting: (row: TrashItem, done: Int, of: Int) -> Unit = { _, _, _ -> }, landed: (Set<String>) -> Unit = {},
         send: suspend (TrashItem) -> Sent,
     ): Purged {
         val gone = HashSet<String>()
+        val kept = HashSet<String>()
+        val refusals = ArrayList<FilesWaiting>()
         var reason: String? = null
         val tops = tops(rows)
+        fun with(row: TrashItem) = rows.filter { it.item.id == row.item.id || it.inside(setOf(row.item.id)) }.map { it.item.id }.toSet()
         for ((index, row) in tops.withIndex()) {
             starting(row, index, tops.size)
             when (val sent = send(row)) {
                 Sent.Done -> {
-                    val went = rows.filter { it.item.id == row.item.id || it.inside(setOf(row.item.id)) }.map { it.item.id }.toSet()
+                    val went = with(row)
                     gone.addAll(went)
                     landed(went)
                 }
                 is Sent.Failed -> reason = reason ?: sent.reason
-                is Sent.Offline -> return Purged(gone, reason ?: sent.reason, stopped = false)
-                Sent.Stopped -> return Purged(gone, reason, stopped = true)
+                is Sent.Waiting -> { kept.addAll(with(row)); refusals.add(sent.refusal) }
+                is Sent.Offline -> return Purged(gone, reason ?: sent.reason, stopped = false, kept, refusals)
+                Sent.Stopped -> return Purged(gone, reason, stopped = true, kept, refusals)
             }
         }
-        return Purged(gone, reason, stopped = false)
+        return Purged(gone, reason, stopped = false, kept, refusals)
     }
 }
 
@@ -176,9 +202,12 @@ object TrashWords {
     const val KEPT = "Items are deleted for good after 30 days."
     const val EMPTY = "Items stay here for 30 days."
 
-    /* Under the list, while rows in it offer nothing or folders are missing from it; null when there is nothing to explain. */
-    fun stays(plan: EmptyTrashPlan): String? = listOfNotNull(
-        "Items this device can’t change stay up to 30 days.".takeIf { plan.stays > 0 },
+    /*
+     * Under the list, while rows in it offer nothing or folders are missing from it; null when there is nothing to explain.
+     * `waits`: what waits from links may keep a folder there longer (false once the server is known to have none).
+     */
+    fun stays(plan: EmptyTrashPlan, waits: Boolean): String? = listOfNotNull(
+        "Items this device can’t change stay${if (waits) "" else " up to 30 days"}.".takeIf { plan.stays > 0 },
         OPEN_TO_CHECK.takeIf { plan.stays > 0 && plan.keysChanged },
         "Only a family manager can delete what others added or changed.".takeIf { plan.others > 0 },
         "Some family folders couldn’t be opened, so their Trash isn’t shown.".takeIf { plan.unopened },

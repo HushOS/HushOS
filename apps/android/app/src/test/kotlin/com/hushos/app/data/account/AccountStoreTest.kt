@@ -252,7 +252,8 @@ class AccountStoreTest {
         val alice = "0a0a0a0a-0000-4000-8000-000000000001"
         val folder = "0b0b0b0b-0000-4000-8000-000000000002"
         val kept = com.hushos.app.data.families.FamilySharesStore.at(noBackup)
-        kept.owe(alice, folder, "0c0c0c0c-0000-4000-8000-000000000003|link:x")
+        val grant = com.hushos.app.data.families.Grant("0c0c0c0c-0000-4000-8000-000000000003", "link:x")
+        kept.pend(alice, folder) { com.hushos.app.data.families.FamilyOwed(looks = listOf(com.hushos.app.data.families.FamilyLook(grant))) }
         kept.keepMark(alice, folder, com.hushos.core.FamilySharesMark(listOf(com.hushos.core.SeenList(1uL, 2uL, "d", listOf("r")))))
         assertEquals(listOf(folder), kept.owing(alice))
         store.wipe()

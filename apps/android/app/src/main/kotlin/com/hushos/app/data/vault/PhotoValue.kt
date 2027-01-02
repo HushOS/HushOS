@@ -112,7 +112,7 @@ private fun readWhole(plain: Plain, name: String, mime: String?, unread: PhotoDe
         is Plain.OnDisk -> FileLocalSource(plain.file)
         is Plain.InMemory -> HeldBytes(plain.bytes)
         is Plain.Streamed -> return unread
-        is Plain.Elsewhere -> ReadBytes(plain)
+        is Plain.Elsewhere, is Plain.Nameless -> ReadBytes(plain)
     }
     val hash = known ?: try {
         HashingReader(plain.open()).use { it.readThrough(plain.size); it.fingerprint() }

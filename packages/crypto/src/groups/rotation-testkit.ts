@@ -959,6 +959,7 @@ export async function readBack(c: RotationCase, rotated: Rotated[], served: Doc[
                         record.keyEpoch,
                         record.envelope,
                         record.rekey,
+                        null,
                     ),
                     ledger.keyAtEpoch(AREA, record.statement.nodeId, record.keyEpoch),
                     record.signer,

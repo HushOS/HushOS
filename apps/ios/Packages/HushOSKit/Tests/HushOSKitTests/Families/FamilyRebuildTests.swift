@@ -57,17 +57,18 @@ extension OnFakeDrive {
         private static func rotation(_ call: NSDictionary) throws -> NSDictionary { try #require(call["rotation"] as? NSDictionary) }
 
         /* The tags a call carries: the version it re-seals, and whether it is the list these tests store. */
-        private static func tags(_ call: NSDictionary) throws -> (version: Int, whole: Bool) {
+        private static func tags(_ call: NSDictionary) throws -> (version: Int, whole: Bool) { try carried("tags", call) }
+        private static func carried(_ kind: String, _ call: NSDictionary) throws -> (version: Int, whole: Bool) {
             let documents = try #require(try rotation(call)["documents"] as? [[String: Any]])
-            let tags = try #require(documents.first { $0["kind"] as? String == "tags" })
+            let tags = try #require(documents.first { $0["kind"] as? String == kind })
             let envelope = try base64urlDecode(value: try #require(tags["envelope"] as? String))
             return (try #require(tags["version"] as? Int), envelope.count > list.utf8.count)
         }
 
-        private static func store(_ m: Managed, version: Int, junk: Bool = false) throws {
-            let sealed = try documentSeal(ctx: DocumentContext(workspaceId: m.family.workspaceId, kind: "tags", version: UInt64(version)),
+        private static func store(_ m: Managed, _ kind: String = "tags", version: Int, junk: Bool = false) throws {
+            let sealed = try documentSeal(ctx: DocumentContext(workspaceId: m.family.workspaceId, kind: kind, version: UInt64(version)),
                                           workspaceKey: m.family.areaKey, json: list)
-            m.server.storeDocument(m.family.workspaceId, "tags", version: version, envelope: junk ? Data(repeating: 7, count: 80) : sealed)
+            m.server.storeDocument(m.family.workspaceId, kind, version: version, envelope: junk ? Data(repeating: 7, count: 80) : sealed)
         }
 
         private static func staleTags(_ m: Managed) -> [String: Any] {
@@ -184,6 +185,37 @@ extension OnFakeDrive {
             #expect(try await Self.replace(m) == .landed)
             let kinds = try Self.calls(m).map { try (Self.rotation($0)["documents"] as? [[String: Any]] ?? []).compactMap { $0["kind"] as? String } }
             #expect(kinds == [[], ["notes"], ["notes"]])
+        }
+
+        /* The folder's list of its links for adding files goes with its new keys, also in a call built again. */
+        @Test func theFoldersLinksGoWithItsNewKeys() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            try Self.store(m, LinksSeen.documentKind, version: 3)
+            Self.script(m, [Self.refuse("epoch-stale")])
+            #expect(try await Self.replace(m) == .landed)
+            let carried = try Self.calls(m).map { try Self.carried(LinksSeen.documentKind, $0) }
+            #expect(carried.map(\.version) == [3, 3] && carried.map(\.whole) == [true, true])
+        }
+
+        /*
+         * A list of links read for a key change counts as read, though the change didn't land and the app was closed since: only
+         * that one or a newer one is carried on. Nobody is told of the other, as the links come back by themselves.
+         */
+        @Test func anOlderListOfLinksIsNotCarriedOnAfterARelaunch() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            try Self.store(m, LinksSeen.documentKind, version: 3)
+            Self.script(m, [Self.noAnswer, Self.noAnswer, Self.noAnswer, Self.refuse("epoch-stale")])
+            guard case .pending = try await Self.replace(m) else { Issue.record("no answer wasn't pending"); return }
+            try Self.store(m, LinksSeen.documentKind, version: 2)
+            let (next, ends) = try await Self.relaunched(m)
+            defer { next.done() }
+            #expect(ends == [.landed])
+            let last = try #require(try Self.calls(m).last)
+            #expect(try !Self.carried(LinksSeen.documentKind, last).whole, "an older list was carried on")
+            #expect(next.vault.linksSeen.read(m.family.workspaceId) == 3)
+            #expect(try await next.sync.keptEnds().isEmpty)
         }
 
         /*

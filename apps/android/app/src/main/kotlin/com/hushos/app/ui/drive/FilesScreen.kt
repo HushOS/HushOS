@@ -596,7 +596,9 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
     compressingMany?.let { items -> com.hushos.app.ui.viewers.CompressSheet(model, state, items) { compressingMany = null } }
     taggingMany?.let { items -> ItemTagsSheet(model, state, items) { taggingMany = null } }
     colouringMany?.let { items -> FolderColourDialog(items, onPick = { model.recolour(items, it); colouringMany = null }, onDismiss = { colouringMany = null }) }
-    unreadFor?.let { node -> UnreadableActions(model, node) { unreadFor = null } }
+    val askingUnread = com.hushos.app.ui.sharing.rememberAsking<UnreadAgain>(folderId.orEmpty())
+    unreadFor?.let { node -> UnreadableActions(model, node, askingUnread) { unreadFor = null } }
+        ?: askingUnread.question?.let { DeleteUnreadQuestion(model, it.row, askingUnread, dismiss = askingUnread::close, again = it.again) }
     sheetFor?.let { (item, open) ->
         ItemActions(model, state, item, open = open, onSelect = if (sheetSelects) ({ selecting = true; picked = setOf(item.id) }) else null) { sheetFor = null; model.refreshAccess() }
     }

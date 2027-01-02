@@ -76,6 +76,8 @@ final class RotationStub: @unchecked Sendable {
     var seq = 100
     /* Route 20: what each leave sent as `endsLapsed`, and a refusal to answer with instead of leaving. */
     var leaves: [[String]] = []
+    /* The same calls' bodies. */
+    var leaveBodies: [Data] = []
     var leaveRefusal: (Int, [String: Any])?
     /* Links the work route serves on a node (a family item's, with its record), by node id. */
     var workLinks: [String: [[String: Any]]] = [:]
@@ -349,6 +351,7 @@ extension FamilyServer {
             return lock.withLock {
                 if notMember { return (404, ["code": "not-member", "message": "You are not in this group."]) }
                 rotations.leaves.append(sent["endsLapsed"] as? [String] ?? [])
+                rotations.leaveBodies.append((try? JSONSerialization.data(withJSONObject: sent)) ?? Data())
                 if let refusal = rotations.leaveRefusal { return refusal }
                 // Left: from now on the server answers not-member and lists the family nowhere.
                 notMember = true

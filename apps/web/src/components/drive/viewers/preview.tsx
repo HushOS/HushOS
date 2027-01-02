@@ -1005,7 +1005,7 @@ function useReader(
             let reader: FileReader | null = null;
             let error: string | null = null;
             try {
-                reader = openReader(current, wholeRead);
+                reader = openReader(current, wholeRead, true);
             } catch (cause) {
                 error = failure(cause);
             }

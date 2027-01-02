@@ -51,8 +51,16 @@ import { accountDatabase, type SignedOutOf } from '@/lib/account/account-databas
  * `revision`, and `base`, the stored settings sequence its save was sent over
  * (the server's compare-and-set lands it only while that is still stored).
  * Records from before `base` was kept have none, and are settled as before.
+ * `onlyVersion2` as a pin's: what the act notes of their keys, which the
+ * settings may have had no room for.
  */
-export type PendingAct = { target: string; revision: number; at: string; base?: number };
+export type PendingAct = {
+    target: string;
+    revision: number;
+    at: string;
+    base?: number;
+    onlyVersion2?: string[];
+};
 
 export interface ContactGuardStore {
     /* This device's entry for one person: null when it has none; throws when it could not be read. */
@@ -204,6 +212,7 @@ function checkPending(value: unknown): PendingAct {
         revision: act.revision,
         at: act.at,
         ...(act.base === undefined ? {} : { base: act.base }),
+        ...(act.onlyVersion2 ? { onlyVersion2: withOnlyVersion2(act.onlyVersion2) } : {}),
     };
 }
 

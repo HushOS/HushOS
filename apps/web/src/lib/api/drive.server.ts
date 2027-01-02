@@ -31,6 +31,7 @@ import {
     bytesSchema,
     completedNameSchema,
     copiesCheckSchema,
+    moveOutCheckSchema,
     keptConfirmationsSchema,
     replacedConfirmationsSchema,
     lookSchema,
@@ -87,6 +88,7 @@ import {
     fileReportResponse,
     foldersResponse,
     copiesCheckedResponse,
+    moveOutCheckedResponse,
     keptConfirmedResponse,
     replacedConfirmedResponse,
     replacedResponse,
@@ -1180,6 +1182,17 @@ export const driveApi = new Elysia()
                     response: { 200: copiesCheckedResponse },
                 },
                 async ({ user, params, body }) => drive.checkCopies(user.id, params.id, body),
+            )
+            // Which files somebody may not move out of a family folder, asked before any is read.
+            .post(
+                '/drive/workspaces/:id/move-out/check',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: moveOutCheckSchema,
+                    response: { 200: moveOutCheckedResponse },
+                },
+                async ({ user, params, body }) =>
+                    drive.checkMoveOut(user.id, params.id, body.nodeIds),
             )
             .post(
                 '/drive/workspaces/:id/kept/confirm',

@@ -41,6 +41,7 @@ import {
 } from '@/lib/drive/drive';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import { cue } from '@/lib/platform/sounds';
+import { fileAsOf } from '@/lib/trust/looked-at';
 
 /* "at 14:08" for today, "on 3 Sept" before. */
 const replacedWhen = (iso: string) =>
@@ -181,12 +182,7 @@ function VersionList({
     const daysLeft = Number.isFinite(replacedAt)
         ? Math.max(0, 30 - Math.floor(Math.max(0, openedAt - replacedAt) / 86_400_000))
         : null;
-    // The node as of one version: its content (size, thumbnail) must be that version's, not the current one's.
-    const asOf = (version: NonNullable<typeof current>): DriveNode => ({
-        ...node,
-        currentVersion: version,
-        content: version.content,
-    });
+    const asOf = (version: NonNullable<typeof current>) => fileAsOf(node, version, version);
     const download = (version: DriveNode) => void downloadAsShown(version, { ask: true });
     const sizeOf = (version: NonNullable<typeof current>) =>
         version.content ? formatBytes(version.content.plaintextSize) : 'Size unknown';
