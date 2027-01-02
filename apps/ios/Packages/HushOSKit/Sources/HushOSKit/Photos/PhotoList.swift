@@ -327,6 +327,22 @@ struct PhotoList {
             return [.mayBeThere, .waits, .compares, .hidden].first(where: stands.contains) ?? .inHushOS
         }
     }
+    /*
+     * Of files the library can't list just now, `but` those it did, the photos that wait for the person's answer, for the sending
+     * after their yes, or to be compared. They are there all the same, and with one of them not all is backed up.
+     */
+    func apart(_ there: [PhotoRef], but listed: [PickedPhoto], at place: PhotoTarget, of source: String) throws -> [PhotoRef: BackupStands] {
+        let ids = Set(there.map(\.id)).subtracting(listed.map(\.photo.id))
+        var all: [PhotoRef: BackupStands] = [:]
+        // Whether it has an original besides, nobody can say until Photos names its files.
+        for (one, off) in try older(at: place) where !off && ids.contains(one.id) && (Its.of(one.id).1 == .now || !ids.contains(Its.of(one.id).0)) { all[PhotoRef(id: one.id)] = .compares }
+        // Of a Live Photo each half is asked about by itself.
+        for (one, yes) in try mirror.photosAsked(at: place, of: source) where ids.contains(one.photo.id) && all[PhotoRef(id: one.photo.id)] != .mayBeThere { all[PhotoRef(id: one.photo.id)] = yes ? .waits : .mayBeThere }
+        for (id, record) in try mirror.photosHeld(at: place) where ids.contains(id) {
+            if let its = Self.held(record), its.source == source { all[PhotoRef(id: id)] = its.anyway ? .waits : its.unread ? .placeUnread(its.asks) : .placeInVideo(its.asks) }
+        }
+        return all
+    }
     /* When the last photo landed there, sent by this phone. */
     func lastLanded(at place: PhotoTarget) throws -> Date? { try mirror.photosLanded(at: place).flatMap(Double.init).map(Date.init(timeIntervalSince1970:)) }
     func landed(at place: PhotoTarget, _ at: Date) throws { try mirror.putPhotosLanded("\(at.timeIntervalSince1970)", at: place, gate: gate) }

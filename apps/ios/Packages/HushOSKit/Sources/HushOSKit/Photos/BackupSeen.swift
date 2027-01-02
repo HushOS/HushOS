@@ -178,11 +178,14 @@ public struct BackupFound: Sendable {
     public let withoutVideo: Int
     public var mayBeThere: Int { Set(asked.map(\.photo.id)).count }
 
-    /* With a part of one on its way not all is there. */
+    /* With a part of one on its way, or a question about it, not all is there. */
     public func says() -> BackupSays {
         let its = seen.says(allLost: lost.values.reduce(0, +))
-        if large != nil, case .done(let photos, _) = its { return .going(done: photos, photos: photos) }
-        return its
+        guard case .done(let photos, _) = its else { return its }
+        if large != nil { return .going(done: photos, photos: photos) }
+        // A question about one the library can't list just now.
+        let waits = Set(asked.map(\.photo.id) + placeInVideo.keys.map(\.id) + placeUnread.keys.map(\.id)).count
+        return waits > 0 ? .partly(done: photos, photos: photos + waits) : its
     }
 }
 extension BackupFound {
@@ -219,6 +222,8 @@ final class BackupWatch: Sendable {
         var changed: Set<String> = []
         var unlooked = 0
         var listed = false
+        /* Not listed for now (`PhotoList.apart`): the question about them, or the yes, stands. */
+        var apart: [PhotoRef: BackupStands] = [:]
         var kept: BackupSeen?
         /* As it was before the photos were listed (`PhotoList.anew`). */
         var anew: String?
@@ -255,12 +260,13 @@ final class BackupWatch: Sendable {
     /* Before the choice is read that they are listed by. */
     func lists() { now.withLock { $0.anew = try? list.anew() } }
 
-    func listed(_ photos: [PickedPhoto], marks: [PhotoRef: String]) {
+    func listed(_ photos: [PickedPhoto], marks: [PhotoRef: String], apart: [PhotoRef: BackupStands] = [:]) {
         now.withLock { now in
-            (now.marks, now.changed) = (marks, [])
+            (now.marks, now.changed, now.apart) = (marks, [], apart)
             let stood = (try? list.stood(at: place)) ?? { _ in .waits }
             let here = Set(photos.map(\.photo))
             for photo in now.all.keys where !here.contains(photo) { now.put(photo, nil) }
+            for (photo, stands) in apart { now.put(photo, Its(stands: stands, size: 0, looked: true, video: false)) }
             for one in photos {
                 let was = now.all[one.photo]
                 now.put(one.photo, Its(stands: was?.stands ?? stood(one), size: one.size ?? 0, looked: was?.looked == true, video: one.isVideo))
@@ -275,7 +281,7 @@ final class BackupWatch: Sendable {
             for (photo, stands) in some {
                 if stands == nil { for role in ["", PhotoRef.video] { now.files.remove(PhotoRef(id: photo.id, role: role)) } }
                 if stands != now.all[photo]?.stands { now.changed.insert(photo.id) }
-                now.put(photo, stands.map { Its(stands: $0, size: now.all[photo]?.size ?? 0, looked: true, video: now.all[photo]?.video == true) })
+                now.put(photo, (stands ?? now.apart[photo]).map { Its(stands: $0, size: now.all[photo]?.size ?? 0, looked: true, video: now.all[photo]?.video == true) })
             }
             keep(&now, nil)
         }

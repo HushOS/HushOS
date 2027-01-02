@@ -286,8 +286,9 @@ public struct BackupDesk: Sendable {
         }
         // What there is to do is said from now on, also where the first run has to wait.
         if saved == .saved {
-            try BackupWatch(list, at: target, of: source).listed(list.wanted(all, videos: choice.videos, at: target), marks: [:])
-            await notices.wentThrough()
+            try await BackupWatch(list, at: target, of: source).listed(list.wanted(all, videos: choice.videos, at: target), marks: [:],
+                                                                       apart: list.apart(library.unlisted(), but: all, at: target, of: source))
+            await notices.wentThrough(for: list.gate)
         }
         return saved
     }

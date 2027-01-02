@@ -4644,6 +4644,14 @@ extension OnFakeDrive {
         here.gallery.unnamed = ["1", "2"]
         #expect(try await here.run().ends == .through)
         #expect(try list.asked(at: at, of: ["the phone"]) == [asked])
+        #expect(try list.seen(at: at, of: "the phone")?.says() == .partly(done: 0, photos: 1), "a question waits")
+        // An original it may have, or not, isn't counted.
+        try list.keepOlder(Its.names(of: "3"), off: false, at: at)
+        here.gallery.unnamed = ["1"] + Its.names(of: "3").map(\.id)
+        #expect(try await here.run().ends == .through)
+        #expect(try list.seen(at: at, of: "the phone")?.says() == .checking(done: 0, photos: 1), "one that has to be compared")
+        try list.notOlder(Its.names(of: "3"), at: at)
+        _ = try list.mayBeThere([asked], clear: [], at: at, of: "the phone")
         (here.gallery.photos["1"], here.gallery.unnamed) = (its, [])
         #expect(try await here.run().standing(.inHushOS) == ["1"])
         #expect(try list.asked(at: at, of: ["the phone"]).isEmpty, "gone from the phone")

@@ -156,7 +156,7 @@ internal class BackupWatch(private val list: PhotoList, private val place: Photo
     private var size = 0L
     private var unlooked = 0
     private var listed = false
-    /* Not listed for now, for their app fetches them anew: the question about them, or the yes, stands. */
+    /* Not listed for now (`PhotoList.apart`), for their app fetches them anew: the question about them, or the yes, stands. */
     private var apart = emptyMap<PhotoRef, BackupStands>()
     /* As the library lists them. Not one a look of this run found another answer for: it may have been edited just now. */
     private val listing = HashMap<PhotoRef, PickedPhoto>()
@@ -168,7 +168,7 @@ internal class BackupWatch(private val list: PhotoList, private val place: Photo
     fun listed(photos: List<PickedPhoto>) {
         val stood = list.stood(place)
         val here = photos.mapTo(HashSet()) { it.photo }
-        apart = list.askedOf(place, source).filter { it !in here && has(it) }.associateWith { stood[it] ?: BackupStands.WAITS }
+        apart = list.apart(place, source) { it !in here && has(it) }
         all.keys.filter { it !in here }.forEach { put(it, null) }
         for ((photo, stands) in apart) put(photo, Its(stands, 0, looked = true, video = false))
         for (one in photos) all[one.photo].let { was -> put(one.photo, Its(was?.stands ?: stood[one.photo] ?: BackupStands.WAITS, one.size ?: 0, was?.looked == true, one.isVideo)) }

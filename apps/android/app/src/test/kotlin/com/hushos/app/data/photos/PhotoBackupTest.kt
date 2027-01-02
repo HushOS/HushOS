@@ -217,6 +217,11 @@ class PhotoBackupTest {
             ended(BackupEnds.Through)
         }
         assertEquals(mapOf(BackupStands.IN_HUSHOS to 1, BackupStands.WAITS to 1), list.found(target, listOf("partly"))!!.seen.counts)
+        // So is one that was there as backup was turned on and has to be compared: that isn't all.
+        list.keepOlder(target, listOf(PhotoRef("7"), PhotoRef("11")), off = false)
+        BackupWatch(list, target, "older", { "1" }, { it.id == "7" }).run { listed(listOf(photo("3"))); told(mapOf(PhotoRef("3") to BackupStands.IN_HUSHOS)); ended(BackupEnds.Through) }
+        assertEquals(BackupSays.Checking(1, 2), list.found(target, listOf("older"))!!.seen.says(0))
+        list.notOlder(target, listOf(PhotoRef("7"), PhotoRef("11")))
         // A large video of another folder is on its way.
         list.wait(BackupSent("mine", server.workspace, camera, Copy("n", "v"), emptyList(), null, "sealed", source = "src", large = LargeSent("parts", PhotoRef("5"), "", null, false, 1, "src")))
         assertNull(list.found(target, listOf("partly"))!!.large)

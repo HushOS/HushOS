@@ -265,7 +265,7 @@ public actor BackupRun {
             try await through({
                 watch.lists()
                 let all = try await photos()
-                watch.listed(all, marks: try await self.marks(of: Set(all.flatMap(\.files))))
+                watch.listed(all, marks: try await self.marks(of: Set(all.flatMap(\.files))), apart: try await self.apart(but: all))
                 return all
             }, newer, told)
             ends = .through
@@ -290,6 +290,12 @@ public actor BackupRun {
             marks[file] = await library.mark(of: file)
         }
         return marks
+    }
+
+    /* Of those the library can't list just now, the ones that wait for an answer, or to be compared. */
+    private func apart(but all: [PickedPhoto]) async throws -> [PhotoRef: BackupStands] {
+        let there = await library.unlisted()
+        return there.isEmpty ? [:] : try await list().apart(there, but: all, at: target, of: library.source)
     }
 
     private func through(_ photos: @Sendable () async throws -> [PickedPhoto], _ newer: @Sendable () -> Bool, _ told: @Sendable ([PhotoRef: BackupStands?]) -> Void) async throws {
