@@ -1,0 +1,31 @@
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_9be25899f9b5fd 362
+packages/crypto/src/groups/kept-writer.test.ts
+  s_4677cab5ae2f49::t_2c3bf271a62043 83-94
+packages/crypto/src/groups/kept-writer.ts
+  s_274fb1506115a3::t_f845927f8a7e6e 73-76,85-86
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1bff2b62b0ebda25d9bfa4a7276df2f4d199f7f6",
+  "prompts": {},
+  "sessions": {
+    "s_274fb1506115a3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d67c-3a22-7722-81a3-33c1b809960e",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
