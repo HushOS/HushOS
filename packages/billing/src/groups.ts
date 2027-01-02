@@ -1925,14 +1925,16 @@ export async function findLapsedFamilyPlans(groupId: string, options: { payer?: 
  * refunded whole. Then the family is reconciled. An `incomplete` one younger than
  * INCOMPLETE_WAIT_MS (a checkout still waiting on the bank) is never handed here: every caller
  * refuses it first (the checkout, lapsedPlansPaidBy). Throws LapsedFamilyPlanError, for the
- * caller to put in its own words.
+ * caller to put in its own words. Answers whether it revoked any: one that ended or came back
+ * by itself meanwhile is none.
  */
 export async function endLapsedFamilyPlans(groupId: string, found: LapsedFamilyPlan[]) {
-    if (!found.length) return;
+    let revoked = false;
+    if (!found.length) return revoked;
     for (const plan of found) {
         let refusal: LapsedFamilyPlanError | null = null;
         try {
-            await revokeLapsed(groupId, plan.id, 'family');
+            if (await revokeLapsed(groupId, plan.id, 'family')) revoked = true;
         } catch (error) {
             const status = statusOf(error);
             if (error instanceof LapsedRevokeError)
@@ -1963,12 +1965,13 @@ export async function endLapsedFamilyPlans(groupId: string, found: LapsedFamilyP
         throw refusal;
     }
     await reconcileGroup(groupId);
+    return revoked;
 }
 
-/* Ends the lapsed plans of a family this person pays for, before they leave, are removed or delete their account. */
+/* Ends the lapsed plans of a family this person pays for, before they leave, are removed or delete their account; whether it revoked any. */
 export async function endLapsedPlansPaidBy(groupId: string, userId: string) {
     const { plans } = await lapsedPlansPaidBy(groupId, userId);
-    await endLapsedPlansForDeparture(groupId, userId, plans);
+    return (await endLapsedPlansForDeparture(groupId, userId, plans)).revoked;
 }
 
 /*
@@ -1979,7 +1982,7 @@ export async function endLapsedPlansPaidBy(groupId: string, userId: string) {
  * not set to end refuses the departure (`live`) rather than leave it running on the card of
  * someone gone. The last member leaving (`dissolving`) may go, since the dissolved family's job
  * sets it to end: the answer is then `live: true`, and the caller's write must dissolve the
- * family, or the leave is refused after all (leaveGroup's `mustDissolve`).
+ * family, or the leave is refused after all (leaveGroup's `mustDissolve`). `revoked`: whether any was.
  */
 export async function endLapsedPlansForDeparture(
     groupId: string,
@@ -1987,10 +1990,10 @@ export async function endLapsedPlansForDeparture(
     plans: LapsedFamilyPlan[],
     options: { dissolving?: boolean } = {},
 ) {
-    await endLapsedFamilyPlans(groupId, plans);
+    const revoked = await endLapsedFamilyPlans(groupId, plans);
     const live = await runningAtPolar(groupId, plans, { chargingOnly: true });
     if (live && !options.dissolving) throw new LapsedFamilyPlanError('live', plans[0]!.name);
-    return { live };
+    return { live, revoked };
 }
 
 /*

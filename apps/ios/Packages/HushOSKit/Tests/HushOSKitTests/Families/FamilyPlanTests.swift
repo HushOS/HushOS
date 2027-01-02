@@ -90,6 +90,9 @@ import Testing
         #expect(try lines(json, allowance: allowance(pool: "another", available: 3 * Self.gib))?.pool?.free == 586 * Self.gib)
         let over = #"{"enabled":true,"view":"member","hasPlan":true,"planName":"Family","storage":{"usedBytes":"\#(3 * Self.gib)","quotaBytes":"\#(2 * Self.gib)"}}"#
         #expect(try lines(over)?.pool?.free == 0, "a family over its storage showed less than nothing")
+        // Earlier versions make room by themselves: files and the Trash are what the plan holds.
+        let kept = json.replacingOccurrences(of: #""storage":{"#, with: #""storage":{"filesBytes":"\#(200 * Self.gib)","#)
+        #expect(try lines(kept)?.pool?.used == 200 * Self.gib)
         // No used figure (left out, or none a phone can read): no meter and nothing free, and what else was sent is still said.
         for used in ["", #""usedBytes":"-1","#, #""usedBytes":"lots","#] {
             let unsaid = try lines(#"{"enabled":true,"view":"member","hasPlan":true,"planName":"Family","storage":{\#(used)"quotaBytes":"\#(800 * Self.gib)"},"usage":{"ownBytes":"\#(Self.gib)"}}"#,

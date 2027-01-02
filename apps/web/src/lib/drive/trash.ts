@@ -1,4 +1,4 @@
-import { DriveApiError } from '@hushos/drive/api';
+import { DriveApiError, type WaitingTold } from '@hushos/drive/api';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
     driveClient,
@@ -20,24 +20,27 @@ import { KEY_CHANGE_WAIT } from '@/lib/families/key-change-words';
  * Recent and search. Returns whether anything `changed` and stayed (stillInTrash);
  * null when the session it began in ended first, and then nothing more is sent and
  * nothing is to be said.
- * `upTo`: what the question counted (useTrashQuestion); what came in since stays.
+ * `upTo`: what the question counted (useTrashQuestion); what came in since stays. `told`: what it said waits
+ * in there, sent through links.
  */
 export async function emptyTrashAll(
     queryClient: QueryClient,
     userId: string,
     {
         upTo,
+        told,
         stands,
         onProgress,
     }: {
         upTo: string | undefined;
+        told: WaitingTold[];
         stands: () => boolean;
         onProgress?: (purged: number) => void;
     },
 ) {
     await queryClient.fetchQuery(driveOpenQueryOptions(userId));
     const purged = await drainTrash(
-        (check) => driveClient.emptyTrash(check, upTo),
+        (check) => driveClient.emptyTrash(check, { upTo, waiting: told }),
         stands,
         (gone) => {
             onProgress?.(gone);
@@ -84,14 +87,12 @@ export function useMyTrash(
         refused: () => (folderCapabilities({ kind: 'mine' }).restore ? null : 'read-only'),
         top: () => ({ id: rootId, name: 'My files' }),
         begin: () => beginTrash(null),
-        // The server empties it whole, a step at a time: a folder's contents go with it, so it can
-        // count more than the rows listed.
-        empty: async (run, going, onGone, upTo) => {
-            const done = await emptyTrashAll(queryClient, userId, {
-                upTo,
-                stands: run.stands,
-                onProgress: (purged) => onGone(Math.min(purged, going.length)),
-            });
+        // The server empties it whole, a step at a time: everything the question counted, which can be
+        // more than the rows listed.
+        empty: async (run, going, onProgress, told, upTo) => {
+            const { stands } = run;
+            const counted = { upTo, told, stands, onProgress };
+            const done = await emptyTrashAll(queryClient, userId, counted);
             return { gone: going.length, error: null, changed: done?.changed };
         },
         words: myTrashWords(tabs),

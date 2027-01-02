@@ -528,13 +528,13 @@ extension OnFakeDrive {
             }
             // A server's word that it is set aside is not enough.
             #expect(!item.opensNowhere)
-            await #expect(throws: (any Error).self) { try await b.vault.deleteForever(item) }
+            await #expect(throws: (any Error).self) { try await b.vault.deleteForever(item, allowed: { true }) }
             #expect(sent.all.isEmpty)
             #expect(try await tryAgain(b, item) == .shut)
             #expect(server.starts.isEmpty)
             let now = try await row(b, server.f)
             #expect(now.opensNowhere)
-            #expect(try await b.vault.deleteForever(now) == .gone)
+            #expect(try await b.vault.deleteForever(now, allowed: { true }) == .gone)
             // Asked for as it is in the Trash: set aside, at that change number.
             let asked = try #require(sent.bodies("purge-batch").first?["frozen"] as? [[String: Any]])
             #expect(asked.count == 1 && asked.first?["id"] as? String == server.f && (asked.first?["changeSeq"] as? Int ?? 0) > (now.changeSeq ?? 0))
@@ -564,12 +564,12 @@ extension OnFakeDrive {
             }
             let first = try await row(b, server.f)
             // Said as where it is now.
-            await #expect { try await b.vault.deleteForever(first) } throws: { Self.isInTheTrash($0) }
+            await #expect { try await b.vault.deleteForever(first, allowed: { true }) } throws: { Self.isInTheTrash($0) }
             #expect(server.nodes[server.f]?.trashedAt != nil && server.nodes[server.f]?.frozen == true)
             try await b.vault.restore(first)
             #expect(try await tryAgain(b, try await row(b, server.f)) == .shut)
             opens.value = true
-            #expect(try await b.vault.deleteForever(try await row(b, server.f)) == .opens)
+            #expect(try await b.vault.deleteForever(try await row(b, server.f), allowed: { true }) == .opens)
             #expect(server.nodes[server.f] != nil && server.nodes[server.f]?.trashedAt == nil)
         }
 
@@ -596,7 +596,7 @@ extension OnFakeDrive {
                 if method == "DELETE" || path.last == "purge-batch" { deletes.add(path, body) }
                 return nil
             }
-            await #expect { try await b.vault.deleteForever(listed) } throws: { Self.isInTheTrash($0) }
+            await #expect { try await b.vault.deleteForever(listed, allowed: { true }) } throws: { Self.isInTheTrash($0) }
             #expect(deletes.all.isEmpty && server.nodes[server.f]?.trashedAt != nil)
         }
 
@@ -619,7 +619,7 @@ extension OnFakeDrive {
                 }
                 return nil
             }
-            #expect(try await b.vault.deleteForever(try await row(b, server.f)) == (trashedAt == nil ? .opens : .inTrash))
+            #expect(try await b.vault.deleteForever(try await row(b, server.f), allowed: { true }) == (trashedAt == nil ? .opens : .inTrash))
             #expect(server.nodes[server.f] != nil && server.nodes[server.f]?.trashedAt == trashedAt)
             #expect(restores.all.isEmpty)
         }
@@ -645,13 +645,13 @@ extension OnFakeDrive {
                 if method == "DELETE" || path.last == "purge-batch" { deletes.add(path, body) }
                 return nil
             }
-            #expect(try await b.vault.deleteForever(listed) == .opens)
+            #expect(try await b.vault.deleteForever(listed, allowed: { true }) == .opens)
             #expect(server.trashed.isEmpty && server.nodes[server.f]?.trashedAt == nil)
             _ = try await b.vault.listChildren(of: server.a)
             #expect(await b.vault.item(server.f)?.name == "f.txt")
             // Trashed elsewhere, while this phone still has the list from before.
             server.locked { server.nodes[server.f] = server.nodes[server.f]?.with(trashedAt: .some("2026-12-01T00:00:00.000Z")) }
-            #expect(try await b.vault.deleteForever(listed) == .inTrash)
+            #expect(try await b.vault.deleteForever(listed, allowed: { true }) == .inTrash)
             #expect(deletes.all.isEmpty)
         }
 

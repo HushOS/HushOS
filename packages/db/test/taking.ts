@@ -23,9 +23,12 @@ export const envelopes = (keyEpoch: number, parentKeyEpoch: number) => ({
 /* A drive with a folder `inbox` that links can be made to, and what is sent through one of them. */
 export async function driveWithInbox() {
     const owner = await createTestAccount({ quotaBytes: 100n << 30n });
-    const { workspaceId, userId } = owner;
-    await createTestIdentity(userId);
     await holdOwnWorkspace(owner);
+    return { owner, ...(await inboxOf(owner)) };
+}
+/* The same in the drive of an account that holds its key. */
+export async function inboxOf({ workspaceId, userId }: { workspaceId: string; userId: string }) {
+    await createTestIdentity(userId);
     const epoch = async () => (await drive.allocateKeyEpochs(workspaceId, 1))!.from;
     const root = await signed.createRoot({
         workspaceId,
@@ -99,5 +102,5 @@ export async function driveWithInbox() {
         const { used, reserved } = (await drive.getStorage(workspaceId))!;
         return { used, reserved };
     };
-    return { owner, top, inbox, epoch, folder, link, waiting, asked, takenIn, storage };
+    return { top, inbox, epoch, folder, link, waiting, asked, takenIn, storage };
 }
