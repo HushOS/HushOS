@@ -206,8 +206,9 @@ async function sendAcross(
 
     // Who wrote it and every file's size first: a move that stops halfway for one of them leaves a mess.
     const ahead = await checkedAhead(nodes);
-    for (const node of nodes) await refuseLarge(node, ahead.children, copies);
+    // What may not go comes first: a file too large in a folder that stays stops nothing else.
     await options.ahead?.(ahead.children);
+    for (const node of nodes) await refuseLarge(node, ahead.children, copies);
     try {
         for (const node of nodes) {
             const name = free.next(node.name);

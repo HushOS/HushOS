@@ -34,6 +34,7 @@ import {
     displayName,
     driveError,
     folderQueryOptions,
+    groupOfSpace,
     inShare,
     invalidateFolders,
     moveRefusal,
@@ -235,7 +236,7 @@ function MovePicker({
         (mode === 'move' && sameParent && destination.id === currentParent);
 
     const outOfFamily =
-        across && reachable?.find((place) => place.workspaceId === sourceWorkspace)?.family != null;
+        across && sourceWorkspace !== null && groupOfSpace(sourceWorkspace) !== null;
     // Out of a family folder, by somebody who doesn't manage the family: what may not go stands here before the
     // button can be pressed. Without an answer the move goes on, and the server decides file by file.
     const items = withTheirs(nodes, picked);
@@ -246,8 +247,13 @@ function MovePicker({
         queryFn: ({ signal }) =>
             staying(
                 items,
-                async ({ id, workspaceId }) =>
-                    (await queryClient.fetchQuery(folderQueryOptions(id, workspaceId))).children,
+                async ({ id, workspaceId }) => {
+                    // As this device has it, where it is settled: a large tree costs no request a folder.
+                    const listing =
+                        clientHere(workspaceId)?.settledListing(id) ??
+                        (await queryClient.fetchQuery(folderQueryOptions(id, workspaceId)));
+                    return listing.children;
+                },
                 signal,
             ),
         enabled: asksOut,
@@ -324,7 +330,6 @@ function MovePicker({
             } else if (mode === 'move' && copies) {
                 const { copyAcross } = await import('@/lib/drive/move-across');
                 await copyAcross(queryClient, nodes, destination, { onProgress: setProgress });
-                await invalidateFolders(queryClient, destination.id);
             } else if (mode === 'copy')
                 // Out of someone else's drive a copy is encrypted again under this account's keys.
                 await (fromShare && destination.workspaceId !== sourceWorkspace
@@ -426,10 +431,10 @@ function MovePicker({
             cue('error');
             const message = ended ?? driveError(error);
             setError(message);
-            if ((mode === 'copy' || asking) && room.closed() && here())
+            if ((copies || asking) && room.closed() && here())
                 toast.add({
                     type: 'error',
-                    title: mode === 'copy' ? 'Couldn’t copy' : 'Couldn’t move',
+                    title: copies ? 'Couldn’t copy' : 'Couldn’t move',
                     description: message,
                 });
             await invalidateFolders(queryClient, currentParent, destination.id);

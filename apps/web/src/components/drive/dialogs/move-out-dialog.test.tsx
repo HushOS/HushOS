@@ -15,7 +15,11 @@ const top = node('family-root', null, 'family-ws', 'folder');
 const his = node('his.txt', 'family-root');
 const hers = node('hers.txt', 'family-root');
 const also = node('also-hers.txt', 'family-root');
-const world = vi.hoisted(() => ({ manages: false, inside: {} as Record<string, DriveNode[]> }));
+const world = vi.hoisted(() => ({
+    manages: false,
+    inside: {} as Record<string, DriveNode[]>,
+    settled: {} as Record<string, DriveNode[]>,
+}));
 const { checkMoveOut, moveAcross, copyAcross, said } = vi.hoisted(() => ({
     checkMoveOut: vi.fn(),
     // As the real one: it lets the dialog see the tree before anything of it goes.
@@ -58,7 +62,12 @@ vi.mock('@/lib/drive/drive', () => ({
     refuseWrite: () => null,
     refuseChange: () => null,
     invalidateFolders: async () => {},
-    clientHere: () => ({ ancestorsOf: () => [], manages: () => world.manages }),
+    groupOfSpace: (workspaceId: string) => (workspaceId === 'mine' ? null : 'family'),
+    clientHere: () => ({
+        ancestorsOf: () => [],
+        manages: () => world.manages,
+        settledListing: (id: string) => world.settled[id] && { children: world.settled[id] },
+    }),
     sortNodes: (nodes: DriveNode[]) => nodes,
     folderQueryOptions: (id: string) =>
         queryOptions({
@@ -93,6 +102,7 @@ const { MoveDialog } = await import('./move-dialog');
 beforeEach(() => {
     world.manages = false;
     world.inside = {};
+    world.settled = {};
     moveAcross.mockClear();
     copyAcross.mockClear();
     said.mockReset().mockResolvedValue(null);
@@ -102,14 +112,14 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-async function toMyFiles(nodes: DriveNode[]) {
+async function toMyFiles(nodes: DriveNode[], opened = 'family-ws') {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const place = { groupId: 'g', name: 'Lindqvist family' };
     client.setQueryData(
         ['drive', 'move-places', 'sam'],
         [
             { workspaceId: 'mine', rootId: 'my-root', name: 'My files', family: null },
-            { workspaceId: 'family-ws', rootId: 'family-root', name: 'Family', family: place },
+            { workspaceId: opened, rootId: 'family-root', name: 'Family', family: place },
         ],
     );
     render(
@@ -146,11 +156,14 @@ test('what stays is said before Move can be pressed, and only the rest is moved'
 });
 
 test('where none of it may go a copy is offered, and nothing is moved or said to be deleted', async () => {
-    const user = await toMyFiles([hers]);
+    const plans = node('Plans', 'family-root', 'family-ws', 'folder');
+    world.inside = { Plans: [his, hers] };
+    // The places were listed before this folder of the family could be opened here.
+    const user = await toMyFiles([plans], 'another-ws');
     await screen.findByText('Only a family manager can move this out. Copy it instead.');
     expect(screen.queryByText(/removed for everyone/)).toBeNull();
     await press(user, 'Copy here');
-    await waitFor(() => expect(sent(copyAcross)).toEqual([[hers.id]]));
+    await waitFor(() => expect(sent(copyAcross)).toEqual([[plans.id]]));
     expect(moveAcross).not.toHaveBeenCalled();
 });
 
@@ -181,7 +194,7 @@ test('what came to stay since is said at the press, before anything moves', asyn
 test('nobody is said to see the photos of a backup folder that stays', async () => {
     const camera = node('Camera', 'family-root', 'family-ws', 'folder');
     const photo = node('photo.jpg', 'Camera');
-    world.inside = { Camera: [photo] };
+    world.settled = { Camera: [photo] };
     said.mockImplementation(async (nodes: DriveNode[]) =>
         nodes.includes(camera)
             ? {

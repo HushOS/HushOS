@@ -383,7 +383,10 @@ describe('a move across spaces', () => {
             const names = (await childrenOf(folder)).map(({ name }) => name);
             throw new Error(`Not ${names.join()}`);
         };
-        const going = moveAcross(queryClient, [folder], destination, { ahead });
+        // Said before its size is: what stays may be too large, and the rest goes without it.
+        const large = { ...file, id: 'large', content: { plaintextSize: 1e12, thumbnailBytes: 0 } };
+        const nodes = [folder, large as unknown as DriveNode];
+        const going = moveAcross(queryClient, nodes, destination, { ahead });
         await expect(going).rejects.toThrow('Not payroll.xlsx');
         expect(world.made).toEqual([]);
         expect(world.queued).toEqual([]);
