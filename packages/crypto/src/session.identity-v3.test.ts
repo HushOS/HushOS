@@ -99,6 +99,31 @@ async function withFolder(who: Awaited<ReturnType<typeof account>>, call: Call) 
     });
 }
 
+describe('an account from before version 2', () => {
+    test.each([true, false])(
+        'comes to the same keys on every device, with ML-KEM: %s',
+        async (kem) => {
+            const { root, old } = await account(OWNER);
+            const { mlDsa: _m, keysSignature: _k, ...rest } = old;
+            const first = { ...rest, version: 1 as const, kem: kem ? rest.kem : null };
+            const device = async () => {
+                const call = await unlocked(OWNER, root);
+                const { identity } = await call('identityUpgrade', {
+                    userId: OWNER,
+                    identity: first,
+                });
+                return (await call('identityUpgradeV3', { userId: OWNER, identity })).identity;
+            };
+            const [laptop, phone] = [await device(), await device()];
+            expect(publicIdentityV3(phone)).toMatchObject({
+                encryptionPublicKey: laptop.encryptionPublicKey,
+                kemPublicKey: laptop.kem.publicKey,
+                mlDsaPublicKey: laptop.mlDsa.publicKey,
+            });
+        },
+    );
+});
+
 const share = (
     call: Call,
     to: { encryptionPublicKey: string; kemPublicKey: string; keyVersion: number },

@@ -1,9 +1,11 @@
 import type { RosterFork } from '@hushos/crypto';
 import { ChevronDownIcon } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
 import type { GroupNotice } from '@/lib/groups/context';
 import { useFamilyWork } from '@/lib/families/family-work-state';
 import { noticeCopy, noticeTitle } from '@/lib/groups/copy';
+import { needsUpdate } from '@/lib/groups/refused';
 
 /*
  * The app-wide pass's notices with this page's own. Each reports separate events (whichever
@@ -59,6 +61,22 @@ export function NotInFamily({ family }: { family: string }) {
         <Alert variant="warning">
             <AlertTitle>You’re not in {family} any more</AlertTitle>
         </Alert>
+    );
+}
+
+/*
+ * What a family that couldn't be checked offers: another try, or, when only a newer HushOS can
+ * read what it was sent, the page again, which gets that.
+ */
+export function CheckAgain({ error, again }: { error: unknown; again: () => unknown }) {
+    return needsUpdate(error) ? (
+        <Button variant="outline" onClick={() => window.location.reload()}>
+            Reload
+        </Button>
+    ) : (
+        <Button variant="outline" onClick={() => void again()}>
+            Try again
+        </Button>
     );
 }
 

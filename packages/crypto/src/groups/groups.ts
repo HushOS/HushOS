@@ -790,7 +790,7 @@ export type GroupKeySuccession = {
     signerUserId: string;
 };
 
-const SUCCESSION_DOMAIN = 'hushos/group/key-succession';
+export const SUCCESSION_DOMAIN = 'hushos/group/key-succession';
 
 /*
  * ["hushos/group/key-succession",1,groupId,oldVersion,newVersion,
@@ -816,7 +816,7 @@ export function groupSuccessionStatement(succession: GroupKeySuccession) {
  *  lastRosterVersion,lastRosterDigest,signerUserId]
  * Its group signature is the new key's: the stand-in never held the old one.
  */
-const TAKEOVER_DOMAIN = 'hushos/group/key-takeover';
+export const TAKEOVER_DOMAIN = 'hushos/group/key-takeover';
 
 export function groupTakeoverStatement(takeover: GroupKeySuccession) {
     return keyChangeStatement(TAKEOVER_DOMAIN, takeover);
