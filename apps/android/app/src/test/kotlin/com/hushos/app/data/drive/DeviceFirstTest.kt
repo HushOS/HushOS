@@ -206,7 +206,7 @@ class DeviceFirstTest {
         server.beforeAnswer = { _, path ->
             if (path.endsWith("/changes")) {
                 server.beforeAnswer = null
-                vault.emptyTrash(com.hushos.app.data.vault.TrashGate(null) { true })
+                vault.emptyTrash(TrashShown.EVERYTHING, com.hushos.app.data.vault.TrashGate(null) { true })
             }
         }
         vault.sync()

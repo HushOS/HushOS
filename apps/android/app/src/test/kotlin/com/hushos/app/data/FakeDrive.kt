@@ -1808,4 +1808,4 @@ internal fun shownChanges(number: Int): com.hushos.app.data.vault.ChangesShown =
 
 /* Earlier versions as shown by a server that tells no time (null), or that the last was replaced at `upTo`. */
 internal fun shownRemoval(upTo: String? = null): com.hushos.app.data.drive.RemovalShown = com.hushos.app.data.drive.RemovalShown.of(
-    com.hushos.app.data.drive.StorageBreakdown(0, 0, 0, 0, null, upTo?.let { com.hushos.app.data.drive.StorageBreakdown.UpTo.Time(it) } ?: com.hushos.app.data.drive.StorageBreakdown.UpTo.Unsaid), 0, false)!!
+    com.hushos.app.data.drive.StorageBreakdown(0, 0, 0, 0, null, upTo?.let { com.hushos.app.data.drive.StorageBreakdown.UpTo.Said(it) } ?: com.hushos.app.data.drive.StorageBreakdown.UpTo.Unsaid), 0, false)!!

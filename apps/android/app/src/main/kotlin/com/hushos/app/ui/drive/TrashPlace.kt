@@ -28,11 +28,13 @@ data class TrashState(
     /* Whether it was ever read, and why the last read of it failed: never shown as empty before either. */
     val loaded: Boolean = false,
     val problem: String? = null,
+    /* Emptied since it was last read: until it is again, neither a list from before nor "empty" is shown. */
+    val emptied: Boolean = false,
     /* Rows being restored or deleted: each shows it is under way. */
     val working: Set<String> = emptySet(),
     /* A batch restore where some came back and some didn't: on screen until dismissed, retried, or Trash is left. */
     val restoreProblem: RestoreProblem? = null,
-    /* Empty Trash under way: how many of the Trash's items are gone so far, of how many. */
+    /* Empty Trash under way: how many of the Trash's items are gone so far, of how many; none of none where the server deletes them itself. */
     val emptying: Pair<Int, Int>? = null,
     /* A pull on the list, the only thing its refresh ring stands for. */
     val refreshing: Boolean = false,
@@ -40,7 +42,9 @@ data class TrashState(
     /* What is on screen. */
     val rows: List<TrashItem> get() = if (loaded) list.rows else kept?.rows.orEmpty()
 
-    fun read(list: TrashList) = copy(list = list, kept = null, loaded = true, problem = null)
+    fun read(list: TrashList) = copy(list = list, kept = null, loaded = true, problem = null, emptied = false)
+
+    fun emptied() = copy(list = TrashList(), kept = null, loaded = false, problem = null, emptied = true)
 
     fun without(ids: Set<String>): TrashState {
         fun TrashList.rest() = copy(rows = rows.filter { it.item.id !in ids })
@@ -207,33 +211,19 @@ object TrashWords {
         else -> "Empty the Trash?"
     }
 
-    /* Whether there is anything to empty: in My files what didn't open here too, which the server's batches take with the rest. */
-    /* Not with others' items there: it could empty only some of it. */
+    /* Whether there is anything to empty: in My files what didn't open here too, which the server's batches take with the rest. Not with others' items there: it could empty only some of it. */
     fun empties(plan: EmptyTrashPlan, place: TrashPlace): Boolean =
         plan.others == 0 && (plan.going.isNotEmpty() || (place == TrashPlace.Mine && plan.unread.isNotEmpty()))
 
-    /* What Empty Trash says: what goes and for whom, what goes with a folder, and what stays. */
-    fun emptying(plan: EmptyTrashPlan, place: TrashPlace, inFamily: Boolean): String {
+    /* What Empty Trash says of the family folders' Trash: what goes and for whom, what goes with a folder, and what stays. My files' is `TrashShown`'s. */
+    fun emptying(plan: EmptyTrashPlan): String {
         val count = plan.going.size
-        // Emptied before its list was read (Not enough room): the server takes all of it.
-        if (place == TrashPlace.Mine && count == 0 && plan.unread.isEmpty()) return "Everything in ${if (inFamily) "My files’" else "the"} Trash is deleted for good. This can’t be undone."
-        // My files' own: all of it goes, what this phone couldn't open included.
-        if (place == TrashPlace.Mine && plan.unread.isNotEmpty()) {
-            val shut = plan.unread.size
-            val where = if (inFamily) " in My files’ Trash" else ""
-            return listOfNotNull("${items(count)}$where ${if (count == 1) "is" else "are"} deleted for good.".takeIf { count > 0 },
-                if (count > 0) "${items(shut)} this phone couldn’t open ${if (shut == 1) "goes" else "go"} too."
-                else "${items(shut)} this phone couldn’t open ${if (shut == 1) "is" else "are"} deleted for good.",
-                "This can’t be undone.").joinToString(" ")
-        }
         val all = if (count > 1 && plan.stays == 0 && !plan.unopened && plan.unread.isEmpty()) "All " else ""
-        val where = when { place != TrashPlace.Mine -> " in the family folders’ Trash"; inFamily -> " in My files’ Trash"; else -> "" }
         val inside = plan.unreadInside(plan.going.map { it.item.id }.toSet())
         val left = plan.unread.size - inside
-        val forWhom = if (place == TrashPlace.Mine) "" else ", for everyone in the family"
         return listOfNotNull(
-            "$all${items(count)}$where ${if (count == 1) "is" else "are"} deleted for good$forWhom.",
-            "What’s inside a folder goes with it.".takeIf { place != TrashPlace.Mine && plan.going.any { it.item.isFolder } },
+            "$all${items(count)} in the family folders’ Trash ${if (count == 1) "is" else "are"} deleted for good, for everyone in the family.",
+            "What’s inside a folder goes with it.".takeIf { plan.going.any { it.item.isFolder } },
             "${items(plan.stays)} this device can’t change ${if (plan.stays == 1) "stays" else "stay"}.".takeIf { plan.stays > 0 },
             "${items(inside)} this phone couldn’t open ${if (inside == 1) "goes with its folder" else "go with their folders"}.".takeIf { inside > 0 },
             "${items(left)} this phone couldn’t open ${if (left == 1) "stays" else "stay"}.".takeIf { left > 0 },
@@ -241,6 +231,10 @@ object TrashWords {
             "This can’t be undone.",
         ).joinToString(" ")
     }
+
+    /* My files' Trash once it was emptied, by what takes room `now` (null: no answer): something may have come, or changed, since. */
+    fun emptied(now: com.hushos.app.data.drive.StorageBreakdown?): String =
+        if (now != null && now.trashItems > 0) "Trash emptied, except for what changed meanwhile" else "Trash emptied"
 
     /*
      * What is said once Empty Trash has run: "Trash emptied" only when nothing can be left, so never with something this
