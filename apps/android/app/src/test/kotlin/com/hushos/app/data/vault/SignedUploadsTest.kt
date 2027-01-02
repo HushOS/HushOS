@@ -198,16 +198,17 @@ class SignedUploadsTest {
         assertEquals(emptyList<Reservations.Record>(), Reservations.all(app))
     }
 
-    /* Stopped while it waits for its next try: it ends there, and sends nothing more. */
+    /* Stopped while it waits to ask for its end again: it isn't asked for any more, and nothing turns up. */
     @Test
-    fun oneStoppedWhileItWaitsSendsNothingMore() {
-        var before = -1
-        val puts = java.util.concurrent.atomic.AtomicInteger()
-        server.storeStatus = { method, _ -> if (method == "PUT") { puts.incrementAndGet(); 503 } else null }
-        Resumable.pause = { if (before < 0) before = puts.get() }
-        assertThrows(com.hushos.app.data.transfers.JobStopped::class.java) { send(file(5)) { if (before >= 0) throw com.hushos.app.data.transfers.JobStopped() } }
-        assertTrue(before > 0)
-        assertEquals(before, puts.get())
+    fun oneStoppedWhileItWaitsIsNotFinished() {
+        var stopped = false
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments.last() == "complete" && !stopped) 503 to JSONObject().put("code", "unavailable").put("message", "Away.") else null
+        }
+        Resumable.pause = { stopped = true }
+        assertThrows(com.hushos.app.data.transfers.JobStopped::class.java) { send(file(5)) { if (stopped) throw com.hushos.app.data.transfers.JobStopped() } }
+        assertTrue(stopped)
+        assertEquals(0, files().size)
         assertEquals(emptyList<Reservations.Record>(), Reservations.all(app))
     }
 
