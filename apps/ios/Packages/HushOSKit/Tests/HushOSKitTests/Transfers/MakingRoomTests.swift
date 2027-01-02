@@ -199,6 +199,8 @@ extension OnFakeDrive {
         #expect(MakingRoom.pause(until: [began + 5 + 900], began: began, now: began + 5) == 60)
         // Written before the clock was set back: it was due, and the pass couldn't send it.
         #expect(MakingRoom.pause(until: [began + 86_400], began: began, now: now) == nil)
+        // Set back while the pass ran: one it passed over, and one the server asked for after that.
+        for next in [began + 600, began - 3300] { #expect(MakingRoom.pause(until: [next], began: began, now: began - 3600) == 60) }
         #expect(MakingRoom.pause(until: [began, .distantPast], began: began, now: now) == nil)
     }
 

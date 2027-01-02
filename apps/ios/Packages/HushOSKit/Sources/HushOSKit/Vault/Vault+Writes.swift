@@ -630,7 +630,7 @@ extension Vault {
                 try await inWriteTurn {
                     let parent = try await resolve(parentId, in: drive)
                     try await lookAgain([parent.id], changedIn: parent.node.workspaceId)
-                    if let nodeId { try await requireStillThere(try await resolve(nodeId), lookedAt: parent.id) }
+                    if let nodeId { try await requireStillThere(try await resolve(nodeId), lookedAt: parent.ref) }
                 }
                 return
             } catch where MakingRoom.waitsOn(error) {}
@@ -642,15 +642,15 @@ extension Vault {
      * folder it is there, its row as it is now. Else only the server's answer for the item itself ends it, wherever it is by now: it may
      * be shared by itself and with a folder above it, or moved. In the Trash its versions are still served, and what is in it isn't.
      */
-    private func requireStillThere(_ item: Opened, lookedAt parent: String) async throws {
+    private func requireStillThere(_ item: Opened, lookedAt parent: NodeRef) async throws {
         let space = item.node.workspaceId
         // What stands at the top of somebody's share has no folder here to look in: its row comes with the shares (DriveStore.room).
-        if let folder = item.node.parentId, self.item(NodeRef(workspaceId: space, nodeId: folder)) != nil {
+        if let folder = item.node.parentId.map({ NodeRef(workspaceId: space, nodeId: $0) }), self.item(folder) != nil {
             // Listed a moment ago; and a copy within a drive is the server's to refuse.
             if folder == parent { return }
             if isFamilyWorkspace(space) { try await outsideWriteTurn { await familyJudge?.recheck(space) } }
             do {
-                if try await openListing(of: folder, in: space).listing.children.contains(where: { $0.ref == item.ref }) { return }
+                if try await openListing(of: folder.nodeId, in: space).listing.children.contains(where: { $0.ref == item.ref }) { return }
             } catch DriveAPIError.trashed {} catch DriveAPIError.notFound {}
         }
         // Every version is told of, which may be many: nothing else is held up by it.
