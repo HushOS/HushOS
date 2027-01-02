@@ -996,6 +996,8 @@ export type StageBuild = (
  * the server has. `due`: what a family is owed (runDue), never signed beside
  * a removal's call that has no answer yet (`RemovalFirst`, thrown). `waiting`: with a folder's
  * deletion, what its manager was told waits there; kept in the body, so it is what every resend says.
+ * `needed`: asked of the very list it is signed over, before anything is; false makes no call, and it throws
+ * to refuse one.
  */
 export function stageChange(
     ctx: GroupContext,
@@ -1007,6 +1009,7 @@ export function stageChange(
         removal?: RemovalStage;
         due?: boolean;
         waiting?: RosterCallBody['waiting'];
+        needed?: (view: GroupView) => boolean;
     } = {},
 ): Promise<StageOutcome> {
     return ctx.lock(groupId, () => stageLocked(ctx, groupId, op, options));
@@ -1028,11 +1031,14 @@ async function stageLocked(
         overtaken?: number;
         due?: boolean;
         waiting?: RosterCallBody['waiting'];
+        needed?: (view: GroupView) => boolean;
     },
 ): Promise<StageOutcome> {
     const { removal } = options;
     const sync = await syncLocked(ctx, groupId, { own: removal?.userId });
     if (sync.status !== 'accepted') return { status: 'not-synced', sync };
+    if (options.needed?.(sync.view) === false)
+        return { status: 'nothing', needsCheck: [], view: sync.view };
     if (options.due) {
         const waiting = await unanswered(ctx, groupId);
         if (waiting.size > 0) throw new RemovalFirst(waiting);

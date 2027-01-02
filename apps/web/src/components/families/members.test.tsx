@@ -203,9 +203,19 @@ async function checkSam(user: ReturnType<typeof userEvent.setup>) {
     await user.click(words.querySelector('button')!);
 }
 
-function list(needsCheck: string[], takeover?: { userId: string; readyAt: string }) {
+function list(
+    needsCheck: string[],
+    takeover?: { userId: string; readyAt: string },
+    {
+        view = viewWith([]),
+        can,
+        manager = true,
+    }: { view?: GroupView; can?: object; manager?: boolean } = {},
+) {
+    const client = new QueryClient();
+    if (can) client.setQueryData(['drive', 'capabilities'], can);
     render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={client}>
             <MemberList
                 userId={ALICE}
                 groupId="g"
@@ -215,8 +225,8 @@ function list(needsCheck: string[], takeover?: { userId: string; readyAt: string
                     person(SAM, 'Sam Holm'),
                     person(ANA, 'Ana Holm'),
                 ]}
-                view={viewWith([])}
-                manager
+                view={view}
+                manager={manager}
                 names={{ [SAM]: 'Sam', [ANA]: 'Ana' }}
                 needsCheck={needsCheck}
                 takeover={takeover}
@@ -310,6 +320,59 @@ describe('giving a role', () => {
         await waitFor(() => expect(promotedSam()).toBe(true));
         expect(screen.queryByRole('dialog', { name: /Their words/ })).toBeNull();
         expect(screen.queryByRole('dialog', { name: 'Family check' })).toBeNull();
+    });
+});
+
+/* The list decides in lib/families/stand-in.db.test.ts; here, who is offered it and what they are asked. */
+describe('naming a stand-in', () => {
+    const NAME = 'Make them the stand-in';
+    const STOP = 'Stop being the stand-in';
+    const on = { identityV3: true };
+    const viewNaming = (standIn: string | null, managers: string[] = [], unknownPolicies = false) =>
+        ({
+            ...viewWith(managers),
+            policies: { sharing: 'off', standIn },
+            unknownPolicies,
+        }) as unknown as GroupView;
+    const menuOfSam = async (at: Parameters<typeof list>[2]) => {
+        list([], undefined, at);
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
+        await screen.findByRole('menuitem', { name: /^Check/ });
+        return [NAME, STOP].filter((name) => screen.queryByRole('menuitem', { name }));
+    };
+
+    test('asked with whom they replace, then put on the list', async () => {
+        stageChange.mockClear();
+        expect(await menuOfSam({ view: viewNaming(ANA), can: on })).toEqual([NAME]);
+        const user = userEvent.setup();
+        await user.click(screen.getByRole('menuitem', { name: NAME }));
+        const asked = await screen.findByRole('alertdialog', { name: 'Make Sam the stand-in?' });
+        expect(asked.textContent).toContain(
+            'If nobody who manages Holm family opens HushOS for 30 days, Sam can take over. Everyone in the family sees this. Sam replaces Ana.',
+        );
+        expect(stageChange).not.toHaveBeenCalled();
+        await user.click(within(asked).getByRole('button', { name: 'Make stand-in' }));
+        await waitFor(() => expect(stageChange).toHaveBeenCalledTimes(1));
+        expect(stageChange.mock.calls[0]![2]).toEqual({
+            kind: 'policies',
+            policies: { standIn: SAM },
+        });
+    });
+    test('with nobody named before, nobody is said to be replaced', async () => {
+        await menuOfSam({ view: viewNaming(null), can: on });
+        await userEvent.setup().click(screen.getByRole('menuitem', { name: NAME }));
+        const asked = await screen.findByRole('alertdialog', { name: 'Make Sam the stand-in?' });
+        expect(asked.textContent).not.toContain('replaces');
+    });
+    test.each([
+        ['before the switch', { view: viewNaming(null), can: {} }, []],
+        ['to somebody who doesn’t manage', { view: viewNaming(null), can: on, manager: false }, []],
+        ['for somebody who manages', { view: viewNaming(null, [SAM]), can: on }, []],
+        ['over settings this app can’t read', { view: viewNaming(null, [], true), can: on }, []],
+        ['ending it, also with the switch off', { view: viewNaming(SAM), can: {} }, [STOP]],
+    ])('%s', async (_when, at, offered) => {
+        expect(await menuOfSam(at)).toEqual(offered);
     });
 });
 

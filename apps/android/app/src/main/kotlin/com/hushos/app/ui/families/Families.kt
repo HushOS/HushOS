@@ -283,6 +283,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
         }
         families.loadManaged(groupId, session)
     }
+    LaunchedEffect(groupId, manages) { if (manages) families.begin()?.let { families.noteStandIns(it) } }
     val active = summary?.state == "active" && state != FamilyState.Wiped
     // The plan, with this account's own figures for what is free: again after every finished check of the family.
     LaunchedEffect(groupId, active, families.refreshed[groupId]) {
@@ -402,6 +403,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                                         val roles = if (!manages || you || who == null) emptyList() else buildList {
                                             if ("members" in member.roles) add("Stop them managing the family" to { families.askRole(RoleAsk(groupId, ref, RoleKind.STOP)) })
                                             else add("Let them manage the family" to { families.askRole(RoleAsk(groupId, ref, RoleKind.MANAGE)) })
+                                            standInItem(families, groupId, view, member, ref) { id -> served(id).let { FamilyMemberRef(id, it?.email.orEmpty(), it?.name ?: "Someone") } }?.let(::add)
                                             // Not while a handover is left half done: Finish handing over is the way on from there.
                                             if (iAmOrganizer && "billing" !in member.roles && com.hushos.app.data.families.handoverToFinish(view, me) == null)
                                                 add("Make them the organizer" to { families.askRole(RoleAsk(groupId, ref, RoleKind.ORGANIZER)) })
@@ -717,6 +719,7 @@ private fun RoleConfirmDialog(model: DriveViewModel, ask: RoleAsk, family: Strin
         RoleKind.MANAGE -> Triple("Let $who manage the family?", "$who can invite people, let them in and change who manages $family.", "Let them manage")
         RoleKind.STOP -> Triple("Stop $who managing the family?", "$who keeps the family folders, but can’t change who’s in $family any more.", "Stop managing")
         RoleKind.ORGANIZER, RoleKind.FINISH -> Triple("Make $who the organizer?", "$who takes over the family’s billing.", "Make organizer")
+        RoleKind.STAND_IN, RoleKind.NO_STAND_IN -> standInQuestion(who, ask.replaces?.let { firstNameOf(it.name) }, family)
     }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { model.families.dismissRole() },
