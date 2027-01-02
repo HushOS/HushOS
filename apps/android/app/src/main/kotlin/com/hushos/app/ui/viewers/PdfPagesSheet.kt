@@ -262,10 +262,7 @@ fun PdfPagesSheet(model: DriveViewModel, state: DriveState, files: List<Opened>,
                 if (effective != SaveAs.IMAGES && forms) Text(PdfPages.FORMS)
             } }
             item { Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
-                run.progress?.takeIf { busy }?.let { (done, all) ->
-                    Text(if (run.makingRoom) com.hushos.app.data.transfers.MakingRoom.WORDS else "Saving")
-                    LinearProgressIndicator(progress = { done.toFloat() / all.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
-                }
+                if (busy) ToolProgress(run.makingRoom, run.progress?.let { "Saving" }, run.progress?.let { (done, all) -> done.toFloat() / all.coerceAtLeast(1) })
                 run.failure?.let { Text(it, color = alpine.danger) }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     if (busy) TextButton(onClick = { askingStop = true }) { Text("Stop") }

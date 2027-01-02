@@ -19,7 +19,7 @@ import java.util.concurrent.Executors
 /*
  * The save path's one rule, checked by breaking it everywhere (the web's save-runs.faults.test.ts, iOS's
  * SaveRunFaultTests): a run is driven against a drive that records everything it publishes and every reservation, and
- * each of the run's waits (a listing, a folder's creation, a begin, a part, a streamed file's read, a completion, a
+ * each of the run's waits (a listing, a folder's creation, a begin, a pause for room, a part, a streamed file's read, a completion, a
  * journal write, an abort, a trash, a look at what is in a folder, a purge) is made to fail in turn: no network, an answer lost after the server acted, a refusal, a full disk, or
  * the process dying there. After each:
  *
@@ -37,6 +37,8 @@ class SaveRunFaultTest {
         LISTING(listOf(Fault.NETWORK, Fault.REFUSED, Fault.DEATH, Fault.OUTAGE) + PEOPLE),
         FOLDER(SERVER),
         BEGIN(SERVER),
+        // The pause where the drive makes room first: each upload's first begin is answered so.
+        ROOM(listOf(Fault.DEATH, Fault.OUTAGE) + PEOPLE),
         PART(listOf(Fault.NETWORK, Fault.DEATH, Fault.OUTAGE) + PEOPLE),
         // A streamed file's read, after its reservation is recorded: the entry found damaged (refused), the process dying
         // or the network going while it is read, or the person cancelling, signing out or locking then.
@@ -170,6 +172,11 @@ class SaveRunFaultTest {
     /* The drive one process sees: its calls fail as planned; `healthy` is the next launch's working one. */
     class FaultyDrive(private val world: World, private val healthy: Boolean) : SaveRunWriter {
         override val account: String? = "me"
+        override val waits = RoomWait(rest = { world.act(world.fault(Point.ROOM)) })
+        private val askedOnce = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        private fun makesRoom(name: String) {
+            if (!healthy && askedOnce.add(name)) throw MakingRoom.still(1)
+        }
         private fun <T> call(point: Point, effect: () -> T, refused: () -> T): T {
             val fault = if (healthy) null else world.fault(point)
             if (!healthy) world.act(fault)
@@ -200,6 +207,7 @@ class SaveRunFaultTest {
         override fun uploadResult(bytes: ByteArray, name: String, mime: String?, folder: Opened, replacing: Opened?, startedFrom: String?, copy: Prior?,
                                   attributes: Map<String, String>, thumbnail: ByteArray?, onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit,
                                   editSession: EditSessionSave?): Opened {
+            makesRoom(name)
             val nodeId = replacing?.id ?: "node-${UUID.randomUUID().toString().take(8)}"
             val uploadId = call(Point.BEGIN, { world.begin(nodeId, replacing != null, folder.id) }, ::refuse)
             // As the vault does: a begin its run can't record, a part that fails, a completion its run refuses, abort.
@@ -216,6 +224,7 @@ class SaveRunFaultTest {
         /* As the vault streams one: begun and recorded, then read a piece at a time (each read a wait that may fail), then completed. */
         override fun uploadStreamed(stream: EntryStream, name: String, mime: String?, folder: Opened, copy: Prior?, attributes: Map<String, String>,
                                     onBegun: (Vault.BegunIds) -> Unit, onCompleting: (String) -> Unit): Opened {
+            makesRoom(name)
             val nodeId = "node-${UUID.randomUUID().toString().take(8)}"
             val uploadId = call(Point.BEGIN, { world.begin(nodeId, false, folder.id) }, ::refuse)
             try {

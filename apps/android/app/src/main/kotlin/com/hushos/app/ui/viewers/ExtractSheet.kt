@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -79,14 +78,14 @@ fun ExtractSheet(model: DriveViewModel, @Suppress("UNUSED_PARAMETER") state: Dri
                 }
                 if (large && ready) Text("Extracting takes a while and uses ${formatBytes(it.total)} of your storage.")
             }
-            run.progress?.takeIf { run.running }?.let { progress ->
-                val (line, fraction) = when (progress) {
+            if (run.running) {
+                val shown = when (val progress = run.progress) {
+                    null -> null
                     is Extract.Progress.Folders -> "Making folders, ${progress.done} of ${progress.of}" to progress.done.toFloat() / progress.of.coerceAtLeast(1)
                     is Extract.Progress.Files -> "${progress.done} of ${progress.of} files" to progress.done.toFloat() / progress.of.coerceAtLeast(1)
                     Extract.Progress.Saving -> "Saving" to 1f
                 }
-                Text(if (run.makingRoom) com.hushos.app.data.transfers.MakingRoom.WORDS else line)
-                LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                ToolProgress(run.makingRoom, shown?.first, shown?.second)
             }
             run.failure?.let { Text(it, color = alpine.danger) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

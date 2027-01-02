@@ -531,9 +531,9 @@ class MakingRoomTest {
 
     private val mine = SaveSources.OwnWriting
     /* A tool's or an editor's save into `into`, which waits with `wait`. */
-    private fun saving(wait: RoomWait?, into: String = trips, epoch: SaveRunJournal.Epoch = SaveRunJournal.Epoch()): SaveRun {
+    private fun saving(wait: RoomWait?, into: String = trips, epoch: SaveRunJournal.Epoch = SaveRunJournal.Epoch(), pause: ((Int) -> Unit)? = {}): SaveRun {
         val writer = VaultSaveWriter(vault, epoch, wait) { StorageAllowance(1L shl 40, 0L, 1L shl 40) }
-        return SaveRun.start(writer, listOf(vault.resolve(into)), emptyList(), SaveRunJournal(File.createTempFile("save-runs", ".json").apply { delete() }, epoch), pause = {}, now = { clock })
+        return SaveRun.start(writer, listOf(vault.resolve(into)), emptyList(), SaveRunJournal(File.createTempFile("save-runs", ".json").apply { delete() }, epoch), pause = pause, now = { clock })
     }
 
     /*
@@ -585,6 +585,79 @@ class MakingRoomTest {
         assertEquals(SaveRunStopped.Reason.FAILED, ends("in the Trash") { _, _, _ -> server.trash(trips) }.reason)
         server.putBack(trips)
         assertEquals(listOf("Plan.txt"), names(trips))
+    }
+
+    /*
+     * Given up once its wait was over: as its folder is looked up again, as the server gives it its room, and as a key change holds it up
+     * then. Fails if the file is there after all, if its room stays taken, or if giving up takes as long as the key change's pause.
+     */
+    @Test
+    fun aSaveGivenUpAfterTheWaitIsNotSentEither() {
+        fun ends(why: String, sent: Int, vararg said: Pair<Int, JSONObject>, pause: ((Int) -> Unit)? = {}, at: (method: String, path: String, asked: Int, wait: RoomWait) -> Unit) {
+            // The clean-up's look: nothing was made.
+            server.extraRoutes = { method, segments, _, body ->
+                if (method == "POST" && segments.lastOrNull() == "trash-batch") body.getJSONArray("nodeIds").let { ids ->
+                    200 to JSONObject().put("results", org.json.JSONArray((0 until ids.length()).map { JSONObject().put("id", ids.getString(it)).put("status", "refused").put("reason", "not-found") }))
+                } else null
+            }
+            val asked = answers(*said)
+            var waited = false
+            val wait = RoomWait(rest = { waited = true })
+            server.beforeAnswer = { method, path -> if (waited) at(method, path, asked.size, wait) }
+            val from = System.nanoTime()
+            val end = assertThrows(why, SaveRunStopped::class.java) { saving(wait, pause = pause).file("made".toByteArray(), "Made.txt", null, mine) }
+            server.beforeAnswer = null
+            assertEquals(why, sent, asked.size)
+            assertTrue("$why: it took ${(System.nanoTime() - from) / 1_000_000} ms", System.nanoTime() - from < 10_000_000_000L)
+            assertTrue(why, end.cleanup != SaveCleanup.LEFT)
+            assertTrue(why, server.requests.none { it.contains("/complete") })
+        }
+        ends("as its folder is looked up", 1, room()) { method, _, _, wait -> if (method == "GET") wait.end() }
+        ends("as it gets its room", 2, room()) { method, path, _, wait -> if (method == "POST" && path.endsWith("/uploads")) wait.end() }
+        assertTrue("its room stays taken", server.requests.any { it.contains("/abort") })
+        val rotating = 409 to JSONObject().put("code", "rotating").put("message", "Keys are changing.")
+        ends("as keys change", 2, room(), rotating, pause = null) { method, path, _, wait -> if (method == "POST" && path.endsWith("/uploads")) java.util.Timer(true).schedule(object : java.util.TimerTask() { override fun run() = wait.end() }, 500) }
+        assertEquals(listOf("Plan.txt"), names(trips))
+    }
+
+    /* Its family ended for this person while a tool's save waited. Fails if it waits on, as nobody gives it up, or isn't told why. */
+    @Test
+    fun aSaveEndsWithItsFamily() {
+        val family = inFamily()
+        answers(room(600))
+        val user = Shared.session(app)!!.userId!!
+        val wait = RoomWait(making = { now ->
+            if (now) java.util.Timer(true).schedule(object : java.util.TimerTask() { override fun run() = com.hushos.app.data.families.FamilyEnds.post(user, listOf(family.workspaceId)) }, 300)
+        })
+        val from = System.nanoTime()
+        val end = assertThrows(SaveRunStopped::class.java) { saving(wait, into = family.rootId).file("made".toByteArray(), "Made.txt", null, mine) }
+        assertTrue(System.nanoTime() - from < 20_000_000_000L)
+        assertTrue(end.message, end.message!!.contains(FamilyWords.NOT_IN_FAMILY))
+        assertEquals(1, begins)
+    }
+
+    /*
+     * What the server says to the look after the wait. Fails if a busy one ends the save, if one that will never answer is asked for ever,
+     * or if a session refused by then isn't said as one: the app would stay signed in to nothing.
+     */
+    @Test
+    fun aBusyServerIsWaitedOnAndARefusalIsNot() {
+        fun looked(status: Int, code: String): Pair<Int, Result<Opened>> {
+            val asked = answers(room())
+            val before = server.extraRoutes
+            var rests = 0
+            var once = true
+            server.extraRoutes = { method, segments, query, body ->
+                if (rests > 0 && once && method == "GET") { once = false; status to JSONObject().put("code", code).put("message", "No.") } else before?.invoke(method, segments, query, body)
+            }
+            val made = runCatching { saving(RoomWait(rest = { rests++ })).file("made".toByteArray(), "Made.txt", null, mine) }
+            server.extraRoutes = before
+            assertEquals(if (made.isSuccess) 2 else 1, asked.size)
+            return rests to made
+        }
+        looked(429, "rate-limited").let { (rests, made) -> assertEquals(2 to true, rests to made.isSuccess) }
+        looked(501, "not-implemented").let { (rests, made) -> assertEquals(1, rests); assertFalse((made.exceptionOrNull() as SaveRunStopped).sessionRefused) }
+        looked(401, "unauthorized").let { (rests, made) -> assertEquals(1, rests); assertTrue((made.exceptionOrNull() as SaveRunStopped).sessionRefused) }
     }
 
     /* Nobody waits with it, as where an interrupted save is cleaned up. Fails if it waits at all. */

@@ -10,7 +10,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
@@ -109,10 +108,8 @@ fun ConvertImagesSheet(model: DriveViewModel, images: List<Opened>, dismiss: () 
                     Text("Remove location and camera details", Modifier.padding(start = AlpineSpace.S2))
                 }
             }
-            run.progress.takeIf { busy }?.let { (done, all) ->
-                Text(if (run.makingRoom) com.hushos.app.data.transfers.MakingRoom.WORDS else "$done of $all ${if (all == 1) "image" else "images"}")
-                LinearProgressIndicator(progress = { done.toFloat() / all.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
-            }
+            if (busy) ToolProgress(run.makingRoom, run.progress?.let { (done, all) -> "$done of $all ${if (all == 1) "image" else "images"}" },
+                run.progress?.let { (done, all) -> done.toFloat() / all.coerceAtLeast(1) })
             if (!oneFolder) Text(ImageConvert.MIXED_FOLDERS, color = alpine.danger)
             run.failure?.let { Text(it, color = alpine.danger) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

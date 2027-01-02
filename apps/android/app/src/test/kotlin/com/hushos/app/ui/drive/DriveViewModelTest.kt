@@ -3940,6 +3940,36 @@ class DriveViewModelTest {
         }
     }
 
+    /*
+     * The only file of an archive waits for room, so nothing of it was counted yet. Fails if its sheet doesn't say so, or if Stop waits
+     * with it.
+     */
+    @Test
+    fun aToolsSheetSaysThatItsDriveMakesRoom() {
+        val zip = java.io.ByteArrayOutputStream().also { out ->
+            java.util.zip.ZipOutputStream(out).use { it.putNextEntry(java.util.zip.ZipEntry("Notes.txt")); it.write("notes".toByteArray()); it.closeEntry() }
+        }.toByteArray()
+        val archive = server.file(trips, "Box.zip", zip)
+        model.refresh(trips)
+        eventually("listed") { model.item(archive) != null }
+        val full = java.util.concurrent.atomic.AtomicInteger()
+        val before = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "POST" && segments == listOf("drive", "uploads")) 503 to org.json.JSONObject().put("code", "unavailable").put("message", "HushOS is making room in this drive.")
+                .put("data", org.json.JSONObject().put("retryInSeconds", 600)).also { full.incrementAndGet() }
+            else before?.invoke(method, segments, query, body)
+        }
+        val page = page { val state by model.state.collectAsState(); com.hushos.app.ui.viewers.ExtractSheet(model, state, model.item(archive)!!) {} }
+        page.press("Extract")
+        eventually("the sheet says nothing of it") { page.named("Making room") != null }
+        page.press("Stop")
+        eventually("it asks") { page.named("Stop extracting?") != null }
+        page.press("Stop")
+        eventually("Stop waits for room") { !model.extractRun.value.running }
+        assertEquals(1 to false, full.get() to model.extractRun.value.makingRoom)
+        assertTrue(page.named("Making room") == null)
+    }
+
     /* A paste is refused in words that speak of room, and for something else. Fails if it is sent again by itself or offered to be. */
     @Test
     fun onlyAPasteThatDidntFitGoesAgain() {

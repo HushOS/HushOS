@@ -23,7 +23,6 @@ import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
@@ -193,10 +192,8 @@ fun ImagesPdfSheet(model: DriveViewModel, state: DriveState, images: List<Opened
                     color = alpine.danger)
                 ImagesPdf.Stage.FINE -> {}
             }
-            progress?.let { (done, all) ->
-                Text(if (run.makingRoom) com.hushos.app.data.transfers.MakingRoom.WORDS else if (done < all) "$done of $all ${if (all == 1) "image" else "images"}" else "Saving")
-                LinearProgressIndicator(progress = { done.toFloat() / all.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
-            }
+            if (busy) ToolProgress(run.makingRoom, progress?.let { (done, all) -> if (done < all) "$done of $all ${if (all == 1) "image" else "images"}" else "Saving" },
+                progress?.let { (done, all) -> done.toFloat() / all.coerceAtLeast(1) })
             // One folder for all of them, or nothing is converted (search results can mix folders).
             val oneFolder = remember(images) { ImagesPdf.oneFolder(images) }
             if (!oneFolder) Text(ImagesPdf.MIXED_FOLDERS, color = alpine.danger)

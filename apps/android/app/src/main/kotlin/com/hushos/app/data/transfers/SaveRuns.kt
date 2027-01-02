@@ -15,6 +15,7 @@ import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.editor.TextEditing
 import com.hushos.app.data.editor.contentUnknown
 import com.hushos.app.data.families.FamilyFailure
+import com.hushos.app.data.families.FamilyEnds
 import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.trust.Prior
@@ -970,7 +971,7 @@ class SaveRun private constructor(
     private val first: Opened,
     private val shared: Boolean,
     private var thumbnails: Int,
-    private val pause: (Int) -> Unit,
+    private val pause: ((Int) -> Unit)?,
     private val now: () -> Long,
 ) {
     val id: String get() = row.id
@@ -1041,7 +1042,7 @@ class SaveRun private constructor(
          * its own sources. Throws SaveRefused before anything is made.
          */
         fun start(writer: SaveRunWriter, targets: List<Opened>, results: List<PlannedResult>, journal: SaveRunJournal,
-                  pause: (Int) -> Unit = { Thread.sleep(FamilyUploads.PAUSE_MS) }, now: () -> Long = System::currentTimeMillis): SaveRun {
+                  pause: ((Int) -> Unit)? = null, now: () -> Long = System::currentTimeMillis): SaveRun {
             val first = targets.firstOrNull() ?: throw SaveRefused(SaveRefused.Reason.READ_ONLY, "There’s nowhere to save this.")
             val ws = first.node.workspaceId
             if (targets.any { !it.node.workspaceId.equals(ws, ignoreCase = true) }) throw SaveRefused(SaveRefused.Reason.READ_ONLY, "Save into one place at a time.")
@@ -1245,8 +1246,24 @@ class SaveRun private constructor(
         holds = stillOn
     }
 
+    /* And not given up while it waited for room, however far the looks and the begin after that had got. */
+    private fun goes() = holds() && writer.waits?.ended != true
+
+    /* How many families had ended as it began: one of its folder's since ends it, whatever holds now (FamilyEnds). */
+    private val ends = FamilyEnds.count.value
+    private fun familyEnded(folder: Opened) = writer.account?.let { FamilyEnds.ended(it, folder.node.workspaceId, ends) } == true
+
+    /* Whether a pause is cut short, and then the stop that says why. */
+    private fun over(folder: Opened) = !goes() || !journal.live || synchronized(lock) { stopping != null } || familyEnded(folder)
+    private fun goesOn(folder: Opened) {
+        if (!journal.live) abandon()
+        synchronized(lock) { stopping }?.let { throw it.get() }
+        if (!goes()) throw stop(SaveRunStopped.Reason.CANCELLED)
+        if (familyEnded(folder)) throw stop(SaveRunStopped.Reason.FAILED, FamilyWords.NOT_IN_FAMILY)
+    }
+
     private fun completingNow(uploadId: String) = synchronized(lock) {
-        if (!holds()) throw IllegalStateException("This was closed before the save finished.")
+        if (!goes()) throw IllegalStateException("This was closed before the save finished.")
         if (sealed) throw IllegalStateException("This save run is stopping.")
         completing += uploadId
         nodeOfUpload[uploadId]?.let { published += it }
@@ -1288,7 +1305,7 @@ class SaveRun private constructor(
                 val start = since ?: now()
                 since = start
                 if (now() - start >= FamilyUploads.GIVE_UP_MS) throw stop(SaveRunStopped.Reason.FAILED, FamilyUploads.GAVE_UP)
-                waitOut(++attempt)
+                waitOut(++attempt, parentNow)
                 val wait = Wait(since, attempt)
                 parentNow = refreshed(parentNow, null, wait).first
                 since = wait.since
@@ -1325,9 +1342,12 @@ class SaveRun private constructor(
     }
 
     /* A key change's pause; one cut short (the thread interrupted) stops the run as any other failure does. */
-    private fun waitOut(attempt: Int) {
+    private fun waitOut(attempt: Int, folder: Opened) {
         try {
-            pause(attempt)
+            if (pause != null) pause.invoke(attempt) else {
+                var left = FamilyUploads.PAUSE_MS
+                while (left > 0 && !over(folder)) { Thread.sleep(minOf(left, 1_000L)); left -= 1_000L }
+            }
         } catch (error: Exception) {
             // An interrupt is kept on the thread once the stop is done (failed).
             throw failed(error)
@@ -1343,20 +1363,18 @@ class SaveRun private constructor(
     }
 
     /*
-     * The drive has no room yet (MakingRoom): as long as the server said, or until whoever started the run is gone, the run stops or
-     * they give it up (RoomWait.end), which stops the run as Cancel does.
+     * The drive has no room yet (MakingRoom): as long as the server said, or until whoever started the run is gone, the run stops, the
+     * folder's family ends or they give it up (RoomWait.end), which stops the run as Cancel does.
      */
-    private fun waitForRoom(room: RoomWait, ms: Long) {
+    private fun waitForRoom(room: RoomWait, ms: Long, folder: Opened) {
         try {
-            room.pause(ms) { !holds() || !journal.live || synchronized(lock) { stopping != null } }
+            room.pause(ms) { over(folder) }
         } catch (_: RoomWaitEnded) {
             throw stop(SaveRunStopped.Reason.CANCELLED)
         } catch (error: Exception) {
             throw failed(error)
         }
-        if (!journal.live) abandon()
-        synchronized(lock) { stopping }?.let { throw it.get() }
-        if (!holds()) throw stop(SaveRunStopped.Reason.CANCELLED)
+        goesOn(folder)
     }
 
     /* A key change's wait: when it began and how many pauses so far. */
@@ -1370,6 +1388,7 @@ class SaveRun private constructor(
      */
     private fun refreshed(folder: Opened, replacing: Opened?, wait: Wait, silent: (() -> Unit)? = null): Pair<Opened, Opened?> {
         while (true) {
+            goesOn(folder)
             try {
                 val folderNow = writer.refreshFolder(folder)
                 // Only this folder (and file), in the run's workspace: a re-listing naming another is no answer, and nothing
@@ -1386,12 +1405,13 @@ class SaveRun private constructor(
             } catch (error: Exception) {
                 if (error is InterruptedException) throw failed(error)
                 synchronized(lock) { stopping }?.let { throw it.get() }
-                if (silent != null && SaveRuns.noAnswer(error)) { silent(); continue }
-                if (!FamilyUploads.waits(error, true)) throw stop(SaveRunStopped.Reason.FAILED, SaveRuns.reason(error))
+                if (silent != null && com.hushos.app.data.drive.noAnswer(error)) { silent(); continue }
+                // A session refused by then is said as one.
+                if (!FamilyUploads.waits(error, true)) throw failed(error)
                 val start = wait.since ?: now()
                 wait.since = start
                 if (now() - start >= FamilyUploads.GIVE_UP_MS) throw stop(SaveRunStopped.Reason.FAILED, FamilyUploads.GAVE_UP)
-                waitOut(++wait.attempt)
+                waitOut(++wait.attempt, folder)
             }
         }
     }
@@ -1476,11 +1496,11 @@ class SaveRun private constructor(
                     waiting?.let { waiting = null; making(it, -1) }
                     noteBegun(ids, folder.id, tracked, version)
                     // And whether they may still go, once more: the write's turn and the reservation may have taken a while.
-                    if (!holds()) throw IllegalStateException("This was closed before the save finished.")
+                    if (!goes()) throw IllegalStateException("This was closed before the save finished.")
                 }
                 val onCompleting: (String) -> Unit = { uploadId -> completingNow(uploadId) }
                 // Before any byte goes, each time: a key change waited out since may have taken a while.
-                if (!holds()) throw IllegalStateException("This was closed before the save finished.")
+                if (!goes()) throw IllegalStateException("This was closed before the save finished.")
                 val landed = when (body) {
                     is Body.Bytes -> writer.uploadResult(body.bytes, name, mime, folderNow, replacing, startedFrom, copy, attributes, thumbnail,
                         onBegun = onBegun, onCompleting = onCompleting, editSession = session)
@@ -1531,9 +1551,9 @@ class SaveRun private constructor(
                     // Nothing was begun. However long it takes: then the folder, the keys and the file replaced are looked up again, and
                     // all of it is sealed afresh. A key change met after that has its own half hour.
                     if (waiting == null) { waiting = room; making(room, 1) }
-                    waitForRoom(room, error.waitMs)
+                    waitForRoom(room, error.waitMs, folderNow)
                     val wait = Wait(null, 0)
-                    val (folderFresh, replacingFresh) = refreshed(folderNow, replacing, wait) { waitForRoom(room, error.waitMs) }
+                    val (folderFresh, replacingFresh) = refreshed(folderNow, replacing, wait) { waitForRoom(room, error.waitMs, folderNow) }
                     folderNow = folderFresh
                     replacing = replacingFresh
                     since = wait.since
@@ -1552,7 +1572,7 @@ class SaveRun private constructor(
                         val start = since ?: now()
                         since = start
                         if (now() - start >= FamilyUploads.GIVE_UP_MS) throw stop(SaveRunStopped.Reason.FAILED, FamilyUploads.GAVE_UP)
-                        waitOut(++attempt)
+                        waitOut(++attempt, folderNow)
                     }
                     // The destination and the chain above it as the server holds them now (a family's synced again first),
                     // and the file replaced, so nothing is sealed again under keys the change replaced.
