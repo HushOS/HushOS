@@ -3418,7 +3418,8 @@ class DriveViewModelTest {
     @Test
     fun aPasteThatWaitsEndsWithItsSession() {
         pasteThatWaits(server.folder(server.root, "Into"))
-        assertTrue(waitingForRoom())
+        // Its row says so just before it begins to wait.
+        eventually("it waits") { waitingForRoom() }
         model.signOut()
         eventually("it ended") { !waitingForRoom() }
         repeat(20) { main(); Thread.sleep(20) }
