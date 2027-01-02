@@ -1,0 +1,49 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_d908fd168b3d82 368,389-390,417-418
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/VersionTime.kt
+  s_b11293f2622341::t_53ee2e2b110186 1-160
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_b11293f2622341::t_dab3606bc93937 450
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/KeepVersions.kt
+  s_b11293f2622341::t_090bdbd92d231b 1-50
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SettingsPages.kt
+  s_b11293f2622341::t_373f94845a9968 3-11,142-167
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_2a25ec2c49a049 133-134,136-142,358-362,4812-4911,4931,4941-4942,4947
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_67212e6b02b494 711,733-739,762,765,769,794
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_b11293f2622341::t_7b4087c106ff5d 303-307,435
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_b11293f2622341::t_0f42f0a4f0c522 2548
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamilySharing.kt
+  s_b11293f2622341::t_6f976c1fc929fd 35,68
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/VersionCasesTest.kt
+  s_b11293f2622341::t_9573ae3143f2f5 13,46-96
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_3def9051ca4184 4-5,544-725
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "271c339e92f820f2d5c817d1cc7ec6958a4e7ec7",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_b11293f2622341": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d6f6-a53c-7450-baa7-7f704615fa28",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
