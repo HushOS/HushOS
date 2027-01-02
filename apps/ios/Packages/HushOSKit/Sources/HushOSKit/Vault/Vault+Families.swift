@@ -548,6 +548,8 @@ extension Vault {
         guard isFamilyWorkspace(id) else { return }
         guard WriteIntent.decision(id) == true else { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
         _ = try familyTargetNow(id)
+        // No check of it ended accepted here since the families' list was last refused: late, until one does.
+        guard let group = familyGroup(of: id), !familyStanding.waits(group) else { throw GuardError.late }
     }
 
     /* A write's body, with its own record of what it decided at entry (WriteIntent), for the final gate. */

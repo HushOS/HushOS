@@ -243,7 +243,8 @@ fun Vault.drainFamilyPurged(): Set<String> {
  * finalGate): never into a workspace a family whose guard is owed holds, and into a family folder only a write that
  * decided at its entry to write as the family's (familyTarget, under the ledger's keys), still writable now. A write
  * begun on a share's or this account's path (sealed under their keys) into a folder proven a family's since is refused,
- * as is any write that declared nothing.
+ * as is any write that declared nothing. Nor into a family no check of which ended
+ * accepted here since the families' list was last refused: late, until one does.
  */
 internal fun Vault.finalWriteGate(workspaceId: String) {
     beforeWriteGate?.invoke(workspaceId)
@@ -261,6 +262,8 @@ internal fun Vault.finalWriteGate(workspaceId: String) {
             familyTarget(workspaceId)
         }
     }
+    // Apart from the wait above, which is for a check that runs.
+    if (isFamilyWorkspace(workspaceId) && familyOf(workspaceId)?.let(familyWrites::waits) != false) throw GuardLate()
 }
 
 /*

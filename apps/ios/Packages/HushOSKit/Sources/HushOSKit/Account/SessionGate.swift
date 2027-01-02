@@ -337,18 +337,32 @@ public struct FamilyListFailure: Sendable {
 }
 
 /*
- * Whether the families' list was last answered with a no. Until one comes, no check of a family alone opens it: whoever asks for
- * one asks for the list instead, and what a check that was out finds waits for it.
+ * The families being checked now, each once at a time. One that was closed while its check was out gets nothing from it any more:
+ * asked about since, it is checked again as that ends.
  */
-public struct FamilyListStanding: Sendable {
-    public private(set) var refused = false
+public struct FamilyChecks: Sendable {
+    private var running: Set<String> = []
+    private var after: Set<String> = []
 
     public init() {}
 
-    public mutating func failed(_ failure: FamilyListFailure) { if failure.refused { refused = true } }
+    public func contains(_ groupId: String) -> Bool { running.contains(groupId) }
 
-    public mutating func came() { refused = false }
+    /* Whether a check of it may begin; `shown`: its state on the screens. */
+    public mutating func begins(_ groupId: String, shown: FamilyState?) -> Bool {
+        if running.insert(groupId).inserted { return true }
+        if Self.closed(shown) { after.insert(groupId) }
+        return false
+    }
 
-    /* Whether `state`, which would have a family open, waits for the list. */
-    public func holds(_ state: FamilyState) -> Bool { refused && !FamilyReleases.letsGo(state) }
+    /* A check of it ended; whether it is checked again, by the list as it is then. */
+    public mutating func ends(_ groupId: String, shown: FamilyState?) -> Bool {
+        running.remove(groupId)
+        return after.remove(groupId) != nil && Self.closed(shown)
+    }
+
+    private static func closed(_ state: FamilyState?) -> Bool {
+        guard let state, case .failed = state else { return false }
+        return FamilyReleases.letsGo(state)
+    }
 }

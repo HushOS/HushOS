@@ -465,6 +465,8 @@ public actor Vault {
      * a member list the core accepted (FamilySync), and every write there takes its keys from it.
      */
     public nonisolated let areaLedger = AreaLedger()
+    /* Which families it may write into, as its sync last checked them. */
+    nonisolated let familyStanding = FamilyStanding()
     /* Every family folder route 25 named this session, lowercased: refused by the personal key path whatever the ledger holds. */
     var familyWorkspaces: Set<String> = []
     /* Each family folder's index for search and Recent (Vault+FamilyIndex), by lowercased workspace: for the session; its rows are in the mirror. */

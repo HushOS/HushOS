@@ -374,8 +374,8 @@ public actor FamilySync: FamilyJudge {
     var outdatedWalks: [String: Int] = [:]
     /* Families accepted in this process and not refused, forked or wiped since (lowercase): whose proven folders' copies may stay. */
     private var acceptedFamilies: Set<String> = []
-    /* Families whose latest check ended accepted (lowercase): not one that got no answer since, which leaves what is open open. */
-    public nonisolated let standing = FamilyStanding()
+    /* Families whose latest check ended accepted: not one that got no answer since, which leaves what is open open. */
+    public nonisolated var standing: FamilyStanding { vault.familyStanding }
     /* Folders route 25 left out of each family's listing in the check now running: what was kept from them goes only if it ends accepted. */
     private var unlisted: [String: Set<String>] = [:]
     /* The families the app's queue holds something of (`StillHere`). */
@@ -528,22 +528,32 @@ public actor FamilySync: FamilyJudge {
 
     /* Route 2: the families whose ids are ids (a server's other strings never reach a path or a file name). */
     public func list() async throws -> [GroupSummary] {
-        let groups: [GroupSummary]
         let ask = lists.asks(at: .now)
-        do { groups = try await api.listGroups().filter { FamilyRecords.valid($0.id) } } catch {
+        var said: Result<[GroupSummary], any Error>
+        var over = false
+        do { said = .success(try await api.listGroups().filter { FamilyRecords.valid($0.id) }) } catch {
             // Called off by whoever asked, a stopped pass of photo backup too: that says nothing of any family.
             if Task.isCancelled || BackupTurn.current.map({ (try? $0.mayWork()) == nil }) == true { throw error }
-            // No list, no check of any family in it: nothing kept is changed until one ends accepted again.
-            standing.removeAll()
+            said = .failure(error)
+            // The session's end is no matter of which list is newer.
+            let cause = Self.cause(of: error)
+            over = cause == .session
+            if !over, cause != .noAnswer, lists.refused(error, to: ask) { standing.listRefused(error) }
+        }
+        if !over, let later = lists.since(ask) { said = later } else if case .success(let groups) = said {
+            for group in groups {
+                families[group.id] = group.name
+                summaries[group.id] = group
+            }
+            if lists.came(groups, to: ask) { looks.told() }
+        }
+        if lists.refusal == nil { standing.listCame() }
+        do { return try said.get() } catch {
+            // No list, whoever's refusal that is: no check of any family in it. Nothing kept is changed until one ends accepted again.
+            standing.unsure(nil)
             await vault.familyChecked(nil, accepted: false)
             throw error
         }
-        for group in groups {
-            families[group.id] = group.name
-            summaries[group.id] = group
-        }
-        if lists.came(groups, to: ask) { looks.told() }
-        return groups
     }
 
     /*
@@ -552,10 +562,13 @@ public actor FamilySync: FamilyJudge {
      * already accepted it. Throws the family's words when it isn't accepted.
      */
     public func ensureOpen(_ groupId: String) async throws {
-        // Accepted in this process and not refused since (a refusal drops the chain): open already.
-        if chains[groupId] != nil, areasOf[groupId] != nil, ledger.isArea(workspaceId: areasOf[groupId]?.first ?? "") { return }
+        // Its last check ended accepted and nothing was refused since (a refusal drops the chain), the families' list neither: open already.
+        if !standing.waits(groupId), chains[groupId] != nil, areasOf[groupId] != nil, ledger.isArea(workspaceId: areasOf[groupId]?.first ?? "") { return }
         let summary: GroupSummary
-        if let known = summaries[groupId] { summary = known } else { summary = try await listedNow(groupId) }
+        if standing.listRefusal == nil, let known = summaries[groupId] { summary = known } else {
+            // Asked once where the list leaves it out. Tried again, it goes by its own check below: accepted there, it is in it.
+            summary = try await listedNow(groupId, waits: true)
+        }
         switch await sync(summary) {
         case .accepted: return
         case .failed(let words, .noAnswer): throw DriveAPIError.transport(words)
@@ -570,11 +583,13 @@ public actor FamilySync: FamilyJudge {
     /*
      * The family as the list has it now, for something of somebody's that is to go into it. A list can leave a family out by
      * mistake: only the server's own not-member ends it (`notInFamily`, and what this phone holds of it goes, as at any other
-     * end). Without an answer, or still served, it is the network's, to be asked again.
+     * end). Without an answer, or still served, it is the network's, to be asked again. `waits`: so is a refused list, which says
+     * nothing of this family, for the queue, which waits for one that comes. A server without families has none.
      */
-    func listedNow(_ groupId: String) async throws -> GroupSummary {
+    func listedNow(_ groupId: String, waits: Bool = false) async throws -> GroupSummary {
         do {
-            let listed = try await list()
+            let listed: [GroupSummary]
+            do { listed = try await list() } catch where waits && ((error as? GroupsAPIError)?.status == 403 || error is DecodingError) { throw DriveAPI.noAnswer(error) }
             if let found = listed.first(where: { $0.id.lowercased() == groupId.lowercased() }) { return found }
             // Asked and acted on in one turn: an answer from before a check or a join accepted the family never ends it after.
             let ended = try await exclusive(groupId) { () async throws -> Bool in
@@ -656,7 +671,8 @@ public actor FamilySync: FamilyJudge {
             // It ended before, and may be left with a note alone: its end is finished whatever the server says now.
             try await finishEnd(groupId)
             _ = try await api.rosters(groupId, after: Int(records.read(userId: userId, groupId: groupId)?.rosterVersion ?? 0))
-            // Still served: a list caught mid-change, never a removal.
+            // Still served: a list caught mid-change, never a removal. The next list that names it has it checked.
+            if standing.waits(groupId) { standing.unsure(groupId) }
             return .kept
         } catch let error as GroupsAPIError where error.isNotMember {
             do {
@@ -671,7 +687,7 @@ public actor FamilySync: FamilyJudge {
             return .wiped
         } catch {
             // No answer, a 5xx, any other refusal: nothing is taken away, and nothing kept from it is changed until a check is accepted.
-            standing.remove(groupId)
+            standing.unsure(groupId)
             await vault.familyChecked(groupId, accepted: false)
             return .kept
         }
@@ -857,12 +873,13 @@ public actor FamilySync: FamilyJudge {
         let groupId = summary.id
         guard FamilyRecords.valid(groupId) else { return .failed("Please try again.") }
         unlisted[groupId] = nil
+        let began = standing.refusals
         await vault.familyChecking(groupId)
         let mark = FamilyMarks.marks.beginInterval("Check family", id: FamilyMarks.marks.makeSignpostID())
         let state = await check(summary)
         if case .accepted = state { FamilyMarks.marks.endInterval("Check family", mark, "accepted") } else { FamilyMarks.marks.endInterval("Check family", mark, "not accepted") }
-        if case .accepted = state { await endedAccepted(groupId) } else {
-            standing.remove(groupId)
+        if case .accepted = state { await endedAccepted(groupId, began: began) } else {
+            standing.unsure(groupId)
             await vault.familyChecked(groupId, accepted: false)
         }
         return state
@@ -977,10 +994,13 @@ public actor FamilySync: FamilyJudge {
      */
     public nonisolated func lastCheckAccepted(_ groupId: String) -> Bool { standing.has(groupId) }
 
-    /* A check (a sync's or a join's) ended accepted: what it found gone from the family goes from what is kept, and nothing before. */
-    func endedAccepted(_ groupId: String) async {
+    /*
+     * A check (a sync's or a join's) ended accepted: what it found gone from the family goes from what is kept, and nothing before.
+     * `began`: the refusals of the families' list there were before anything of it was asked for.
+     */
+    func endedAccepted(_ groupId: String, began: Int) async {
         let key = groupId.lowercased()
-        standing.add(key)
+        standing.accepted(key, began: began)
         await vault.familyChecked(key, accepted: true)
         vault.sharesPending.stands(key)
         // In it, as the server and its member list say: what goes with it next is news again.
@@ -1048,7 +1068,7 @@ public actor FamilySync: FamilyJudge {
         ledger.uncommit(groupId: groupId, fork: fork)
         chains[groupId] = nil
         acceptedFamilies.remove(key)
-        standing.remove(key)
+        standing.ended(key)
         await vault.familyChecked(key, accepted: false)
         if ends { _ = await end(groupId) }
         await forgetOpened(groupId)
@@ -1596,7 +1616,7 @@ public actor FamilySync: FamilyJudge {
         chains[groupId] = nil
         forked.remove(groupId.lowercased())
         acceptedFamilies.remove(groupId.lowercased())
-        standing.remove(groupId)
+        standing.ended(groupId)
         await vault.familyChecked(groupId, accepted: false)
         sweepCopies()
     }

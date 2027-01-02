@@ -319,7 +319,7 @@ class FamilySyncTest {
             val state = phone.sync.sync(family.summary)
             if ("record" !in answer) {
                 assertTrue("$answer: $state", state is FamilyState.Failed && !state.removal && state.transient == (answer in quiet) && state.outdated == (answer == "426"))
-                assertEquals("$answer: $state", answer in quiet, phone.sync.stands(family.groupId))
+                assertEquals("$answer: $state", answer in quiet, phone.sync.acceptedChain(family.groupId) != null)
                 assertEquals(answer, answer in quiet, !state.letsGo)
                 assertEquals(answer, answer == "no answer", phone.sync.saves(family.groupId))
             }
@@ -360,7 +360,7 @@ class FamilySyncTest {
             else server.falseReply = { method, path -> if (method == "GET" && path == route) status to org.json.JSONObject().put("message", "Not now.") else null }
             val state = phone.sync.sync(family.summary)
             assertTrue("$route $answer: $state", state is FamilyState.Failed && state.transient == quiet)
-            assertEquals("$route $answer", quiet, phone.sync.stands(family.groupId))
+            assertEquals("$route $answer", quiet, phone.sync.acceptedChain(family.groupId) != null)
             assertEquals("$route $answer", answer == "none", phone.sync.saves(family.groupId))
             server.dropReply = null
             server.falseReply = null
@@ -430,7 +430,7 @@ class FamilySyncTest {
             open(true)
             assertEquals(case, !ended, held(phone))
             assertTrue("$case: $state", state is FamilyState.Failed && state.removal == ended)
-            assertFalse(case, phone.sync.stands(family.groupId))
+            assertFalse(case, phone.sync.acceptedChain(family.groupId) != null)
             assertEquals("$case: $steps", ended, "end" in steps)
             family.notMember = false
             accepted(phone)
@@ -462,7 +462,7 @@ class FamilySyncTest {
             family.listed = by == "a join"
             if (by == "a join") assertTrue(runCatching { phone.sync.joinStatus(family.groupId) }.isFailure) else phone.sync.listReconciling()
             assertFalse(by, held(phone))
-            assertFalse(by, phone.sync.stands(family.groupId))
+            assertFalse(by, phone.sync.acceptedChain(family.groupId) != null)
             server.falseReply = null
             family.listed = true
             assertTrue(note.setReadable(true))

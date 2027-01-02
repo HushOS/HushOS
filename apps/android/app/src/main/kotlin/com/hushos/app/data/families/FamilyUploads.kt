@@ -73,10 +73,10 @@ object FamilyUploads {
     /* The id of that workspace's top folder, as the check found it. */
     private fun openFamily(vault: Vault, groupId: String, workspaceId: String): String? {
         val sync = vault.jobFamilies
-        val summary = transient { sync.list() }.firstOrNull { it.id.equals(groupId, ignoreCase = true) } ?: run {
+        val summary = ofTheList { sync.list() }.firstOrNull { it.id.equals(groupId, ignoreCase = true) } ?: run {
             // Not listed: asked about as the app asks (route 5); only not-member is a removal. A family route 2 skipped
             // without a not-member answer is no answer yet: the job runs again later.
-            val (_, gone) = transient { sync.listReconciling() }
+            val (_, gone) = ofTheList { sync.listReconciling() }
             if (gone.any { it.groupId.equals(groupId, ignoreCase = true) && it.state == FamilyState.Wiped }) throw FamilyFailure.notInFamily
             // The queued family itself, record or not: a process that died between the family's wipe and the end of its
             // uploads left no record for listReconciling to ask about, and the job would wait for ever.
@@ -218,6 +218,11 @@ object FamilyUploads {
     }
 
     /* A group route without an answer: the network's, so the job runs again later. */
+    /* A refused list says nothing of this family: the upload waits for one that comes. A server without families has none. */
+    private fun <T> ofTheList(body: () -> T): T = try { transient(body) } catch (refused: Exception) {
+        throw if (refused is com.hushos.app.data.drive.UnreadAnswer || (refused as? GroupsApiError)?.status == 403) Unreachable() else refused
+    }
+
     private fun <T> transient(body: () -> T): T = try {
         body()
     } catch (error: GroupsApiError) {

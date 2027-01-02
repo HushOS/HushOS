@@ -22,6 +22,8 @@ struct NewestList {
     private var asked = 0
     private var outdated = 0
     private(set) var list: List?
+    /* A refusal asked for after `list`: it stands until a list comes. */
+    private(set) var refusal: (ask: Ask, why: any Error)?
 
     /* Before the request goes. */
     mutating func asks(at now: ContinuousClock.Instant) -> Ask {
@@ -33,7 +35,21 @@ struct NewestList {
     mutating func came(_ groups: [GroupSummary], to ask: Ask) -> Bool {
         guard ask.number > outdated, ask.number > list?.ask.number ?? 0 else { return false }
         list = List(groups: groups, ask: ask)
+        if let refusal, refusal.ask.number < ask.number { self.refusal = nil }
         return true
+    }
+
+    /* Or a refusal, as what it was: true when it is the newest word now. No answer is none. */
+    mutating func refused(_ why: any Error, to ask: Ask) -> Bool {
+        guard ask.number > max(list?.ask.number ?? 0, refusal?.ask.number ?? 0) else { return false }
+        refusal = (ask, why)
+        return true
+    }
+
+    /* What the server last said, where that was asked for after `ask`: whatever `ask` ends with is over then. */
+    func since(_ ask: Ask) -> Result<[GroupSummary], any Error>? {
+        if let refusal, refusal.ask.number > ask.number { return .failure(refusal.why) }
+        return list.flatMap { $0.ask.number > ask.number ? .success($0.groups) : nil }
     }
 
     mutating func outdate() {

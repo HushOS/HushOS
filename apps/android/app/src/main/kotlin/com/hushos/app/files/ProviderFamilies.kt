@@ -118,10 +118,11 @@ class ProviderFamilies internal constructor(
 
     /*
      * `unheard`: the families the server said nothing of at that load, in lowercase; null: of none, not even which there are.
-     * `letGo`: the families this phone let go of, which stay refused until a load accepts them.
+     * `letGo`: the families this phone let go of, which stay refused until a load accepts them. `refusals`: those of the
+     * families' list there were; one since, whoever asked, and the roots are loaded again.
      */
     private class Snapshot(
-        val roots: List<FamilyRoot>, val at: Long, val signal: Long, val failed: Boolean, val unheard: Set<String>? = emptySet(), val letGo: Set<String> = emptySet(),
+        val roots: List<FamilyRoot>, val at: Long, val signal: Long, val refusals: Int, val failed: Boolean, val unheard: Set<String>? = emptySet(), val letGo: Set<String> = emptySet(),
     )
 
     @Volatile private var snapshot: Snapshot? = null
@@ -130,10 +131,10 @@ class ProviderFamilies internal constructor(
     /* The roots as last loaded: none before the first load. */
     val roots: List<FamilyRoot> get() = snapshot?.roots.orEmpty()
 
-    /* Never loaded, a family appeared or went elsewhere since (FamilyRootsSignal) or was let go of, or the last load is old. */
+    /* Never loaded, a family appeared or went elsewhere since (FamilyRootsSignal), was let go of or waits for a check (FamilyWrites), the families' list was refused, or the last load is old. */
     fun due(): Boolean {
         val held = snapshot ?: return true
-        if (held.signal != FamilyRootsSignal.now() || held.roots.any { root -> root.folders.any(::revoked) }) return true
+        if (held.signal != FamilyRootsSignal.now() || held.refusals != refusals() || held.roots.any { root -> root.folders.any(::revoked) } || vault.familyWrites.due) return true
         return clock() - held.at >= if (held.failed) RETRY_MS else TTL_MS
     }
 
@@ -153,7 +154,9 @@ class ProviderFamilies internal constructor(
         loadHeld()
     }
 
-    private fun old() { snapshot?.let { snapshot = Snapshot(it.roots, Long.MIN_VALUE / 4, it.signal, it.failed, it.unheard, it.letGo) } }
+    private fun refusals() = vault.familyState.lists.refusals
+
+    private fun old() { snapshot?.let { snapshot = Snapshot(it.roots, Long.MIN_VALUE / 4, it.signal, it.refusals, it.failed, it.unheard, it.letGo) } }
 
     /* Whether the last load got no answer about the family: nothing is said of it then, neither that it is there nor that it isn't. */
     private fun unheard(groupId: String): Boolean = snapshot?.let { it.unheard == null || groupId.lowercase() in it.unheard } == true
@@ -162,6 +165,7 @@ class ProviderFamilies internal constructor(
         snapshot?.let { if (!due()) return it.roots }
         if (vault.closed) throw SessionEnded()
         val signal = FamilyRootsSignal.now()
+        val refusals = refusals()
         val before = snapshot?.roots
         val kept = before.orEmpty().associateBy { it.groupId.lowercase() }
         val letGo = snapshot?.letGo.orEmpty() + kept.filterValues { it.folders.isNotEmpty() && it.folders.all(::revoked) }.keys
@@ -175,7 +179,8 @@ class ProviderFamilies internal constructor(
             // it was accepted. Refused, none is shown until a list comes again, as after a family's own check.
             val silent = FamilySync.transient(error)
             val kept = if (silent) before.orEmpty().mapNotNull { unrevoked(it)?.readOnly() } else emptyList()
-            snapshot = Snapshot(kept, clock(), signal, failed = true, unheard = if (silent) null else emptySet(), letGo = letGo)
+            // This load's own refusal is in: the next comes as after any that failed.
+            snapshot = Snapshot(kept, clock(), signal, if (silent) refusals else refusals(), failed = true, unheard = if (silent) null else emptySet(), letGo = letGo)
             tell(before, kept)
             return kept
         }
@@ -209,7 +214,7 @@ class ProviderFamilies internal constructor(
         val pending = before.orEmpty().filter { it.groupId.lowercase() !in shown && it.groupId.lowercase() !in removed }.mapNotNull { unrevoked(it)?.readOnly() }
         if (pending.isNotEmpty()) failed = true
         val roots = next + pending
-        snapshot = Snapshot(roots, clock(), signal, failed, unheard, letGo - next.map { it.groupId.lowercase() }.toSet())
+        snapshot = Snapshot(roots, clock(), signal, refusals, failed, unheard, letGo - next.map { it.groupId.lowercase() }.toSet())
         tell(before, roots)
         return roots
     }

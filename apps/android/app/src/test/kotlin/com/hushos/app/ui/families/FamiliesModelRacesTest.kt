@@ -225,7 +225,7 @@ class FamiliesModelRacesTest {
             assertEquals(FamilyProblem.Words(words), model.problems[family.rootId])
             assertEquals(answer.first != 501, model.served)
             // Nothing of it goes from the phone for that.
-            assertTrue("$answer", sync.stands(family.groupId))
+            assertNotNull("$answer", sync.acceptedChain(family.groupId))
             assertFalse("$answer: an editor saves on", sync.saves(family.groupId))
             assertNotNull("$answer", sync.records.read(family.member.id, family.groupId))
             // By itself: the live sync asks on, though the server said it has no families, and shows it again.
@@ -290,6 +290,190 @@ class FamiliesModelRacesTest {
             eventually("$refusal: the list that came didn't open it") { open() }
             assertTrue(host.vault!!.families.saves(family.groupId))
         }
+    }
+
+    /* The next question for `path` held until `let`, while others are answered. */
+    private inner class Held(path: String) {
+        private val reached = CountDownLatch(1)
+        private val go = CountDownLatch(1)
+        private val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        init {
+            server.beforeAnswer = { _, asked -> if (asked == path && first.getAndSet(false)) { reached.countDown(); go.await(10, TimeUnit.SECONDS) } }
+        }
+        fun out() = assertTrue("never asked", reached.await(10, TimeUnit.SECONDS))
+        fun let() { assertTrue("held too long", go.count == 1L); go.countDown() }
+    }
+    private val refusedList = { _: String, path: String -> if (path == "groups") 200 to org.json.JSONObject().put("groups", 1) else null }
+
+    /*
+     * A check of a family is still out, listing its folders, as the families' list is refused and the next one comes, with another
+     * name for it; then something asks with what it was called before. Fails if the family stays closed after it, for want of a
+     * check of its own, or if its old name comes back.
+     */
+    @Test
+    fun aListThatComesDuringACheckOpensTheFamily() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val host = Host(vault())
+        val model = FamiliesModel(host)
+        fun open() = host.state.value.folders.containsKey(family.rootId) && model.states[family.groupId] is FamilyState.Accepted
+        runBlocking { model.refreshFamilies(); model.refreshFolder(family.rootId) }
+        val listing = Held("drive/nodes/${family.rootId}/children")
+        val check = host.familyScope.launch { model.refreshFamily(family.summary) }
+        listing.out()
+        server.falseReply = refusedList
+        runBlocking { model.refreshFamilies(force = true) }
+        assertFalse(open())
+        server.falseReply = null
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            served?.invoke(method, segments, query, body)?.also { (_, answer) ->
+                if (method == "GET" && segments == listOf("groups")) answer.getJSONArray("groups").getJSONObject(0).put("name", "Renamed")
+            }
+        }
+        runBlocking { model.refreshFamilies(force = true); model.refreshFamily(family.summary) }
+        listing.let()
+        runBlocking { check.join() }
+        eventually("${model.states[family.groupId]}") { open() }
+        assertEquals("Renamed", host.vault!!.families.nameOf(family.groupId))
+    }
+
+    /*
+     * A families' list asked for earlier is refused after a later one came. Fails if the family closes for it or an open editor
+     * stops saving, or if a refusal asked for later closes nothing, or whatever an earlier one ends with opens it after that. The
+     * Files app's vault may be the one refused: an editor of this one saves no more by that either.
+     */
+    @Test
+    fun anEarlierListRefusedLateClosesNothing() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val host = Host(vault())
+        val model = FamiliesModel(host)
+        fun open() = host.state.value.folders.containsKey(family.rootId) && model.states[family.groupId] is FamilyState.Accepted
+        runBlocking { model.refreshFamilies(); model.refreshFolder(family.rootId) }
+        val list = Held("groups")
+        val earlier = host.familyScope.launch { model.refreshFamilies(force = true) }
+        list.out()
+        runBlocking { model.refreshFamilies(force = true) }
+        assertTrue(open())
+        server.falseReply = refusedList
+        list.let()
+        runBlocking { earlier.join() }
+        assertTrue("${model.states[family.groupId]}", open())
+        assertTrue(host.vault!!.families.saves(family.groupId))
+        val files = vault().families
+        for ((earliest, elsewhere) in listOf(refusedList to false, null to false, refusedList to true, null to true)) {
+            server.falseReply = null
+            val late = Held("groups")
+            val first = host.familyScope.launch { model.refreshFamilies(force = true) }
+            late.out()
+            runBlocking { model.refreshFamilies(force = true) }
+            eventually("${model.states[family.groupId]}") { open() }
+            server.falseReply = refusedList
+            if (elsewhere) assertTrue(runCatching { files.list() }.isFailure) else runBlocking { model.refreshFamilies(force = true) }
+            assertFalse("saves while it stands, refused elsewhere: $elsewhere", host.vault!!.families.saves(family.groupId))
+            server.falseReply = earliest
+            late.let()
+            runBlocking { first.join() }
+            assertFalse("opened, refused elsewhere: $elsewhere", open())
+            assertFalse("saves, refused elsewhere: $elsewhere", host.vault!!.families.saves(family.groupId))
+        }
+    }
+
+    /*
+     * The Files app's vault is refused the families' list, and then gets one; nobody touches the screens. Fails if an editor of the
+     * app's vault, or another change of it, goes on by the check from before the refusal; if a check that was out meanwhile counts
+     * as one since; or if nothing checks the family again by itself, so that the save never goes. And before it all: a first check
+     * that opened the folders and then got no answer lets nothing go either.
+     */
+    @Test
+    fun aSaveGoesAgainOnceTheFamilyWasCheckedSinceTheRefusal() {
+        family.storePin(family.pin(listOf(family.r1)))
+        val host = Host(vault())
+        val model = FamiliesModel(host)
+        val vault = host.vault!!
+        server.falseReply = { method, path -> if (method == "PUT" && path == "auth/settings") 503 to org.json.JSONObject().put("message", "Not now.") else null }
+        runBlocking { model.tick() }
+        assertNotNull("its folders are open", vault.item(family.workspaceId, family.rootId))
+        val early = runCatching { vault.createFolder(family.rootId, "Trips") }.exceptionOrNull()
+        assertTrue("$early", early is com.hushos.app.data.trust.GuardLate)
+        server.falseReply = null
+        runBlocking { model.refreshFamilies(force = true); model.refreshFolder(family.rootId) }
+        val (root, file) = vault.item(family.workspaceId, family.rootId)!! to host.state.value.folders[family.rootId]!!.single { it.id == family.fileId }
+        val start = com.hushos.app.data.editor.TextSave.runs(com.hushos.app.data.transfers.VaultSaveWriter(vault) { com.hushos.app.data.account.StorageAllowance(1L shl 40, 0L, 1L shl 40) },
+            com.hushos.app.data.transfers.SaveRunJournal.of(RuntimeEnvironment.getApplication()))
+        fun save() = com.hushos.app.data.editor.TextSave.version("after".toByteArray(), file, root, file.node.currentVersion?.id, start, confirmed = model.saves(file))
+        fun writes() = server.requests.count { it.startsWith("POST /api/drive/uploads") || it.startsWith("POST /api/drive/folders") }
+        val files = vault().families
+        val rosters = Held("groups/${family.groupId}/rosters")
+        val check = host.familyScope.launch { model.refreshFamily(family.summary) }
+        rosters.out()
+        server.falseReply = refusedList
+        assertTrue(runCatching { files.list() }.isFailure)
+        for (there in listOf(false, true)) {
+            if (there) { server.falseReply = null; files.list() }
+            assertTrue("the list came: $there", runCatching { save() }.exceptionOrNull() is com.hushos.app.data.editor.TextEditing.AccessUnsure)
+            assertTrue("the list came: $there", runCatching { vault.createFolder(family.rootId, "Trips") }.exceptionOrNull() is com.hushos.app.data.trust.GuardLate)
+        }
+        rosters.let()
+        runBlocking { check.join() }
+        assertFalse("a check begun before the refusal", vault.families.saves(family.groupId))
+        assertEquals(0, writes())
+        // The next one, still out at its last question: whether this account is in it is open until that is answered.
+        val last = Held("groups/${family.groupId}")
+        val next = host.familyScope.launch { model.tick() }
+        last.out()
+        assertFalse("before the check ended", vault.families.saves(family.groupId))
+        assertTrue(runCatching { vault.createFolder(family.rootId, "Trips") }.exceptionOrNull() is com.hushos.app.data.trust.GuardLate)
+        last.let()
+        runBlocking { next.join() }
+        assertTrue("${save()}", vault.families.saves(family.groupId))
+        vault.createFolder(family.rootId, "Trips")
+        assertTrue(writes() > 1)
+    }
+
+    /*
+     * The list refused to the Files app's vault alone, nothing asked by the app itself: the family open in it closes, and the next list
+     * opens it. Fails if it stays open until the app asks. Heard as another session has begun, it closes nothing of that one's.
+     */
+    @Test
+    fun aListRefusedElsewhereClosesWhatIsOpenHereInItsOwnSession() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val host = Host(vault())
+        val model = FamiliesModel(host)
+        fun open() = host.state.value.folders.containsKey(family.rootId) && model.states[family.groupId] is FamilyState.Accepted
+        fun refused() {
+            server.falseReply = refusedList
+            assertTrue(runCatching { vault().families.list() }.isFailure)
+            server.falseReply = null
+        }
+        runBlocking { model.refreshFamilies(); model.refreshFolder(family.rootId) }
+        val asked = server.requests.count { it == "GET /api/groups" }
+        refused()
+        eventually("still open") { !open() }
+        assertEquals("the app asked for nothing itself", asked + 1, server.requests.count { it == "GET /api/groups" })
+        assertTrue((model.states[family.groupId] as FamilyState.Failed).words.isNotEmpty())
+        runBlocking { model.refreshFamilies(force = true); model.refreshFolder(family.rootId) }
+        assertTrue(open())
+        // From here on somebody else has the app, and only the last one's vaults hear the refusal.
+        host.vault = vault()
+        refused()
+        runBlocking { host.familyScope.launch { }.join(); kotlinx.coroutines.delay(200) }
+        assertTrue(model.states[family.groupId] is FamilyState.Accepted)
+    }
+
+    /* The list refused to the Files app's vault alone, and an open editor's Try again. Fails if that checks the family and not the list, so that it never saves. */
+    @Test
+    fun tryAgainAfterARefusalElsewhereAsksForTheList() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val host = Host(vault())
+        val model = FamiliesModel(host)
+        runBlocking { model.refreshFamilies(); model.refreshFolder(family.rootId) }
+        val file = host.state.value.folders[family.rootId]!!.single { it.id == family.fileId }
+        server.falseReply = refusedList
+        assertTrue(runCatching { vault().families.list() }.isFailure)
+        assertFalse(model.savesNow(file))
+        server.falseReply = null
+        model.checkAgain(file)
+        eventually("still shut") { model.savesNow(file) }
     }
 
     /*

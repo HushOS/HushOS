@@ -234,6 +234,42 @@ class FamilyUploadsTest {
     }
 
     /*
+     * The families' list is refused to the app's vault while a job's upload is on its way, and comes again before it ends. Nothing is
+     * completed by the job's check from before, and it may run again: while the list is refused it waits, and then it lands. Fails if
+     * the completion goes out, if the queue takes either for a failure, or if the next run doesn't land.
+     */
+    @Test
+    fun anUploadWaitsOutARefusedList() {
+        val (elsewhere, vault) = job().families to job()
+        fun refused(on: Boolean) { server.falseReply = if (on) { _, path -> if (path == "groups") 403 to org.json.JSONObject().put("code", "not-today").put("message", "Not today.") else null } else null }
+        for (comes in listOf(false, true)) {
+            val before = begins()
+            vault.beforeWriteGate = {
+                if (begins() > before) {
+                    refused(true)
+                    assertTrue(runCatching { elsewhere.list() }.isFailure)
+                    if (comes) { refused(false); elsewhere.list() }
+                }
+            }
+            val stopped = runCatching { upload(vault) }.exceptionOrNull()
+            assertTrue("$comes: $stopped", stopped != null && Resumable.retryable(stopped) && !FamilyUploads.removed(stopped))
+            vault.beforeWriteGate = null
+            if (!comes) assertTrue(runCatching { upload(vault) }.exceptionOrNull() is Unreachable)
+            refused(false)
+        }
+        // A list that leaves the family out, and the one asked for after it refused.
+        var lists = 0
+        server.falseReply = { _, path ->
+            if (path != "groups") null else if (lists++ == 0) 200 to org.json.JSONObject().put("groups", org.json.JSONArray()) else 403 to org.json.JSONObject().put("code", "not-today").put("message", "Not today.")
+        }
+        assertTrue(runCatching { upload(vault) }.exceptionOrNull() is Unreachable)
+        assertEquals(2, lists)
+        server.falseReply = null
+        assertEquals(emptyList<String>(), completed())
+        assertEquals("Notes.txt", upload(vault).name)
+    }
+
+    /*
      * The family removes this account while the job's upload is on its way; the app's sync hears not-member and lets the
      * family go (in the session's state the job shares). The job sends no completion, aborts the reserved upload, and says
      * the removal, so the queue ends the family's uploads. Fails if a job's completion goes out after its folder was let go.

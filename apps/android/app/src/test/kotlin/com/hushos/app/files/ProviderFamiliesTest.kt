@@ -807,6 +807,30 @@ class ProviderFamiliesTest {
     }
 
     /*
+     * The list refused to another vault of the session (the app's) right after the provider loaded: its roots are loaded again, and once
+     * more when the server answers. Fails if Files offers folders for minutes that nothing can be written into.
+     */
+    @Test
+    fun aListRefusedElsewhereHasTheRootsLoadedAgain() {
+        var now = 0L
+        fun vault() = Vault(app, DriveApi(Shared.session(app)!!))
+        val (here, elsewhere) = vault() to vault()
+        val families = ProviderFamilies(here, FamilySync(here, sweeps = false, tellsFiles = false)) { now }
+        assertEquals(listOf(family.groupId), families.load().map { it.groupId })
+        assertFalse(families.due())
+        server.falseReply = { _, path -> if (path == "groups") 403 to org.json.JSONObject().put("code", "forbidden").put("message", "Not now.") else null }
+        assertTrue(runCatching { elsewhere.families.list() }.isFailure)
+        assertTrue(families.due())
+        assertEquals(emptyList<FamilyRoot>(), families.load())
+        // Its own refusal is no news to it: asked again after the pause, as after any load that failed.
+        assertFalse(families.due())
+        server.falseReply = null
+        now += 31_000
+        assertEquals(listOf(family.groupId), families.load().map { it.groupId })
+        assertFalse(families.due())
+    }
+
+    /*
      * Removed by the server while nothing else on the phone looked (the app closed): the provider's own load, once its
      * roots are old, asks about the family route 2 stopped listing, wipes it in its own ledger, deletes its copies and
      * tells Files. Fails if the provider keeps a root, a key or a copy of a family the server said it isn't in.

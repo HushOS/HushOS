@@ -1,6 +1,7 @@
 package com.hushos.app.ui.families
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -297,8 +298,8 @@ typealias FamilySession = SessionToken<Vault>
  */
 class FamiliesModel(private val model: FamilyHost, private val now: () -> Long = System::currentTimeMillis) {
     private val gate = SessionGate { model.currentVault }
-    /* The families' list was last answered with a no (FamilyListFailure): until one comes, no check of a family alone opens it. */
-    private var listRefused = false
+    /* The families' list was last answered with a no, whoever asked: until one comes, no check of a family alone opens it. */
+    private val FamilySession.refused: Boolean get() = owner.families.listRefusal != null
     init {
         // What this session's repairs of a folder's list of shares left off, told to the manager whose device did it. Heard for
         // as long as the screens' scope lasts: the object that tells outlives every model.
@@ -325,6 +326,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     val syncing = mutableStateMapOf<String, Boolean>()
     /* Each family's check while it is out, for one that must wait for it to end (catchUp). */
     private val syncDone = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableJob>()
+    /* Families closed while their check was out, and asked about since: it shows nothing any more, so each is checked again as it ends, as last listed. */
+    private val checkAfter = HashSet<String>()
     /* The family folders whose tag lists were last read (refreshTags): a change to the set reads them again. */
     private var tagPlacesSeen: Set<String> = emptySet()
     /* Moved after every finished check of a family: the member labels are read again. */
@@ -1547,9 +1550,9 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         return { vault?.families?.saves(groupId) == true }
     }
 
-    /* The same for the screens, drawn again with the family's state. */
+    /* The same for the screens, drawn again with the family's state and each list, refusal or check that any vault of the session hears. */
     fun savesNow(item: Opened): Boolean {
-        familyOf(item)?.let { states[it] }
+        heard.also { familyOf(item)?.let { states[it] } }
         return saves(item)()
     }
 
@@ -2044,7 +2047,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         // waited for, and reset() lets go of it.
         val running = passRunning?.takeIf { it.first.generation == s.generation && it.first.owner === s.owner }?.second
         if (!force && running != null && running.isActive && currentCoroutineContext()[InFamilyPass] == null) running.join()
-        if (!gate.current(s) || !familiesDue(now(), syncedAt, list != null && !listRefused, force, maxAgeMs)) return
+        if (!gate.current(s) || !familiesDue(now(), syncedAt, list != null && !s.refused && !s.owner.familyWrites.due, force, maxAgeMs)) return
         val pass = kotlinx.coroutines.Job()
         passRunning = s to pass
         try {
@@ -2080,7 +2083,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         // One pass: route 25 asked once for every family listed, in this coroutine only (FamilySync.pass).
         withContext(FamilySync.pass()) {
             for (summary in listed) {
-                if (!gate.current(s) || listRefused) return@withContext
+                if (!gate.current(s) || s.refused) return@withContext
                 refreshFamily(summary, session = s)
             }
         }
@@ -2097,18 +2100,17 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     private suspend fun listNow(s: FamilySession, asked: Long): List<GroupSummary>? {
         listenForRemovals(s)
-        val result = gate.run(s) {
+        val result = latest(s, gate.run(s) {
             s.owner.families.let { sync ->
                 val (listed, gone) = sync.listReconciling()
                 Found(listed, gone, sync.unsettled(listed), sync.unlisted(listed))
             }
-        } ?: return null
+        } ?: return null)
         result.onSuccess { (listed, gone, unsettled, unlisted) ->
             listing = Listing(asked, unlisted.isNotEmpty())
             listed.forEach { names[it.id] = it.name }
             list = listed
             served = true
-            listRefused = false
             // A family this account is in has its due work checked in the background too, the app closed or not; so does
             // one this phone still keeps whose removal isn't settled (only a confirmed not-member lets it go).
             model.familyWork(listed.any { it.state == "active" } || unsettled.isNotEmpty() || gone.any { it.state != FamilyState.Wiped })
@@ -2118,19 +2120,25 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         return result.getOrNull()?.listed
     }
 
+    /* A list that reaches the screens only after a later question was refused opens nothing: it is that refusal by now. */
+    private fun <T> latest(s: FamilySession, answer: Result<T>): Result<T> =
+        s.owner.families.listRefusal?.takeIf { answer.isSuccess }?.let { Result.failure(it) } ?: answer
+
     private fun listFailed(error: Throwable, asked: Long, states: Map<String, FamilyState>, s: FamilySession) {
         error.rethrowIfCancelled()
         if (error is NotAuthenticated) return model.lostSession()
         val met = FamilyListFailure(error, served, states)
         if (met.unserved) { list = null; served = false; listing = Listing(asked, unsettled = false) }
         // Refused, they close; no answer, and what was shown stays. The live sync asks again.
-        if (met.refused) listRefused = true
         for ((groupId, state) in met.closed) close(groupId, state, s)
     }
 
-    /* Every minute or so while the app is on screen (the live sync's tick): a removal elsewhere reaches an open app. */
+    /*
+     * Every minute or so while the app is on screen (the live sync's tick): a removal elsewhere reaches an open app. At once where the
+     * list came again after a refusal and a family wasn't checked since.
+     */
     suspend fun tick() {
-        if (ticks++ % 6 == 0 && FamilyListFailure.asksAgain(served, states)) refreshFamilies(maxAgeMs = FAMILY_TICK_AGE_MS)
+        if ((ticks++ % 6 == 0 || model.currentVault?.familyWrites?.due == true) && FamilyListFailure.asksAgain(served, states)) refreshFamilies(maxAgeMs = FAMILY_TICK_AGE_MS)
     }
 
     /*
@@ -2139,11 +2147,15 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
      */
     suspend fun refreshFamily(summary: GroupSummary, fromJoin: Boolean = false, session: FamilySession? = null) {
         val s = session ?: begin() ?: return
-        if (listRefused && gate.current(s)) {
+        if (s.refused && gate.current(s)) {
             refreshFamilies(force = true, session = s)
-            if (listRefused || !fromJoin) return
+            if (s.refused || !fromJoin) return
         }
-        if (!gate.current(s) || syncing[summary.id] == true || (!fromJoin && (joining[summary.id] ?: 0) > 0)) return
+        if (!gate.current(s) || (!fromJoin && (joining[summary.id] ?: 0) > 0)) return
+        if (syncing[summary.id] == true) {
+            if (closed(summary.id)) checkAfter += summary.id
+            return
+        }
         syncing[summary.id] = true
         val done = kotlinx.coroutines.Job().also { syncDone[summary.id] = it }
         var checked: com.hushos.app.data.families.FamilyView? = null
@@ -2167,6 +2179,10 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             if (gate.current(s)) syncing.remove(summary.id)
             syncDone.remove(summary.id, done)
             done.complete()
+            if (gate.current(s) && checkAfter.remove(summary.id) && closed(summary.id)) {
+                val latest = list?.firstOrNull { it.id == summary.id } ?: summary
+                model.familyScope.launch { refreshFamily(latest, session = s) }
+            }
         }
         // What is shared in its folders now, seen by this phone (quietly: missed, the next check does it). After the check is
         // over: while one runs, another asked for (a change that just landed) is skipped, and this would hold it open longer.
@@ -2176,6 +2192,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             model.familyScope.launch { finishDue(summary, s) }
         }
     }
+
+    private fun closed(groupId: String): Boolean = (states[groupId] as? FamilyState.Failed)?.letsGo == true
 
     /*
      * The member list read again after a change to it, whatever refresh is under way, and shown by the time this returns.
@@ -2214,16 +2232,15 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     suspend fun joined(groupId: String, state: FamilyState, session: FamilySession, revision: Long? = null) {
         if (!gate.current(session)) return
         val asked = System.nanoTime()
-        gate.run(session) { session.owner.families.list() }?.onSuccess { listed ->
+        gate.run(session) { session.owner.families.list() }?.let { latest(session, it) }?.onSuccess { listed ->
             list = listed
             served = true
-            listRefused = false
             listed.forEach { names[it.id] = it.name }
             syncedAt = now()
             // In a family now: its due work is checked in the background from here on, whether or not anything is due yet.
             model.familyWork(listed.any { it.state == "active" })
         }?.onFailure { listFailed(it, asked, states + (groupId to state), session) }
-        if (!gate.current(session) || waitsForList(state)) return
+        if (!gate.current(session) || waitsForList(state, session)) return
         val summary = list?.firstOrNull { it.id == groupId } ?: run {
             if (!later(groupId, state, revision)) return
             states[groupId] = state
@@ -2289,10 +2306,10 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     private fun admits(state: FamilyState?): Boolean = state?.letsGo != true
 
     /* Whether `state`, which would have a family open, waits for the families' list: a check that was out when that was refused. */
-    private fun waitsForList(state: FamilyState): Boolean = listRefused && !state.letsGo
+    private fun waitsForList(state: FamilyState, s: FamilySession): Boolean = s.refused && !state.letsGo
 
     private suspend fun show(state: FamilyState, summary: GroupSummary, s: FamilySession, revision: Long? = null): Boolean {
-        if (!gate.current(s) || waitsForList(state) || !later(summary.id, state, revision)) return false
+        if (!gate.current(s) || waitsForList(state, s) || !later(summary.id, state, revision)) return false
         val sync = s.owner.families
         val previous = states[summary.id]
         if (previous?.staysClosed(state) == true) { refreshed[summary.id] = (refreshed[summary.id] ?: 0) + 1; return false }
@@ -2461,18 +2478,32 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     private fun listenForRemovals(s: FamilySession) {
         s.owner.families.onRemovals = { model.familyScope.launch { applyRemovals(s) } }
         val lists = s.owner.familyState.lists
-        if (heardIn !== lists) { heardIn?.drop(looked); heardIn = lists }
+        if (heardIn !== lists) { heardIn?.drop(looked); heardIn = lists; closedFor = 0 }
+        heardBy = s
         lists.listen(looked)
         model.here?.follow(s.owner.families, lost = { if (gate.current(s)) model.lostSession() }) { groupId -> model.familyScope.launch { readTakeoverAgain(groupId) } }
     }
     /* What "I'm here" goes by moved, whoever moved it. */
-    private val looked: () -> Unit = { model.familyScope.launch { model.here?.look() } }
+    private val looked: () -> Unit = { model.familyScope.launch { heard++; closeRefused(); model.here?.look() } }
     private var heardIn: com.hushos.app.data.families.NewestList? = null
+    private var heardBy: FamilySession? = null
+    /* The refusals of the list there were as one last closed what was open here. */
+    private var closedFor = 0
+
+    /* The families' list was refused, whoever asked (the Files app, a job): what is open here closes at once, in its own session only. */
+    private fun closeRefused() {
+        val (s, lists) = (heardBy ?: return) to (heardIn ?: return)
+        val (refusals, why) = lists.refusals to (lists.refused ?: return)
+        if (refusals == closedFor || !gate.current(s)) return
+        closedFor = refusals
+        listFailed(why, System.nanoTime(), states, s)
+    }
+    private var heard by mutableIntStateOf(0)
 
     /* The session ended, or the screens' model goes while the session, whose list outlives it, goes on. */
     fun letGo() {
         model.here?.detach()
-        heardIn?.drop(looked); heardIn = null
+        heardIn?.drop(looked); heardIn = null; heardBy = null
     }
 
     /*
@@ -2657,7 +2688,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         passRunning?.second?.complete()
         passRunning = null
         listRun?.done?.complete(); listRun = null
-        list = null; served = null; listRefused = false; invitation = null; checking = null; listing = null; asked.clear()
+        list = null; served = null; checkAfter.clear(); invitation = null; checking = null; listing = null; asked.clear()
         states.clear(); names.clear(); shown.clear(); details.clear(); stopKeys.clear(); plans.clear(); syncing.clear(); refreshed.clear(); problems.clear(); verdicts.reset()
         syncDone.values.forEach { it.complete() }; syncDone.clear(); tagPlacesSeen = emptySet()
         checkedAt.clear(); joining.clear(); syncedAt = 0L; folders = FamilyFolders(); held = null; heldStack = emptyMap(); shownRevision.clear()

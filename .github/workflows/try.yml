@@ -1,0 +1,105 @@
+{
+ "name": "Try",
+ "on": {
+  "push": {
+   "branches": [
+    "try/families-list-order"
+   ]
+  }
+ },
+ "permissions": {
+  "contents": "read"
+ },
+ "concurrency": {
+  "group": "try-${{ github.ref }}",
+  "cancel-in-progress": true
+ },
+ "jobs": {
+  "kit0": {
+   "name": "Phone, Mac 1",
+   "runs-on": "xcode-27",
+   "concurrency": {
+    "group": "try-mac-2"
+   },
+   "continue-on-error": true,
+   "timeout-minutes": 90,
+   "steps": [
+    {
+     "uses": "actions/checkout@v7",
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "The state to test",
+     "run": "git log -1 --format=%H && mv .try \"$RUNNER_TEMP/try\" && rm .github/workflows/try.yml && git -c user.name=try -c user.email=try@localhost commit -qam try"
+    },
+    {
+     "uses": "./.github/actions/ios-toolchain",
+     "id": "toolchain"
+    },
+    {
+     "name": "Fail without the project's Xcode",
+     "if": "steps.toolchain.outputs.ready != 'true'",
+     "run": "echo \"::error title=Apps not compiled::This runner lacks the Xcode apps/ios/project.yml names.\"\nexit 1\n"
+    },
+    {
+     "uses": "./.github/actions/ios-toolchain/core",
+     "with": {
+      "slice": "ios-sim",
+      "keep": true
+     }
+    },
+    {
+     "name": "Put the core aside (ios-sim)",
+     "run": "mkdir -p \"$RUNNER_TEMP/cores\" && ditto apps/ios/Packages/HushOSCore/HushOSNative.xcframework \"$RUNNER_TEMP/cores/ios-sim\" && rm -rf apps/ios/Packages/HushOSCore/HushOSNative.xcframework"
+    },
+    {
+     "uses": "./.github/actions/ios-toolchain/core",
+     "with": {
+      "slice": "macos",
+      "keep": true
+     }
+    },
+    {
+     "name": "Put the core aside (macos)",
+     "run": "mkdir -p \"$RUNNER_TEMP/cores\" && ditto apps/ios/Packages/HushOSCore/HushOSNative.xcframework \"$RUNNER_TEMP/cores/macos\""
+    },
+    {
+     "name": "Fetch the Swift packages (ios)",
+     "run": "bun run \"$FOLDER:project\"\ncd \"apps/$FOLDER\"\nfor try in 1 2 3; do\n    xcodebuild -resolvePackageDependencies -project *.xcodeproj -scheme HushOS -derivedDataPath DerivedData -quiet && exit 0\n    echo \"Try $try failed.\"\n    sleep 10\ndone\necho \"::error title=Apps not compiled::The Swift packages couldn't be fetched in three tries.\"\nexit 1\n",
+     "env": {
+      "FOLDER": "ios"
+     }
+    },
+    {
+     "name": "Fetch the Swift packages (macos)",
+     "run": "bun run \"$FOLDER:project\"\ncd \"apps/$FOLDER\"\nfor try in 1 2 3; do\n    xcodebuild -resolvePackageDependencies -project *.xcodeproj -scheme HushOS -derivedDataPath DerivedData -quiet && exit 0\n    echo \"Try $try failed.\"\n    sleep 10\ndone\necho \"::error title=Apps not compiled::The Swift packages couldn't be fetched in three tries.\"\nexit 1\n",
+     "env": {
+      "FOLDER": "macos"
+     }
+    },
+    {
+     "name": "Fetch the Swift packages of the kit",
+     "working-directory": "apps/ios/Packages/HushOSKit",
+     "run": "for try in 1 2 3; do\n    swift package resolve && exit 0\n    echo \"Try $try failed.\"\n    sleep 10\ndone\necho \"::error title=HushOSKit not tested::The Swift packages couldn't be fetched in three tries.\"\nexit 1\n"
+    },
+    {
+     "name": "Run",
+     "run": "python3 \"$RUNNER_TEMP/try/run.py\" phone kit0"
+    },
+    {
+     "if": "always()",
+     "uses": "actions/upload-artifact@v7",
+     "with": {
+      "name": "simulator-app",
+      "path": "${{ runner.temp }}/app/HushOS.app.zip",
+      "retention-days": 1,
+      "compression-level": 0,
+      "if-no-files-found": "ignore"
+     }
+    }
+   ]
+  }
+ }
+}

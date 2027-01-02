@@ -111,20 +111,21 @@ fun FamilySync.joinStatus(groupId: String): JoinOutcome {
     // First of all: it needs no answer from the server, and what follows does.
     exclusive(groupId) { notMemberWipes(groupId) { finishEnd(groupId) } }
     val summary = list().firstOrNull { it.id == groupId && it.state == "active" } ?: return JoinOutcome.Waiting
+    val began = vault.familyState.lists.refusals
     vault.prepareLedger()
     // Kept before acceptance: a relaunch finishes from it.
     records.readJoins(userId, groupId)?.let { joins ->
         vault.familyPin(groupId)
-        return exclusive(groupId) { (finishedBefore(summary) ?: resume(groupId, joins)).revised(this) }
+        return exclusive(groupId) { (finishedBefore(summary) ?: resume(groupId, joins, began)).revised(this) }
     }
     if (records.read(userId, groupId) != null) return JoinOutcome.Member
     // Read first, so the ledger holds the settings' pin of the family (a rejoin's mark).
     vault.familyPin(groupId)
-    return exclusive(groupId) { (finishedBefore(summary) ?: firstUse(groupId, fetchServed(groupId, 0uL))).revised(this) }
+    return exclusive(groupId) { (finishedBefore(summary) ?: firstUse(groupId, fetchServed(groupId, 0uL), began)).revised(this) }
 }
 
 /* `join_first_use` over `served`, then its commit; for a caller already in the family's turn. */
-private fun FamilySync.firstUse(groupId: String, served: ServedChain): JoinOutcome {
+private fun FamilySync.firstUse(groupId: String, served: ServedChain, began: Int): JoinOutcome {
     val me = vault.ownIdentities()
     while (true) {
         when (val joined = ledger.joinFirstUse(me, groupId, records.read(userId, groupId)?.envelope, served, vault.heldFamilyGuard(groupId), FamilySync.checkTime(now()))) {
@@ -139,7 +140,7 @@ private fun FamilySync.firstUse(groupId: String, served: ServedChain): JoinOutco
             is FirstUseJoin.Ready -> {
                 // Kept before acceptance: a relaunch between the two finishes from here, over the same served chain.
                 records.putJoins(userId, groupId, joined.matched.record())
-                return acceptJoin(groupId, served, joined.matched, orFirstUse = false)
+                return acceptJoin(groupId, served, joined.matched, orFirstUse = false, began)
             }
         }
     }
@@ -168,14 +169,14 @@ private fun FamilySync.finishedBefore(summary: GroupSummary): JoinOutcome? {
 }
 
 /* A relaunch finishing a join: from the joins record, against what route 5 serves now. */
-private fun FamilySync.resume(groupId: String, joins: String): JoinOutcome {
+private fun FamilySync.resume(groupId: String, joins: String, began: Int): JoinOutcome {
     val served = fetchServed(groupId, 0uL)
     // Another account's, an older version's, or sealed under an earlier account root: it goes, and the join is a first use.
     val matched = ledger.joinMatchedOpen(groupId, joins) ?: run {
         records.deleteJoins(userId, groupId)
-        return firstUse(groupId, served)
+        return firstUse(groupId, served, began)
     }
-    return acceptJoin(groupId, served, matched, orFirstUse = true)
+    return acceptJoin(groupId, served, matched, orFirstUse = true, began)
 }
 
 /*
@@ -184,7 +185,7 @@ private fun FamilySync.resume(groupId: String, joins: String): JoinOutcome {
  * folders and the settings pin as after any acceptance, and the joins record goes. A guard or record that can't be kept
  * lets the core go of the family too, or its chain would count as a mark this phone can't show.
  */
-private fun FamilySync.acceptJoin(groupId: String, first: ServedChain, matched: JoinMatched, orFirstUse: Boolean): JoinOutcome {
+private fun FamilySync.acceptJoin(groupId: String, first: ServedChain, matched: JoinMatched, orFirstUse: Boolean, began: Int): JoinOutcome {
     val me = vault.ownIdentities()
     var served = first
     var overtaken = 0
@@ -208,7 +209,7 @@ private fun FamilySync.acceptJoin(groupId: String, first: ServedChain, matched: 
             is JoinAcceptance.Changed -> {
                 // An earlier release's join code that no longer holds: it vouches for nothing here, and goes.
                 records.deleteJoins(userId, groupId)
-                if (orFirstUse) return firstUse(groupId, served)
+                if (orFirstUse) return firstUse(groupId, served, began)
                 throw FamilyFailure("The family could not be checked. Try again.")
             }
             is JoinAcceptance.NotAdmitted -> return JoinOutcome.Waiting
@@ -236,7 +237,7 @@ private fun FamilySync.acceptJoin(groupId: String, first: ServedChain, matched: 
                 }
                 noteAccepted(groupId, result.chain)
                 val state = try {
-                    afterAcceptance(groupId, result.chain, result.pin, reset = false)
+                    afterAcceptance(groupId, result.chain, result.pin, reset = false, began)
                 } catch (error: GroupsApiError) {
                     // Removed between the acceptance and the member list: let go of as a sync's not-member is, and refused
                     // when the wipe can't finish (its guard not stored), so nothing of it stays open meanwhile.

@@ -536,9 +536,8 @@ final class DriveStore {
      * the live sync keeps trying), false once it said it has none (404/501), true once it listed.
      */
     var familiesServed: Bool?
-    @ObservationIgnored var familyListStanding = FamilyListStanding()
     var familyDetails: [String: GroupDetail] = [:]
-    var familySyncing: Set<String> = []
+    var familySyncing = FamilyChecks()
     /* Woken as each check in `familySyncing` ends. */
     @ObservationIgnored let familySyncTurn = Turn()
     /* When the server was asked for the families it last listed, and whether one this phone knows is left that it neither listed nor said is over. */
@@ -579,6 +578,8 @@ final class DriveStore {
     @ObservationIgnored weak var listenedFamilies: FamilySync?
     /* Moves as the sync's own answer to which families stand does (`FamilyStanding`), whatever the screens show of them. */
     var familyStandings = 0
+    /* The refusals of the families' list there were as one last closed what was open here. */
+    @ObservationIgnored var familyRefusalsClosed = 0
     /* What this session's repairs of a folder's list of shares left off, told to the manager whose device did it (attachFamilies). */
     @ObservationIgnored var sharesEndingListener: NSObjectProtocol?
     /*
@@ -3545,8 +3546,9 @@ final class DriveStore {
             // Families too, about once a minute (refreshFamilies reuses a pass under a minute old), on a server
             // that serves them: a removal on another device reaches an open app without a relaunch.
             // Retried while the list hasn't loaded (offline, a 5xx at launch); only a server that said it has no
-            // families (404/501) is left alone, unless this session had one open: it opens again once it is listed.
-            if tick % 6 == 0, FamilyListFailure.asksAgain(served: familiesServed, states: familyStates) { await refreshFamiliesOnScreen() }
+            // families (404/501) is left alone, unless this session had one open: it opens again once it is listed. At once
+            // where the list came again after a refusal and a family wasn't checked since.
+            if tick % 6 == 0 || listenedFamilies?.standing.due == true, FamilyListFailure.asksAgain(served: familiesServed, states: familyStates) { await refreshFamiliesOnScreen() }
             if tick % 6 == 0 { lookForArrivals() }
             // A link's place that couldn't be found for want of an answer is looked for again now there may be one.
             if !offline { looksAgain += 1 }

@@ -4,7 +4,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,7 +28,7 @@ class HereTest {
         override fun outdateLists() = lists.outdate()
 
         fun list(takeover: String?, roles: List<String> = listOf("members"), askedAt: Long = time) {
-            lists.came(listOf(family(takeover, roles)), lists.asks(askedAt))
+            lists.ended(lists.asks(askedAt), Result.success(listOf(family(takeover, roles))))
             here.look()
         }
     }
@@ -129,15 +129,18 @@ class HereTest {
 
     @Test fun aListAskedForEarlierOrBeforeAStopSaysNothing() {
         val lists = NewestList()
+        fun came(ask: NewestList.Ask, takeover: String?) = lists.ended(ask, Result.success(listOf(family(takeover, emptyList()))))
         val (first, second) = lists.asks(1) to lists.asks(1)
-        assertTrue(lists.came(listOf(family(null, emptyList())), second))
-        assertFalse(lists.came(listOf(family(SAM, emptyList())), first))
+        came(second, null)
+        came(first, SAM)
         assertNull(lists.listed!!.groups.single().takeover)
         val late = lists.asks(2)
         lists.outdate()
         assertNull(lists.listed)
-        assertFalse(lists.came(listOf(family(SAM, emptyList())), late))
-        assertTrue(lists.came(listOf(family(null, emptyList())), lists.asks(3)))
+        came(late, SAM)
+        assertNull(lists.listed)
+        came(lists.asks(3), null)
+        assertNotNull(lists.listed)
     }
 
     private companion object {

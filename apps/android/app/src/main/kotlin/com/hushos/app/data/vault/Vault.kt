@@ -753,6 +753,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * but never sweeps family copies (the app's are not its to judge). Only a job's vault takes this one.
      */
     internal val jobFamilies: FamilySync by lazy { FamilySync(this, sweeps = false) }
+    /* Which families this vault may write into. */
+    internal val familyWrites = com.hushos.app.data.families.FamilyWrites(familyState.lists)
     /* The upload ledger's generation this vault was made in: once the account is wiped, its uploads add nothing to the ledger. */
     internal val ledgerGeneration: Long = mirror.accountGeneration!!
 

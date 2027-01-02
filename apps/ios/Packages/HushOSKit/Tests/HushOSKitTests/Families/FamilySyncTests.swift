@@ -630,8 +630,9 @@ extension OnFakeDrive {
 
         /*
          * An upload waiting for its family, whose check or whose list gets no answer, waits for one as for a connection; refused, it
-         * stops in the family's words, and an app too old waits for the update. Fails if a busy server ends an upload, or if a
-         * refusal is taken for the network and asked again for good.
+         * stops in the family's words, and an app too old waits for the update. A refused list says nothing of the family, so it waits
+         * for one that comes, but for a server without families. Fails if a busy server or a refused list ends an upload, or if a
+         * refusal of the family is taken for the network and asked again for good.
          */
         @Test(arguments: [true, false]) func anUploadWaitsForAnAnswerAndStopsAtARefusal(theList: Bool) async throws {
             let family = try FamilyFixture()
@@ -649,7 +650,7 @@ extension OnFakeDrive {
             }
             for refusal in [Self.notServed, (403, ["code": "not-today", "message": "Not today."])] {
                 let error = try #require(await ended(refusal))
-                #expect(!Resumable.retryable(error) && !FamilyUploads.notInFamily(error), "\(refusal.0): \(error)")
+                #expect(Resumable.retryable(error) == (theList && refusal.0 == 403) && !FamilyUploads.notInFamily(error), "\(refusal.0): \(error)")
             }
             #expect(AppUpdate.needed(try #require(await ended(Self.outdated))))
             server.lock.withLock { (server.groupsAnswer, server.rostersAnswer) = (nil, nil) }
@@ -745,13 +746,12 @@ extension OnFakeDrive {
             }
             let page = Data("<html>Sign in to the Wi-Fi</html>".utf8)
             let shown = [family.groupId: open]
-            var standing = FamilyListStanding()
+            let standing = phone.sync.standing
             for answer in [(0, [:]), (429, ["code": "rate-limited", "message": "Wait."]), (503, ["code": "unavailable", "message": "Not now."]),
                            (404, ["message": "Not found."]), (403, ["code": "blocked"]), (404, page), (403, page), (426, page), (200, page)] as [(Int, Any)] {
                 let failure = try await met(answer, shown)
                 #expect(failure.closed.isEmpty && !failure.unserved, "\(answer)")
-                standing.failed(failure)
-                #expect(!standing.refused && !standing.holds(open), "\(answer)")
+                #expect(standing.listRefusal == nil && !standing.holds(open), "\(answer)")
             }
             for (answer, words) in [(Self.notServed, "Families aren’t available on this server."), (Self.outdated, AppUpdate.words),
                                     ((403, ["code": "not-today", "message": "Not today."]), "Something went wrong. Try again in a moment."),
@@ -765,12 +765,11 @@ extension OnFakeDrive {
                 #expect(FamilyReleases.staysClosed(closed, after: .failed(FamilyWords.noAnswer, .noAnswer)) && !FamilyReleases.staysClosed(closed, after: open))
                 #expect(!FamilyReleases.staysClosed(open, after: .failed(FamilyWords.noAnswer, .noAnswer)))
                 // A check of the family alone doesn't, until a list comes; no answer about the list is none that came. An end always lands.
-                standing.failed(failure)
-                standing.failed(try await met((503, ["code": "unavailable", "message": "Not now."]), failure.closed))
-                #expect(standing.refused && standing.holds(open) && standing.holds(.failed(FamilyWords.noAnswer, .noAnswer)), "\(answer)")
+                _ = try await met((503, ["code": "unavailable", "message": "Not now."]), failure.closed)
+                #expect(standing.listRefusal != nil && standing.holds(open) && standing.holds(.failed(FamilyWords.noAnswer, .noAnswer)), "\(answer)")
                 #expect(!standing.holds(.wiped) && !standing.holds(closed), "\(answer)")
-                standing.came()
-                #expect(!standing.refused && !standing.holds(open), "\(answer)")
+                _ = try await phone.sync.list()
+                #expect(standing.listRefusal == nil && !standing.holds(open), "\(answer)")
             }
             // Its keys, its record and its place in Files are as they were, and the next list's check opens it.
             #expect(try await phone.vault.children(of: family.rootId).map(\.name) == ["Recipes.txt"] && phone.sync.releases.take().isEmpty)
@@ -782,6 +781,200 @@ extension OnFakeDrive {
             #expect(gone.closed.isEmpty)
             let old = FamilyListFailure(GroupsAPIError(status: 404, code: nil, message: ""), served: nil, states: [:])
             #expect(old.unserved && !FamilyListFailure.asksAgain(served: false, states: [:]))
+        }
+
+        /*
+         * A list asked for earlier ends refused, or without an answer, after a later one came. Fails if it is taken for the server's
+         * newest word, so that the families close or an open editor stops saving; or if a refusal asked for later is no word either, so
+         * that whatever an earlier one ends with opens them again.
+         */
+        @Test func anEarlierListRefusedLateClosesNothing() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let refusal: (Int, Any) = (403, ["code": "not-today", "message": "Not today."])
+            for answer in [refusal, (503, ["code": "unavailable", "message": "Not now."])] as [(Int, Any)] {
+                server.lock.withLock {
+                    server.groupsAnswer = answer
+                    server.holdsReply = { $0.url?.path.hasSuffix("/groups") == true }
+                }
+                let earlier = Task { try await phone.sync.list().map(\.id) }
+                #expect(await server.arrived())
+                server.lock.withLock { server.groupsAnswer = nil }
+                #expect(try await phone.sync.list().map(\.id) == [family.groupId])
+                server.heldRelease.signal()
+                #expect(try await earlier.value == [family.groupId], "\(answer)")
+                #expect(phone.sync.lastCheckAccepted(family.groupId), "\(answer)")
+            }
+            for (earliest, between) in [(nil, false), ((503, ["code": "unavailable", "message": "Not now."]), true), (refusal, true)] as [((Int, Any)?, Bool)] {
+                server.lock.withLock {
+                    server.groupsAnswer = earliest
+                    server.holdsReply = { $0.url?.path.hasSuffix("/groups") == true }
+                }
+                let first = Task { try await phone.sync.list().map(\.id) }
+                #expect(await server.arrived())
+                server.lock.withLock { server.groupsAnswer = nil }
+                if between { #expect(try await phone.sync.list().map(\.id) == [family.groupId]) }
+                server.lock.withLock { server.groupsAnswer = refusal }
+                await #expect(throws: (any Error).self) { _ = try await phone.sync.list() }
+                #expect(!phone.sync.lastCheckAccepted(family.groupId))
+                // No check of it alone opens it while that stands.
+                guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+                #expect(!phone.sync.lastCheckAccepted(family.groupId))
+                server.heldRelease.signal()
+                let end = await first.result
+                #expect(!phone.sync.lastCheckAccepted(family.groupId))
+                #expect(throws: GroupsAPIError.self, "\(String(describing: earliest))") { try end.get() }
+            }
+        }
+
+        /*
+         * The families' list is refused to the background pass, and then one comes, while a check of the family is out. Fails if an
+         * editor's save or another change goes on by the check from before; if that one, ending now, counts as one since; if the family
+         * isn't said to be due one, so that nobody asks; or if the next one doesn't open it. And before it all: a first check that
+         * opened the folders and then got no answer lets nothing go either.
+         */
+        @Test func aWriteGoesAgainOnceTheFamilyWasCheckedSinceTheRefusal() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            let (sync, standing, id) = (phone.sync, phone.sync.standing, family.groupId)
+            server.keptRoute = { method, rest, _, _ in method == "PUT" && rest == ["settings"] ? (503, ["message": "Not now."]) : nil }
+            #expect(await sync.syncRevised(family.summary).cause == .noAnswer)
+            #expect(await phone.vault.item(NodeRef(workspaceId: family.workspaceId, nodeId: family.rootId)) != nil, "its folders are open")
+            await #expect(throws: GuardError.late) { _ = try await phone.vault.createFolder(in: family.rootId, name: "Trips") }
+            server.keptRoute = nil
+            guard case .accepted = await sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            server.lock.withLock { server.holdsReply = { $0.url?.path.hasSuffix("/rosters") == true } }
+            let out = Task { await sync.sync(family.summary) }
+            #expect(await server.arrived())
+            server.lock.withLock { server.groupsAnswer = (403, ["code": "not-today", "message": "Not today."]) }
+            await #expect(throws: GroupsAPIError.self) { _ = try await sync.list() }
+            for comes in [false, true] {
+                if comes {
+                    server.lock.withLock { server.groupsAnswer = nil }
+                    _ = try await sync.list()
+                }
+                #expect(!sync.lastCheckAccepted(id) && standing.due == comes)
+                await #expect(throws: GuardError.late) { _ = try await phone.vault.createFolder(in: family.rootId, name: "Trips") }
+            }
+            server.heldRelease.signal()
+            guard case .accepted = await out.value else { Issue.record("not accepted"); return }
+            #expect(!sync.lastCheckAccepted(id) && standing.due, "a check begun before the refusal")
+            guard case .accepted = await sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            #expect(sync.lastCheckAccepted(id) && !standing.due)
+            _ = try await phone.vault.createFolder(in: family.rootId, name: "Trips")
+            // A queued upload has the family checked itself, and a check that gets no answer isn't asked for again on every look.
+            server.lock.withLock { server.groupsAnswer = (403, ["code": "not-today", "message": "Not today."]) }
+            await #expect(throws: GroupsAPIError.self) { _ = try await sync.list() }
+            server.lock.withLock { server.groupsAnswer = nil }
+            _ = try await sync.list()
+            (server.rostersFail, server.rostersFailStatus) = (true, 503)
+            await sync.recheck(family.workspaceId)
+            #expect(!sync.lastCheckAccepted(id) && !standing.due)
+            server.rostersFail = false
+            try await sync.ensureOpen(id)
+            #expect(sync.lastCheckAccepted(id))
+            // Checked while the list is refused, which then gets no answer: the one that comes after that opens nothing by itself.
+            server.lock.withLock { server.groupsAnswer = (403, ["code": "not-today", "message": "Not today."]) }
+            await #expect(throws: GroupsAPIError.self) { _ = try await sync.list() }
+            guard case .accepted = await sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            server.lock.withLock { server.groupsAnswer = (503, ["code": "unavailable", "message": "Not now."]) }
+            await #expect(throws: GroupsAPIError.self) { _ = try await sync.list() }
+            server.lock.withLock { server.groupsAnswer = nil }
+            _ = try await sync.list()
+            #expect(!sync.lastCheckAccepted(id))
+        }
+
+        /*
+         * A family open here, then a refused list, then one that leaves the family out though the server still serves it, before a queued
+         * upload runs. Fails if the upload takes the list's word for the family's end, which takes its file away, or doesn't go once
+         * the list names the family again. The family's own not-member is an end.
+         */
+        @Test func aListWithoutTheFamilyAfterARefusedOneEndsNoUpload() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            server.lock.withLock { server.groupsAnswer = (403, ["code": "not-today", "message": "Not today."]) }
+            await #expect(throws: GroupsAPIError.self) { _ = try await phone.sync.list() }
+            func stopped() async -> (any Error)? { do { try await phone.sync.ensureOpen(family.groupId); return nil } catch { return error } }
+            server.lock.withLock { server.groupsAnswer = (200, ["groups": [Any]()]) }
+            let error = try #require(await stopped())
+            #expect(Resumable.retryable(error) && !FamilyUploads.notInFamily(error), "\(error)")
+            server.lock.withLock { server.groupsAnswer = nil }
+            #expect(await stopped() == nil)
+            server.lock.withLock { (server.groupsAnswer, server.rostersAnswer) = ((403, ["code": "not-today", "message": "Not today."]), (404, ["code": "not-member", "message": "You’re not in this family."])) }
+            await #expect(throws: GroupsAPIError.self) { _ = try await phone.sync.list() }
+            server.lock.withLock { server.groupsAnswer = (200, ["groups": [Any]()]) }
+            #expect(FamilyUploads.notInFamily(try #require(await stopped())))
+        }
+
+        /* The list refused to whoever asked: the screens hear of it once, with why. Fails if they don't, or close again and again what the next list opened. */
+        @Test func aRefusalIsHeardOnceWhoeverAsked() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            let (sync, standing) = (phone.sync, phone.sync.standing)
+            guard case .accepted = await sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            #expect(standing.refusal(after: 0) == nil)
+            let heard = OSAllocatedUnfairLock(initialState: 0)
+            standing.listen { heard.withLock { $0 += 1 } }
+            server.lock.withLock { server.groupsAnswer = (403, ["code": "not-today", "message": "Not today."]) }
+            await #expect(throws: GroupsAPIError.self) { _ = try await sync.list() }
+            let met = try #require(standing.refusal(after: 0))
+            #expect(heard.withLock { $0 } > 0 && (met.why as? GroupsAPIError)?.status == 403)
+            #expect(standing.refusal(after: met.refusals) == nil, "closed by it already")
+            server.lock.withLock { server.groupsAnswer = nil }
+            _ = try await sync.list()
+            #expect(standing.refusal(after: 0) == nil, "a list came")
+        }
+
+        /*
+         * The list leaves the family out, the server refuses the family itself, and meanwhile somebody else's list is refused. Fails if
+         * the upload takes the family's refusal for the list's, and waits for ever.
+         */
+        @Test func aRefusalOfTheFamilyIsntTheLists() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            let (sync, standing) = (phone.sync, phone.sync.standing)
+            server.lock.withLock {
+                server.groupsAnswer = (200, ["groups": [Any]()])
+                server.rostersAnswer = (403, ["code": "not-today", "message": "Not today."])
+            }
+            server.onRosters = { standing.listRefused(GroupsAPIError(status: 403, code: "not-today", message: "Not today.")) }
+            do { try await sync.ensureOpen(family.groupId); Issue.record("opened") } catch { #expect(!Resumable.retryable(error), "\(error)") }
+        }
+
+        /*
+         * A family is closed while its check is out, and asked about again before that ends. Fails if no check follows, so that it stays
+         * closed, or if one follows where nothing closed it or nobody asked.
+         */
+        @Test func aFamilyClosedDuringItsCheckIsCheckedAgain() {
+            let closed = FamilyState.failed("Not today.", .refusal)
+            var checks = FamilyChecks()
+            func check(_ id: String, asked: FamilyState??, left: FamilyState?) -> Bool {
+                let first = checks.begins(id, shown: nil)
+                let second = asked.map { checks.begins(id, shown: $0) } ?? false
+                #expect(first && !second && checks.contains(id))
+                let again = checks.ends(id, shown: left)
+                #expect(!checks.contains(id))
+                return again
+            }
+            let outcomes = [check("a", asked: .some(closed), left: closed),
+                            // That one asked for nothing more, and another family's neither.
+                            check("a", asked: nil, left: closed), check("b", asked: nil, left: closed),
+                            // Not closed as it was asked about, or not any more.
+                            check("a", asked: .some(nil), left: closed), check("a", asked: .some(closed), left: .wiped)]
+            #expect(outcomes == [true, false, false, false, false])
         }
 
         /*

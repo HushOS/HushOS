@@ -73,6 +73,32 @@ extension OnFakeDrive {
          * records are left for a later save.
          */
         /*
+         * The families' list is refused and comes again while a join still reads the account's settings, which it goes by. Fails if
+         * the join counts as a check made since, so that the family may be written to before one was.
+         */
+        @Test func aJoinBegunBeforeTheListWasRefusedIsNoCheckSince() async throws {
+            let family = try FamilyFixture()
+            let (server, phone) = try await newcomer(family)
+            defer { phone.done() }
+            let clock = OnFakeDrive.SettingsReuseTests.Clock()
+            await phone.vault.useSettingsClock { clock.instant }
+            clock.pass(Vault.settingsReuse)
+            server.groupState = "active"
+            server.lock.withLock { server.holdsReply = { $0.httpMethod == "GET" && $0.url?.path == "/api/auth/settings" } }
+            let out = Task { try await phone.sync.joinStatus(family.groupId) }
+            #expect(await server.arrived())
+            server.lock.withLock { (server.holdsReply, server.groupsAnswer) = (nil, (403, ["code": "not-today", "message": "Not today."])) }
+            await #expect(throws: GroupsAPIError.self) { _ = try await phone.sync.list() }
+            server.lock.withLock { server.groupsAnswer = nil }
+            _ = try await phone.sync.list()
+            server.heldRelease.signal()
+            _ = try joinedView(try await out.value)
+            #expect(!phone.sync.lastCheckAccepted(family.groupId) && phone.sync.standing.due)
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            #expect(phone.sync.lastCheckAccepted(family.groupId))
+        }
+
+        /*
          * Joining schedules the family's background check even with nothing due yet, so a key change a
          * removal leaves later is walked while the app is closed. Fails if a join that lands leaves
          * the background check unscheduled.

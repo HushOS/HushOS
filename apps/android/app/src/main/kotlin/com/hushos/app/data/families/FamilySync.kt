@@ -349,15 +349,20 @@ class FamilySync(
         chains[groupId]?.let { chain -> (chain.areaKeys().keys - chain.retiredAreas().toSet()).map { it.lowercase() }.sorted() }
 
     /* Route 2: the families whose ids are ids (a server's other strings never reach a path or a file name). */
-    fun list(): List<GroupSummary> = try {
-        val ask = vault.familyState.lists.asks(android.os.SystemClock.elapsedRealtime())
-        api.listGroups().filter { FamilyRecords.valid(it.id) }.onEach { names[it.id] = it.name }.also { vault.familyState.lists.came(it, ask) }
-    } catch (error: Throwable) {
-        // No family was checked: what is kept from them waits for a check that ends accepted.
-        vault.familyState.noneChecked()
-        if (!transient(error)) savesWait.addAll(accepted)
-        throw error
+    fun list(): List<GroupSummary> {
+        val lists = vault.familyState.lists
+        val ask = lists.asks(android.os.SystemClock.elapsedRealtime())
+        val answer = try { Result.success(api.listGroups().filter { FamilyRecords.valid(it.id) }) } catch (error: Throwable) { Result.failure(error) }
+        val error = answer.exceptionOrNull()
+        // The session's end, or the asker's, is no matter of which list is newer.
+        val over = error is com.hushos.app.data.drive.NotAuthenticated || error is com.hushos.app.data.vault.SessionEnded || error is kotlinx.coroutines.CancellationException
+        val said = if (over) answer else lists.ended(ask, answer.takeUnless { error != null && transient(error) }) { groups -> groups.forEach { names[it.id] = it.name } } ?: answer
+        // Ended in no list, whoever's refusal that is: no family was checked, and what is kept from them waits for a check that ends accepted.
+        return said.onFailure { vault.familyState.noneChecked() }.getOrThrow()
     }
+
+    /* The refusal of the families' list that stands for the session, if one does: nothing read before it opens a family after it. */
+    val listRefusal: Throwable? get() = vault.familyState.lists.refused
 
     /*
      * Route 2, and every family this phone holds (a device record, or a chain accepted this session) that it no longer
@@ -429,8 +434,9 @@ class FamilySync(
         (StillHere.families(vault.context, userId, records) + groupsOf.values.map { it.lowercase() }).filter(FamilyRecords::valid).toSet() - settledUnlisted - listed.map { it.id.lowercase() }.toSet()
 
     private fun askUnlisted(groupId: String): FamilyState? {
-        // Whatever comes of it, it is no accepted check of the family.
+        // Whatever comes of it, it is no accepted check of the family, which the next list that names it has.
         vault.familyState.checkEnded(groupId, ok = false)
+        if (vault.familyWrites.waits(groupId)) vault.familyWrites.unsure(groupId)
         return try {
             // It ended before, and may be left with a note alone: its end is finished whatever the server says now.
             finishEnd(groupId)
@@ -553,6 +559,7 @@ class FamilySync(
     }
 
     private fun check(summary: GroupSummary): FamilyState {
+        val began = vault.familyState.lists.refusals
         // The vault's writes into family folders ask this sync for the form records are signed again with.
         vault.familyJudge = this
         val groupId = summary.id
@@ -581,7 +588,7 @@ class FamilySync(
                     Acceptance.Unchecked -> { refuse(groupId); return FamilyState.Unchecked }
                     is Acceptance.Forked -> { refuse(groupId, fork = true); return FamilyState.Fork(accepted.fork) }
                     Acceptance.RecordReset -> reset = true
-                    is Acceptance.Accepted -> return afterAcceptance(groupId, accepted.chain, accepted.pin, reset)
+                    is Acceptance.Accepted -> return afterAcceptance(groupId, accepted.chain, accepted.pin, reset, began)
                 }
             }
             throw FamilyFailure("This device’s saved check of the family could not be opened.")
@@ -606,20 +613,15 @@ class FamilySync(
         FamilyState.Failed(FamilyWords.error(failed), removal = true)
     }
 
-    /* Whether the family's last acceptance in this process still holds: no answer leaves it, anything else that failed ends it (`refuse`). */
-    fun stands(groupId: String): Boolean = groupId.lowercase() in accepted
-
     /*
-     * Whether an open editor may save into the family: its last acceptance holds, and nothing since holds saves back until the next
-     * one. A check does that when something came back that isn't an answer (a 408, a 429, a 5xx, a page), and so does a refused list
-     * of families. No connection doesn't.
+     * Whether an open editor may save into the family (FamilyWrites). A check that met something that isn't an answer (a 408, a 429,
+     * a 5xx, a page) holds that back until the next one, and so does a refused list of families. No connection doesn't.
      */
-    fun saves(groupId: String): Boolean = stands(groupId) && groupId.lowercase() !in savesWait
-    private val savesWait: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    fun saves(groupId: String): Boolean = vault.familyWrites.may(groupId)
 
     /* Refused (a rollback, a race that kept losing, keys that didn't check): nothing of the family stays open. No answer leaves it as it was. */
     private fun forgetUnlessUnanswered(groupId: String, error: Throwable) {
-        if (!transient(error)) refuse(groupId) else if (!unanswered(error) || isPage(error)) savesWait.add(groupId.lowercase())
+        if (!transient(error)) refuse(groupId) else if (!unanswered(error) || isPage(error)) vault.familyWrites.unsure(groupId)
     }
 
     /*
@@ -635,6 +637,7 @@ class FamilySync(
         if (fork) forked.add(groupId.lowercase())
         vault.familyState.checkEnded(groupId, ok = false)
         accepted.remove(groupId.lowercase())
+        vault.familyWrites.ended(groupId)
         ledger.uncommit(groupId, fork)
         chains.remove(groupId)
         if (ends) end(groupId)
@@ -660,15 +663,15 @@ class FamilySync(
 
     /*
      * What follows a committed acceptance, a sync's or a join's (the web's afterAccept): every family folder opened from
-     * its grant, then the settings pin brought up to the acceptance with the folders just opened.
+     * its grant, then the settings pin brought up to the acceptance with the folders just opened. `began`: the refusals there were of
+     * the families' list before anything of it was asked for.
      */
-    internal fun afterAcceptance(groupId: String, chain: AcceptedRosters, pin: GroupPin, reset: Boolean): FamilyState {
+    internal fun afterAcceptance(groupId: String, chain: AcceptedRosters, pin: GroupPin, reset: Boolean, began: Int): FamilyState {
         val areas = openAreas(groupId, chain)
         return when (val settled = settle(groupId, pin, chain, areas.mapNotNull { it.second })) {
             is Settled.Forked -> { refuse(groupId, fork = true); FamilyState.Fork(settled.fork) }
             is Settled.Done -> {
                 // Newly accepted in this process (a join, a relaunch's first sync): the Files app's roots are checked again.
-                savesWait.remove(groupId.lowercase())
                 if (accepted.add(groupId.lowercase()) && tellsFiles) FamilyRootsSignal.moved(vault.context)
                 // The member list's names: a failure keeps the acceptance, but a not-member here is a removal like any
                 // other (the sync's or the join's wipe), never an accepted family with its keys and copies kept.
@@ -681,18 +684,19 @@ class FamilySync(
                 }
                 // Read with the settings the pin was just saved into: Verified by the family only when this person vouched for it.
                 vouched[groupId] = runCatching { vault.settingsToLook().first.familyChecked(groupId) }.getOrDefault(false)
-                acceptedNow(groupId)
+                acceptedNow(groupId, began)
                 FamilyState.Accepted(view(groupId, settled.latest ?: chain, areas.map { it.first }, reset))
             }
         }
     }
 
     /*
-     * The check ended accepted: from here it is the family's latest (what the kept copies' rule asks), and only now do the
+     * The check ended accepted: from here it is the family's latest (what the kept copies' rule asks) and the family may be written to, and only now do the
      * folders it found the family no longer has take what was kept from them. A leave noted and not on its way didn't land.
      */
-    private fun acceptedNow(groupId: String) {
+    private fun acceptedNow(groupId: String, began: Int) {
         if (vault.closed) return
+        vault.familyWrites.accepted(groupId, began)
         vault.familyState.checkEnded(groupId, ok = true)
         vault.familyState.listsStand(groupId)
         val user = vault.api.session.userId
@@ -1169,6 +1173,7 @@ class FamilySync(
         step?.invoke("record")
         records.delete(userId, groupId)
         accepted.remove(groupId.lowercase())
+        vault.familyWrites.ended(groupId)
         sweepCopies()
         identities.remove(groupId)
         details.remove(groupId)

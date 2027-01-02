@@ -137,13 +137,15 @@ extension FamilySync {
         // First of all: it needs no answer from the server, and what follows does.
         try await exclusive(groupId) { try await self.finishEndJoining(groupId) }
         guard let summary = try await admitted(groupId) else { return (.waiting, nil) }
+        // Before its mark in the settings is read, which the join goes by.
+        let began = standing.refusals
         try await vault.prepareLedger()
         // Kept before acceptance: a relaunch finishes from it.
         if let joins = records.read(.joins, userId: userId, groupId: groupId) {
-            return try await completeJoin(summary, joins: joins)
+            return try await completeJoin(summary, joins: joins, began: began)
         }
         if records.read(userId: userId, groupId: groupId) != nil { return (.member, nil) }
-        return try await joinOnFirstUse(summary)
+        return try await joinOnFirstUse(summary, began: began)
     }
 
     /* `finishEnd`, for a caller already in the family's turn that lets go of nothing itself: the server's not-member is the removal, then thrown on. */
@@ -160,18 +162,18 @@ extension FamilySync {
     }
 
     /* The first-use join over what route 5 serves now, in the family's turn. */
-    private func joinOnFirstUse(_ summary: GroupSummary) async throws -> (outcome: JoinOutcome, revision: UInt64?) {
+    private func joinOnFirstUse(_ summary: GroupSummary, began: Int) async throws -> (outcome: JoinOutcome, revision: UInt64?) {
         // Read first, so the ledger holds the settings' pin of the family (a rejoin's mark).
         _ = try await vault.familyPin(summary.id)
         return try await exclusive(summary.id) {
             try await self.finishEndJoining(summary.id)
             if let before = try await self.finishedBefore(summary) { return (before, Self.revise()) }
-            return (try await self.firstUse(summary.id, served: try await self.fetchServed(summary.id, after: 0)), Self.revise())
+            return (try await self.firstUse(summary.id, served: try await self.fetchServed(summary.id, after: 0), began: began), Self.revise())
         }
     }
 
     /* `join_first_use` over `served`, then its commit; for a caller already in the family's turn. */
-    private func firstUse(_ groupId: String, served: ServedChain) async throws -> JoinOutcome {
+    private func firstUse(_ groupId: String, served: ServedChain, began: Int) async throws -> JoinOutcome {
         let me = try await vault.ownIdentities()
         while true {
             let joined = try ledger.joinFirstUse(me: me, groupId: groupId, record: records.read(userId: userId, groupId: groupId)?.envelope,
@@ -191,7 +193,7 @@ extension FamilySync {
                 // Kept before acceptance: a relaunch between the two finishes from here.
                 try records.put(.joins, userId: userId, groupId: groupId, matched.record())
                 // The same served chain the record was just sealed over.
-                return try await acceptJoin(groupId, served: served, matched: matched, orFirstUse: false)
+                return try await acceptJoin(groupId, served: served, matched: matched, orFirstUse: false, began: began)
             }
         }
     }
@@ -227,23 +229,23 @@ extension FamilySync {
     }
 
     /* A relaunch finishing a join: from the joins record, against what route 5 serves now. */
-    private func completeJoin(_ summary: GroupSummary, joins: String) async throws -> (outcome: JoinOutcome, revision: UInt64?) {
+    private func completeJoin(_ summary: GroupSummary, joins: String, began: Int) async throws -> (outcome: JoinOutcome, revision: UInt64?) {
         _ = try await vault.familyPin(summary.id)
         return try await exclusive(summary.id) {
             try await self.finishEndJoining(summary.id)
             if let before = try await self.finishedBefore(summary) { return (before, Self.revise()) }
-            return (try await self.resume(summary.id, joins: joins), Self.revise())
+            return (try await self.resume(summary.id, joins: joins, began: began), Self.revise())
         }
     }
 
-    private func resume(_ groupId: String, joins: String) async throws -> JoinOutcome {
+    private func resume(_ groupId: String, joins: String, began: Int) async throws -> JoinOutcome {
         let served = try await fetchServed(groupId, after: 0)
         // Another account's, an older version's, or sealed under an earlier account root: it goes, and the join is a first use.
         guard let matched = try ledger.joinMatchedOpen(groupId: groupId, joinsRecord: joins) else {
             records.delete(.joins, userId: userId, groupId: groupId)
-            return try await firstUse(groupId, served: served)
+            return try await firstUse(groupId, served: served, began: began)
         }
-        return try await acceptJoin(groupId, served: served, matched: matched, orFirstUse: true)
+        return try await acceptJoin(groupId, served: served, matched: matched, orFirstUse: true, began: began)
     }
 
     /*
@@ -254,7 +256,7 @@ extension FamilySync {
      * can't be kept lets the core go of the family too, or its chain would count as a mark this
      * phone can't show and a retry be refused.
      */
-    private func acceptJoin(_ groupId: String, served first: ServedChain, matched: JoinMatched, orFirstUse: Bool) async throws -> JoinOutcome {
+    private func acceptJoin(_ groupId: String, served first: ServedChain, matched: JoinMatched, orFirstUse: Bool, began: Int) async throws -> JoinOutcome {
         let me = try await vault.ownIdentities()
         var served = first
         var overtaken = 0
@@ -283,7 +285,7 @@ extension FamilySync {
             case .changed:
                 // An earlier release's join code that no longer holds: it vouches for nothing here, and goes.
                 records.delete(.joins, userId: userId, groupId: groupId)
-                if orFirstUse { return try await firstUse(groupId, served: served) }
+                if orFirstUse { return try await firstUse(groupId, served: served, began: began) }
                 throw FamilyFailure(message: "The family could not be checked. Try again.")
             case .notAdmitted:
                 return .waiting
@@ -337,7 +339,7 @@ extension FamilySync {
                     throw error
                 }
                 if case .fork(let fork) = state { return .fork(fork) }
-                await endedAccepted(groupId)
+                await endedAccepted(groupId, began: began)
                 records.delete(.joins, userId: userId, groupId: groupId)
                 // An escalation an earlier release's join check left: nothing reads it now.
                 records.delete(.holds, userId: userId, groupId: groupId)

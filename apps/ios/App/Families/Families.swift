@@ -116,7 +116,6 @@ extension DriveStore {
         familyRevisions = FamilyRevisions()
         familyList = nil
         familiesServed = nil
-        familyListStanding = FamilyListStanding()
         familiesSyncedAt = nil
         familyListing = nil
         familyAsked = [:]
@@ -132,7 +131,7 @@ extension DriveStore {
         familyNames = [:]
         // The family folders' rows in search and Recent were the ended session's index: the new vault indexes them again.
         dropFamilyIndexed(Set(familyIndexed.values.map { $0.node.workspaceId.lowercased() }))
-        familySyncing = []
+        familySyncing = FamilyChecks()
         familySyncTurn.over()
         familyListAsked = nil
         familyListLastAsked = nil
@@ -345,14 +344,14 @@ extension DriveStore {
      */
     func refreshFamilies(force: Bool = false, session: Session? = nil) async {
         guard let session = session ?? beginSession(), current(session) else { return }
-        if !force, let at = familiesSyncedAt, Date().timeIntervalSince(at) < 60, familyList != nil, !familyListStanding.refused { return }
+        if !force, let at = familiesSyncedAt, Date().timeIntervalSince(at) < 60, familyList != nil, !familyListRefused, listenedFamilies?.standing.due != true { return }
         let listed = await listFamilies(session)
         if listed != nil, current(session) { familiesSyncedAt = Date() }
         // Each family checked in turn; a caller that stopped waiting starts no more checks (none of whose outcome is lost).
         // One pass: route 25 asked once for every family listed, by this task's own syncs only (FamilySync.inPass).
         await FamilySync.inPass {
             for summary in listed ?? [] {
-                guard current(session), !Task.isCancelled, !familyListStanding.refused else { return }
+                guard current(session), !Task.isCancelled, !familyListRefused else { return }
                 await refreshFamily(summary, session: session)
             }
         }
@@ -380,23 +379,28 @@ extension DriveStore {
         // whether or not it still waits (SessionGate.publish).
         let found = try? await inFamilyLanding(session, { sync in
             let found = try await sync.listReconciling()
-            return (found, await !sync.unlisted(found.listed).isEmpty)
+            return (found, await !sync.unlisted(found.listed).isEmpty, sync.standing)
         }, land: { result in
-            switch result {
-            case .success((let found, let unsettled)):
+            // A list that reaches the screens only after a later question was refused opens nothing: it is that refusal by now.
+            let refused = (try? result.get())?.2.listRefusal
+            switch refused.map(Result.failure) ?? result {
+            case .success((let found, let unsettled, _)):
                 self.familyListing = (asked, unsettled)
                 for summary in found.listed { self.familyNames[summary.id] = summary.name }
                 self.familyList = found.listed
                 self.familiesServed = true
-                self.familyListStanding.came()
                 for groupId in found.removed { self.removed(groupId) }
                 for (groupId, words) in found.failed { self.couldntRemove(groupId, words) }
             case .failure(let error):
                 self.listFailed(error, asked: asked, states: self.familyStates)
             }
         })
-        return found?.0.listed
+        // Set aside above, it is none for whoever asked either.
+        return found.flatMap { $0.2.listRefusal == nil ? $0.0.listed : nil }
     }
+
+    /* The list was last answered with a no, whoever asked: until one comes, no check of a family alone opens it. */
+    private var familyListRefused: Bool { listenedFamilies?.standing.listRefusal != nil }
 
     /*
      * After a stop, or news of a take-over (FamilySync outdated the lists asked for before): the list and the family are read
@@ -414,9 +418,15 @@ extension DriveStore {
         await refreshFamily(summary, session: session)
     }
 
+    /* The families' list was refused, whoever asked (photo backup, a transfer): what is open here closes at once, in its own session only (`attachFamilies`). */
+    private func closeRefusedFamilies() {
+        guard let met = listenedFamilies?.standing.refusal(after: familyRefusalsClosed) else { return }
+        familyRefusalsClosed = met.refusals
+        listFailed(met.why, asked: .now, states: familyStates)
+    }
+
     private func listFailed(_ error: Error, asked: ContinuousClock.Instant, states: [String: FamilyState]) {
         let met = FamilyListFailure(error, served: familiesServed, states: states)
-        familyListStanding.failed(met)
         if met.unserved {
             familyList = nil
             familiesServed = false
@@ -433,14 +443,22 @@ extension DriveStore {
      */
     func refreshFamily(_ summary: GroupSummary, fromJoin: Bool = false, session: Session? = nil) async {
         guard let session = session ?? beginSession(), current(session) else { return }
-        if familyListStanding.refused {
+        if familyListRefused {
             await refreshFamilies(force: true, session: session)
-            guard fromJoin, current(session), !familyListStanding.refused else { return }
+            guard fromJoin, current(session), !familyListRefused else { return }
         }
-        guard !familySyncing.contains(summary.id), fromJoin || familyJoining[summary.id] == nil else { return }
-        familySyncing.insert(summary.id)
+        guard fromJoin || familyJoining[summary.id] == nil, familySyncing.begins(summary.id, shown: familyStates[summary.id]) else { return }
         // A reset cleared it already; the next session may be checking the same family by now.
-        defer { if current(session) { familySyncing.remove(summary.id); familySyncTurn.over() } }
+        defer {
+            if current(session) {
+                let again = familySyncing.ends(summary.id, shown: familyStates[summary.id])
+                familySyncTurn.over()
+                if again {
+                    let latest = familyList?.first { $0.id == summary.id } ?? summary
+                    FamilySync.taskOutsidePass { await self.refreshFamily(latest, session: session) }
+                }
+            }
+        }
         let asked = ContinuousClock.now
         let previous = familyStates[summary.id]
         // What the sync found lands as the session's own work, whoever asked and whether or not it still waits: a fork or
@@ -468,14 +486,13 @@ extension DriveStore {
         case .success(let list?):
             familyList = list
             familiesServed = true
-            familyListStanding.came()
             familiesSyncedAt = Date()
         case .success(nil):
             break
         case .failure(let error):
             listFailed(error, asked: asked, states: familyStates.merging([groupId: state]) { $1 })
         }
-        guard current(session), !familyListStanding.holds(state) else { return }
+        guard current(session), listenedFamilies?.standing.holds(state) != true else { return }
         guard let summary = familyList?.first(where: { $0.id == groupId }) else {
             if publishFamily(state, of: groupId, revision: revision) { familyTrustMoved(groupId) }
             return
@@ -525,7 +542,7 @@ extension DriveStore {
     private func show(_ state: FamilyState, of summary: GroupSummary, previous: FamilyState?, revision: UInt64? = nil, filesGeneration: UInt64? = nil,
                       session: Session) async {
         guard current(session) else { return }
-        if familyListStanding.holds(state) || FamilyReleases.staysClosed(familyStates[summary.id], after: state) { return familyRefreshed[summary.id, default: 0] += 1 }
+        if listenedFamilies?.standing.holds(state) == true || FamilyReleases.staysClosed(familyStates[summary.id], after: state) { return familyRefreshed[summary.id, default: 0] += 1 }
         guard publishFamily(state, of: summary.id, revision: revision) else { return }
         let shownAs = familyGenerations.current(summary.id)
         func stillShown() -> Bool { current(session) && familyGenerations.current(summary.id) == shownAs }
@@ -886,7 +903,14 @@ extension DriveStore {
         // Handed the sync on each post, never holding it: a replaced session's sync and vault go with it.
         families.onReleases { [weak self] families in Task { @MainActor [weak self] in self?.applyReleases(families) } }
         families.familyWork.set { wanted in Task { @MainActor in FamilyWalkTasks.wanted(wanted, session: session) } }
-        families.standing.listen { [weak self, weak vault] in Task { @MainActor [weak self] in if let self, let vault, self.vault === vault { self.familyStandings += 1 } } }
+        familyRefusalsClosed = 0
+        families.standing.listen { [weak self, weak vault] in
+            Task { @MainActor [weak self] in
+                guard let self, let vault, self.vault === vault else { return }
+                self.familyStandings += 1
+                self.closeRefusedFamilies()
+            }
+        }
         vault.familyEnds.listen { [weak self, weak vault] in Task { @MainActor [weak self] in if let self, let vault, self.vault === vault { self.followEnds() } } }
         families.looks.listen { Task { @MainActor in Here.shared.look() } }
         Here.shared.attach(families, lost: { [weak self, weak vault] error in
