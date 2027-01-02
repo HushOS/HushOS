@@ -746,6 +746,8 @@ final class DriveStore {
 
     func progress(_ id: UUID, _ fraction: Double, name: String? = nil) {
         guard let index = transfers.firstIndex(where: { $0.id == id }) else { return }
+        // Its bytes move again: no wait to cancel any more. One heard late takes nothing for long, each pause says so anew.
+        if fraction > transfers[index].fraction, transfers[index].makingRoom { sayMakingRoom(id, false) }
         transfers[index].fraction = fraction
         if let name { transfers[index].name = name }
     }
@@ -785,7 +787,7 @@ final class DriveStore {
     private func room(for ticket: UUID) -> RoomWait {
         let pause = RoomPause()
         roomWaits[ticket] = pause
-        return RoomWait(rest: { try await pause.rest($0) }, making: { waits in Task { @MainActor in self.sayMakingRoom(ticket, waits) } })
+        return RoomWait(pause, making: { waits in Task { @MainActor in self.sayMakingRoom(ticket, waits) } })
     }
 
     private func sayMakingRoom(_ ticket: UUID, _ waits: Bool) {
@@ -800,7 +802,7 @@ final class DriveStore {
         pause.end()
     }
 
-    /* A save in a tool or an editor that waits for room: its own screen only says Saving. Cancel is there. */
+    /* A save in a tool or an editor that waits for room: its own screen only says Saving, and Stop or Close is there. */
     func sayRoom(for name: String, _ waits: Bool) {
         if waits {
             let ticket = begin(.upload, name)

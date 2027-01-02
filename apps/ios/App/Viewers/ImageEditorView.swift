@@ -115,6 +115,8 @@ struct ImageEditorScreen: View {
     @State private var confirmTheirs = false
     @State private var confirmLeave = false
     @State private var closing = false
+    /* The save's wait for room, which Close ends. */
+    @State private var roomPause = RoomPause()
     @State private var work: Task<Void, Never>?
     @State private var session = EditSession<Vault>()
     /* What the app lock asks before it takes the keys (AppLock.keepsWork). */
@@ -744,7 +746,7 @@ struct ImageEditorScreen: View {
     }
 
     private func failed(_ error: Error, _ token: EditSession<Vault>.Token) {
-        if ErrorWords.isCancellation(error) || error is CancellationError { return }
+        if ErrorWords.isCancellation(error) || error is CancellationError || error is RoomWaitEnded { return }
         if sessionRefused(error) { return }
         guard stillOn(token) else { return }
         // While access can't be confirmed the notice says why nothing was saved.
@@ -762,6 +764,7 @@ struct ImageEditorScreen: View {
             return nil
         }
         saving = true
+        roomPause = RoomPause()
         failure = nil
         status = nil
         return (token, bytes, marking.ask(), target)
@@ -789,7 +792,7 @@ struct ImageEditorScreen: View {
             guard let (folder, now) = found, let listed = now else { return showStale(nil, .version) }
             let from = onTopOf ?? startedFrom
             let (using, send) = saveSession.save(from: from, at: Date())
-            let saved = try await ImageSave.version(rendered.edited, of: listed, in: folder, startedFrom: from, start: TextSave.runs(vault),
+            let saved = try await ImageSave.version(rendered.edited, of: listed, in: folder, startedFrom: from, start: TextSave.runs(vault, room: roomPause),
                                                     session: send, stillOn: { @MainActor in goes(token) })
             guard stillOn(token) else { return }
             switch saved {
@@ -824,7 +827,7 @@ struct ImageEditorScreen: View {
             let sources = try await vault.copySources(of: from, named: file, contentKnown: !contentUnknown)
             guard stillOn(token) else { return }
             let name = ImageEditing.copyName(photo: photo ?? file.name, target: file.name, kind: source.kind, mark: mark, first: saveState.apart)
-            let made = try await ImageSave.file(rendered.edited, named: name, in: folder, sources: sources, start: TextSave.runs(vault),
+            let made = try await ImageSave.file(rendered.edited, named: name, in: folder, sources: sources, start: TextSave.runs(vault, room: roomPause),
                                                 stillOn: { @MainActor in goes(token, mine: mine) })
             guard stillOn(token) else { return }
             status = EditorWords.savedCopy(made.file.name)
@@ -869,7 +872,7 @@ struct ImageEditorScreen: View {
             // this save's version is current.
             let (saved, purge) = try await ImageSave.replace(
                 { try await ImageSave.rendered(bytes, edit, name: name) },
-                of: listed, in: folder, startedFrom: from, start: TextSave.runs(vault), session: send,
+                of: listed, in: folder, startedFrom: from, start: TextSave.runs(vault, room: roomPause), session: send,
                 confirm: { @MainActor in await confirm(question) && savable }, history: .vault(vault, file: listed),
                 asked: question.changes,
                 stillOn: { @MainActor in goes(token) })
@@ -937,9 +940,9 @@ struct ImageEditorScreen: View {
 
     // MARK: Closing
 
-    /* A save on its way is waited for; one still asking who can open the file is let go of (`closeStep`). */
+    /* A save on its way is waited for, but not for room, which may be hours; one still asking who can open the file is let go of (`closeStep`). */
     private func requestClose() {
-        if saving { closing = true } else { closeStep() }
+        if saving { closing = true; roomPause.end() } else { closeStep() }
     }
 
     /* A close: an unfinished purge acknowledged first (OK, then on), unsaved changes asked about, else closed. */

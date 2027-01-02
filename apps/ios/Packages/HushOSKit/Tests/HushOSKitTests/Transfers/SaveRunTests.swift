@@ -1920,6 +1920,35 @@ let own = SaveSources.ownWriting
         #expect(await writer.waits == ["a true", "a false"])
     }
 
+    enum GivenUp: CaseIterable { case before, resting, looking }
+
+    /*
+     * An editor's Close, whose save may have hours to wait. Fails if it is only heard once there is room, if the text goes all the same, or if
+     * it is told as a failure, which keeps the editor open.
+     */
+    @Test(arguments: GivenUp.allCases) func aWaitGivenUpSavesNothingAndIsNoFailure(_ when: GivenUp) async throws {
+        let writer = FakeWriter(), pause = RoomPause()
+        await writer.set(full: 1)
+        if when == .before { pause.end() }
+        if when == .resting { await writer.set(resting: { pause.end() }) }
+        if when == .looking { await writer.refreshAnswer { pause.end() } }
+        let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: journal(), waiting: pause)
+        await #expect(throws: RoomWaitEnded.self) { _ = try await run.file(Data([1]), name: "a", mime: nil, sources: own) }
+        #expect(await writer.uploads.count == 1)
+        #expect(await writer.live.isEmpty)
+        #expect(await writer.rested <= (when == .looking ? 6 : 2))
+        #expect(await writer.waits == (when == .before ? [] : ["a true", "a false"]))
+    }
+
+    /* Fails if Close stops a save that had room. */
+    @Test func aSaveThatNeedsNoWaitIsFinished() async throws {
+        let writer = FakeWriter(), pause = RoomPause()
+        pause.end()
+        let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: journal(), waiting: pause)
+        let landed = try await run.file(Data([1]), name: "a", mime: nil, sources: own)
+        #expect(await writer.live == [landed.id])
+    }
+
     /* A key change's pause cut short (the task cancelled) stops the run and removes what it made, as any failure does. */
     @Test func aPauseCutShortStopsTheRunAndCleansUp() async throws {
         let writer = FakeWriter()

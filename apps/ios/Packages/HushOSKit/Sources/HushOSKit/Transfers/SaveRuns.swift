@@ -1499,6 +1499,8 @@ public actor SaveRun {
     /* Whether the destination is someone else's share: a 402 then says so without figures. */
     let shared: Bool
     let pause: (@Sendable (Int) async throws -> Void)?
+    /* What its screen gives up a wait for room with; one that hasn't begun then doesn't begin. */
+    let room: RoomPause?
     let now: @Sendable () -> Date
     var madeFolders = Set<String>()
     var claimed: [String: FreeNames] = [:]
@@ -1510,7 +1512,7 @@ public actor SaveRun {
     var inFlight = 0
 
     init(writer: SaveRunWriter, state: RunState, first: Opened, shared: Bool, thumbnails: Int,
-         pause: (@Sendable (Int) async throws -> Void)?, now: @escaping @Sendable () -> Date) {
+         pause: (@Sendable (Int) async throws -> Void)?, room: RoomPause?, now: @escaping @Sendable () -> Date) {
         self.id = state.snapshot.id
         self.writer = writer
         self.state = state
@@ -1518,6 +1520,7 @@ public actor SaveRun {
         self.shared = shared
         self.thumbnails = thumbnails
         self.pause = pause
+        self.room = room
         self.now = now
     }
 
@@ -1527,7 +1530,7 @@ public actor SaveRun {
      */
     public static func start(writer: SaveRunWriter, targets: [Opened], results: [PlannedResult],
                              journal: SaveRunJournal = SaveRunJournal(),
-                             pause: (@Sendable (Int) async throws -> Void)? = nil,
+                             pause: (@Sendable (Int) async throws -> Void)? = nil, waiting: RoomPause? = nil,
                              now: @escaping @Sendable () -> Date = { Date() }) async throws -> SaveRun {
         guard let first = targets.first else { throw SaveRefused(reason: .readOnly, message: "There’s nowhere to save this.", needed: nil, free: nil) }
         let workspaceId = first.node.workspaceId
@@ -1564,7 +1567,7 @@ public actor SaveRun {
             }
         }.count
         let run = SaveRun(writer: writer, state: RunState(row: row, journal: journal), first: first, shared: room == .shared,
-                          thumbnails: thumbnails, pause: pause, now: now)
+                          thumbnails: thumbnails, pause: pause, room: waiting, now: now)
         SaveRuns.register(run)
         // Signed out as it was registered: abandoned, its row gone with the journal (or never written).
         guard journal.live else {
@@ -1725,11 +1728,13 @@ public actor SaveRun {
         }
     }
 
+    /* Throws RoomWaitEnded once the wait is given up, the run stopped as by any failure. */
     private func waitOut(_ full: MakingRoom, _ name: String) async throws {
+        try await notGivenUp()
         await writer.waitsForRoom(name, true)
         do {
             var left = full.wait
-            while left > 0 {
+            while left > 0, room?.isOver != true {
                 if let stopping { throw await stopping.value }
                 if let stopped { throw stopped }
                 // Signed out: nothing more is asked for that account.
@@ -1742,6 +1747,13 @@ public actor SaveRun {
             throw await failed(error)
         }
         await writer.waitsForRoom(name, false)
+        try await notGivenUp()
+    }
+
+    private func notGivenUp() async throws {
+        guard room?.isOver == true else { return }
+        _ = await failed(CancellationError())
+        throw RoomWaitEnded()
     }
 
     /*
@@ -1870,6 +1882,7 @@ public actor SaveRun {
             if let full {
                 try await waitOut(full, name)
                 (folderNow, replacing) = try await refreshed(folderNow, replacing: replacing, since: &since, attempt: &attempt, waited: (full, name))
+                try await notGivenUp()
             }
             full = nil
             let begun = BegunBox()

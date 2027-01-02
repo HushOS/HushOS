@@ -37,18 +37,39 @@ public struct MakingRoom: WordedError, Equatable {
 
     /* Whether that time came; one further off than the longest wait was written by a clock that was set back since. */
     public static func isDue(_ next: Date, now: Date = Date()) -> Bool { next <= now || next > now.addingTimeInterval(longest) }
-}
 
-/* Somebody who waits with a copy while the app is open: `making` hears when it begins to wait and goes on. Cancelling the task ends it. */
-public struct RoomWait: Sendable {
-    let rest: @Sendable (TimeInterval) async throws -> Void
-    let making: @Sendable (Bool) -> Void
-
-    public init(rest: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }, making: @escaping @Sendable (Bool) -> Void = { _ in }) {
-        self.rest = rest
-        self.making = making
+    /*
+     * How long until something that waits is due again, for a pass that began at `began`. One that became due while the pass ran was
+     * passed over by it, so it goes at once; one that was due before had its turn, or can't go for another reason.
+     */
+    public static func pause(until waits: [Date], began: Date, now: Date = Date()) -> TimeInterval? {
+        waits.filter { !isDue($0, now: began) }.min().map { min(max(1, $0.timeIntervalSince(now)), 60) }
     }
 }
+
+/*
+ * Somebody who waits with a copy while the app is open: `making` hears that it waits, at each pause, and once that it goes on.
+ * `going` throws once it is given up, asked before anything more is sent. Cancelling the task ends it.
+ */
+public struct RoomWait: Sendable {
+    let rest: @Sendable (TimeInterval) async throws -> Void
+    let going: @Sendable () throws -> Void
+    let making: @Sendable (Bool) -> Void
+
+    public init(rest: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }, going: @escaping @Sendable () throws -> Void = {},
+                making: @escaping @Sendable (Bool) -> Void = { _ in }) {
+        self.rest = rest
+        self.going = going
+        self.making = making
+    }
+
+    public init(_ pause: RoomPause, making: @escaping @Sendable (Bool) -> Void = { _ in }) {
+        self.init(rest: { try await pause.rest($0) }, going: { if pause.isOver { throw CancellationError() } }, making: making)
+    }
+}
+
+/* A save's wait for room that its screen gave up (SaveRun): nothing was saved, and nothing went wrong. */
+public struct RoomWaitEnded: Error { public init() {} }
 
 /* One wait's pauses, which Cancel ends at once, and every later one of it. */
 public final class RoomPause: @unchecked Sendable {
@@ -57,6 +78,9 @@ public final class RoomPause: @unchecked Sendable {
     private var resting: Task<Void, any Error>?
 
     public init() {}
+
+    /* Given up. */
+    public var isOver: Bool { lock.withLock { ended } }
 
     public func rest(_ seconds: TimeInterval) async throws {
         let task = Task { try await Task.sleep(for: .seconds(seconds)) }

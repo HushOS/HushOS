@@ -326,9 +326,9 @@ public struct TextCopy: Equatable, Sendable {
 public enum TextSave {
     public typealias Start = @Sendable (_ targets: [Opened], _ results: [PlannedResult]) async throws -> SaveRun
 
-    /* The app's runs: over the vault, with this account's journal. */
-    public static func runs(_ writer: SaveRunWriter) -> Start {
-        { targets, results in try await SaveRun.start(writer: writer, targets: targets, results: results) }
+    /* The app's runs: over the vault, with this account's journal. `room`: what the editor's Close gives up a wait for room with. */
+    public static func runs(_ writer: SaveRunWriter, room: RoomPause) -> Start {
+        { targets, results in try await SaveRun.start(writer: writer, targets: targets, results: results, waiting: room) }
     }
 
     /*

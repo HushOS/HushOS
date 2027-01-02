@@ -166,6 +166,7 @@ final class BackgroundTransfers {
     private var shareSession: URLSession?
     private let relay = SessionRelay()
     private var pumping = false
+    private var passBegan = Date.distantPast
     private var pumpAgain = false
     private var retryScheduled = false
     /* The next pass for what waits for room. */
@@ -547,6 +548,7 @@ final class BackgroundTransfers {
         // One pass at a time; a call during a pass asks for another after it, so a finish reported mid-pass is not left waiting.
         guard !pumping else { pumpAgain = true; return }
         pumping = true
+        passBegan = Date()
         defer {
             pumping = false
             if pumpAgain { pumpAgain = false; Task { await pump() } }
@@ -665,9 +667,9 @@ final class BackgroundTransfers {
     /* Something could not start for a reason that passes (the server or its storage down): look again shortly, and for room when the server said. */
     private func scheduleRetry() {
         roomPass?.cancel()
-        roomPass = records.filter { $0.state == .waiting }.compactMap(\.roomAt).filter { $0 > Date() }.min().map { next in
+        roomPass = MakingRoom.pause(until: records.filter { $0.state == .waiting }.compactMap(\.roomAt), began: passBegan).map { pause in
             Task {
-                do { try await Task.sleep(for: .seconds(min(max(1, next.timeIntervalSinceNow), 60))) } catch { return }
+                do { try await Task.sleep(for: .seconds(pause)) } catch { return }
                 roomPass = nil
                 await pump()
             }
@@ -691,7 +693,7 @@ final class BackgroundTransfers {
         try versionKept(record.id)
         let directory = folder(record.id)
         let content = QueuedFile.url(in: directory)
-        let thumbnail = await vault.preview(of: content) { await Thumbnails.make(for: content, name: record.name, mime: record.mime) }
+        let thumbnail = await QueuedFile.preview(of: content) { await Thumbnails.make(for: content, name: record.name, mime: record.mime) }
         // The next pass takes it, if it is still there.
         guard stillWaits(record.id, vault) else { pumpAgain = true; return }
         let look = try await WriteMarks.$upload.withValue(uploadMarks[record.id]) {
@@ -853,7 +855,7 @@ final class BackgroundTransfers {
         sealing[id] = Task { @MainActor in
             defer { sealing[id] = nil }
             let content = FamilyUpload.content(in: directory), (name, mime) = (upload.name, upload.mime)
-            let thumbnail = await vault.preview(of: content) { await Thumbnails.make(for: content, name: name, mime: mime) }
+            let thumbnail = await QueuedFile.preview(of: content) { await Thumbnails.make(for: content, name: name, mime: mime) }
             guard !Task.isCancelled, stillWaits(id, vault) else {
                 Task { await BackgroundTransfers.shared.pump() }
                 return

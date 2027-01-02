@@ -605,9 +605,11 @@ extension Vault {
         var waits = false
         defer { if waits { room?.making(false) } }
         while true {
+            // Cancelled in a pause, in the look after it, or since: nothing more is sent, nor the next one in a folder.
+            try room?.going()
             do { return try await step() } catch let full as MakingRoom {
                 guard let room else { throw full }
-                if !waits { room.making(true) }
+                room.making(true)
                 waits = true
                 try await waitForRoom(full.wait, room, into: parentId, of: drive, copying: nodeId)
             }
@@ -617,7 +619,7 @@ extension Vault {
     /*
      * The pause of a file the server has no room for, outside the write's turn, which holds nothing up meanwhile. It may be hours, so
      * the folder it goes into, the file and this person's right there are as the server has them by then, and what follows decides
-     * anew (a write's entry of its own). A look that gets no answer waits on.
+     * anew (a write's entry of its own). One whose file is gone by then ends. A look that gets no answer waits on.
      */
     private func waitForRoom(_ wait: TimeInterval, _ room: RoomWait, into parentId: String, of drive: String?, copying nodeId: String?) async throws {
         while true {
@@ -628,14 +630,28 @@ extension Vault {
                 try await inWriteTurn {
                     let parent = try await resolve(parentId, in: drive)
                     try await lookAgain([parent.id], changedIn: parent.node.workspaceId)
-                    // What stands at the top of somebody's share has no folder here to look in.
-                    guard let nodeId, case let source = try await resolve(nodeId), let folder = source.node.parentId, folder != parent.id,
-                          item(NodeRef(workspaceId: source.node.workspaceId, nodeId: folder)) != nil else { return }
-                    try await lookAgain([folder], changedIn: source.node.workspaceId)
+                    if let nodeId { try await requireStillThere(try await resolve(nodeId).ref) }
                 }
                 return
             } catch where MakingRoom.waitsOn(error) {}
         }
+    }
+
+    /*
+     * What is copied or moved, as the server has it now: its bytes may be here from before a long wait, and a row held says nothing
+     * of its going. Moved meanwhile, it is looked for where its drive's changes say. What stands at the top of somebody's share is
+     * there as long as the shares name it; its folder isn't for this person to see.
+     */
+    private func requireStillThere(_ ref: NodeRef) async throws {
+        let gone = notThere("This item no longer exists.")
+        if sharedItself(ref) {
+            _ = try await outsideWriteTurn { try await mountShares() }
+            guard sharedItself(ref), trustedRow(ref) != nil else { throw gone }
+            return
+        }
+        let held = trustedRow(ref)
+        if let held, try await listedNow(held) != nil { return }
+        guard let moved = try await readAgain(ref), moved.node.parentId != held?.node.parentId, try await listedNow(moved) != nil else { throw gone }
     }
 
     /*
@@ -649,7 +665,7 @@ extension Vault {
             if waits.now != seen { (seen, still) = (waits.now, Set(try await listChildren(of: source.id, in: source.node.workspaceId).children.map(\.id))) }
             return still?.contains(child.id) != false
         }
-        let inside = room.map { room in RoomWait(rest: { _ = waits.next(); try await room.rest($0) }, making: room.making) }
+        let inside = room.map { room in RoomWait(rest: { _ = waits.next(); try await room.rest($0) }, going: room.going, making: room.making) }
         try await ItemsLeftOut.copying(try await contents(of: source.id), of: source.name) { child in
             guard try await isStill(child) else { throw ItemsLeftOut(of: source.name, count: 1) }
             do { try await each(child, inside) } catch let refused as DriveAPIError where waits.now != seen {
@@ -1860,7 +1876,7 @@ extension Vault {
                     let sealed = try await sealUploadOnce(fileURL: fileURL, photo: photo.as(half), name: name, mime: mime, in: parentId, of: drive, replacing: replacing,
                                                           thumbnail: thumbnail, into: directory, waited: again || since != nil)
                     photosRead[fileURL] = nil
-                    previewsMade[fileURL] = nil
+                    QueuedFile.dropPreview(of: fileURL)
                     return sealed
                 } catch is SourceChanged {
                     photo = photoUnread(name: name, mime: mime)
@@ -1887,14 +1903,6 @@ extension Vault {
                 }
             }
         }
-    }
-
-    /* The small picture of a file waiting to be sealed, made once however often it is looked at. */
-    public func preview(of file: URL, making make: @Sendable () async -> Data?) async -> Data? {
-        if let made = previewsMade[file] { return made }
-        let made = await make()
-        previewsMade[file] = .some(made)
-        return made
     }
 
     /* What one look at a queued upload came to: sealed, waiting for a key change since then, or for the server to make room. */

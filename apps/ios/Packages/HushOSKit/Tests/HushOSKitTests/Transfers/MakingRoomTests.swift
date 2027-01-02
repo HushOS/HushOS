@@ -12,12 +12,12 @@ extension OnFakeDrive {
     private let looks = KeyChangeElsewhereTests()
 
     /* No room for the first `times` of what begins at `route` ("uploads", "copy"); counts everything asked there. */
-    private func full(_ server: FakeDrive, _ times: Int, at route: String) -> HookLog<[String]> {
+    private func full(_ server: FakeDrive, _ times: Int, at route: String, seconds: Int = 60) -> HookLog<[String]> {
         let asked = HookLog<[String]>()
         server.intercept = { method, parts, _ in
             guard method == "POST", parts.last == route else { return nil }
             asked.add(parts)
-            return asked.all.count > times ? nil : (503, ["code": "unavailable", "message": "HushOS is making room.", "data": ["retryInSeconds": 60]])
+            return asked.all.count > times ? nil : (503, ["code": "unavailable", "message": "HushOS is making room.", "data": ["retryInSeconds": seconds]])
         }
         return asked
     }
@@ -32,12 +32,22 @@ extension OnFakeDrive {
         let server = try FakeDrive(), vault = try await looks.launched(server), content = try looks.file()
         let asked = full(server, 10, at: "uploads"), pictures = Tally()
         for time in 0 ..< 10 {
-            #expect(await vault.preview(of: content) { pictures.add(); return nil } == nil)
+            #expect(await QueuedFile.preview(of: content) { pictures.add(); return Data([7]) } == Data([7]))
             guard case .makingRoom(let room) = try await look(vault, content, in: server.b, again: time > 0) else { Issue.record("look \(time) didn't wait"); return }
             #expect(room.wait == 60)
         }
         guard case .sealed = try await look(vault, content, in: server.b, again: true) else { Issue.record("not sealed"); return }
         #expect(asked.all.count == 11 && server.begins.count == 1 && pictures.count == 1)
+        // What only the looks needed doesn't stay with the sealed parts.
+        let left = try FileManager.default.contentsOfDirectory(atPath: content.deletingLastPathComponent().path)
+        #expect(!left.contains { $0.hasSuffix(".preview") })
+    }
+
+    /* Fails if a file without a picture, a video that takes half a minute to say so, is tried again at every look. */
+    @Test func aFileWithoutAPictureIsTriedOnce() async throws {
+        let content = try looks.file(), pictures = Tally()
+        for _ in 0 ..< 3 { #expect(await QueuedFile.preview(of: content) { pictures.add(); return nil } == nil) }
+        #expect(pictures.count == 1)
     }
 
     /* Fails if a version saved elsewhere while the file waited is replaced. */
@@ -100,7 +110,7 @@ extension OnFakeDrive {
             if rests.all.count == 1 { _ = try await Task.detached { try await vault.rename(g, to: "renamed.txt") }.value }
         }, making: { told.add($0) }))
         #expect(copied.name == "renamed.txt" && copied.node.parentId == server.a)
-        #expect(asked.all.count == 3 && rests.all == [60, 60] && told.all == [true, false])
+        #expect(asked.all.count == 3 && rests.all == [60, 60] && told.all == [true, true, false])
         #expect(Set(server.nodes.keys).subtracting(made) == [copied.id])
     }
 
@@ -121,6 +131,21 @@ extension OnFakeDrive {
             #expect(asked.all.count == 1)
         }
         #expect(told.all == [true, false])
+    }
+
+    /*
+     * Cancel, pressed while the folders are looked at after the pause. Fails if that is only heard at the next pause: the file goes, and
+     * the folder's other one after it.
+     */
+    @Test func cancelDuringTheLookSendsNothingMore() async throws {
+        let server = try FakeDrive(sibling: true), vault = try await looks.launched(server)
+        let asked = full(server, 1, at: "copy", seconds: 1), pause = RoomPause(), refuse = server.intercept
+        server.intercept = { method, parts, body in
+            if method == "GET", parts.last == "children", asked.all.count == 1 { pause.end() }
+            return try refuse?(method, parts, body)
+        }
+        await #expect(throws: CancellationError.self) { _ = try await vault.copy(server.a, to: server.b, name: "A copy", room: RoomWait(pause)) }
+        #expect(pause.isOver && asked.all.count == 1)
     }
 
     /*
@@ -160,6 +185,17 @@ extension OnFakeDrive {
         server.afterAnswer = { method, parts in if method == "POST", parts.last == "copy" { throw URLError(.networkConnectionLost) } }
         await #expect(throws: (any Error).self) { _ = try await vault.copy(server.g, to: server.a, room: RoomWait(rest: { _ in })) }
         #expect(asked.all.count == 2)
+    }
+
+    /*
+     * When the next pass comes. Fails if a file that became due while the pass was busy with others waits until the app is opened again, or
+     * if one that can't go (no network, locked) has a pass begin every second.
+     */
+    @Test func aFileDueDuringThePassIsLookedAtAgain() {
+        let began = Date(timeIntervalSince1970: 1_000_000), now = began + 90
+        #expect(MakingRoom.pause(until: [began + 60, began + 600], began: began, now: now) == 1)
+        #expect(MakingRoom.pause(until: [now + 20], began: began, now: now) == 20 && MakingRoom.pause(until: [now + 600], began: began, now: now) == 60)
+        #expect(MakingRoom.pause(until: [began, .distantPast], began: began, now: now) == nil)
     }
 
     /* A date the queue kept. Fails if a clock that was set back makes it wait for days. */
@@ -238,11 +274,22 @@ extension OnFakeDrive {
         }
     }
 
+    enum InTheWait: CaseIterable { case nothing, proven, ended }
+
+    /* What the server says of a file shared by itself. */
+    private static func received(_ node: NodeView) throws -> [String: Any] {
+        let node = try JSONSerialization.jsonObject(with: JSONEncoder().encode(node))
+        return ["shares": [["id": "share-1", "workspaceId": (node as? [String: Any])?["workspaceId"] as? String ?? "", "role": "editor", "keyEpoch": 1, "shareEnvelope": "",
+                            "createdAt": "", "granterId": "eve", "node": node] as [String: Any]],
+                "people": [["id": "eve", "name": "Eve", "email": "eve@example.com", "encryptionPublicKey": ""]]]
+    }
+
     /*
      * A file somebody shared, copied into one's own. Fails if it is given up, fetched again for the second look, or copied twice; or if it
-     * still goes, or waits on for good, once its folder is proven a family's in the wait.
+     * still goes, or waits on for good, once its folder is proven a family's in the wait, or once it isn't shared any more (or is in the
+     * other's Trash): its bytes are here from before.
      */
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true]) func aCopyFromAShareGoesOnceThereIsRoom(proven: Bool) async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: InTheWait.allCases) func aCopyFromAShareGoesOnceThereIsRoom(_ meanwhile: InTheWait) async throws {
         let family = try FamilyFixture()
         let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
         let phone = try await family.phone(server)
@@ -250,17 +297,28 @@ extension OnFakeDrive {
         let (vault, sync, summary) = (phone.vault, phone.sync, family.summary)
         let photo = try await FamilyWriteTests().photoAsShare(family, server, vault)
         _ = try await vault.children(of: family.personalRoot.id)
-        let reads = try Self.reads(family, server), before = HookLog<Int>()
+        let reads = try Self.reads(family, server), before = HookLog<Int>(), ended = Tally()
+        let share = try Self.received(photo.node), content = server.lock.withLock { server.everything }
+        server.lock.withLock { server.everything = { method, path in
+            path == "/api/drive/shares/received" ? (200, ended.count > 0 ? ["shares": [], "people": []] : share) : content?(method, path)
+        } }
+        _ = try await vault.mountShares()
+        let itself = await vault.sharedItself(photo.ref)
+        try #require(itself)
         server.beginAnswers = [Self.full]
         func copy() async throws {
             _ = try await vault.copyAcross(photo.id, to: family.personalRoot.id, room: RoomWait(rest: { _ in
                 before.add(reads.all.count)
-                if proven { _ = await sync.sync(summary) }
+                switch meanwhile {
+                case .nothing: break
+                case .proven: _ = await sync.sync(summary)
+                case .ended: ended.add()
+                }
             }))
         }
-        if proven { await #expect(throws: (any Error).self) { try await copy() } } else { try await copy() }
+        if meanwhile != .nothing { await #expect(throws: (any Error).self) { try await copy() } } else { try await copy() }
         #expect(before.all.count == 1 && before.all[0] > 0 && reads.all.count == before.all[0])
-        #expect(server.allBegins.count == (proven ? 0 : 1) && Self.readable().isEmpty)
+        #expect(server.allBegins.count == (meanwhile == .nothing ? 1 : 0) && Self.readable().isEmpty)
     }
 }
 }
