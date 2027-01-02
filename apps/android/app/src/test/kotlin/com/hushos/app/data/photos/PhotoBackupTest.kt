@@ -480,6 +480,39 @@ class PhotoBackupTest {
         assertFalse(PhotoList.anyWaiting(app))
     }
 
+    /* Backup is off, so no hourly look comes. Fails if nobody asks again about what the server couldn't let go of, be it one whose begin got no answer or one that waited. */
+    @Test
+    fun whatIsNotSettledBringsAnotherPassOnceTurnedOff() {
+        val routes = server.extraRoutes!!
+        var down = ""
+        server.extraRoutes = { method, path, query, body -> if (path.last() == down) 503 to JSONObject().put("message", "Down.") else routes(method, path, query, body) }
+        take("one", 1)
+        server.dropReply = { _, path -> path.endsWith("begin-batch") }
+        pass()
+        server.dropReply = null
+        assertTrue(Shared.writePhotoBackup(app, server.userId, null))
+        server.refusesInBatch = { "unavailable" }
+        assertEquals(PhotoBackup.Outcome.RETRY, pass())
+        server.refusesInBatch = { null }
+        down = "abort"
+        assertEquals(PhotoBackup.Outcome.RETRY, pass())
+        assertEquals(1, server.uploadsHeld.size)
+        down = ""
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
+        assertEquals(emptySet<String>(), server.uploadsHeld)
+
+        choose(true)
+        down = "complete-batch"
+        pass()
+        assertEquals(1, server.uploadsHeld.size)
+        assertTrue(Shared.writePhotoBackup(app, server.userId, null))
+        down = "abort"
+        assertEquals(PhotoBackup.Outcome.RETRY, pass())
+        down = ""
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
+        assertEquals(emptySet<String>(), server.uploadsHeld)
+    }
+
     /*
      * A photo whose bytes are all there, but that couldn't be finished, and then its folder is taken off the list. Fails if it still
      * becomes a file, if the server keeps its room, or if one of a folder that is still picked is sent again.

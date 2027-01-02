@@ -176,7 +176,9 @@ extension OnFakeDrive {
         let note = try #require(asked.withLock { $0 }.first)
         #expect(asked.withLock { $0.count } == 1 && answered.withLock { $0 } == [note.id] && here.routes.held.count == 2)
         here.routes.refuses = { _ in nil }
-        #expect(await here.vault.dropAsked(note, but: [one.upload.id]) == true)
+        // The first one may still be under way, and begin the one that isn't there yet.
+        #expect(await here.vault.dropAsked(note, but: [one.upload.id]) == false)
+        #expect(await here.vault.dropAsked(note, but: [one.upload.id], now: note.at.addingTimeInterval(16 * 60)) == true)
         #expect(Array(here.routes.held.keys) == [one.upload.id] && here.server.begins.count == 2)
         // Nobody answers, and then it is too old for the server to hold anything.
         here.routes.instead = { _, _ in (503, ["message": "Down."]) }

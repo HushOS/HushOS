@@ -57,6 +57,7 @@ class BackupUploadsTest {
 
     @After
     fun close() {
+        Reservations.now = System::currentTimeMillis
         server.close()
         assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
     }
@@ -132,18 +133,22 @@ class BackupUploadsTest {
         val (one, two) = server.uploadsHeld.toList()
         list.wait(BackupSent(one, note.space, note.folder, Copy("node", "version"), listOf("etag"), null, "sealed"))
         // Nobody answers: it stays on the list.
-        assertEquals(false, vault.dropUnheard {})
+        assertNull(vault.dropUnheard {})
         assertEquals(note.id, list.asks().single().id)
         server.dropReply = null
         server.refusesInBatch = { null }
-        assertTrue(vault.dropUnheard {})
+        // The first one may still be under way, and begin the one that isn't there yet.
+        assertEquals(false, vault.dropUnheard {})
+        assertEquals(note.id, list.asks().single().id)
         assertEquals("$two goes", setOf(one), server.uploadsHeld)
+        Reservations.now = { note.at + 16 * 60_000 }
+        assertEquals(true, vault.dropUnheard {})
         assertEquals("the third is begun", 2, server.begins.size)
         assertEquals(emptyList<String>(), list.asks().map { it.id })
         val asked = posts("begin-batch")
         // As old as the server keeps any: there is nothing left to ask about.
         list.ask(UnheardBegin("old", note.space, note.folder, note.files, note.at - UnheardBegin.KEPT_MS))
-        assertTrue(vault.dropUnheard {})
+        assertEquals(true, vault.dropUnheard {})
         assertEquals(emptyList<String>() to asked, list.asks().map { it.id } to posts("begin-batch"))
 
         // It can still be read there, as on a full disk.

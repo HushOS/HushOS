@@ -382,9 +382,11 @@ object PhotoBackup {
                 val list = PhotoList(vault.context, vault.mirror, vault.api.session.userId)
                 list.onlyFrom(emptySet())
                 vault.dropLeft(checkStop)
-                val heard = vault.dropUnheard(checkStop)
+                val unheard = vault.dropUnheard(checkStop)
                 // The record still names this phone where it couldn't be reached as backup was turned off.
-                if ((!list.owes() || leaveRecord(vault, list, off)) && heard) Outcome.DONE else Outcome.RETRY
+                val told = !list.owes() || leaveRecord(vault, list, off)
+                // What the server may still hold for it is asked about again: no hourly look comes any more.
+                if (told && unheard == true && vault.leftBackups().isEmpty()) Outcome.DONE else Outcome.RETRY
             } ?: Outcome.RETRY
         } catch (error: Exception) {
             error.rethrowIfCancelled()

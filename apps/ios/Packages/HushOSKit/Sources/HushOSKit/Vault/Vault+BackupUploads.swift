@@ -72,10 +72,13 @@ struct UnheardBegin: Codable, Sendable {
     let space: String
     let folder: String
     let files: Data
-    let at: Date
+    /* When it last went out. */
+    fileprivate(set) var at: Date
 
     /* As long as the server keeps room for one that gets no bytes (packages/drive/src/server.ts, QUEUED_UPLOAD_TTL_HOURS). */
     static let kept: TimeInterval = 60 * 3600
+    /* For so long after that it may still be under way at the server, and begin what nobody finds there yet: far longer than one takes. */
+    static let underWay: TimeInterval = 15 * 60
 
     fileprivate init(_ files: [[String: Any]], in folder: String, of space: String) throws {
         (id, self.space, self.folder, at) = (UUID().uuidString, space, folder, Date())
@@ -190,8 +193,8 @@ extension Vault {
         if let failure, asked.isEmpty { throw failure }
         if failure != nil { for at in files.indices where sealed[at] == nil && begun[at] == nil { begun[at] = .stopped(.later) } }
         // For `dropAsked`, where no answer comes.
-        let note = try UnheardBegin(asked.compactMap { sealed[$0]?.input }, in: parent.id, of: space)
-        var tries = 0, noted = false, unsure = false
+        var note = try UnheardBegin(asked.compactMap { sealed[$0]?.input }, in: parent.id, of: space)
+        var tries = 0, unsure = false
         while !asked.isEmpty {
             let now = asked.compactMap { sealed[$0] }
             let request = try api.beginBatchRequest(workspaceId: space, folderId: parent.id, audience: digest, files: now.map(\.input))
@@ -199,8 +202,8 @@ extension Vault {
             let answers = try await untilAnswered {
                 try await sendingIntoFamily(space)
                 do { try asking() } catch { throw NotAgreed(why: error) }
-                if !noted { try notes.asked(note) }
-                noted = true
+                note.at = Date()
+                try notes.asked(note)
                 return try await api.beginUploads(request, these)
             }
             tries += 1
@@ -229,8 +232,9 @@ extension Vault {
      * Lets go of what the server began of a request whose answer nobody has, `known` being the uploads the caller has on its list.
      * The very same request goes out again, but for an audience the folder can't have: the server then names those it holds, and
      * begins none of the others (packages/drive/src/server.ts, beginUploads). None of them is ever sent a byte: that takes the key
-     * it was sealed under, which was in memory alone. True: nothing of it is held any more. False: some may be. Nil: nobody
-     * answered, or nobody may ask now.
+     * it was sealed under, which was in memory alone. True: nothing of it is held any more. False: some may be, also because the
+     * first one may still be under way: of what that hasn't begun yet the server knows nothing. Nil: nobody answered, or nobody
+     * may ask now.
      */
     func dropAsked(_ asked: UnheardBegin, but known: Set<String>, now: Date = Date()) async -> Bool? {
         guard now.timeIntervalSince(asked.at) < UnheardBegin.kept, let each = asked.each, !each.isEmpty else { return true }
@@ -246,12 +250,14 @@ extension Vault {
             // Its folder is in the Trash, which it may come back from; and a server that takes no batches holds none.
             return refused.why == .server
         } catch { return nil }
+        let underWay = now.timeIntervalSince(asked.at) < UnheardBegin.underWay
         var over = true
         for answer in answers {
             switch answer {
             case .begun(let id, _, _, open: true):
                 if !known.contains(id), await api.abortUploadFate(uploadId: id, workspaceId: asked.space).unsettled { over = false }
             case .unclear, .refused("unavailable", _, _): over = false
+            case .refused where underWay: over = false
             case .begun, .landed, .refused: break
             }
         }

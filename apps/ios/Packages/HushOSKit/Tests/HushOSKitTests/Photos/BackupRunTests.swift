@@ -4678,6 +4678,25 @@ extension OnFakeDrive {
         #expect(here.routes.count("begin-batch") == count, "nothing is left to ask about")
     }
 
+    /* The store can't say whether it let go of what it began. Fails if no other pass comes by itself, or if the next doesn't ask again; `off`: backup is turned off by then. */
+    @Test(arguments: [false, true]) func whatIsNotSettledBringsAnotherPass(off: Bool) async throws {
+        let here = try await Here(chosen: false)
+        defer { here.done() }
+        here.gallery.take("1", "photo 1", 1)
+        #expect(try await here.desk.choose(BackupChoice(), at: here.place, answering: nil, fromToday: false) == .saved)
+        here.routes.loses = { $0 == "begin-batch" }
+        #expect(try await here.desk.pass())
+        here.routes.loses = { _ in false }
+        let begun = Set(here.routes.asked.filter { $0.step == "begin-batch" }.flatMap { $0.body["files"] as? [[String: Any]] ?? [] }.compactMap { $0["versionId"] as? String })
+        here.routes.refuses = { begun.contains($0) ? "unavailable" : nil }
+        if off { try await here.desk.turnOff {} }
+        #expect(try await here.desk.pass(), "the server still holds it")
+        #expect(here.system.sent == (off ? 0 : 1) && here.routes.held.count == 1)
+        here.routes.refuses = { _ in nil }
+        #expect(try await !here.desk.pass())
+        #expect(here.routes.held.isEmpty)
+    }
+
     /* The copy a photo is sent from has no name on the disk once its small picture is made. */
     @Test func aCopyHasNoNameOnceItWasLookedAt() async throws {
         let here = try await Here()

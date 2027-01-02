@@ -211,7 +211,7 @@ class BackupRun internal constructor(
         lookedTo = list.looked(target, library.source)
         may(Step.Takes(null))
         vault.leftBackups().forEach(::letGo)
-        if (!silent) silent = !vault.dropUnheard(check)
+        if (!silent) silent = vault.dropUnheard(check) == null
         agreed()
         // Those of an earlier run first: their bytes are there, and they hold room.
         finish()

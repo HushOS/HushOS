@@ -377,7 +377,9 @@ public struct BackupDesk: Sendable {
         }, turn: turn)
         guard let ran else { return true }
         try await told(ran.ends, list)
-        return [.stopped(.later), .unchecked].contains(ran.ends)
+        // Whatever it waits for starts one as it is over.
+        if case .held = ran.ends { return false }
+        return try [.stopped(.later), .unchecked].contains(ran.ends) || !list.asks().isEmpty
     }
 
     /* What nobody would hear of who doesn't open HushOS. Each question once, until it was answered. */
@@ -411,15 +413,17 @@ public struct BackupDesk: Sendable {
             }
             try list.waited(one.upload.id)
         }
+        var unsettled = false
         for one in try list.asks() {
             guard let over = await vault.dropAsked(one, but: []) else {
                 try turn.mayWork()
                 return true
             }
-            if over { try list.settled(one.id) }
+            if over { try list.settled(one.id) } else { unsettled = true }
         }
         // What `turnOff` couldn't tell the record.
-        return try list.owes() ? try await !tellRecord() : false
+        let owes = try list.owes() ? try await !tellRecord() : false
+        return owes || unsettled
     }
 }
 

@@ -136,12 +136,19 @@ internal sealed interface BackupEnd {
 /*
  * A request that begins photos, as it goes out, for the case that no answer comes (`dropUnheard`). `files`: as they were asked for.
  */
-internal class UnheardBegin(val id: String, val space: String, val folder: String, val files: List<JSONObject>, val at: Long) {
+internal class UnheardBegin(val id: String, val space: String, val folder: String, val files: List<JSONObject>, at: Long) {
+    /* When it last went out. */
+    var at = at
+        private set
+    fun goesOut() { at = Reservations.now() }
+
     fun record(): JSONObject = JSONObject().put("id", id).put("space", space).put("folder", folder).put("files", JSONArray(files)).put("at", at)
 
     companion object {
         /* As long as the server keeps room for one that gets no bytes (packages/drive/src/server.ts, QUEUED_UPLOAD_TTL_HOURS). */
         const val KEPT_MS = 60 * 60 * 60 * 1000L
+        /* For so long after that it may still be under way at the server, and begin what nobody finds there yet: far longer than one takes. */
+        const val UNDER_WAY_MS = 15 * 60 * 1000L
         fun from(record: JSONObject) = UnheardBegin(record.getString("id"), record.getString("space"), record.getString("folder"),
             record.getJSONArray("files").let { all -> List(all.length(), all::getJSONObject) }, record.getLong("at"))
     }
@@ -210,12 +217,11 @@ private fun Vault.beginSome(some: List<BackupFile>, parent: Opened, family: Bool
         // On the list before it goes out, or it doesn't, for `dropUnheard` where no answer comes.
         val list = waitingPhotos()
         val note = UnheardBegin(UUID.randomUUID().toString(), ws, parent.id, asked.map { sealed[it]!!.body }, Reservations.now())
-        var noted = false
         var unsure = false
         var tries = 0
         while (asked.isNotEmpty()) {
             val began = Reservations.now()
-            val answers = untilAnswered { asking(); if (!noted) list.ask(note); noted = true; api.beginUploads(ws, parent.id, digest, asked.map { sealed[it]!!.body }) }
+            val answers = untilAnswered { asking(); note.goesOut(); list.ask(note); api.beginUploads(ws, parent.id, digest, asked.map { sealed[it]!!.body }) }
             tries++
             // The store failed for some. They go as they were sealed: under new ids the server might hold room for both.
             val again = asked.zip(answers).filter { (_, answer) -> tries < 3 && answer is UploadSaid.Refused && answer.code == "unavailable" }.map { it.first }
@@ -264,18 +270,23 @@ private fun Vault.backupTarget(ws: String): Boolean {
  * Lets go of what the server began of requests whose answers nobody has. The very same request goes out again, but for an
  * audience the folder can't have: the server then names those it holds, and begins none of the others
  * (packages/drive/src/server.ts, beginUploads). None of them is ever sent a byte: that takes the key it was sealed under, which
- * was in memory alone. `check` throws to stop. False once nobody answered: then no other is asked about either.
+ * was in memory alone. `check` throws to stop. Null once nobody answered: then no other is asked about either. False: some may
+ * still be held, and it is to be asked again.
  */
-internal fun Vault.dropUnheard(check: () -> Unit): Boolean {
+internal fun Vault.dropUnheard(check: () -> Unit): Boolean? {
     val list = waitingPhotos()
+    var all = true
     for (one in list.asks()) {
-        val over = dropAsked(one, (keptBackups() + largeBackups()).mapTo(HashSet()) { it.uploadId }, check) ?: return false
-        if (over) list.settled(one.id)
+        val over = dropAsked(one, (keptBackups() + largeBackups()).mapTo(HashSet()) { it.uploadId }, check) ?: return null
+        if (over) list.settled(one.id) else all = false
     }
-    return true
+    return all
 }
 
-/* Whether nothing of it is held any more, `known` being the uploads that are on the phone's list. Null: nobody answered. */
+/*
+ * Whether nothing of it is held any more, `known` being the uploads that are on the phone's list. Nor may it be while the first
+ * one may still be under way: of what that hasn't begun yet the server knows nothing. Null: nobody answered.
+ */
 private fun Vault.dropAsked(asked: UnheardBegin, known: Set<String>, check: () -> Unit): Boolean? {
     if (asked.files.isEmpty() || Reservations.now() - asked.at >= UnheardBegin.KEPT_MS) return true
     val nobody = uploadAudienceDigest(listOf(UUID.randomUUID().toString()))
@@ -286,10 +297,11 @@ private fun Vault.dropAsked(asked: UnheardBegin, known: Set<String>, check: () -
         // Not open here just now, which says nothing of the others.
         return false
     } catch (_: Unreachable) { return null } catch (_: ApiError) { return null } catch (_: NotFound) { return null }
+    val underWay = Reservations.now() - asked.at < UnheardBegin.UNDER_WAY_MS
     return answers.map { answer ->
         when (answer) {
             is UploadSaid.Begun -> !answer.open || answer.upload.uploadId in known || abortReserved(answer.upload.uploadId, asked.space)
-            is UploadSaid.Refused -> answer.code != "unavailable"
+            is UploadSaid.Refused -> answer.code != "unavailable" && !underWay
             is UploadSaid.Landed -> true
             UploadSaid.Unclear -> false
         }
