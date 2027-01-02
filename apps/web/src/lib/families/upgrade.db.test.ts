@@ -6,10 +6,17 @@ import { deviceOf, family, person, type Device, type Person } from '@/lib/famili
 import { pinOf } from '@/lib/groups/worker-testkit';
 import { invitedRolesFor, signedInvitation } from '@/lib/families/family-trust';
 import { GroupApiError } from '@/lib/groups/api';
-import { createFamily, loadOutbox, offerContinue, stageChange } from '@/lib/groups/outbox';
+import {
+    createFamily,
+    loadOutbox,
+    offerContinue,
+    resumeOutbox,
+    stageChange,
+} from '@/lib/groups/outbox';
 import { continueFoldIn, removeMember, runDue, takeLargerKey } from '@/lib/groups/removal';
 import { activeEntry, keepRemoval, type KeptRemoval } from '@/lib/groups/kept-removals';
 import { syncGroup, type AreaState } from '@/lib/groups/sync';
+import { noAnswer } from '@/lib/groups/test-harness';
 
 /*
  * Read when the domain loads, as packages/groups/test/setup.ts sets them: nothing here reaches
@@ -79,9 +86,15 @@ test('somebody who upgraded makes a family and a second folder, and both names r
     await alice.upgradeKeys(a);
     const { groupId, outcome } = await createFamily(a.ctx, 'Lindqvist');
     expect(outcome.status).toBe('landed');
-    expect(await stageChange(a.ctx, groupId, { kind: 'area', name: 'Papers' })).toMatchObject(
-        landed,
-    );
+    // No answer comes to the second, and the tab closes: the next one sends it as it was kept.
+    a.ctx.api.createArea = () => Promise.reject(noAnswer());
+    expect(await stageChange(a.ctx, groupId, { kind: 'area', name: 'Papers' })).toMatchObject({
+        status: 'sent',
+        outcome: { status: 'pending' },
+    });
+    const reopened = await deviceOf(alice, []);
+    const { outcomes } = await resumeOutbox({ ...reopened.ctx, store: a.ctx.store });
+    expect([...outcomes.values()].map(({ status }) => status)).toEqual(['landed']);
     // On a device that made neither.
     const other = await deviceOf(alice, []);
     for (const folder of [0, 1]) {
