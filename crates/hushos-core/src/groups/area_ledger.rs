@@ -3145,12 +3145,30 @@ impl AreaLedger {
         self.seal_area_document(workspace_id.into(), ADD_LINKS_DOCUMENT.into(), version, json.into())
     }
 
+    /* The key of a folder at an epoch, as its rows open under it. None where this device doesn't have it, now or any more. */
+    pub(crate) fn folder_key_at(
+        &self,
+        workspace_id: &str,
+        folder_id: &str,
+        epoch: u64,
+    ) -> Option<Zeroizing<Vec<u8>>> {
+        let state = self.lock();
+        if state.held_back(workspace_id) || folder_id == workspace_id {
+            return None;
+        }
+        state.parent_key_and_root(workspace_id, folder_id, epoch).ok().map(|(key, _)| key)
+    }
+
     /* The highest version of that list read in this session, `read` with it. */
     pub(crate) fn links_seen(&self, workspace_id: &str, read: u64) -> u64 {
         let mut state = self.lock();
         let seen = state.links_seen.entry(workspace_id.into()).or_default();
         *seen = read.max(*seen);
         *seen
+    }
+
+    pub(crate) fn all_links_seen(&self) -> HashMap<String, u64> {
+        self.lock().links_seen.clone()
     }
 
     /* The unlocked account's user id, for keys that must be its open identity (check_seed). */

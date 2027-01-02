@@ -945,8 +945,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
         write(workspaceId, "/nodes/$nodeId/history/beneath/$currentId", body, "DELETE", onSend = onSend)
     }
 
-    fun revokeLink(linkId: String, workspaceId: String) {
-        write(workspaceId, "/links/$linkId", JSONObject().put("workspaceId", workspaceId), "DELETE")
+    fun revokeLink(linkId: String, workspaceId: String, onSend: () -> Unit = {}) {
+        write(workspaceId, "/links/$linkId", JSONObject().put("workspaceId", workspaceId), "DELETE", onSend)
     }
 
     fun fileReport(body: JSONObject): Boolean = send("/reports", body).optBoolean("duplicate")
@@ -1025,6 +1025,10 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun rotateNodes(workspaceId: String, nodeId: String, nodes: JSONArray): List<Pair<String, String>> =
         write(workspaceId, "/nodes/$nodeId/rotation/nodes?$KNOWS_PAST_KEYS", JSONObject().put("workspaceId", workspaceId).put("nodes", nodes)).getJSONArray("results").objects().map { it.optString("id") to it.getString("status") }
 
+    /* An item's `shares` or `links` as served, for what goes by the answer whole or not at all. */
+    fun grantRows(nodeId: String, workspaceId: String, list: String): org.json.JSONArray =
+        get("/nodes/$nodeId/$list" + q("workspaceId" to workspaceId)).getJSONArray(list)
+
     fun shares(nodeId: String, workspaceId: String): List<OwnedShare> =
         get("/nodes/$nodeId/shares" + q("workspaceId" to workspaceId)).getJSONArray("shares").objects().map(OwnedShare::from)
 
@@ -1049,9 +1053,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
         write(workspaceId, "/shares/$shareId/envelope", JSONObject().put("workspaceId", workspaceId).put("keyEpoch", keyEpoch.toLong()).put("shareEnvelope", envelope), "PUT")
     }
 
-    fun revokeShare(shareId: String, workspaceId: String) {
+    fun revokeShare(shareId: String, workspaceId: String, onSend: () -> Unit = {}) {
         try {
-            write(workspaceId, "/shares/$shareId", JSONObject().put("workspaceId", workspaceId), "DELETE")
+            write(workspaceId, "/shares/$shareId", JSONObject().put("workspaceId", workspaceId), "DELETE", onSend)
         } catch (refused: ApiError) {
             if (refused.status == 409 && refused.code == "conflict") throw SharedAgain(refused.message.orEmpty())
             throw refused

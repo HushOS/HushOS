@@ -115,7 +115,8 @@ import com.hushos.core.RunControl
 import com.hushos.core.linkGrantee
 import com.hushos.app.data.families.eachStep
 import com.hushos.app.data.families.familyRecordHolds
-import com.hushos.app.data.families.noteFamilyShare
+import com.hushos.app.data.families.grantInFamily
+import com.hushos.app.data.families.listMade
 import com.hushos.app.data.families.requireMayShare
 import com.hushos.app.data.families.endGrant
 import com.hushos.app.data.families.FamilyWords
@@ -707,7 +708,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return put().also { if (closed) { letGo(); throw SessionEnded() } }
     }
     /* What this phone keeps of its family folders' lists, for as long as this vault's session lasts (made with the vault). */
-    internal val familyShares = com.hushos.app.data.families.FamilySharesStore.of(context) { !closed }
+    internal val familyShares = com.hushos.app.data.families.FamilySharesStore.of(context, familyState::listsEnded) { !closed }
+    internal val linksSeen = com.hushos.app.data.drive.LinksSeen.of(context) { !closed }
     /* Families with a guard owed (an acceptance's, in any vault of the session): nothing is written into them meanwhile (the write barrier). */
     internal val familyGuardOwed: Set<String> get() = familyState.guardDebts.filterValues { it.isNotEmpty() }.keys
     internal val familyGuardDebts: java.util.concurrent.ConcurrentHashMap<String, MutableSet<GuardDebt>> get() = familyState.guardDebts
@@ -1250,18 +1252,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
             .put("expiresAt", expiresAt?.toString() ?: JSONObject.NULL)
         record?.let { body.put("record", it.json()) }
         val url = linkUrl(api.session.origin, created.token, created.secret)
-        val link = try {
-            grant(item, body) { api.createLink(item.id, it, expectedVersionId, onSend) }
+        val send = { grant(item, body) { api.createLink(item.id, it, expectedVersionId, onSend) } }
+        val (link, toList) = try {
+            if (record == null) send() to null else grantInFamily(item.node.workspaceId, record, item.id, linkGrantee(linkId.id), send)
         } catch (refused: ApiError) {
             // The item's cap on links (1,000), in the person's words.
             throw com.hushos.app.data.families.familyShareRefusal(refused) ?: refused
         }
         // The family's list, not this account's own ledger, is what a key change carries it by. A list that didn't take it
         // leaves the link standing, whatever the reason; the caller says so.
-        if (record != null) {
-            val listed = runCatching { noteFamilyShare(item.node.workspaceId, record, item.id, linkGrantee(link.id.lowercase())) }.isSuccess
-            return link.copy(unlisted = !listed) to url
-        }
+        if (toList != null) return link.copy(unlisted = !listMade(toList)) to url
         val made = link to url
         try {
             updateSettings { it.addLink(ctx.linkId, item.id) }
@@ -1283,7 +1283,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* Out of the ledger first (saved before the server hears of it), so no rotation ever seals it again. */
     /* False only for a family link whose removal from the family's list is still owed (END_UNLISTED). */
     fun revokeLink(link: LinkView, item: Opened): Boolean {
-        if (isFamilyWorkspace(item.node.workspaceId)) return endFamilyShare(item, linkGrantee(link.id.lowercase())) { api.revokeLink(link.id, item.node.workspaceId) }
+        if (isFamilyWorkspace(item.node.workspaceId)) return endFamilyShare(item, linkGrantee(link.id.lowercase()), link.record) { api.revokeLink(link.id, item.node.workspaceId, it) }
         refuseFamilyWrite(item.node.workspaceId)
         var held = false
         updateSettings { held = held || it.ledger.hasLink(link.id, item.id); it.removeLink(link.id) }
@@ -1326,7 +1326,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * A share or link ended in a family folder (endGrant), `grantee` as the row pressed names them. The item's new keys
      * come after (rekeyFamilyItem: docs/family-sharing-design.md 4, as built).
      */
-    private fun endFamilyShare(item: Opened, grantee: String, end: () -> Unit): Boolean = endGrant(item.node.workspaceId, item.id, grantee, end)
+    private fun endFamilyShare(item: Opened, grantee: String, record: com.hushos.core.SignedShareRecord?, end: (going: () -> Unit) -> Unit): Boolean =
+        endGrant(item.node.workspaceId, item.id, grantee, record, end)
 
     /*
      * Changes a link's password (`password`: null keeps it, "" removes it) and or its
@@ -1672,19 +1673,19 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val body = JSONObject().put("workspaceId", item.node.workspaceId).put("granteeUserId", if (family) contact.userId.lowercase() else contact.userId).put("role", role)
             .put("keyEpoch", item.node.keyEpoch.toLong()).put("shareEnvelope", base64urlEncode(envelope))
         record?.let { body.put("record", it.json()) }
-        val share = try {
-            grant(item, body) { api.createShare(item.id, it, expectedVersionId, onSend) }
-        } catch (refused: ApiError) {
+        val send = { grant(item, body) { api.createShare(item.id, it, expectedVersionId, onSend) } }
+        val (share, toList) = try {
+            if (record == null) send() to null else grantInFamily(item.node.workspaceId, record, item.id, contact.userId, send)
+        } catch (error: Exception) {
             // A family share's own refusals, in the person's words: someone in the family, or someone another member shared it with.
-            throw com.hushos.app.data.families.familyShareRefusal(refused) ?: refused
+            throw (error as? ApiError)?.let { com.hushos.app.data.families.familyShareRefusal(it) } ?: error
         }
         val made = ShareResult(share, grantee.trustChanged)
-        if (record != null) {
+        if (toList != null) {
             // The family's list, not this account's own ledger, is what a key change carries it by. The share stands
             // whatever becomes of that write (or of the seal's note); the caller says when it isn't listed.
             runCatching { ShareSeals.of(context).record(mapOf(share.id to ShareSeals.Seal(keys.keyVersion, contact.keyVersion))) }
-            val listed = runCatching { noteFamilyShare(item.node.workspaceId, record, item.id, contact.userId) }.isSuccess
-            return made.copy(unlisted = !listed)
+            return made.copy(unlisted = !listMade(toList))
         }
         try {
             ShareSeals.of(context).record(mapOf(share.id to ShareSeals.Seal(keys.keyVersion, contact.keyVersion)))
@@ -1698,7 +1699,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* Out of the ledger first (saved before the revoke and the rotation after it), so no rotation seals to them again. */
     /* False only for a family share whose removal from the family's list is still owed (END_UNLISTED). */
     fun revokeShare(share: OwnedShare, item: Opened): Boolean {
-        if (isFamilyWorkspace(item.node.workspaceId)) return endFamilyShare(item, share.granteeId) { api.revokeShare(share.id, item.node.workspaceId) }
+        if (isFamilyWorkspace(item.node.workspaceId)) return endFamilyShare(item, share.granteeId, share.record) { api.revokeShare(share.id, item.node.workspaceId, it) }
         refuseFamilyWrite(item.node.workspaceId)
         var held = false
         updateSettings { held = held || it.ledger.hasShare(item.id, share.granteeId); it.removeShare(item.id, share.granteeId) }
@@ -4924,7 +4925,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                                thumbnail: ByteArray?, thumbnailBytes: UInt, size: ULong, modified: String, family: Boolean, job: String,
                                moved: Boolean, progress: (Float) -> Unit, result: Boolean = false, onCompleting: (String) -> Unit = {}): Opened {
         val etags = try {
-            sendParts(plain, fingerprint, ws, begun, layout, content, thumbnail, progress = progress)
+            sendParts(plain, fingerprint, ws, begun, layout, content, thumbnail, before = {}, progress = progress)
         } catch (error: Exception) {
             abortReserved(begun.uploadId, ws)
             madeKey?.let { areaLedger.forgetNodeKey(ws, it) }
@@ -5020,10 +5021,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * Seals `plain` a part at a time and sends each, and answers how the store calls them, in order. `before`: asked before each
-     * try of each part, and throws to stop. `fingerprint`: as `uploadReserved`'s.
+     * part is read, once it is and before it is sealed, and before each try to send it. It throws to stop. `fingerprint`: as `uploadReserved`'s.
      */
     internal fun sendParts(plain: Plain, fingerprint: String?, ws: String, begun: UploadBegun, layout: com.hushos.core.ContentLayout, content: Content,
-                           thumbnail: ByteArray?, before: () -> Unit = {}, progress: (Float) -> Unit = {}): JSONArray {
+                           thumbnail: ByteArray?, before: () -> Unit, progress: (Float) -> Unit = {}): JSONArray {
         val urls = HashMap<Int, String>()
         for (part in begun.parts) urls[part.partNumber] = part.url
         val etags = JSONArray()
@@ -5032,8 +5033,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
             for (index in 0uL until layout.chunkCount) {
                 val partNumber = index.toInt() + 1
                 if (!urls.containsKey(partNumber)) for (part in api.partUrls(begun.uploadId, ws, partNumber)) urls[part.partNumber] = part.url
+                before()
                 // The file's own bytes for this chunk (none in the padding past its end); the core adds the zeros.
                 val plaintext = plain.chunk(raf, (index * layout.chunkBytes).toLong(), chunkLength(size, index).toInt())
+                before()
                 var sealed = chunkEncrypt(content, index, plaintext)
                 if (index == layout.chunkCount - 1uL && thumbnail != null && content.thumbnailBytes > 0u) sealed += thumbnailEncrypt(content, thumbnail)
                 val etag = sendPart(begun.uploadId, ws, partNumber, sealed, urls, before)
@@ -5045,12 +5048,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return etags
     }
 
-    /* A part the network dropped is sent again; an expired address is fetched fresh first. */
+    /* A part the network dropped is sent again; an expired address is fetched fresh first. `before`: once more after that, for the server may have taken its time. */
     internal fun sendPart(uploadId: String, ws: String, partNumber: Int, sealed: ByteArray, urls: MutableMap<Int, String>, before: () -> Unit): String {
         fun fetch() { for (part in api.partUrls(uploadId, ws, partNumber)) urls[part.partNumber] = part.url }
         return Resumable.run(online = { Resumable.online(context) }, onExpired = { urls.remove(partNumber); fetch() }) {
             before()
-            if (!urls.containsKey(partNumber)) fetch()
+            if (!urls.containsKey(partNumber)) { fetch(); before() }
             api.putPart(urls[partNumber] ?: throw ApiError(500, "No URL for part $partNumber"), sealed)
         }
     }
@@ -5220,6 +5223,26 @@ internal sealed interface Plain {
     /* Read where it lies, by whatever can: a video of the phone's library that is too large to be copied first. */
     class Elsewhere(override val size: Long, override val modified: Long, private val reader: () -> Reader) : Plain {
         override fun open() = reader()
+    }
+
+    /*
+     * A copy whose name is gone from the disk (docs/photos-design.md 3.8), taken from `file`, which nobody writes to any more: only
+     * who holds this can read it, and its bytes are gone as it is closed, also where Android stops the app. Readers don't close it.
+     */
+    class Nameless(file: File) : Plain, java.io.Closeable {
+        private val raf = RandomAccessFile(file, "r")
+        override val size = raf.length()
+        override val modified = file.lastModified()
+        init { if (!file.delete()) { raf.close(); throw java.io.IOException("A copy couldn’t be taken from the disk.") } }
+        override fun open(): Reader = object : Reader {
+            override fun read(offset: Long, into: ByteArray) {
+                val piece = java.nio.ByteBuffer.wrap(into)
+                // By its place, so that no reader moves another's.
+                while (piece.hasRemaining()) if (raf.channel.read(piece, offset + piece.position()) < 0) throw java.io.EOFException("Past the end of the copy.")
+            }
+            override fun close() {}
+        }
+        override fun close() = raf.close()
     }
 
     class InMemory(val bytes: ByteArray, override val modified: Long) : Plain {

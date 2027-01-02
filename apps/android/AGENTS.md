@@ -776,6 +776,7 @@ Design: `docs/editable-links-design.md`; what the phones do otherwise is in sect
 | ------------------------------------------------------ | ------------------------------------------------------------------------- |
 | `data/drive/AddLinks.kt`, `AddLinkWords.kt`            | The routes' answers; every sentence about such a link                     |
 | `data/vault/VaultAddLinks.kt`                          | Making, changing, ending and undoing one; who may                         |
+| `data/drive/LinksSeen.kt`                              | The highest version read of each family folder's list of links            |
 | `data/drive/TakingIn.kt`                               | The rounds. Tests: `TakingInTest`                                         |
 | `data/vault/VaultTakingIn.kt`                          | What waits, opened; the proof of its sizes; the files made of it          |
 | `ui/sharing/AddLinksModel.kt`                          | Beside `DriveViewModel`: every request belongs to the session it began in |

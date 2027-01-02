@@ -179,8 +179,9 @@ class PhotoFinder internal constructor(
                     // It may come back under the mark it had, and nobody read it.
                     if (compareAll) due(photo)
                     found[photo] = PhotoFound.Gone(photo)
-                } catch (_: IOException) {
-                    // The phone couldn't read it now: that says nothing of what it is.
+                } catch (error: Exception) {
+                    if (error !is IOException && error !is VideosOff) throw error
+                    // It couldn't be read now, or may not be: that says nothing of what it is.
                     if (compareAll) due(photo)
                     found[photo] = PhotoFound.Waits(photo)
                 }
@@ -486,7 +487,7 @@ class PhotoFinder internal constructor(
 
     /*
      * The file, if its bytes are the photo's: read from HushOS once, and what they are is kept. One in the Trash too, or a photo
-     * she threw away would come back. NoAnswer where that can't be told now.
+     * they threw away would come back. NoAnswer where that can't be told now.
      */
     private fun sameBytes(file: Opened, reading: Reading, reads: Reads, check: () -> Unit): Copy? {
         val copy = file.here()

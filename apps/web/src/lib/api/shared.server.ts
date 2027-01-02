@@ -25,6 +25,7 @@ import {
     MAX_WAITING_LINKS,
     MAX_KEPT_CONFIRM,
     MAX_COPIES_CHECK,
+    MAX_MOVE_OUT_CHECK,
     BATCH_PART_URLS,
     MAX_PART_URLS_PER_REQUEST,
     MAX_SIGNATURE_BATCHES,
@@ -480,6 +481,10 @@ export const copiesCheckSchema = t.Object({
         minItems: 1,
         maxItems: MAX_COPIES_CHECK,
     }),
+});
+/* Files somebody is about to move out of a drive (drive.checkMoveOut checks the same again). */
+export const moveOutCheckSchema = t.Object({
+    nodeIds: t.Array(uuidSchema, { minItems: 1, maxItems: MAX_MOVE_OUT_CHECK }),
 });
 /* Items the owner's device checked against every key kept for them, each at its change number. */
 export const keptConfirmationsSchema = t.Array(

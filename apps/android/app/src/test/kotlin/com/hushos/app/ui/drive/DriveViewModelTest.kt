@@ -124,6 +124,19 @@ class DriveViewModelTest {
         assertEquals(emptyList<String>(), (after.recents + after.latest + after.folders.values.flatten()).map { it.name })
     }
 
+    /* A sign-in asks Android for the runs of a backup that is on, whatever session it was chosen under. */
+    @Test
+    fun aSignInHasPhotoBackupRunAgain() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        val folder = android.provider.DocumentsContract.buildTreeDocumentUri("photos.test", "camera")
+        assertTrue(Shared.writePhotoBackup(app, server.userId, com.hushos.app.data.photos.BackupChoice(listOf(folder), false)))
+        fun jobs() = androidx.work.WorkManager.getInstance(app).getWorkInfosByTag(com.hushos.app.data.photos.PhotoBackup.TAG).get().count { !it.state.isFinished }
+        assertEquals(0, jobs())
+        model = DriveViewModel(app)
+        eventually("every hour, and now") { jobs() == 2 }
+    }
+
     /*
      * A start on a slow line, where the server had Photos switched on. Fails if the photos this phone kept wait for its answer
      * about the drive.

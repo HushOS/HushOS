@@ -2,6 +2,18 @@ import Foundation
 import HushOSCore
 @testable import HushOSKit
 
+/* For tests of something else: nobody notes what was asked for, and nothing goes into a family's folder. */
+extension Vault {
+    func beginBackup(in place: BackupPlace, audience: [String], _ files: [BackupFile], asking: @Sendable () throws -> Void) async throws -> [BackupBegun] {
+        try await beginBackup(in: place, audience: audience, files, notes: BackupNotes(asked: { _ in }, answered: { _ in }), asking: asking)
+    }
+}
+extension PhotoCarrier {
+    func carry(_ uploadId: String, in space: String, urls: [Int: String], mobileData: Bool, for tag: String, asking: @Sendable () throws -> Void) async throws {
+        try await carry(uploadId, in: space, family: false, urls: urls, mobileData: mobileData, for: tag, asking: asking)
+    }
+}
+
 /*
  * Uploads in batches in front of a fake server that has the single ones, as packages/drive/src/server.ts has them (beginUploads,
  * completeUploads, attachUploads): each file as if it came alone, held to who may open its folder. `single` asks the fake's own route.
@@ -69,9 +81,15 @@ final class BatchRoutes: @unchecked Sendable {
     private func begin(_ file: [String: Any], _ into: String, _ body: [String: Any]) -> [String: Any] {
         let id = file["versionId"] as? String ?? ""
         if let code = refuses(id) { return refused(id, code) }
+        // Begun before: the same answer, or the photo would be there twice. Whoever asks by now, and also of one that was let go of.
+        if var said = begun[id] {
+            if var upload = said["upload"] as? [String: Any], let made = upload["id"] as? String, held[made] == nil {
+                upload["status"] = landed[made] == nil ? "aborted" : "completed"
+                said["upload"] = upload
+            }
+            return said
+        }
         guard opens(into, body["audience"]) else { return refused(id, "audience-changed", ["audience": audiences[into] ?? []]) }
-        // Begun before: the same answer, or the photo would be there twice.
-        if let said = begun[id] { return said }
         var one = file, node = file["node"] as? [String: Any] ?? [:]
         node["parentId"] = into
         (one["node"], one["workspaceId"]) = (node, body["workspaceId"])
