@@ -1,0 +1,73 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_f8366f44390a57 826-836
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyLines.kt
+  s_4677cab5ae2f49::t_e012d536c2345e 76-78,80-82,86-88,123,130-132,146,157,163,184,244,256,261,292,316,394-395
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_b817356c982db9 24-25,27,52,73,1179-1180,1182,1194-1208,1211-1213,1230-1231,1234-1235,1245-1247,1250-1251,1260,1265,1302,1305-1307,1310-1322
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_4677cab5ae2f49::t_a647372a1f8350 302-304
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/Integrity.kt
+  s_4677cab5ae2f49::t_29ca947b007abe 6,9-10,12-13,17-21,25,55-57,65,68-71,95,100,111,113,126-133,215-216,218-289,291,296-297,299,301-302,309,311-312,320,322-325,354,356-359,378-379,381,560,563,570,574-577,590-591,594,597
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/SignatureEvidence.kt
+  s_4677cab5ae2f49::t_80935553d8ae5f 1-182
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_160958c5e7bc1c 162,1114-1120,1129
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultFamilies.kt
+  s_4677cab5ae2f49::t_742e444ae3d3fc 32,864
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Versions.kt
+  s_4677cab5ae2f49::t_354a9437660cfc 19-20,22,80-85
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LookedAt.kt
+  s_4677cab5ae2f49::t_ba825774448bf4 1-191
+apps/ios/App/Drive/ActionSheets.swift
+  s_4677cab5ae2f49::t_833c13c4ff49e3 665,781
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_0f749f60da7a49 518,564-566,1057,1808,1813-1818,1832,1838,1844,1849,1868
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_89cf88d838be07 125,279,282-285,331,338,340-341,672
+apps/ios/App/Sharing/Looking.swift
+  s_4677cab5ae2f49::t_984e87d458a9e4 1-29
+apps/ios/App/Sharing/Unverified.swift
+  s_4677cab5ae2f49::t_bdd09611058129 18,25-26,91-92,109,198
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_c70177cb407d7a 93-94,199,280-283,307,387-393
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Settings.swift
+  s_4677cab5ae2f49::t_883f71659c662c 421-423
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI+Signatures.swift
+  s_4677cab5ae2f49::t_cc3e3c12cd68ba 1-51
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_d98cdd70463c96 236-237,242
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyIntegrity.swift
+  s_4677cab5ae2f49::t_4db6bbd534d124 28-32,43-44,55-56,108,121,128,155,208-209,242,254,261,303,328
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_97b2c0c4516fce 208,1565-1567,1569,1585,1588-1601,1603-1608,1640,1645,1649,1651,1664,1669,1672,1675,1677,1755,1764-1765,1780,1783-1785,1788-1792,1795,1797-1798,1801-1804
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Integrity.swift
+  s_4677cab5ae2f49::t_92c1326a697c5a 44-47,65-66,90,92-93,182-183,190-191,208,212,238-240,290-351,367-368,373-374,376-382,390-393,402-406,411-412,414-415,417,423-424,426-431,442-444,454-455,500,505-506,521,525,530,533,535,537-539
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/LookedAt.swift
+  s_4677cab5ae2f49::t_d07ac576185e03 1-203
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/SignatureEvidence.swift
+  s_4677cab5ae2f49::t_e510fb804d5124 1-170
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyLinesTests.swift
+  s_4677cab5ae2f49::t_2bd53924a3408a 132,134-151
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/LookedAtTests.swift
+  s_4677cab5ae2f49::t_06d931f9360f2b 1-176
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/SignatureEvidenceTests.swift
+  s_4677cab5ae2f49::t_cc2860b18bae62 1-187
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/VersionTwoCases.swift
+  s_4677cab5ae2f49::t_b38d294329601f 1-64
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d74796ce25161736a0f1f7d53d52f9da80f462fd",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
