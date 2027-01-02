@@ -1,5 +1,10 @@
 import type { HeldHalves } from '../drive/held-halves';
-import { isKeyChange, namedVersion, readRecordSignature, rowWriter } from '../drive/record-signature';
+import {
+    isKeyChange,
+    namedVersion,
+    readRecordSignature,
+    rowWriter,
+} from '../drive/record-signature';
 import { edHalf, isLonger, type ProofOf } from '../drive/row-verdict';
 import {
     keptIntegrity,
