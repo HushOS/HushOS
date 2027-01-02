@@ -33,7 +33,7 @@ const WS = '11111111-1111-4111-8111-111111111111';
 const USER = '22222222-2222-4222-8222-222222222222';
 const GRANTEE = '33333333-3333-4333-8333-333333333333';
 const N1 = '44444444-4444-4444-8444-444444444444';
-/* Long enough for any request to be over, on either side. */
+/* Later than any request is waited for. */
 const requestsOver = () =>
     void vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 5 * 60_000 });
 afterEach(() => vi.useRealTimers());

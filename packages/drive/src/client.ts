@@ -865,8 +865,8 @@ const isLook = (end: FamilyEnd) => end.look !== undefined;
 /*
  * A look is kept before the share or end it is for goes out (`sent`), so that a page closed meanwhile
  * still owes it, and stays unless the server refuses. While that request may be under way it waits:
- * the server's word would be from before it landed. No request lasts this long, on either side; a
- * clock that was set since counts as over.
+ * the server's word would be from before it landed. No client waits this long for an answer; a clock
+ * that was set since counts as over.
  */
 const UNDER_WAY_MS = 120_000;
 const underWay = ({ sent }: FamilyEnd) =>

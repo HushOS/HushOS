@@ -249,9 +249,9 @@ class FamilySharesStore(
      * for its pair. What it replaces is owed from here on: what was listed up to `before`, the newest version this phone had
      * seen as it was sent, and a look at the rest, for one listed later may be a newer share.
      */
-    internal fun made(userId: String, workspaceId: String, add: FamilyListEntry, before: ULong): FamilyListChange {
+    internal fun made(userId: String, workspaceId: String, add: FamilyListEntry, before: ULong, than: List<FamilyLook> = emptyList()): FamilyListChange {
         val replaced = if (before > 0uL) listOf(endFor(Grant.of(add), addedAt = before, except = add.digest)) else emptyList()
-        return owe(userId, workspaceId, FamilyOwed(replaced, listOf(FamilyLook(Grant.of(add), add.digest))), add = add)
+        return owe(userId, workspaceId, FamilyOwed(replaced, listOf(FamilyLook(Grant.of(add), add.digest))), than, add)
     }
 
     /*
@@ -481,17 +481,29 @@ internal fun keptEnd(kept: String): FamilyEnd? {
  * A look owed at what a folder's list holds for a pair, once this device ended or shared it: what the server, asked after the
  * list was read, doesn't serve as live comes off too (FamilyList.compared). It takes nothing off itself. `except`: the record
  * shared here. Each has a `name` of its own, so an earlier edit's answer never settles a later one. `from`: the version of the
- * document a share's list was sent as; only a list read or stored at that version or later pays it.
+ * document a share's list was sent as; only a list read or stored at that version or later pays it. `sent`: when the share or
+ * end it is for went out (epoch seconds). It is kept as that goes, so that an app stopped meanwhile still owes it, and let go of
+ * only when the server refuses. While the request may be under way it waits: the server's word would be from before it landed.
  */
-data class FamilyLook(val grant: Grant, val except: String? = null, val name: String = java.util.UUID.randomUUID().toString(), val from: Int? = null) {
-    val kept: String get() = "${grant.nodeId}|${grant.grantee}|${except.orEmpty()}|$name" + from?.let { "|$it" }.orEmpty()
+data class FamilyLook(
+    val grant: Grant, val except: String? = null, val name: String = java.util.UUID.randomUUID().toString(), val from: Int? = null, val sent: Long? = null,
+) {
+    val kept: String get() = "${grant.nodeId}|${grant.grantee}|${except.orEmpty()}|$name" +
+        (sent?.let { "|${from ?: ""}|$it" } ?: from?.let { "|$it" }).orEmpty()
+
+    fun going() = copy(sent = System.currentTimeMillis() / 1_000)
+    val underWay: Boolean get() = sent != null && kotlin.math.abs(System.currentTimeMillis() / 1_000 - sent) < REQUEST_SECONDS
 
     companion object {
+        /* No client waits this long for an answer. A clock that was set since counts as over. */
+        private const val REQUEST_SECONDS = 120L
+
         fun of(kept: String): FamilyLook? {
             val parts = kept.split('|')
-            if (parts.size !in 4..5 || parts[0].isEmpty() || parts[1].isEmpty() || parts[3].isEmpty()) return null
-            val from = parts.getOrNull(4)?.let { it.toIntOrNull()?.takeIf { at -> at > 0 } ?: return null }
-            return FamilyLook(Grant.of(parts[0], parts[1]), parts[2].ifEmpty { null }, parts[3], from)
+            if (parts.size !in 4..6 || parts[0].isEmpty() || parts[1].isEmpty() || parts[3].isEmpty()) return null
+            val sent = parts.getOrNull(5)?.let { it.toLongOrNull() ?: return null }
+            val from = parts.getOrNull(4)?.takeIf { sent == null || it.isNotEmpty() }?.let { it.toIntOrNull()?.takeIf { at -> at > 0 } ?: return null }
+            return FamilyLook(Grant.of(parts[0], parts[1]), parts[2].ifEmpty { null }, parts[3], from, sent)
         }
     }
 }
@@ -499,8 +511,8 @@ data class FamilyLook(val grant: Grant, val except: String? = null, val name: St
 /* All this device owes a folder's list. */
 data class FamilyOwed(val ends: List<FamilyEnd> = emptyList(), val looks: List<FamilyLook> = emptyList()) {
     val isEmpty: Boolean get() = ends.isEmpty() && looks.isEmpty()
-    /* Whether trying again soon may settle something. A look that waits for a later list is asked again at each family check. */
-    val isDue: Boolean get() = ends.isNotEmpty() || looks.any { it.from == null }
+    /* Whether trying again soon may settle something. A look that waits, for a later list or its request, is asked again at each family check. */
+    val isDue: Boolean get() = ends.isNotEmpty() || looks.any { it.from == null && !it.underWay }
     /* Each once: an end by all it says, a look by its name, as it is owed for the latest list. */
     fun once() = FamilyOwed(ends.distinct(), looks.groupBy { it.name }.values.map { same -> same.maxBy { it.from ?: 0 } })
 }
@@ -908,24 +920,47 @@ internal class FamilyToList(val workspaceId: String, val change: FamilyListChang
 /*
  * A share or link (a role change included) with this `record` made by `send`, one request. What its folder's list comes to owe
  * goes by here alone, in one order: the newest list version this phone has seen is taken right before it is
- * sent; what it replaces and its look are kept as soon as it is made, before anything waits for the list, and whether or not the
- * folder is open by then; and one with no definite answer, which may stand in place of one the list holds, owes a look. A link's
- * id is new: it replaces nothing. Then `listMade`.
+ * sent; a look at its pair is kept as it goes out (`send` calls what it is handed right before), for one that lands may stand in
+ * place of one the list holds; what it replaces is kept as soon as it is made, before anything waits for the list, and whether or
+ * not the folder is open by then. A refused one owes nothing. A link's id is new: it replaces nothing. Then `listMade`.
  */
-internal fun <T> Vault.grantInFamily(workspaceId: String, record: SignedShareRecord, nodeId: String, grantee: String, send: () -> T): Pair<T, FamilyToList> {
+internal fun <T> Vault.grantInFamily(workspaceId: String, record: SignedShareRecord, nodeId: String, grantee: String, send: (going: () -> Unit) -> T): Pair<T, FamilyToList> {
     val ws = workspaceId.lowercase()
     val user = api.session.userId
     val grant = Grant.of(nodeId, grantee)
     val add = FamilyListEntry(com.hushos.core.shareRecordDigest(record), grant.nodeId, grant.grantee)
     val isLink = grant.grantee.startsWith("link:")
     val before = if (isLink) 0uL else newestSeen(familyShares.read(user, ws).mark).first
+    val out = FamilyOut(familyShares, user, ws, FamilyOwed(looks = if (isLink) emptyList() else listOf(FamilyLook(grant))))
     val made = try {
-        send()
+        send(out::going)
     } catch (error: Exception) {
-        if (!isLink && (unanswered(error) || com.hushos.app.data.drive.noAnswer(error))) familyShares.owe(user, ws, FamilyOwed(looks = listOf(FamilyLook(grant))))
+        out.failed(error, mayHaveLanded = unanswered(error) || com.hushos.app.data.drive.noAnswer(error))
         throw error
     }
-    return made to FamilyToList(ws, familyShares.made(user, ws, add, before))
+    return made to FamilyToList(ws, familyShares.made(user, ws, add, before, out.off.looks))
+}
+
+/*
+ * A share or an end on its way out, and what it takes off its folder's list (`off`): the look is kept in the very step the
+ * request goes. One that can't be kept holds nothing up.
+ */
+private class FamilyOut(private val store: FamilySharesStore, private val user: String, private val ws: String, val off: FamilyOwed) {
+    private var went = false
+
+    fun going() {
+        went = true
+        store.pend(user, ws) { it.copy(looks = it.looks + off.looks.map(FamilyLook::going)) }
+    }
+
+    /*
+     * One that may have landed is owed all it would take off, its look waiting from now on. A refusal lets go of the look. A
+     * session that ended meanwhile says neither: the look kept as it went stays.
+     */
+    fun failed(error: Exception, mayHaveLanded: Boolean) {
+        if (!went || error is SessionEnded) return
+        store.owe(user, ws, if (mayHaveLanded) FamilyOwed(off.ends, off.looks.map(FamilyLook::going)) else FamilyOwed(), off.looks)
+    }
 }
 
 /*
@@ -990,7 +1025,7 @@ fun Vault.settleOwedRemovals(workspaceIds: Collection<String>? = null): Boolean 
         if (!isFamilyWorkspace(ws)) { settled = false; continue }
         try {
             val list = familyList(ws) ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
-            list.update(FamilyListChange(looks = store.read(user, ws).owed.looks))
+            list.update(FamilyListChange(looks = store.read(user, ws).owed.looks.filter { !it.underWay }))
         } catch (error: Exception) {
             if (error is NotAuthenticated) throw error
         }
@@ -1093,7 +1128,7 @@ internal fun Vault.familyUserIdOrNull(): String? = runCatching { api.session.use
  */
 internal fun Vault.unlistFamilyShare(workspaceId: String, off: FamilyOwed): Boolean {
     val user = familyUserIdOrNull() ?: return true
-    val change = familyShares.owe(user, workspaceId.lowercase(), off)
+    val change = familyShares.owe(user, workspaceId.lowercase(), off, off.looks)
     return try {
         (familyList(workspaceId.lowercase()) ?: return false).update(change)
         true
@@ -1120,18 +1155,18 @@ internal fun unanswered(error: Exception): Boolean =
  */
 internal fun Vault.endGrant(workspaceId: String, nodeId: String, grantee: String?, record: SignedShareRecord?, end: (going: () -> Unit) -> Unit): Boolean {
     val ws = workspaceId.lowercase()
-    var went = false
     val off = if (grantee == null) FamilyOwed() else endsOf(ws, Grant.of(nodeId, grantee), record)
+    val out = familyUserIdOrNull()?.let { FamilyOut(familyShares, it, ws, off) }
     try {
         writing {
             if (!familyTarget(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
-            end { went = true }
+            end { out?.going() }
         }
     } catch (_: com.hushos.app.data.drive.AlreadyEnded) {
     } catch (error: Exception) {
         // One that ran out of time (408), or met a page of something in between, may have ended too.
         val early = error is ApiError && error.status == 429
-        if (went && !early && (unanswered(error) || com.hushos.app.data.drive.noAnswer(error))) familyUserIdOrNull()?.let { familyShares.owe(it, ws, off) }
+        out?.failed(error, mayHaveLanded = !early && (unanswered(error) || com.hushos.app.data.drive.noAnswer(error)))
         throw error
     }
     return grantee != null && unlistFamilyShare(ws, off)
