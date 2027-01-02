@@ -1,0 +1,19 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/ActEvidenceTests.swift
+  s_eac169b1291e31::t_044652df477887 57-58,60-61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "27e81d4c629cc9a7a806f7edc341a671a3b415d1",
+  "prompts": {},
+  "sessions": {
+    "s_eac169b1291e31": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d5d6-d48a-7141-bfdc-acbc3efd37fa",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
