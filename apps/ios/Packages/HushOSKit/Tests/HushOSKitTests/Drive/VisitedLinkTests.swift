@@ -85,7 +85,7 @@ import Testing
 
     /*
      * The link is sealed again while somebody looks at it: under the same password (its item's key changed), then under another.
-     * Fails if the same one is asked for again, or if the other one isn't.
+     * Fails if the same one is asked for again, if the other one isn't, or if it is asked for on each page somebody goes back to.
      */
     @Test func aLinkSealedAgainOpensWithTheSamePasswordOnly() async throws {
         let link = try #require(try Self.links().first { $0["password"] is String })
@@ -94,7 +94,7 @@ import Testing
         var row = try #require(open["link"] as? [String: Any])
         let node = try #require(open["node"] as? [String: Any])
         let ctx = LinkContext(workspaceId: try #require(row["workspaceId"] as? String), nodeId: try #require(node["id"] as? String),
-                              keyEpoch: try #require(row["keyEpoch"] as? UInt32), linkId: try #require(row["id"] as? String))
+                              keyEpoch: try #require((row["keyEpoch"] as? NSNumber)?.uint64Value), linkId: try #require(row["id"] as? String))
         let key = try linkOpen(ctx: ctx, envelope: try base64urlDecode(value: try #require(row["linkEnvelope"] as? String)), secret: try base64urlDecode(value: parts.secret),
                                password: password, salt: try base64urlDecode(value: try #require(row["linkSalt"] as? String)))
         func serve(_ envelope: String, _ salt: String) {
@@ -118,7 +118,10 @@ import Testing
         #expect(root?.id == top.id)
         let other = try linkReseal(ctx: ctx, nodeKey: key, secretEnvelope: sealed, password: password + "!")
         serve(other.linkEnvelope, other.linkSalt)
-        #expect(try await again.anew().root == nil)
+        let asked = try await again.anew()
+        #expect(asked.root == nil)
+        _ = try await asked.vault.open(password: password + "!")
+        #expect(try await vault.anew().root?.id == top.id)
     }
 }
 

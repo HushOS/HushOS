@@ -334,8 +334,12 @@ public actor LinkVault {
     public let token: String
     private let secret: String
     private var link: OpenedLink?
-    /* The one that opened it, in memory for as long as somebody looks at the link (`anew`). */
-    private var password: String?
+    /* The one that opened it last, in memory for as long as somebody looks at the link: one for every opening of it (`anew`). */
+    private let typed: Typed
+    private actor Typed {
+        private(set) var password: String?
+        func opened(with password: String?) { self.password = password }
+    }
     private var nodeKeys: [String: Data] = [:]
     private var opened: [String: Opened] = [:]
 
@@ -346,9 +350,10 @@ public actor LinkVault {
         self.api = api
         token = parts.token
         secret = parts.secret
+        typed = Typed()
     }
 
-    private init(as other: LinkVault) { (api, token, secret) = (other.api, other.token, other.secret) }
+    private init(as other: LinkVault) { (api, token, secret, typed) = (other.api, other.token, other.secret, other.typed) }
 
     /*
      * The link asked for and opened anew, its rows and keys as they are now, in a vault of its own: this one goes on for who
@@ -358,8 +363,9 @@ public actor LinkVault {
         let vault = LinkVault(as: self), fetched = try await vault.load(), locked = fetched.link.hasPassword
         // Sealed as it was: the key is the one worked out of the password before.
         if let link, link.node.id == fetched.node.id, link.link.linkEnvelope == fetched.link.linkEnvelope, let key = nodeKeys[fetched.node.id] {
-            return (vault, try await vault.open(fetched.node, key: key, password: password))
+            return (vault, try await vault.open(fetched.node, key: key))
         }
+        let password = await typed.password
         if locked, password == nil { return (vault, nil) }
         do { return (vault, try await vault.open(password: locked ? password : nil)) } catch where locked && !(error is LinkItemUnreadable) { return (vault, nil) }
     }
@@ -397,10 +403,12 @@ public actor LinkVault {
             ctx: ctx, envelope: try base64urlDecode(value: fetched.link.linkEnvelope), secret: try base64urlDecode(value: secret),
             password: password, salt: try base64urlDecode(value: fetched.link.linkSalt)
         )
-        return try open(fetched.node, key: key, password: password)
+        let root = try open(fetched.node, key: key)
+        await typed.opened(with: password)
+        return root
     }
 
-    private func open(_ node: NodeView, key: Data, password: String?) throws -> Opened {
+    private func open(_ node: NodeView, key: Data) throws -> Opened {
         let metadata: NodeMetadata
         do {
             metadata = try metadataOpen(
@@ -413,7 +421,6 @@ public actor LinkVault {
         nodeKeys[node.id] = key
         let root = Opened(node: node, metadata: metadata, nodeKey: key)
         opened[node.id] = root
-        self.password = password
         return root
     }
 

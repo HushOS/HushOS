@@ -598,6 +598,8 @@ struct LinkBrowserView: View {
     /* The link, while it wants its password. */
     @State private var asking: LinkVault?
     @State private var unlocking = false
+    /* Counted up for each opening: what an earlier one comes back with is no longer shown. */
+    @State private var turn = 0
     @State private var wrongPassword = false
     @State private var password = ""
     @State private var problem: Problem?
@@ -820,8 +822,8 @@ struct LinkBrowserView: View {
             return
         }
         do {
-            if try await made.needsPassword() { asking = made } else { try await show(try await made.open(password: nil), of: made) }
-        } catch { fail(error) }
+            if try await made.needsPassword() { asking = made } else { try await show(try await made.open(password: nil), of: made, turn) }
+        } catch { fail(error, turn) }
     }
 
     /*
@@ -829,17 +831,19 @@ struct LinkBrowserView: View {
      * a password; what was typed of one stays. Not reached, a page already here stays as it was.
      */
     private func again(_ old: LinkVault) async {
+        guard !unlocking else { return }
+        turn += 1
+        let mine = turn
         do {
             let (vault, root) = try await old.anew()
-            // Opened with its password meanwhile.
-            guard old === (asking ?? shown?.vault ?? self.vault) else { return }
-            if let root { try await show(folder ?? root, of: vault) } else { (asking, shown) = (vault, nil) }
-        } catch where classify(error) != .failed || (asking == nil && shown == nil) { fail(error) } catch {}
+            if let root { try await show(folder ?? root, of: vault, mine) } else if mine == turn { (asking, shown) = (vault, nil) }
+        } catch where classify(error) != .failed || (asking == nil && shown == nil) { fail(error, mine) } catch {}
     }
 
     private func unlock() async {
         guard let vault = asking, !unlocking else { return }
-        unlocking = true
+        (unlocking, turn) = (true, turn + 1)
+        let mine = turn
         defer { unlocking = false }
         let root: Opened
         do { root = try await vault.open(password: password) } catch is LinkItemUnreadable {
@@ -849,18 +853,19 @@ struct LinkBrowserView: View {
             (wrongPassword, password) = (true, "")
             return
         }
-        do { try await show(folder ?? root, of: vault) } catch { fail(error) }
+        do { try await show(folder ?? root, of: vault, mine) } catch { fail(error, mine) }
     }
 
     /* `item` of that vault, put on screen whole: never a row of one opening beside the keys of another. */
-    private func show(_ item: Opened, of vault: LinkVault) async throws {
-        let contents = item.isFolder ? try await vault.contents(of: item.id) : FolderContents()
-        shown = Shown(vault: vault, item: await vault.item(item.id) ?? item, contents: contents)
+    private func show(_ item: Opened, of vault: LinkVault, _ mine: Int) async throws {
+        let contents = item.isFolder ? try await vault.contents(of: item.id) : FolderContents(), now = await vault.item(item.id) ?? item
+        guard mine == turn else { return }
+        shown = Shown(vault: vault, item: now, contents: contents)
         (asking, problem, wrongPassword, password) = (nil, nil, false, "")
     }
 
-    private func fail(_ error: Error) {
-        if !ErrorWords.isCancellation(error) { (asking, shown, problem) = (nil, nil, classify(error)) }
+    private func fail(_ error: Error, _ mine: Int) {
+        if mine == turn, !ErrorWords.isCancellation(error) { (asking, shown, problem) = (nil, nil, classify(error)) }
     }
 
     private func openFile(_ item: Opened, of vault: LinkVault, on page: PageCopy) async {
