@@ -228,6 +228,33 @@ extension OnFakeDrive {
             }
         }
 
+        /*
+         * More files came in to the account's folders than was told. Fails if a first answer turns their links off, if the one after the
+         * refusal doesn't, or if it goes by any other list than the refusal's.
+         */
+        @Test func theLinksGoOffOnlyOnceTheAccountsDeletionWasAskedAgain() async throws {
+            let first = WaitingTold(linkId: "l1", files: 2, until: "2026-12-30T10:11:12.123456Z"), second = WaitingTold(linkId: "l1", files: 3, until: "2026-12-30T10:11:12.123457Z")
+            // Refused both times: an account that did go is owed a wipe of this device.
+            let server = ScriptedServer { path, _, nth in
+                if path == "/api/auth/delete/start" { return ScriptedServer.ok(["attemptToken": "attempt \(nth)", "loginResponse": "\(nth)"]) }
+                return (409, ["code": "files-waiting", "message": "More files came in.", "data": ["waiting": [second].wire]], [:])
+            }
+            var asked = AskedLoss()
+            asked.read(.of([first]), try: asked.tries)
+            for _ in 0 ..< 2 {
+                let (told, endLinks) = (asked.told, asked.endsLinks)
+                let refusal = await server.whileServing(as: session()) {
+                    await #expect(throws: FilesWaiting.self) {
+                        try await opening(Self.long) { try await Auth.deleteAccount(password: Self.long, waiting: told, endLinks: endLinks) }
+                    }
+                }
+                asked.refused(try #require(refusal))
+            }
+            let sent = server.sent(to: "/api/auth/delete/finish")
+            #expect(sent.map { $0["waiting"] as? NSArray } == [[first].wire as NSArray, [second].wire as NSArray])
+            #expect(sent.map { $0["endLinks"] as? Bool } == [nil, true])
+        }
+
         /* Every other change the password is typed for: none of it reaches the account signed in since. */
         @Test func anAccountSignedInMeanwhileIsAskedNothingAndChangedNothing() async throws {
             let (another, typed) = (session(), Self.long)

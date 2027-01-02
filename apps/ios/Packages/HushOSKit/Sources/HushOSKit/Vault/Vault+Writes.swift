@@ -846,15 +846,16 @@ extension Vault {
      * Deleted forever: exactly this row, in its own workspace, and only from the Trash it was confirmed in (`place`). A
      * family folder takes it only while this device may write there, asked again as it is sent (`finalGate`). `allowed` is
      * what the screens know and the ledger doesn't (a session that ended, a family check that got no answer since), asked
-     * in that same gate (`SendPermit`), right before the request goes.
+     * in that same gate (`SendPermit`), right before the request goes. `waiting`: what the person was told waits in what they
+     * delete, all of it (`FilesWaiting` is thrown where there is more).
      */
-    public func purge(_ item: Opened, from place: TrashPlace, allowed: @escaping @Sendable () async -> Bool) async throws {
+    public func purge(_ item: Opened, from place: TrashPlace, waiting: [WaitingTold] = [], allowed: @escaping @Sendable () async -> Bool) async throws {
         try await writing {
             let workspaceId = item.node.workspaceId
             try await requireIn(place, item)
             _ = try await familyTarget(workspaceId)
             try await sendingIntoFamily(workspaceId)
-            try await SendPermit.$current.withValue(allowed) { try await api.purge(nodeId: item.id, workspaceId: workspaceId) }
+            try await SendPermit.$current.withValue(allowed) { try await api.purge(nodeId: item.id, workspaceId: workspaceId, waiting: waiting) }
             remove(item.id, in: workspaceId)
         }
     }

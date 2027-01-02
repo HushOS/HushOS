@@ -308,9 +308,9 @@ struct FolderView: View {
     @State private var selecting = false
     @State private var selection: Set<String> = []
     @State private var movingMany = false
-    /* An item nothing opens, asked about before it is deleted for good. */
     /* An item that doesn't open here, to be deleted for good, with what goes of what came through links into it. */
-    @State private var deletingForever = DeletionAsk<(item: UnreadableItem, loss: WaitingLoss)>()
+    @State private var deletingForever = DeletionAsk<(item: UnreadableItem, loss: WaitingLoss, after: AskedAgain?)>()
+    @State private var onScreen = false
 
     private var selectedItems: [Opened] { children.filter { selection.contains($0.id) } }
 
@@ -484,14 +484,16 @@ struct FolderView: View {
         .onAppear { store.sawRestored(folder: folderId) }
         .alert("Delete this item forever?", isPresented: $deletingForever.shown) {
             Button("Cancel", role: .cancel) {}
-            if let (item, loss) = deletingForever.what {
-                if loss == .failed { Button("Try again") { askDeleteForever(item) } } else {
-                    Button("Delete forever", role: .destructive) { Task { await store.deleteForever(item, in: folderId) } }
+            if let (item, loss, _) = deletingForever.what {
+                if loss == .failed { Button("Try again") { askDeleteForever(item) } } else if loss.isKnown {
+                    Button("Delete forever", role: .destructive) { deleteForever(item, loss.told) }
                 }
             }
         } message: {
-            Text(["It and everything in it are deleted. This can’t be undone.", deletingForever.what?.loss.words("its links")].compactMap(\.self).joined(separator: " "))
+            Text(["It and everything in it are deleted. This can’t be undone.", deletingForever.what.flatMap { $0.loss.words(after: $0.after) }].compactMap(\.self).joined(separator: " "))
         }
+        .onAppear { onScreen = true }
+        .onDisappear { onScreen = false }
         .sheet(isPresented: $movingMany) {
             MovePicker(items: selectedItems).environment(store)
                 .onDisappear { endSelecting() }
@@ -701,7 +703,16 @@ struct FolderView: View {
         let token = deletingForever.begin(), session = store.sessionKey
         Task {
             let loss = await store.waitingLoss(with: item)
-            if session == store.sessionKey { deletingForever.counted((item, loss), token) }
+            if session == store.sessionKey { deletingForever.counted((item, loss, nil), token) }
+        }
+    }
+
+    /* Refused for files that came in since, it is where it was: asked again here, about it as it is now. */
+    private func deleteForever(_ item: UnreadableItem, _ told: [WaitingTold]) {
+        Task {
+            await store.deleteForever(item, in: folderId, waiting: told) { item, again in
+                onScreen && deletingForever.follow((item, .of(again.refusal.waiting), again))
+            }
         }
     }
 

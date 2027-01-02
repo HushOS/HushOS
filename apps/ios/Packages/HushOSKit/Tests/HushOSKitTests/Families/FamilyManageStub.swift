@@ -31,6 +31,8 @@ final class ManageStub: @unchecked Sendable {
     var callBodies: [Data] = []
     /* Folder deletions sent (route 21's delete), by the folder's id. */
     var deletions: [(workspaceId: String, body: Data)] = []
+    /* Scripted answers for them, oldest first; then applied as the server would. */
+    var deletionAnswers: [@Sendable ([String: Any]) -> (Int, Any)?] = []
     var callClients: [String] = []
     /* Each admission's HushOS-Group-Write, as sent ("" without one). */
     var admitGroupWrites: [String] = []
@@ -441,6 +443,7 @@ extension FamilyServer {
         case ("POST", let p) where p.count == 3 && p[0] == "areas" && p[2] == "delete":
             return lock.withLock {
                 manage.deletions.append((p[1], body ?? Data()))
+                if !manage.deletionAnswers.isEmpty, let scripted = manage.deletionAnswers.removeFirst()(sent) { return scripted }
                 let answer = apply(sent, userId: "")
                 // Landed: the server stops serving the folder to everyone (route 25 no longer lists it).
                 if answer.0 == 200, p[1] == f.workspaceId.lowercased() { areaListed = false }

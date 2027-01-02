@@ -2297,6 +2297,10 @@ extension Vault: SaveRunWriter {
                 } catch is TrashBatch.Unsupported {
                     for id in waiting { fates[id] = .unchecked }
                     break
+                // Somebody else's files wait in one, sent through a link: no longer only what was made.
+                } catch is FilesWaiting {
+                    for id in waiting { fates[id] = .changed }
+                    break
                 } catch DriveAPIError.held {
                     for id in waiting { fates[id] = .held }
                     break
@@ -2329,9 +2333,11 @@ extension Vault: SaveRunWriter {
                 continue
             }
             do {
-                try await api.purge(nodeId: id, workspaceId: workspaceId)
+                try await api.purge(nodeId: id, workspaceId: workspaceId, waiting: nil)
                 remove(id, in: workspaceId)
                 fates[id] = .done
+            } catch is FilesWaiting {
+                fates[id] = .changed
             } catch DriveAPIError.notFound {
                 fates[id] = .gone
             } catch DriveAPIError.held {
