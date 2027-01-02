@@ -2760,8 +2760,9 @@ extension OnFakeDrive {
             for name in try FileManager.default.contentsOfDirectory(atPath: root.path) where FileManager.default.fileExists(atPath: root.appendingPathComponent("\(name)/1").path) { seen.insert(name) }
         }
         _ = try await here.run()
-        let left = seen.filter { name in !TemporaryCopies.alwaysPrefixes.contains { name.hasPrefix($0) } }
-        #expect(!seen.isEmpty && left.isEmpty)
+        // Where this library itself hands a photo over isn't the app's.
+        seen.remove(here.gallery.folder.lastPathComponent)
+        #expect(!seen.isEmpty && seen.allSatisfy { name in TemporaryCopies.alwaysPrefixes.contains { name.hasPrefix($0) } })
     }
 
     /*
@@ -4534,7 +4535,7 @@ extension OnFakeDrive {
      * person turned backup off before it.
      */
     @Test(arguments: [false, true]) func photosBegunUnheardHoldNoRoom(off: Bool) async throws {
-        let here = try await Here()
+        let here = try await Here(chosen: false)
         defer { here.done() }
         for day in 1 ... 3 { here.gallery.take("\(day)", "photo \(day)", day) }
         #expect(try await here.desk.choose(BackupChoice(), at: here.place, answering: nil, fromToday: false) == .saved)
