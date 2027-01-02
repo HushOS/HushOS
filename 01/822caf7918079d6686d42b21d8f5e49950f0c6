@@ -1,0 +1,47 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_0346f87634fbaa 521
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_ffa3803d65df51 1429-1430,1440-1444,1489,1495-1496
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DecryptedCopies.kt
+  s_4677cab5ae2f49::t_7ccf2d7d12b5a9 158-159,165,170-172,174,178-181,183,185-192,195,198,204-209
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyRecords.kt
+  s_4677cab5ae2f49::t_71fcbbf35f5ef2 39,42-47,52,60,93-94,96-104,108-109,111-114,117,121-122,126-136,138-141,155,167,254-255
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_22d0d83a33a5e0 634,782-789,793,795,797-803,806,809,814,818-820,822-827,1126
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultFamilies.kt
+  s_4677cab5ae2f49::t_adab0d2529c1d3 562-563,565-566,568-569,572
+apps/android/app/src/main/kotlin/com/hushos/app/files/ProviderFamilies.kt
+  s_4677cab5ae2f49::t_a0e17866c4f604 702-704
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySyncTest.kt
+  s_4677cab5ae2f49::t_dd97c55cf5f954 406-407,409-411,414,416-467,541-542,545,547-548,556-561,590-591,621-624,627-629,631
+apps/android/app/src/test/kotlin/com/hushos/app/files/ProviderFamiliesTest.kt
+  s_4677cab5ae2f49::t_8e93bcf45566a3 2251-2252,2255,2271,2361-2362,2366,2374,2382-2384,2386,2389,2397,2400-2401,2406,2411-2412,2414-2415,2417-2446,2448-2449,2453
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_6c49ce599676f3 751
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_bb18c4c569d333 374
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Unbacked.swift
+  s_4677cab5ae2f49::t_26d54b72322bac 588
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyRecords.swift
+  s_4677cab5ae2f49::t_5304ee20c86228 88-89,101,107,160-161,163-164,166,169-170,172-177,181-182,184-186,190-191,193-197,203,208-217,239
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_e9d82c531b367f 1040,1046-1052,1056,1058,1060-1065,1067,1070-1071,1075-1077,1079-1086,1552
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_5616af152a1f4a 895-897,899,907-920,922-960,1019-1021,1023,1026-1027,1037-1042
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "01822caf7918079d6686d42b21d8f5e49950f0c6",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
