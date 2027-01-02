@@ -1,0 +1,21 @@
+docs/editable-links-design.md
+  s_3cd822ee08a593::t_4d3246bff86e54 291
+packages/db/src/link-writes.ts
+  s_3cd822ee08a593::t_e4623170354377 15,243-246
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "77e86d62ce949d32f031b975a86038d39c25ab0d",
+  "prompts": {},
+  "sessions": {
+    "s_3cd822ee08a593": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a582b024eda5edc7b",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
