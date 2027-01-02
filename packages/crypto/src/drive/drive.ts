@@ -43,6 +43,8 @@ export const READABLE_CONTENT_SUITES: readonly number[] = [
     CONTENT_SUITE,
     SIGNED_CONTENT_SUITE,
 ];
+/* How a node's key and name are sealed: the only one there is (@hushos/drive's DRIVE_ENVELOPE_SUITE). */
+export const NODE_ENVELOPE_SUITE = 1;
 export const CHUNK_SIZE = 8 * 1024 * 1024;
 export const CHUNK_TAG_BYTES = 16;
 export const ENVELOPE_NONCE_BYTES = 24;

@@ -407,6 +407,10 @@ const serverApi: DriveApi = {
         ),
     addLinks: (workspaceId, nodeId) =>
         unwrapDrive(api().nodes({ id: nodeId })['add-links'].get({ query: { workspaceId } })),
+    driveAddLinks: (workspaceId) =>
+        unwrapDrive(api().workspaces({ id: workspaceId })['add-links'].get()),
+    loseAddLink: (workspaceId, linkId, documentVersion) =>
+        unwrapDrive(api()['add-links']({ id: linkId }).lost.post({ workspaceId, documentVersion })),
     myAddLinks: () => unwrapDrive(api()['add-links'].mine.get()),
     updateAddLink: (workspaceId, linkId, input) =>
         unwrapDrive(
@@ -418,9 +422,11 @@ const serverApi: DriveApi = {
         unwrapDrive(api()['add-links']({ id: linkId }).delete({ workspaceId })),
     undoAddLink: (workspaceId, linkId, waitingUntil) =>
         unwrapDrive(api()['add-links']({ id: linkId }).undo.post({ workspaceId, waitingUntil })),
-    waitingFiles: async (after) => {
+    waitingFiles: async (after, everyone) => {
         const page = await unwrapDrive(
-            api()['add-links'].waiting.get({ query: after ? { after } : {} }),
+            api()['add-links'].waiting.get({
+                query: { ...(after ? { after } : {}), ...(everyone ? { everyone: '1' } : {}) },
+            }),
         );
         // None is left out: what waits is shown, and one whose address this app doesn't know is read from nowhere,
         // so it can't be proven and goes on waiting.
@@ -433,14 +439,17 @@ const serverApi: DriveApi = {
                 query: trash ? { trash: trash.workspaceId, upTo: trash.upTo } : {},
             }),
         ),
-    takeIn: (workspaceId, files, halves) =>
+    takeIn: (workspaceId, readBack, files, halves) =>
         unwrapDrive(
             api()['add-links'].waiting['take-in'].post({
                 workspaceId,
                 files,
+                ...(readBack ? { readBack } : {}),
                 ...withHalves(halves),
             }),
         ),
+    closeTaken: (workspaceId, files) =>
+        unwrapDrive(api()['add-links'].waiting.close.post({ workspaceId, files })),
     deleteWaiting: (workspaceId, linkId, id) =>
         unwrapDrive(
             api()['add-links']({ id: linkId }).waiting({ fileId: id }).delete({ workspaceId }),

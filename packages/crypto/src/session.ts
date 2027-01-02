@@ -197,6 +197,8 @@ import {
     CHUNK_SIZE,
     CONTENT_SUITE,
     KEY_ENVELOPE_BYTES,
+    NODE_ENVELOPE_SUITE,
+    READABLE_CONTENT_SUITES,
     chunkCount,
     chunkPlaintextLength,
     contentLength,
@@ -208,6 +210,7 @@ import {
     generateContentNonce,
     generateKey,
     openMetadata,
+    openNodeKey,
     sealMetadata,
     sealVersion,
     PHOTO_ATTRIBUTE,
@@ -244,7 +247,7 @@ import {
     type RowVerdict,
     type ServedHalves,
 } from './drive/row-verdict';
-import { namedVersion } from './drive/record-signature';
+import { isKeyChange, namedVersion } from './drive/record-signature';
 import { recordOfRow, type SignedRecord, type TrustedWriter } from './drive/signed-records';
 import { READ_HEARTBEAT_MS, readRange, slots } from './drive/store-read';
 import type { CheckedHashes } from './drive/content-root';
@@ -291,7 +294,7 @@ import {
     type SignerPairs,
     type SignerPin,
 } from './trust/writer-keys';
-import { encode, decode, wrappingKey, checkProfile } from './primitives/keys';
+import { copyOf, encode, decode, wrappingKey, checkProfile } from './primitives/keys';
 import {
     accountKeyContext,
     ENVELOPE_VERSION,
@@ -1097,6 +1100,18 @@ type BaseRequests = {
         photo: Omit<PhotoDetails, 'fingerprint'>;
     };
     /*
+     * Whether the file made of one held here is what was sent, by `node` alone, its row as the server has it,
+     * `version` the one that was made of it: opened under its folder's key, never with a key held for the file.
+     * `name`: what this device called it, where it has that name still. `envelopeSuite` is the row's, which is
+     * opened in no form but this version's own. Nothing is kept.
+     */
+    driveSentCheck: {
+        workspaceId: string;
+        objectId: string;
+        node: DriveNodeEnvelopes & { envelopeSuite: number };
+        name?: string;
+    };
+    /*
      * The raw keys of one node, for the person who owns them: the node key and,
      * for a file version, its content key and nonce. Nothing is cached or
      * changed; the caller asked to see what protects an item, and gets exactly
@@ -1521,7 +1536,13 @@ type BaseResults = {
         metadataSignature: string;
         contentKeyEnvelope: string;
         versionSignature: string;
+        keyId: string;
     };
+    /*
+     * `shut`: its key, its name or its version doesn't open. `other`: it opens, as something else. `unknown`: that
+     * can't be told here, for want of its folder's key or of what was sent, or in a form of a later version.
+     */
+    driveSentCheck: { is: 'same' | 'other' | 'shut' | 'unknown' };
     driveUploadDigest: { digest: string };
     /* `check`: of the file's own bytes in the chunk (see driveUploadPrepare); null where it is all padding. */
     driveUploadEncrypt: { digest: string; bytes: number; check: string | null };
@@ -2145,6 +2166,8 @@ export function createCryptoSession() {
             if (integrity !== 'unchecked' || !stored) return { integrity };
             // Whose account is gone from the row: no half that comes says who they were.
             if (!record.signer) return { integrity };
+            // It speaks of the change, not of who wrote it, whatever comes.
+            if (isKeyChange(stored)) return { integrity };
             let writer = pairsAt(record.signer);
             if (!writer) {
                 const id = record.signer.toLowerCase();
@@ -2210,6 +2233,8 @@ export function createCryptoSession() {
                 ? await keptBy(of, edAlone)
                 : null;
             const { rekeySignature, origin: was } = of.record;
+            // A change of keys said to be somebody's work, which neither can be told of whatever comes.
+            const never = !!was.signature && isKeyChange(was.signature);
             const open = async (
                 said: RowVerdict,
                 byHalf: RowVerdict | undefined,
@@ -2221,8 +2246,9 @@ export function createCryptoSession() {
                 // Wrong whatever comes.
                 if (byHalf === 'bad-signature' && wrong) return { integrity: byHalf };
                 const waits =
-                    byHalf !== 'unchecked' ||
-                    (await unheardOf(whose, signature && namedVersion(signature)));
+                    !never &&
+                    (byHalf !== 'unchecked' ||
+                        (await unheardOf(whose, signature && namedVersion(signature))));
                 return { integrity: said, ...(waits ? { waits } : {}) };
             };
             const { integrity: by, ...waits } = await open(
@@ -3016,6 +3042,63 @@ export function createCryptoSession() {
             }
         }
         return nodes;
+    }
+    async function checkSent({
+        workspaceId,
+        objectId,
+        node,
+        name,
+    }: CryptoRequests['driveSentCheck']): Promise<CryptoResults['driveSentCheck']['is']> {
+        const sent = addLinks.sentRecord(workspaceId, objectId);
+        if (!sent) return 'unknown';
+        const wipe: Uint8Array[] = [sent.contentKey];
+        try {
+            const { version } = node;
+            if (node.id !== sent.nodeId || version?.id !== sent.versionId) return 'unknown';
+            // A later version's: that it doesn't open here says nothing of it.
+            if (
+                node.envelopeSuite !== NODE_ENVELOPE_SUITE ||
+                !READABLE_CONTENT_SUITES.includes(version.contentSuite)
+            )
+                return 'unknown';
+            // A copy: let go of meanwhile, it would read as a file that doesn't open.
+            let parentKey: Uint8Array;
+            try {
+                parentKey = copyOf(
+                    ledger.parentKeyFor(workspaceId, node.parentId, node.parentKeyEpoch),
+                );
+            } catch (error) {
+                if (error instanceof CryptoError) return 'unknown';
+                throw error;
+            }
+            wipe.push(parentKey);
+            if (version.objectId !== objectId) return 'other';
+            if (node.metadataUnopened) return 'shut';
+            const at = { workspaceId, nodeId: node.id };
+            const key = await openNodeKey(decode(node.keyEnvelope, KEY_ENVELOPE_BYTES), parentKey, {
+                ...node,
+                ...at,
+            });
+            wipe.push(key);
+            const metadata = await openMetadata(decode(node.metadataEnvelope), key, {
+                ...at,
+                metadataVersion: node.metadataVersion,
+            });
+            const opened = await openVersionUnder(key, workspaceId, node.id, version);
+            wipe.push(opened.contentKey);
+            const same =
+                opened.suite === sent.suite &&
+                opened.plaintextSize === sent.plaintextSize &&
+                opened.thumbnailBytes === sent.thumbnailBytes &&
+                sameBytes(opened.contentKey, sent.contentKey) &&
+                (name === undefined || metadata.name === name);
+            return same ? 'same' : 'other';
+        } catch (error) {
+            if (error instanceof CryptoError) return 'shut';
+            throw error;
+        } finally {
+            for (const key of wipe) key.fill(0);
+        }
     }
     /* Items whose first kept key (`holdKept`) is the one judgeKept named to put back or seal a name with. */
     const keptRights = new Set<string>();
@@ -5631,11 +5714,14 @@ export function createCryptoSession() {
                             envelope,
                             'saved',
                         ),
+                        keyId: encode(await historyKeyId(key)),
                     };
                 } finally {
                     key.fill(0);
                 }
             }
+            case 'driveSentCheck':
+                return { is: await checkSent(message.input) };
             case 'driveExportKeys': {
                 const { workspaceId, nodeId, version } = message.input;
                 const node = nodeKey(workspaceId, nodeId);

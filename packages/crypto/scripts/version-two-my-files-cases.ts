@@ -7,7 +7,7 @@ import {
     sealMetadata,
     wrapOriginKey,
 } from '../src/drive/drive';
-import { packRecordSignature } from '../src/drive/record-signature';
+import { packRecordSignature, readRecordSignature } from '../src/drive/record-signature';
 import { edHalf } from '../src/drive/row-verdict';
 import { recordStatement, type KeptOrigin, type SignedRecord } from '../src/drive/signed-records';
 import { replaceKeys, upgrade } from '../src/groups/family-v3-testkit';
@@ -77,6 +77,12 @@ async function sign2(
     const { index, count } = places[0]!;
     halves.set(encode(edHalf(row)), { signature: encode(signature), index, count, path: '' });
     return row;
+}
+/* As if it were said of a change of keys. */
+function asKeyChange(row: Uint8Array) {
+    const by = readRecordSignature(row);
+    if (by.is !== 'v2') throw new Error('Not this case.');
+    return packRecordSignature({ ...by, form: 'rekeyed', originVersion: by.version });
 }
 const later = (row: Uint8Array) => Uint8Array.from(row, (byte, at) => (at === 1 ? 9 : byte));
 
@@ -167,6 +173,10 @@ locked['kim3 by maya3, a later change'] = { ...first, rekeySignature: later(firs
 locked['kim3 by maya3, a later writer'] = {
     ...first,
     origin: { ...first.origin, signature: later(first.origin.signature) },
+};
+locked['kim3 by maya3, a key change kept'] = {
+    ...first,
+    origin: { ...first.origin, signature: asKeyChange(first.origin.signature) },
 };
 locked['kim3 by maya3, nobody named'] = { ...first, origin: { ...first.origin, signerId: null } };
 
@@ -304,6 +314,13 @@ again(
     ['unchecked', 'verified', true],
     null,
     { ...only(knownAs('kim', 'kim', { served: null }), his), waits: [true, false] },
+);
+again(
+    'a change of keys kept as what she wrote, by keys the reader hasn’t heard of',
+    'kim3 by maya3, a key change kept',
+    ['unchecked', 'unchecked', null],
+    null,
+    only(knownAs('kim', 'kim', { served: null }), his),
 );
 again(
     'by the keys an upgrade gave her, while the pin has those before it',

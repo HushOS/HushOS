@@ -902,7 +902,7 @@ A record that doesn't count is by an unknown signer, not a bad signature: nobody
 
 ## 19. A family's folder: any member takes the files in
 
-**Decided, 28 December 2026.** The keys and the server's part are built (Order of PRs, 1 and 2); no app takes in another member's files yet. What opens the files sent through a link belongs to the family's folder, not to the person who made the link. Any member who may add to the folder takes them in, whoever made the link. When the maker leaves, the link goes on. When the maker is removed, a manager says which of their links go on. What was sent stays either way. My files doesn't change.
+**Decided, 28 December 2026.** The keys, the server's part and the web are built (Order of PRs, 1 to 3); the phones don't take in another member's files yet. What opens the files sent through a link belongs to the family's folder, not to the person who made the link. Any member who may add to the folder takes them in, whoever made the link. When the maker leaves, the link goes on. When the maker is removed, a manager says which of their links go on. What was sent stays either way. My files doesn't change.
 
 A family's folder here is one with its own workspace key, which only members hold: a folder of the family's top level with everything in it.
 
@@ -952,7 +952,7 @@ In a sealed document of the family's folder, beside its tags (`tags`) and the li
 
 - **If the file doesn't open while its drop is still there,** the next device to look seals it anew, under the same ids and in the same place, unless somebody has changed it since. Nobody notices but by a moment's wait.
 - **"Unless somebody has changed it" includes a change of its keys.** The device that seals it anew names the key it read, so of two that try, one does it. A new name, a move, another version or a key change in between, and it is refused: what is there now may be somebody's work, and is no longer what was taken in.
-- **What becomes of a file that was taken in badly and met a key change before anybody looked.** It stays as it is, and nothing is lost by that. The key change carries it along like any item that doesn't open. Its drop isn't closed, so the bytes stay at the store, and are charged once. The drop is still listed, now as a file that couldn't be added. Nobody can mend it, and only a manager can delete it: the file for good, which takes the drop with it, and the bytes unless a copy of the file has them.
+- **What becomes of a file that was taken in badly and met a key change before anybody looked.** It stays as it is, and nothing is lost by that. The key change carries it along like any item that doesn't open. Its drop isn't closed, so the bytes stay at the store, and are charged once. In the folder it is an item that doesn't open, like any other, and the app says nothing more of it. Nobody can mend it, and only a manager can delete it: the file for good, which takes the drop with it, and the bytes unless a copy of the file has them.
 - **Closing names what was read:** the drop, its object, and the change number the file was taken in or sealed anew with, as the server gave it to that device. If another device sealed the file anew in between, or the sender used the drop's id again, it closes nothing, and that is no error. A new name or a move in between is no hindrance.
 - **If it doesn't open once the drop is closed,** it is a file that opens for nobody, like any other: "This file can’t be opened." It keeps its place, a key change carries it along as it is, and a manager can delete it for good. The app says nothing of a second copy, since there is none. No drop is kept for 30 days in the first version: that would also keep what somebody removed could open.
 
@@ -1093,7 +1093,7 @@ On the security page, under Links, with the switch (A4):
 
 Under Stopping: that a removal doesn't change those links' keys. In the exact terms: where the key is kept, and that the file's signature is the device's that added it.
 
-The sender's page needs no other words: "People with access to the folder can open what you send and see your name." The maker's screens say nothing of keys. The removal lists that person's links with Keep, New address and Turn off. Leaving has "Your 2 links for adding files go on."
+The sender's page needs no other words: "People with access to the folder can open what you send and see your name." The maker's screens say nothing of keys. The removal lists that person's links with Keep, New address and Turn off. Leaving has "Your 2 links for adding files stay with the family.", which is true for somebody paused as well: theirs then wait for a manager's word.
 
 ### Order of PRs
 
@@ -1106,7 +1106,15 @@ The sender's page needs no other words: "People with access to the folder can op
     - A folder that is owed new keys gets no new link, new address or password until it has them. Turning off always works.
     - Of a link whose maker's account is gone the apps are given the link's own id as its maker: no person has it, and no two such links have the same.
     - **Until 3 is in, no app makes a link in a family's folder:** one made without the document is refused with "Update HushOS to make this link.".
-3. **Web takes in** for every member.
+3. **Web takes in** for every member. **As built**, behind the same switch:
+    - A family's folder counts while it is open on the device, its feed is brought in and the member may add to it. What is for any other folder is passed over without a word, for another member's device.
+    - The file is read back by the folder's feed, as every device gets it, and its served row is opened from nothing by the key of the folder it is in. So a new name, a move, the Trash or new keys in between are no hindrance. Where the device gets no answer, or hasn't that key, it says nothing: the drop stays for the next one.
+    - A file that isn't what was sent is asked of the server once more, past the copy the device keeps, and then sealed anew in its place. A device does that once for a file, so two that differ don't do it in turns.
+    - Every ten minutes a device that may write there looks at the folder's document: links that are over go, and its own account's come back from their records. The document is read before the links are, so that a link made in between isn't taken for one that is over. Where another device was first the change is made again, three times at most.
+    - A live link without an entry is shut by a manager's device alone, by a document it read whole and a member list it asked for at that moment. One that opens for nobody, one of a later version and one that isn't there shut nothing.
+    - A document left empty by a key change is no notice to anybody, since the entries come back by themselves.
+    - What can't be added is said to the link's maker and the managers. Who can open the folder is asked of whoever has it open, and not on Home.
+    - Managers copy any link's address from the document. A link that takes nothing until a manager has chosen says "Not taking files" until 6.
 4. **iPhone and Android take in.**
 5. **Shown at once**, all clients.
 6. **A link whose maker has gone**, all clients: the choices in the removal, New address, a manager's changes.
