@@ -7,7 +7,7 @@ import HushOSCore
  * a new key, sent on route 24 through the one staging gate and the outbox, as every roster call is.
  * What it is built from is read afresh on every attempt (lib/groups/rotations.ts): the top folder as
  * route 29 serves it, a target epoch drawn from the folder's epochs, and each workspace document the
- * folder holds (its tag list and its list of shares), which the core opens under the key being
+ * folder holds (its tag list, its list of shares and that of its links), which the core opens under the key being
  * replaced and seals again under the new one. The top folder's shares and links go with their
  * records, the family's member lists and this device's mark of the list, so only those that verify
  * and are listed are sealed again (the list read and, on a manager's device, written again first if
@@ -82,6 +82,9 @@ extension FamilySync {
      * at every send.
      */
     func areaRotation(_ groupId: String, workspaceId: String, kinds: Set<String> = []) async throws -> AreaRotation {
+        // Before anything is asked of the server: a list of links read here meanwhile is newer than the one this call gets,
+        // and no reason to drop that.
+        let linksSeen = vault.linksSeen.read(workspaceId)
         // The list first: one written out of turn is written again now, so the call vouches for the top folder's shares by
         // it, and its mark is read after. The core never refuses the call over the list: what it can't vouch for ends.
         await vault.settleList(workspaceId)
@@ -106,7 +109,7 @@ extension FamilySync {
             ? FamilySharesRotation(rosters: try await vault.servedRosters(of: workspaceId), mark: Self.markForCall(vault.sharesMarks, workspaceId))
             : nil
         return AreaRotation(workspaceId: workspaceId, targetEpoch: target, root: root, changeSeq: changeSeq,
-                            documents: documents, familyShares: familyShares)
+                            documents: documents, familyShares: familyShares, linksSeen: linksSeen)
     }
 }
 
