@@ -1,0 +1,35 @@
+apps/web/src/lib/api/auth.server.ts
+  s_4677cab5ae2f49::t_27c8f7c9e6b10c 20,818,885-891
+apps/web/src/lib/api/newest-keys.db.test.ts
+  s_4677cab5ae2f49::t_46c89ca6447533 146-152,253-302
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_7e765f410b1bc0 885-887
+apps/web/src/lib/trust/contacts.succession.test.ts
+  s_4677cab5ae2f49::t_ec205f0c1e75c5 18,37,59-66,70-75,80
+apps/web/src/lib/trust/contacts.ts
+  s_4677cab5ae2f49::t_d843d527b42fc2 257,261,347-349,351
+packages/auth/src/api.ts
+  s_4677cab5ae2f49::t_fb78b9a86ddb8a 289-290,334-337
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_44d0ef7e8ae4d3 1005-1010,1033,1229-1232,1237,1243
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_3f50b238f32775 1369-1375,1379-1380,3906,3910-3914,3916-3919,3957,3961
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_a933768aadaf9d 2065-2077,2177-2178,2197-2198,2720-2721,2723,2732
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3e33730d01ec8a944c4d19c37cab6b9650f9dfee",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
