@@ -12,6 +12,7 @@ const PRIVATE = [
     '/recover',
     '/s',
     '/add',
+    '/affiliate-invite',
     '/account-deleted',
     '/hushos-download',
     '/api',

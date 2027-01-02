@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuthenticatedRouteImport } from './routes/_authenticated'
 import { Route as AboutRouteRouteImport } from './routes/about/route'
 import { Route as AccountDeletedRouteRouteImport } from './routes/account-deleted/route'
+import { Route as AffiliateInviteRouteRouteImport } from './routes/affiliate-invite/route'
 import { Route as AndroidRouteRouteImport } from './routes/android/route'
 import { Route as AppsRouteRouteImport } from './routes/apps/route'
 import { Route as DesignDotmdRouteImport } from './routes/design[.]md'
@@ -122,6 +123,11 @@ const AboutRouteRoute = AboutRouteRouteImport.update({
 const AccountDeletedRouteRoute = AccountDeletedRouteRouteImport.update({
   id: '/account-deleted',
   path: '/account-deleted',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AffiliateInviteRouteRoute = AffiliateInviteRouteRouteImport.update({
+  id: '/affiliate-invite',
+  path: '/affiliate-invite',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AndroidRouteRoute = AndroidRouteRouteImport.update({
@@ -631,6 +637,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/about': typeof AboutRouteRoute
   '/account-deleted': typeof AccountDeletedRouteRoute
+  '/affiliate-invite': typeof AffiliateInviteRouteRoute
   '/android': typeof AndroidRouteRoute
   '/apps': typeof AppsRouteRoute
   '/family-cloud-storage': typeof FamilyCloudStorageRouteRoute
@@ -724,6 +731,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/about': typeof AboutRouteRoute
   '/account-deleted': typeof AccountDeletedRouteRoute
+  '/affiliate-invite': typeof AffiliateInviteRouteRoute
   '/android': typeof AndroidRouteRoute
   '/apps': typeof AppsRouteRoute
   '/family-cloud-storage': typeof FamilyCloudStorageRouteRoute
@@ -812,6 +820,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/about': typeof AboutRouteRoute
   '/account-deleted': typeof AccountDeletedRouteRoute
+  '/affiliate-invite': typeof AffiliateInviteRouteRoute
   '/android': typeof AndroidRouteRoute
   '/apps': typeof AppsRouteRoute
   '/family-cloud-storage': typeof FamilyCloudStorageRouteRoute
@@ -911,6 +920,7 @@ export interface FileRouteTypes {
     | '/'
     | '/about'
     | '/account-deleted'
+    | '/affiliate-invite'
     | '/android'
     | '/apps'
     | '/family-cloud-storage'
@@ -1004,6 +1014,7 @@ export interface FileRouteTypes {
     | '/'
     | '/about'
     | '/account-deleted'
+    | '/affiliate-invite'
     | '/android'
     | '/apps'
     | '/family-cloud-storage'
@@ -1091,6 +1102,7 @@ export interface FileRouteTypes {
     | '/'
     | '/about'
     | '/account-deleted'
+    | '/affiliate-invite'
     | '/android'
     | '/apps'
     | '/family-cloud-storage'
@@ -1189,6 +1201,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AboutRouteRoute: typeof AboutRouteRoute
   AccountDeletedRouteRoute: typeof AccountDeletedRouteRoute
+  AffiliateInviteRouteRoute: typeof AffiliateInviteRouteRoute
   AndroidRouteRoute: typeof AndroidRouteRoute
   AppsRouteRoute: typeof AppsRouteRoute
   FamilyCloudStorageRouteRoute: typeof FamilyCloudStorageRouteRoute
@@ -1254,6 +1267,13 @@ declare module '@tanstack/react-router' {
       path: '/account-deleted'
       fullPath: '/account-deleted'
       preLoaderRoute: typeof AccountDeletedRouteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/affiliate-invite': {
+      id: '/affiliate-invite'
+      path: '/affiliate-invite'
+      fullPath: '/affiliate-invite'
+      preLoaderRoute: typeof AffiliateInviteRouteRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/android': {
@@ -2153,6 +2173,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AboutRouteRoute: AboutRouteRoute,
   AccountDeletedRouteRoute: AccountDeletedRouteRoute,
+  AffiliateInviteRouteRoute: AffiliateInviteRouteRoute,
   AndroidRouteRoute: AndroidRouteRoute,
   AppsRouteRoute: AppsRouteRoute,
   FamilyCloudStorageRouteRoute: FamilyCloudStorageRouteRoute,

@@ -63,8 +63,9 @@ function explained(error: unknown) {
         case 'too-many-below':
             return refused(`You can add ${DIRECTLY_BELOW} people at most.`, error);
         case 'gone':
-        case 'waiting':
             return refused('This invitation isn’t open any more.', error);
+        case 'waiting':
+            return refused('This invitation can’t be accepted right now. Try again later.', error);
         case 'other-address':
             return refused('This invitation is for another address.', error);
         case 'changed':
@@ -175,8 +176,13 @@ async function mailed(whose: Record<keyof typeof MAILS, string>, send: () => Pro
 
 /* Taken back by whoever sent it. The same answer for one that isn't there and one that isn't theirs. */
 export async function takeBackInvitation(userId: string, id: string) {
-    if (!(await invitations.takeBackInvitation(id, userId)))
-        throw new BillingError('This invitation isn’t open any more.', 404);
+    if (!(await invitations.takeBackInvitation(id, userId))) throw notOpen();
+}
+const notOpen = () => new BillingError('This invitation isn’t open any more.', 404);
+
+/* Any of them, by an operator. */
+export async function takeBackForOperator(id: string) {
+    if (!(await invitations.takeBackInvitation(id, null))) throw notOpen();
 }
 
 /* An open invitation for the account it was sent to. */
@@ -198,8 +204,9 @@ export async function openAffiliateInvite(
         };
     } catch (error) {
         if (error instanceof invitations.AffiliateInvitationError) {
-            if (error.rule === 'other-address') return { state: 'other-address' };
-            if (error.rule === 'gone' || error.rule === 'waiting') return { state: 'gone' };
+            const { rule } = error;
+            if (rule === 'other-address' || rule === 'waiting' || rule === 'gone')
+                return { state: rule };
         }
         throw error;
     }

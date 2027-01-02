@@ -1,9 +1,7 @@
 import { createHash } from 'node:crypto';
-import { afterReply } from '@hushos/auth/after-reply';
 import { authRepository, growthRepository, ownAffiliateRepository } from '@hushos/db';
-import type { AffiliateChangeMail } from '@hushos/emails/affiliates';
-import { appEnv } from '@hushos/env/app';
 import { log, sanitizeFailure } from '@hushos/logging';
+import { after, tellOfChange, tellOfRemoval } from './affiliate-mails';
 import type {
     AffiliatePage,
     AffiliatePerson,
@@ -38,6 +36,11 @@ export const isAffiliate = ownAffiliateRepository.hasPlace;
 
 function placeView(place: Read): AffiliatePlace {
     const state = stateOf(place);
+    // Whoever has less than the lowest commission has none to give.
+    const canAdd =
+        state === 'working' &&
+        place.mayBringIn &&
+        place.commissionBps >= growthRepository.LOWEST_COMMISSION_BPS;
     const rates = new Map(place.people.map((person) => [person.id, person]));
     /* Whoever stands between the reader and this person, or the person themselves. */
     const directly = (person: Read['people'][number]) => {
@@ -62,7 +65,8 @@ function placeView(place: Read): AffiliatePlace {
         earns: place.earns,
         state,
         mayBringIn: place.mayBringIn,
-        canAdd: state === 'working' && place.mayBringIn,
+        canAdd,
+        canLetAdd: canAdd && place.level === 1,
         addedBy: place.addedBy,
         earnings: earningsView(place.earnings),
         own: place.own,
@@ -144,7 +148,7 @@ export async function changePerson(userId: string, id: string, patch: AffiliateP
     const change = async (by: growthRepository.ChangedBy) => {
         const done = await changeAffiliate(id, wanted, by);
         if (active !== undefined) await after(() => settleBranch(id));
-        if (done) afterReply(after(() => tellOfChange(done)));
+        if (done) tellOfChange(done, by);
     };
     await counted(userId, id, change, { asksForCode: code !== undefined });
 }
@@ -157,81 +161,8 @@ export async function removePerson(userId: string, id: string) {
     await counted(userId, id, async (by) => {
         const { row, clearUp } = await endAffiliate(id, by);
         await after(clearUp);
-        afterReply(
-            after(async () => {
-                const name = await nameOf(row.parentId);
-                await tell([[row.userId, { kind: 'removed', name, code: row.code }]]);
-            }),
-        );
+        tellOfRemoval(row, by);
     });
-}
-
-/* The change is made, and counted: what follows it may fail, and nobody is told that it wasn't made. */
-async function after(follows: () => Promise<unknown>) {
-    try {
-        await follows();
-    } catch (error) {
-        log.warn({
-            message: 'What follows a change by the affiliate above was not done',
-            failure: sanitizeFailure(error),
-        });
-    }
-}
-
-type Change = DistributiveOmit<AffiliateChangeMail, 'appOrigin'>;
-type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
-const nameOf = async (id: string | null) =>
-    (id && (await growthRepository.getAffiliate(id))?.name) || 'Somebody';
-
-/*
- * What a change took from somebody is told to them, and to everybody below them whose commission it
- * lowered along and who still earns; what gives them something they see on their page.
- */
-async function tellOfChange(
-    done: NonNullable<Awaited<ReturnType<typeof growthRepository.updateAffiliate>>>,
-) {
-    const { was, lowered, commissionBps } = done;
-    const mails: [string | null, Change][] = [];
-    const name = await nameOf(done.parentId);
-    if (commissionBps < was.commissionBps)
-        mails.push([
-            done.userId,
-            { kind: 'lowered', name, beforeBps: was.commissionBps, commissionBps },
-        ]);
-    for (const one of lowered)
-        if (!one.earningEndedAt)
-            mails.push([
-                one.userId,
-                { kind: 'lowered-along', beforeBps: one.commissionBps, commissionBps },
-            ]);
-    if (was.active && !done.active)
-        mails.push([done.userId, { kind: 'paused', name, code: done.code }]);
-    await tell(mails);
-}
-
-/* A few at a time. The change is made: a mail that doesn't go out is logged and changes nothing. */
-async function tell(mails: [string | null, Change][]) {
-    const left = [...mails];
-    const send = async () => {
-        for (let next = left.shift(); next; next = left.shift()) {
-            const [userId, change] = next;
-            try {
-                const account = userId && (await authRepository.getUserById(userId));
-                if (!account) continue;
-                const { sendAffiliateChange } = await import('@hushos/emails/affiliates');
-                await sendAffiliateChange(account.email, {
-                    ...change,
-                    appOrigin: appEnv.APP_ORIGIN,
-                });
-            } catch (error) {
-                log.warn({
-                    message: 'An affiliate was not told of a change',
-                    failure: sanitizeFailure(error),
-                });
-            }
-        }
-    };
-    await Promise.all([send(), send(), send(), send()]);
 }
 
 async function counted(
