@@ -1021,6 +1021,7 @@ Design: `docs/editable-links-design.md`; what the phones do otherwise is in sect
 | ---------------------------------------------------------- | ---------------------------------------------------------------- |
 | `HushOSKit/Drive/AddLinks.swift`, `AddLinkWords.swift`     | The routes and their answers; every sentence about such a link   |
 | `HushOSKit/Vault/Vault+AddLinks.swift`                     | Making, changing, ending and undoing one; who may                |
+| `HushOSKit/Drive/LinksSeen.swift`                          | The highest version read of each family folder's list of links   |
 | `HushOSKit/Drive/TakingIn.swift`                           | The rounds. Tests: `TakingInTests`                               |
 | `HushOSKit/Vault/Vault+TakingIn.swift`                     | What waits, opened; the proof of its sizes; the files made of it |
 | `App/Sharing/AddLinks.swift`, `App/Sharing/Arrivals.swift` | The screens                                                      |

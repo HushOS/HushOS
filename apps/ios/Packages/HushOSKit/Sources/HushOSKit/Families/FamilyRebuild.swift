@@ -12,7 +12,7 @@ import HushOSCore
  * sent (the server may have served junk to this device alone), and what still doesn't open is said once the call lands.
  */
 extension FamilySync {
-    static let documentKinds = [FamilySharingWords.documentKind, "tags"]
+    static let documentKinds = [FamilySharingWords.documentKind, LinksSeen.documentKind, "tags"]
     /* The server named a folder the kept call doesn't rotate (the web's and Android's words): nothing here is walked or rebuilt for it. */
     static let notThisCalls = "The server named a folder this change does not rotate."
 
@@ -101,8 +101,10 @@ extension FamilySync {
         for (workspaceId, named) in areas.sorted(by: { $0.key < $1.key }) {
             rotations.append(try await areaRotation(groupId, workspaceId: workspaceId, kinds: named.union(carried[workspaceId] ?? [])))
         }
-        return try ledger.outboxRebuild(me: try await vault.ownIdentities(), identity: try await vault.currentIdentityEnvelope(), groupId: groupId,
-                                        outboxId: outboxId, entry: entry, rotations: rotations)
+        let call = try ledger.outboxRebuild(me: try await vault.ownIdentities(), identity: try await vault.currentIdentityEnvelope(), groupId: groupId,
+                                            outboxId: outboxId, entry: entry, rotations: rotations)
+        vault.linksSeen.raise(call.linksRead)
+        return call
     }
 
     /*

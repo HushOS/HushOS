@@ -664,12 +664,13 @@ extension FamilySync {
 
     /*
      * What goes with a call that landed, before its entry goes: its marks of the folders' lists of shares are this phone's
-     * from now on (one that can't be kept takes nothing back), and the documents it carried on empty are kept to be said.
+     * from now on (one that can't be kept takes nothing back), and the documents it carried on empty are kept to be said. Not the
+     * folder's links: their makers' devices put those back.
      */
     private func landedKept(_ groupId: String, outboxId: String) async throws {
         guard let kept = try records.outboxKept(userId: userId, groupId: groupId, outboxId: outboxId) else { return }
         for (workspaceId, stored) in kept.marks { try? await vault.keepMark(workspaceId, stored.mark) }
-        let words = Set(kept.cleared.map { ManageWords.cleared($0.kind) }).sorted()
+        let words = Set(kept.cleared.filter { $0.kind != LinksSeen.documentKind }.map { ManageWords.cleared($0.kind) }).sorted()
         guard !words.isEmpty else { return }
         try records.keepUnsaid(userId: userId, groupId: groupId, FamilyRecords.UnsaidEnd(outboxId: outboxId, cleared: words.joined(separator: " ")))
     }
@@ -1092,6 +1093,8 @@ extension FamilySync {
             }
             switch staged {
             case .staged(let call):
+                // Read, whatever comes of the call.
+                vault.linksSeen.raise(call.linksRead)
                 if let owing {
                     let waited = Self.keepsWaiting(owing, call)
                     let asked = waited.isEmpty ? [] : accountsChanged(groupId, owing, of: waited)
