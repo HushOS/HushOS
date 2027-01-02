@@ -74,9 +74,11 @@ extension Vault {
     public func myAddLinks() async throws -> [MyAddLinkEntry] {
         let rows = try await api.myAddLinks()
         let titles = await titled(rows.map { ($0.link, $0.node.workspaceId) })
-        // Not opened yet since the app started: under the folders above it, which are asked for only where they aren't open either.
+        // Not opened yet since the app started: in its drive, under the folders above it, which are asked for only where they aren't open either.
         for node in rows.map(\.node) where item(node.ref) == nil && (try? open(node)) == nil {
-            guard let parent = node.parentId, (try? await openFolderChain(parent, in: node.workspaceId)) != nil else { continue }
+            // This account's own drive, which its top folder opens under.
+            _ = try? await workspaceId()
+            if let parent = node.parentId { try? await openFolderChain(parent, in: node.workspaceId) }
             _ = try? open(node)
         }
         return zip(rows, titles).map { row, titled in MyAddLinkEntry(titled: titled, node: row.node, folder: item(row.node.ref)) }

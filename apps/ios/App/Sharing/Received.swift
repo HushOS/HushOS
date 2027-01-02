@@ -105,7 +105,9 @@ struct SharedView: View {
             .sheet(isPresented: $pasting) { OpenLinkSheet(open: openPasted) }
             .sheet(isPresented: $showingPeople) { PeopleView().environment(store) }
             .contactSheet($step, store: store) { Task { await store.refreshMounts() } }
-            .navigationDestination(for: Opened.self) { folder in FolderView(folderId: folder.id, title: folder.name, opened: folder).environment(store) }
+            .navigationDestination(for: Opened.self) { folder in
+                FolderView(folderId: folder.id, title: name(folder), opened: folder).environment(store)
+            }
             .navigationDestination(for: OpenLink.self) { link in
                 LinkBrowserView(url: link.url, copies: link.copies).environment(store).environment(model)
             }
@@ -372,7 +374,7 @@ struct SharedView: View {
                     Image(systemName: "ellipsis").foregroundStyle(Alpine.inkMuted).frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel("More for \(item.name)")
+                .accessibilityLabel("More for \(name(item))")
             } else {
                 about(row).accessibilityElement(children: .combine)
             }
@@ -387,7 +389,7 @@ struct SharedView: View {
         return HStack(spacing: Alpine.Space.s3) {
             if let item = row.item { FileMark(item: item) } else { Image(systemName: "questionmark.folder").frame(width: Theme.mark) }
             VStack(alignment: .leading, spacing: 2) {
-                Text(row.item?.name ?? "Item outside this drive").foregroundStyle(Alpine.ink).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                Text(row.item.map(name) ?? "Item outside this drive").foregroundStyle(Alpine.ink).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 // Never cut short at the largest text sizes: this is who can see it.
                 AccessText.line(row.sharedWith(day: day), link: row.anyLink).font(Theme.Text.footnote).lineLimit(typeSize.isAccessibilitySize ? nil : 3)
             }
@@ -409,6 +411,9 @@ struct SharedView: View {
         openFamily = store.familyGroup(ofFolder: item.id)
         path.append(item)
     }
+
+    /* The top folder reads as Files, as everywhere else in the app. */
+    private func name(_ item: Opened) -> String { item.id == store.rootId ? "Files" : item.name }
 
     /* What a tap on a row does, for VoiceOver. */
     private func opens(_ item: Opened) -> String { item.isFolder ? "Opens the folder" : "Opens the file" }
@@ -481,7 +486,7 @@ struct SharedView: View {
     private var stopTitle: String {
         guard let stopping else { return "" }
         if stopping.share == nil { return "Turn off this link?" }
-        return "Stop sharing “\(stopping.item.name)”?"
+        return "Stop sharing “\(name(stopping.item))”?"
     }
 
     private var stopMessage: String {
@@ -489,7 +494,7 @@ struct SharedView: View {
         if stopping.link != nil { return "It stops working for everyone who has it." }
         if let entry = stopping.addLink {
             let which = AddLinkWords.which(entry.title, AddLinkWords.tellApart(entry, among: stopping.among))
-            return "Nobody can add files to “\(stopping.item.name)” with \(which) any more. What it brought stays."
+            return "Nobody can add files to “\(name(stopping.item))” with \(which) any more. What it brought stays."
         }
         let who = stopping.share.map { $0.grantee.name.isEmpty ? $0.grantee.email : $0.grantee.name } ?? ""
         if stopping.linked { return "Anyone with the link can still open it, \(who) too. Turn off the link to stop that." }

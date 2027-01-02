@@ -69,10 +69,14 @@ fun Vault.myAddLinks(): List<MyAddLinkEntry> {
     }
 }
 
-/* A row not opened yet since the app started: under the folders above it, which are asked for only where they aren't open either. */
+/* A row not opened yet since the app started: in its drive, under the folders above it, which are asked for only where they aren't open either. */
 private fun Vault.openInPlace(node: NodeView): Opened? {
     fun opens() = runCatching { open(node) }.isSuccess
-    if (!opens()) runCatching { node.parentId?.let { openChain(it, node.workspaceId) } }.onSuccess { opens() }
+    if (!opens()) runCatching {
+        // This account's own drive, which its top folder opens under.
+        loadWorkspace()
+        node.parentId?.let { openChain(it, node.workspaceId) }
+    }.onSuccess { opens() }
     return item(node.workspaceId, node.id)
 }
 
