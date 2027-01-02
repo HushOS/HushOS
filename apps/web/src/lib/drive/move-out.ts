@@ -34,9 +34,13 @@ export async function staying(
     for (const group of groups) {
         const stack = [...group];
         const its = group[0]!.id;
+        // Listings of different moments may have two folders in each other.
+        const seen = new Set<string>();
         while (stack.length) {
             signal?.throwIfAborted();
             const node = stack.pop()!;
+            if (seen.has(node.id)) continue;
+            seen.add(node.id);
             if (node.kind === 'file')
                 files.push({ id: node.id, workspaceId: node.workspaceId, group: its });
             else for (const child of await childrenOf(node).catch(() => [])) stack.push(child);

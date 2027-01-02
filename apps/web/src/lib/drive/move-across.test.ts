@@ -60,7 +60,8 @@ const folder = {
 
 const sinceIn = (id: string) => (['source-folder', 'empty-folder'].includes(id) ? world.since : []);
 vi.mock('@/lib/drive/drive', () => ({
-    fileNow: async (node: DriveNode) => (world.now as DriveNode | null) ?? node,
+    fileNow: async (node: DriveNode) =>
+        node.kind === 'file' && world.now ? (world.now as DriveNode) : node,
     clientFor: (workspaceId: string) => ({
         checkToSign: async (_node: DriveNode, wait: unknown) => {
             world.waits.push(wait);
@@ -394,7 +395,8 @@ describe('a move across spaces', () => {
         world.made.length = 0;
         world.queued.length = 0;
         world.now = { ...file, content: { plaintextSize: 1e12, thumbnailBytes: 0 } };
-        await expect(copyAcross(queryClient, [file], destination)).rejects.toThrow('too large');
+        await expect(copyAcross(queryClient, [folder], destination)).rejects.toThrow('too large');
+        expect(world.made).toEqual([]);
         expect(world.queued).toEqual([]);
         world.now = null;
     });

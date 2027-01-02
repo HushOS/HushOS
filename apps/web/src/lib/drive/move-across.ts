@@ -248,11 +248,12 @@ async function sendAcross(
 }
 
 async function refuseLarge(
-    node: DriveNode,
+    listed: DriveNode,
     childrenOf: (folder: DriveNode) => Promise<DriveNode[]>,
     copies: boolean,
 ): Promise<void> {
-    if (node.kind === 'file') {
+    if (listed.kind === 'file') {
+        const node = copies ? await fileNow(listed) : listed;
         if (!node.currentVersion)
             throw new Error(
                 `“${node.name}” has no content yet, so it can’t ${copies ? 'be copied' : 'move'}.`,
@@ -269,7 +270,7 @@ async function refuseLarge(
             );
         return;
     }
-    for (const child of await childrenOf(node)) await refuseLarge(child, childrenOf, copies);
+    for (const child of await childrenOf(listed)) await refuseLarge(child, childrenOf, copies);
 }
 
 /*

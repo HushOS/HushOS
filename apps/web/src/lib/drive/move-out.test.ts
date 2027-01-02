@@ -65,3 +65,10 @@ test('what is known to stay stays, when a later answer doesn’t come', async ()
     checkMoveOut.mockRejectedValue(new Error('Offline.'));
     expect(await stays([item('plans', 'folder'), item('large', 'folder')])).toEqual(['plans']);
 });
+
+test('two folders listed in each other are gone through once', async () => {
+    inside = { a: [item('b', 'folder')], b: [item('a', 'folder'), item('hers')] };
+    hers = new Set(['hers']);
+    expect(await stays([item('a', 'folder')])).toEqual(['a']);
+    expect(checkMoveOut.mock.calls.map(([, ids]) => ids)).toEqual([['hers']]);
+});
