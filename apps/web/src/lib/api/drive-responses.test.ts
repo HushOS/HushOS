@@ -1790,6 +1790,13 @@ const cases: Record<string, Case> = {
                         message: 'This file changed while it was uploading.',
                         data: { conflicted: true, currentVersionId: null, keptUntil: iso(10) },
                     },
+                    {
+                        id: fileId,
+                        status: 'refused',
+                        code: 'conflict',
+                        message: 'This upload can’t be attached now.',
+                        data: { status: 'completing' },
+                    },
                 ],
             } satisfies Reply<typeof drive.completeUploads>,
         },

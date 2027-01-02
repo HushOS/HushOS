@@ -118,12 +118,17 @@ final class Mirror: AccountDatabase {
     private func photoState(_ name: String) throws -> String? {
         try photos("SELECT value FROM photos_state WHERE name = ?", bind: [name]) { text($0, 0) }.first
     }
+    /* `body` with what is said there now. Within `keepingPhotos`, for whatever is decided by it: other connections write between two steps. */
+    private func holds(_ name: String, _ body: (String?) -> Bool) -> Bool {
+        checkedQuery("SELECT value FROM photos_state WHERE name = ?", bind: [name]) { text($0, 0) }.map { body($0.first) } ?? false
+    }
     private func says(_ name: String, _ value: String) -> Bool { run("INSERT OR REPLACE INTO photos_state (name, value) VALUES (?, ?)", bind: [name, value]) }
 
     /* `key`: what this phone's key makes of a word of its own; another, and no fingerprint here can be compared. */
     func photosBegin(key: String, gate: FamilyCopyGate) throws {
         guard try photoState("key") != key else { return }
-        try keepingPhotos(gate) { exec("UPDATE photos_sent SET print = NULL, owed = NULL") && exec("DELETE FROM photos_read") && exec("DELETE FROM photos_waiting") && exec("DELETE FROM photos_held") && exec("DELETE FROM photos_asked") && says("key", key) }
+        // Asked again in the same step: another connection may have begun by it since, and have rows of its own by now.
+        try keepingPhotos(gate) { holds("key") { $0 == key || exec("UPDATE photos_sent SET print = NULL, owed = NULL") && exec("DELETE FROM photos_read") && exec("DELETE FROM photos_waiting") && exec("DELETE FROM photos_held") && exec("DELETE FROM photos_asked") && says("key", key) } }
     }
 
     /*
@@ -132,13 +137,13 @@ final class Mirror: AccountDatabase {
      */
     func photosFollow(era: String, gate: FamilyCopyGate) throws {
         guard try photoState("era") != era else { return }
-        try keepingPhotos(gate) { exec("UPDATE photos_sent SET mark = NULL") && says("era", era) }
+        try keepingPhotos(gate) { holds("era") { $0 == era || exec("UPDATE photos_sent SET mark = NULL") && says("era", era) } }
     }
 
     private static let photoColumns = "photo, role, mark, print, blanked, hidden, node_id, version_id, asked_at, shared, lost, owed"
     private static let onePhoto = "space = ? AND folder = ? AND photo = ? AND role = ?"
     private static func one(_ photo: PhotoRef, _ place: PhotoTarget) -> [Any] { [place.space, place.folder, photo.id, photo.role] }
-    private static let losses: [PhotoLoss: String] = [.missing: "missing", .notBackedUp: "not-backed-up", .lostThere: "lost-there"]
+    private static let losses: [PhotoLoss: String] = [.missing: "missing", .notBackedUp: "not-backed-up", .lostThere: "lost-there", .deleted: "deleted"]
     /* One a later version kept is a loss all the same. */
     private static func loss(_ name: some StringProtocol) -> PhotoLoss { losses.first { $0.value == name }?.key ?? .notBackedUp }
 
@@ -207,17 +212,21 @@ final class Mirror: AccountDatabase {
                    bind: [place.space, place.folder, Int(before.timeIntervalSince1970), Int(tried.timeIntervalSince1970), most]) { listed($0) }
     }
 
-    /* The photos of this place that aren't backed up any more, and why: each once, one that goes up again among `notBackedUp`. */
+    /* The photos of this place that aren't backed up any more, and why: each once, one that goes up again among `notBackedUp`. None the person deleted. */
     func photosLost(at place: PhotoTarget) throws -> [PhotoLoss: Int] { try Dictionary(photosLostOnes(at: place, edited: true).map { ($1, 1) }, uniquingKeysWith: +) }
-    /* A Live Photo is one of them, by its picture: what is lost of it as it is goes before what is of an earlier edit (`edited`), and what others did before the rest. `here`: only of these files. */
+    /*
+     * A Live Photo is one of them, by its picture: what is lost of it as it is goes before what is of an earlier edit (`edited`), and
+     * what others did before the rest. What the person deleted comes last, and isn't told with the edits: those are of every photo
+     * that ever was here, and one the phone has no more either is nobody's loss. `here`: only of these files.
+     */
     func photosLostOnes(at place: PhotoTarget, edited: Bool, among here: Set<PhotoRef>? = nil) throws -> [PhotoRef: PhotoLoss] {
         // Without the edits, over the index of those that are lost: a screen asks after every step.
         let rows = try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND \(edited ? "(lost IS NOT NULL OR owed IS NOT NULL)" : "lost IS NOT NULL")", bind: [place.space, place.folder]) { listed($0) }
         var all: [PhotoRef: (now: Bool, loss: PhotoLoss)] = [:]
         for (photo, row) in rows where here?.contains(photo) != false {
-            guard let why = row.sent.lost ?? row.sent.owed.first?.loss else { continue }
+            guard let why = (edited && row.sent.lost == .deleted ? nil : row.sent.lost) ?? row.sent.owed.first?.loss else { continue }
             let its = (now: row.sent.lost != nil, loss: why == .missing ? .notBackedUp : why), id = PhotoRef(id: photo.id)
-            if let was = all[id], was.now && !its.now || was.now == its.now && was.loss == .lostThere { continue }
+            if let was = all[id], was.now && !its.now || was.now == its.now && (was.loss == .lostThere || its.loss == .deleted) { continue }
             all[id] = its
         }
         return all.mapValues(\.loss)
@@ -287,9 +296,33 @@ final class Mirror: AccountDatabase {
                 """, bind: [uploadId, record])
         }
     }
-    func photoWaited(_ uploadId: String, gate: FamilyCopyGate) throws {
-        try keepingPhotos(gate) { run("DELETE FROM photos_waiting WHERE upload_id = ?", bind: [uploadId]) }
+    /* `alone`: it is the picture of a Live Photo that went without its video, to this place. Counted with it, or an end of the app in between would lose it, or count it twice. */
+    func photoWaited(_ uploadId: String, alone place: PhotoTarget? = nil, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) {
+            (place == nil || run("INSERT INTO photos_state (name, value) SELECT ?, '1' WHERE EXISTS (SELECT 1 FROM photos_waiting WHERE upload_id = ?) ON CONFLICT (name) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+                                 bind: [Self.alone(place!), uploadId]))
+                && run("DELETE FROM photos_waiting WHERE upload_id = ?", bind: [uploadId])
+        }
     }
+    /* The requests that begin photos (`PhotoList.asks`), oldest first. */
+    func photosAsks() throws -> [(id: String, record: String)] {
+        try photos("SELECT name, value FROM photos_state WHERE name LIKE 'asked %' OR name LIKE 'answered %' ORDER BY rowid", bind: []) { (String(text($0, 0).drop { $0 != " " }.dropFirst()), text($0, 1)) }
+    }
+    func putPhotosAsk(_ id: String, _ record: String, gate: FamilyCopyGate) throws { try keepingPhotos(gate) { says("asked \(id)", record) } }
+    func photosAskAnswered(_ id: String, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { run("UPDATE photos_state SET name = 'answered ' || ?1 WHERE name = 'asked ' || ?1", bind: [id]) }
+    }
+    /* Those an earlier run had an answer to and didn't list: the next answer that is listed says nothing of them. */
+    func photosAsksUnlisted(gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { exec("UPDATE OR REPLACE photos_state SET name = 'asked ' || substr(name, 10) WHERE name LIKE 'answered %'") }
+    }
+    func photosAsksListed(gate: FamilyCopyGate) throws { try keepingPhotos(gate) { exec("DELETE FROM photos_state WHERE name LIKE 'answered %'") } }
+    func photosAskOver(_ id: String, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { run("DELETE FROM photos_state WHERE name IN ('asked ' || ?1, 'answered ' || ?1)", bind: [id]) }
+    }
+    /* How many of a place's went so. */
+    func photosAlone(at place: PhotoTarget) throws -> Int { try photoState(Self.alone(place)).flatMap(Int.init) ?? 0 }
+    private static func alone(_ place: PhotoTarget) -> String { "without video \(place.space) \(place.folder)" }
 
     /*
      * Which choice of this folder it is: how often it was taken out of those the phone backs up to. Work of an earlier one never
@@ -315,8 +348,14 @@ final class Mirror: AccountDatabase {
 
     /* The next choice of this folder is another one (`photosChoice`). */
     private func chosenAnew(_ place: String) -> Bool {
-        run("INSERT INTO photos_state (name, value) VALUES (?, '1') ON CONFLICT (name) DO UPDATE SET value = CAST(value AS INTEGER) + 1", bind: ["left \(place)"])
+        counts("left \(place)")
     }
+    private func counts(_ name: String) -> Bool {
+        run("INSERT INTO photos_state (name, value) VALUES (?, '1') ON CONFLICT (name) DO UPDATE SET value = CAST(value AS INTEGER) + 1", bind: [name])
+    }
+    /* How often backup was turned off. */
+    func photosOffs() throws -> Int { try photoState(Self.offs).flatMap { Int($0) } ?? 0 }
+    private static let offs = "turned off"
 
     /* The photos held back at a place (`HeldPhoto`), by the library's id, as they were put. */
     func photosHeld(at place: PhotoTarget) throws -> [(photo: String, record: String)] {
@@ -366,13 +405,16 @@ final class Mirror: AccountDatabase {
     }
 
     func photosChosen() throws -> String? { try photoState("chosen") }
-    func putPhotosChosen(_ value: String?, gate: FamilyCopyGate) throws {
-        // Off: nothing that waits is finished any more, whatever is chosen next. In one step, for the app may end right after it.
-        let place = try value == nil ? photoState("goes to") : nil
+    /* `more`: more is backed up than before (`photosAnew`). */
+    func putPhotosChosen(_ value: String?, more: Bool = false, gate: FamilyCopyGate) throws {
+        // Off: nothing that waits is finished any more, whatever is chosen next, a choice still on its way is over (`photosChoose`),
+        // and the record has to hear of it. In one step, for the app may end right after it.
         try keepingPhotos(gate) {
-            guard value == nil else { return says("chosen", value!) }
-            return run("DELETE FROM photos_state WHERE name = 'chosen'", bind: [])
-                && exec("UPDATE photos_waiting SET record = json_set(record, '$.left', json('true')) WHERE json_valid(record)") && (place.map(chosenAnew) ?? true)
+            guard value == nil else { return says("chosen", value!) && (!more || looksAnew()) }
+            // The list of a choice that is still on its way stays until the next one.
+            return run("DELETE FROM photos_state WHERE name = 'chosen'", bind: []) && counts(Self.offs) && says("owes the record", "1")
+                && exec("UPDATE photos_waiting SET record = json_set(record, '$.left', json('true')) WHERE json_valid(record)")
+                && holds("goes to") { $0.map(chosenAnew) ?? true }
         }
     }
     /* The photos that were on the phone as backup was turned on (`PhotoList.older`). */
@@ -382,32 +424,86 @@ final class Mirror: AccountDatabase {
         }
         return Dictionary(rows) { first, _ in first }
     }
+    /*
+     * The person is about to choose this place, and these are the photos it is about (`PhotoList.keepOlder`). That it may be the
+     * next is written with them, before anybody hears of the choice: the server may take it and the app end before it hears so.
+     * One that was to be the next before that never came to be.
+     */
     func putPhotosOlder(_ all: [PhotoRef], off: Bool, at place: PhotoTarget, gate: FamilyCopyGate) throws {
+        let now = Self.named(place)
         try keepingPhotos(gate) {
-            run("DELETE FROM photos_older WHERE space = ? AND folder = ?", bind: [place.space, place.folder])
+            forgetsNext(but: now) && says(Self.next, now) && run("DELETE FROM photos_state WHERE name = ?", bind: [Self.along]) && run("DELETE FROM photos_older WHERE space = ? AND folder = ?", bind: [place.space, place.folder])
                 && all.allSatisfy { run("INSERT OR REPLACE INTO photos_older (space, folder, photo, role, off) VALUES (?, ?, ?, ?, ?)", bind: Self.one($0, place) + [off ? 1 : 0]) }
                 && says(Self.olderAt(place), "1")
         }
     }
-    private static func olderAt(_ place: PhotoTarget) -> String { "older \(place.space) \(place.folder)" }
+    private static func named(_ place: PhotoTarget) -> String { "\(place.space) \(place.folder)" }
+    private static func olderAt(_ place: PhotoTarget) -> String { "older \(named(place))" }
+    /* The place the person chose, until the record is known to say so. */
+    private static let next = "goes to next"
+    /* What that is about went along already with where the record was moved to. */
+    private static let along = "goes to next along"
+    /* What was to be the next place and never came to be, unless it is this one, or backup goes there now. Read in the step that writes. */
+    private func forgetsNext(but now: String) -> Bool {
+        holds("goes to") { last in holds(Self.next) { next in next == nil || next == now || next == last || forgetsOlder(next!) } }
+    }
+    private func forgetsOlder(_ place: String) -> Bool {
+        run("DELETE FROM photos_older WHERE space || ' ' || folder = ?", bind: [place]) && run("DELETE FROM photos_state WHERE name = ?", bind: ["older \(place)"])
+    }
     func photosOlder(_ some: [PhotoRef], at place: PhotoTarget) throws -> [PhotoRef: Bool] {
         try some.reduce(into: [:]) { all, photo in
             all[photo] = try photos("SELECT off FROM photos_older WHERE \(Self.onePhoto)", bind: Self.one(photo, place)) { sqlite3_column_int($0, 0) != 0 }.first
         }
     }
-    /* Backup goes to this place from now on (`PhotoList.follows`). */
-    func photosFollow(to place: PhotoTarget, gate: FamilyCopyGate) throws {
-        let now = "\(place.space) \(place.folder)", last = try photoState("goes to"), said = try photoState(Self.olderAt(place)) != nil
-        if last == now { return }
-        let from = last?.split(separator: " ").map(String.init) ?? []
+    /* The place the last pass went to, or the last choice. */
+    func photosGoTo() throws -> String? { try photoState("goes to") }
+    /*
+     * Backup goes to this place now, by the record (`PhotoList.follows`). False, and nothing is changed, where another pass or a
+     * choice changed that since it was `was`: what was read of the record before then may be older.
+     */
+    func photosFollow(to place: PhotoTarget, was: String?, gate: FamilyCopyGate) throws -> Bool {
+        let now = Self.named(place)
+        var stands = false
         try keepingPhotos(gate) {
-            if from.count == 2, !said {
-                guard run("DELETE FROM photos_older WHERE space = ? AND folder = ?", bind: [place.space, place.folder]),
-                      run("UPDATE photos_older SET space = ?, folder = ? WHERE space = ? AND folder = ?", bind: [place.space, place.folder] + from),
-                      run("DELETE FROM photos_state WHERE name = ?", bind: ["older \(from[0]) \(from[1])"]), says(Self.olderAt(place), "1") else { return false }
-            }
+            // Read here: another pass's own connection writes between two steps, and never within one.
+            guard let states = checkedQuery("SELECT name, value FROM photos_state WHERE name IN ('goes to', ?, ?, ?)", bind: [Self.next, Self.along, Self.olderAt(place)], row: { (text($0, 0), text($0, 1)) }) else { return false }
+            let all = Dictionary(uniqueKeysWithValues: states), last = all["goes to"], next = all[Self.next]
+            stands = last == was
+            // A choice that is on its way there stays what it was.
+            if !stands || last == now { return true }
+            /*
+             * Another device moved it. What was left out, or is still asked about, comes along. So does what a choice is about that
+             * nobody heard the end of, once: the record may have had it before it was moved. But its list stays its own as well,
+             * until its answer is in or the person chooses again, for that may be any moment now.
+             */
+            if next != now {
+                // Chosen here once, it has answers of its own, and what they don't name may have had a yes: asked, and not left out.
+                let answered = all[Self.olderAt(place)] != nil, along = all[Self.along] == nil ? next : nil
+                guard run("""
+                    INSERT INTO photos_older (space, folder, photo, role, off)
+                    SELECT ?1, ?2, photo, role, CASE WHEN ?3 AND NOT EXISTS (SELECT 1 FROM photos_older own WHERE own.space = ?1 AND own.folder = ?2 AND own.photo = its.photo AND own.role = its.role) THEN 0 ELSE max(off) END
+                    FROM photos_older its WHERE space || ' ' || folder IN (?4, ?5) GROUP BY photo, role
+                    ON CONFLICT (space, folder, photo, role) DO UPDATE SET off = max(off, excluded.off)
+                    """, bind: [place.space, place.folder, answered ? 1 : 0, last ?? "", along ?? ""]), last == nil || last == next || forgetsOlder(last!) else { return false }
+                guard next == nil || says(Self.along, "1"), says(Self.olderAt(place), "1") else { return false }
+            } else if !run("DELETE FROM photos_state WHERE name = ?", bind: [Self.next]) { return false }
             return says("goes to", now)
         }
+        return stands
+    }
+    /*
+     * The person's choice, once the record has it: what it is, where it goes and that nothing is owed, in one step. `offs`: what
+     * `photosOffs` said as they made it. False, and nothing is changed, where backup was turned off since: that came after.
+     */
+    func photosChoose(_ value: String, at place: PhotoTarget, offs: Int? = nil, gate: FamilyCopyGate) throws -> Bool {
+        let now = Self.named(place)
+        var stands = true
+        try keepingPhotos(gate) {
+            guard let its = checkedQuery("SELECT CAST(value AS INTEGER) FROM photos_state WHERE name = ?", bind: [Self.offs], row: { Int(sqlite3_column_int64($0, 0)) }) else { return false }
+            stands = offs == nil || offs == its.first ?? 0
+            return !stands || forgetsNext(but: now) && says("goes to", now) && says("chosen", value) && run("DELETE FROM photos_state WHERE name IN (?, 'owes the record')", bind: [Self.next])
+        }
+        return stands
     }
     func photosNotOlder(_ some: [PhotoRef], at place: PhotoTarget, gate: FamilyCopyGate) throws {
         try keepingPhotos(gate) { some.allSatisfy { run("DELETE FROM photos_older WHERE \(Self.onePhoto)", bind: Self.one($0, place)) } }
@@ -426,9 +522,27 @@ final class Mirror: AccountDatabase {
 
     /* What the last run of a library to a place found, as `PhotoList` puts it; nil takes it off. */
     func photosSeen(at place: PhotoTarget, of source: String) throws -> String? { try photoState("seen \(place.space) \(place.folder) \(source)") }
-    func putPhotosSeen(_ value: String?, at place: PhotoTarget, of source: String, gate: FamilyCopyGate) throws {
+    /* `anew`: what `photosAnew` said as the photos were listed. If it says another by now, there are more than were looked at. */
+    func putPhotosSeen(_ value: String?, at place: PhotoTarget, of source: String, anew: String?, gate: FamilyCopyGate) throws {
         let name = "seen \(place.space) \(place.folder) \(source)"
-        try keepingPhotos(gate) { if let value { says(name, value) } else { run("DELETE FROM photos_state WHERE name = ?", bind: [name]) } }
+        try keepingPhotos(gate) {
+            guard let value else { return run("DELETE FROM photos_state WHERE name = ?", bind: [name]) }
+            guard let now = checkedQuery("SELECT value FROM photos_state WHERE name = ?", bind: [Self.anew], row: { text($0, 0) }) else { return false }
+            return says(name, value) && (now.first == anew || unfinished("= ?", name))
+        }
+    }
+    /* Another word each time more is to be backed up than before. */
+    func photosAnew() throws -> String? { try photoState(Self.anew) }
+    private static let anew = "looks anew"
+    /* Nothing is called backed up until a run has looked at it all. */
+    private func looksAnew() -> Bool { says(Self.anew, UUID().uuidString) && unfinished("LIKE ? || '%'", "seen ") }
+    private func unfinished(_ which: String, _ name: String) -> Bool {
+        run("UPDATE photos_state SET value = json_remove(json_set(value, '$.whole', json('false')), iif(json_extract(value, '$.end') = 'through', '$.end', '$.none')) WHERE name \(which) AND json_valid(value)", bind: [name])
+    }
+    /* The question the phone last showed a notice of (`BackupDesk.pass`). */
+    func photosNoticed() throws -> String? { try photoState("noticed") }
+    func putPhotosNoticed(_ value: String?, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { if let value { says("noticed", value) } else { run("DELETE FROM photos_state WHERE name = 'noticed'", bind: []) } }
     }
     /* When the last one this phone sent there landed, as `PhotoList` puts it. */
     func photosLanded(at place: PhotoTarget) throws -> String? { try photoState("landed \(place.space) \(place.folder)") }

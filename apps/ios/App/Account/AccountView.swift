@@ -78,8 +78,9 @@ struct SettingsAtWork: ViewModifier {
         content
             .twoStepSheets(stack.twoStep, email: model.user?.email ?? "", store: store)
             .onChange(of: store.route, initial: true) { _, link in openTrash(link) }
-            .onChange(of: stack.onScreen) { _, _ in openTrash(store.route); openFamily(store.familyToOpen); openDevices(PhonePush.shared.opening) }
+            .onChange(of: stack.onScreen) { _, _ in openTrash(store.route); openFamily(store.familyToOpen); openDevices(PhonePush.shared.opening); openBackup(TransferNotices.shared.opening) }
             .onChange(of: PhonePush.shared.opening, initial: true) { _, target in openDevices(target) }
+            .onChange(of: TransferNotices.shared.opening, initial: true) { _, target in openBackup(target) }
             .onChange(of: store.familyToOpen, initial: true) { _, route in openFamily(route) }
             // Notifications: read on appearing and whenever HushOS comes back (from the phone's settings, the switch follows what iOS allows).
             .task(id: watch) { if scenePhase == .active, stack.open { await stack.notifications.load() } }
@@ -111,6 +112,13 @@ struct SettingsAtWork: ViewModifier {
         guard stack.onScreen, target == .devices else { return }
         PhonePush.shared.opening = nil
         stack.show(SettingsRoute.devices)
+    }
+
+    /* A tapped notice of photo backup. */
+    private func openBackup(_ target: TransferNotices.Target?) {
+        guard stack.onScreen, target == .backup else { return }
+        TransferNotices.shared.opening = nil
+        if PhotoBackup.open { stack.show(SettingsRoute.photos) }
     }
 
     private func openTrash(_ link: AppLink?) {

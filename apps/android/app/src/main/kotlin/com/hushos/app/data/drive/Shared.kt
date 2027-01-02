@@ -40,6 +40,7 @@ object Shared {
     private const val UPDATES_OWED = "updates-owed"
     private const val PHOTO_LIST = "photo-list"
     private const val PHOTO_BACKUP = "photo-backup"
+    private const val PHOTO_WEEK = "photo-backup-week"
     private const val LOCK_AFTER = "lock-after"
 
     /*
@@ -260,7 +261,7 @@ object Shared {
      */
     fun clearAccount(context: Context): Boolean {
         com.hushos.app.data.vault.SavedHere.forget()
-        val gone = runCatching { prefs(context).edit().remove(SESSION).remove(DEVICE).remove(DEVICE_IDENTITY).remove(PHOTO_LIST).remove(PHOTO_BACKUP).remove(LOCK_AFTER).commit() }.getOrDefault(false)
+        val gone = runCatching { prefs(context).edit().remove(SESSION).remove(DEVICE).remove(DEVICE_IDENTITY).remove(PHOTO_LIST).remove(PHOTO_BACKUP).remove(PHOTO_WEEK).remove(LOCK_AFTER).commit() }.getOrDefault(false)
         AppLock.forget()
         FilesRoots.changed(context)
         return gone
@@ -306,9 +307,23 @@ object Shared {
         }
     }
 
+    /*
+     * When `userId` is to hear that photo backup hasn't got to its end for a week (`PhotoBackup.wentThrough`). Null: not at all.
+     * Throws `StoreUnread` where the store doesn't answer. What is there and makes no date never will: the next whole pass sets one.
+     */
+    fun photoWeek(context: Context, userId: String): Long? =
+        try { prefs(context).getString(PHOTO_WEEK, null) } catch (_: Exception) { throw StoreUnread() }?.split(" ")?.takeIf { it[0].equals(userId, ignoreCase = true) }?.getOrNull(1)?.toLongOrNull()
+    /* False when the disk didn't take it, and then what was there stands: the store says what it was told before the disk has it. */
+    fun writePhotoWeek(context: Context, userId: String, at: Long?): Boolean {
+        val before = try { prefs(context).getString(PHOTO_WEEK, null) } catch (_: Exception) { return false }
+        fun put(its: String?) = prefs(context).edit().apply { if (its == null) remove(PHOTO_WEEK) else putString(PHOTO_WEEK, its) }.commit()
+        val now = at?.let { "$userId $it" }
+        return now == before || runCatching { put(now) }.getOrDefault(false) || runCatching { put(before) }.let { false }
+    }
+
     /* What this phone keeps of photo backup outside the mirror. */
     fun clearPhotos(context: Context) {
-        runCatching { prefs(context).edit().remove(PHOTO_LIST).remove(PHOTO_BACKUP).commit() }
+        runCatching { prefs(context).edit().remove(PHOTO_LIST).remove(PHOTO_BACKUP).remove(PHOTO_WEEK).commit() }
         runCatching { com.hushos.app.data.photos.PickedFolder.release(context, but = emptyList()) }
     }
 

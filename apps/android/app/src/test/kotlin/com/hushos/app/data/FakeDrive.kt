@@ -1065,9 +1065,10 @@ class FakeDrive : AutoCloseable {
             val (status, answer) = if (begins) {
                 if (folder == null) return 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
                 if (trashed) return@map refused("trashed")
-                if (!opens(folder.id, body.getString("audience"))) return@map refused("audience-changed", JSONObject().put("audience", JSONArray(audiences[folder.id].orEmpty())))
+                // Whoever asks by now: one that was begun before is named all the same.
                 val before = uploads.entries.firstOrNull { it.value.body.getString("versionId") == id }?.key
                 if (before != null) ok(JSONObject().put("upload", JSONObject().put("id", before)).put("parts", JSONArray()))
+                else if (!opens(folder.id, body.getString("audience"))) return@map refused("audience-changed", JSONObject().put("audience", JSONArray(audiences[folder.id].orEmpty())))
                 else route("POST", "drive/uploads", emptyMap(), JSONObject(file.toString()).put("workspaceId", body.getString("workspaceId"))
                     .put("node", JSONObject(file.getJSONObject("node").toString()).put("parentId", folder.id)), linkToken)!!
                     .also { (status, begun) -> if (status == 200) batched += begun.getJSONObject("upload").getString("id") }

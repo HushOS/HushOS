@@ -66,7 +66,8 @@ struct WaitingBackup: Codable, Sendable {
  * What the phone keeps of a large video on its way (docs/photos-design.md 3.8). `parts`: the hash of each and the small picture,
  * sealed (`LargeBackup`). The photo as it was read, so that it isn't read whole again to go on with it (`PhotoFinder.remember`).
  * `source`: of its library (`PhotoLibrary.source`), since another one can't say that it is gone. `etags`: of the parts that are at
- * the server, from the first on. `wave`: how many after those were given to the system.
+ * the server, from the first on; `apart`: of those that are there behind a gap, by their numbers, for the system lost one before
+ * them. `wave`: how many of the others were given to the system (`next`).
  */
 struct LargeWaiting: Codable, Equatable, Sendable {
     let parts: Data
@@ -76,9 +77,26 @@ struct LargeWaiting: Codable, Equatable, Sendable {
     let blanked: Bool
     let source: String
     var etags: [String] = []
+    var apart: [Int: String]? = nil
     var wave = 0
 
     var photo: PhotoRef { PhotoRef(id: id) }
+    /* How many parts are at the server. */
+    var there: Int { etags.count + (apart?.count ?? 0) }
+    /* The numbers of the first `count` parts that aren't. */
+    func next(_ count: Int) -> [Int] {
+        var some: [Int] = [], part = etags.count + 1
+        while some.count < count {
+            if apart?[part] == nil { some.append(part) }
+            part += 1
+        }
+        return some
+    }
+    mutating func take(_ parts: [Int: String]) {
+        var all = (apart ?? [:]).merging(parts) { $1 }
+        while let next = all.removeValue(forKey: etags.count + 1) { etags.append(next) }
+        apart = all.isEmpty ? nil : all
+    }
 }
 
 /*
@@ -164,7 +182,26 @@ struct PhotoList {
     func wait(_ photo: WaitingBackup) throws {
         try mirror.putPhotoWaiting(photo.upload.id, String(decoding: JSONEncoder().encode(photo), as: UTF8.self), gate: gate)
     }
-    func waited(_ uploadId: String) throws { try mirror.photoWaited(uploadId, gate: gate) }
+    /* `alone`: to this place, as the picture of a Live Photo that went without its video. */
+    func waited(_ uploadId: String, alone place: PhotoTarget? = nil) throws { try mirror.photoWaited(uploadId, alone: place, gate: gate) }
+    /* How many went so. */
+    func alone(at place: PhotoTarget) throws -> Int { try mirror.photosAlone(at: place) }
+
+    /* The requests that begin photos whose uploads aren't all on this list, or may not be (`UnheardBegin`). One that can't be read is over: the server lets go of those by itself. */
+    func asks() throws -> [UnheardBegin] {
+        try mirror.photosAsks().compactMap { id, record in
+            if let one = try? JSONDecoder().decode(UnheardBegin.self, from: Data(record.utf8)) { return one }
+            try settled(id)
+            return nil
+        }
+    }
+    func ask(_ asked: UnheardBegin) throws { try mirror.putPhotosAsk(asked.id, String(decoding: JSONEncoder().encode(asked), as: UTF8.self), gate: gate) }
+    /* The answer named everything it began. Until that is on the list too (`answeredListed`), it may be needed all the same. */
+    func answered(_ id: String) throws { try mirror.photosAskAnswered(id, gate: gate) }
+    /* As a run begins: what was answered by now and isn't over is to be asked about, whatever this run lists. */
+    func answeredUnlisted() throws { try mirror.photosAsksUnlisted(gate: gate) }
+    func answeredListed() throws { try mirror.photosAsksListed(gate: gate) }
+    func settled(_ id: String) throws { try mirror.photosAskOver(id, gate: gate) }
 
     func choice(of place: PhotoTarget) throws -> Int { try mirror.photosChoice(of: place) }
 
@@ -219,21 +256,34 @@ struct PhotoList {
 
     /* What the person chose for this phone (`BackupChoice`); nil while backup is off. Throws where it can't be read: that is no word of theirs, and nothing is let go of for it. */
     func chosen() throws -> BackupChoice? { try mirror.photosChosen().map { try JSONDecoder().decode(BackupChoice.self, from: Data($0.utf8)) } }
-    func choose(_ choice: BackupChoice?) throws { try mirror.putPhotosChosen(choice.map { try String(decoding: JSONEncoder().encode($0), as: UTF8.self) }, gate: gate) }
+    /* `more`: more is backed up by it than before. Nothing is called backed up then until a run has looked, whatever one says that began before. */
+    func choose(_ choice: BackupChoice?, more: Bool = false) throws { try mirror.putPhotosChosen(choice.map { try String(decoding: JSONEncoder().encode($0), as: UTF8.self) }, more: more, gate: gate) }
+    /* Read before the choice that the photos are listed by, and given back with what was found of them (`keepSeen`). */
+    func anew() throws -> String? { try mirror.photosAnew() }
 
     /*
      * The photos that were on the phone as backup to a folder was turned on (docs/photos-design.md 3.2), where the person has to
-     * say first whether those HushOS hasn't got are to go up: false. True: she said no, or wanted only what comes from then on.
+     * say first whether those HushOS hasn't got are to go up: false. True: they said no, or wanted only what comes from then on.
      * By the photo and no date: one that came later may be old, and one that was edited later is still one of these.
      */
     func older(at place: PhotoTarget) throws -> [PhotoRef: Bool] { try mirror.photosOlder(at: place) }
     /* Of these alone: a run asks for each few it takes up, of a list that may have 50,000. */
     func older(_ some: [PhotoRef], at place: PhotoTarget) throws -> [PhotoRef: Bool] { try mirror.photosOlder(some, at: place) }
     /*
-     * The place a pass goes to now. One nobody chose on this phone is the folder it went to before, which another device moved to
-     * another drive: what was said of the older photos there goes with it, or they would all go up.
+     * The place a pass goes to now, by the record it just read. One nobody chose on this phone is the folder it went to before,
+     * which another device moved to another drive: what was said of the older photos there goes with it, or they would all go up.
+     *
+     * `was`: what `goesTo` said before the record was read. False where it no longer is: a choice, or another pass, came between,
+     * and what was read may be older than that. Nothing is sent by it then; the record is read anew.
      */
-    func follows(_ place: PhotoTarget) throws { try mirror.photosFollow(to: place, gate: gate) }
+    func follows(_ place: PhotoTarget, was: String?) throws -> Bool { try mirror.photosFollow(to: place, was: was, gate: gate) }
+    func goesTo() throws -> String? { try mirror.photosGoTo() }
+    /* The person's choice, once the record has it. `offs`: what it was as they made the choice; false where backup was turned off since, and it stays off. */
+    @discardableResult func choose(_ choice: BackupChoice, at place: PhotoTarget, offs: Int? = nil) throws -> Bool {
+        try mirror.photosChoose(String(decoding: JSONEncoder().encode(choice), as: UTF8.self), at: place, offs: offs, gate: gate)
+    }
+    func offs() throws -> Int { try mirror.photosOffs() }
+    /* Before the record is asked to take that choice: with no answer to that, a later pass finds what it was about (`follows`). */
     func keepOlder(_ photos: [PhotoRef], off: Bool, at place: PhotoTarget) throws { try mirror.putPhotosOlder(photos, off: off, at: place, gate: gate) }
     /* Those that are in HushOS, or were: nobody left them out. */
     /* Whether the backup record may still name this phone though backup is off here. */
@@ -257,9 +307,12 @@ struct PhotoList {
 
     /* What the runs of a library to a place found (`BackupWatch`); nil: nothing is said of it any more, or a later version wrote it. */
     func seen(at place: PhotoTarget, of source: String) throws -> BackupSeen? { try mirror.photosSeen(at: place, of: source).flatMap { try? JSONDecoder().decode(BackupSeen.self, from: Data($0.utf8)) } }
-    func keepSeen(_ seen: BackupSeen?, at place: PhotoTarget, of source: String) throws {
-        try mirror.putPhotosSeen(seen.map { try String(decoding: JSONEncoder().encode($0), as: UTF8.self) }, at: place, of: source, gate: gate)
+    func keepSeen(_ seen: BackupSeen?, at place: PhotoTarget, of source: String, anew: String?) throws {
+        try mirror.putPhotosSeen(seen.map { try String(decoding: JSONEncoder().encode($0), as: UTF8.self) }, at: place, of: source, anew: anew, gate: gate)
     }
+    /* The question the phone last showed a notice of. */
+    func noticed() throws -> String? { try mirror.photosNoticed() }
+    func notice(_ question: String?) throws { if try noticed() != question { try mirror.putPhotosNoticed(question, gate: gate) } }
     /* Those of these files that no longer are there as they were sent. One edited since is not among them: HushOS lacks an earlier picture of it. */
     func lostOnes(at place: PhotoTarget, among here: Set<PhotoRef>) throws -> [PhotoRef: PhotoLoss] { try mirror.photosLostOnes(at: place, edited: false, among: here) }
     /* Where the photos of this place stand by what the phone knows, before anybody looks. One that is new, or goes up again, waits. */
@@ -276,13 +329,29 @@ struct PhotoList {
             return [.mayBeThere, .waits, .compares, .hidden].first(where: stands.contains) ?? .inHushOS
         }
     }
+    /*
+     * Of files the library can't list just now, `but` those it did, the photos that wait for the person's answer, for the sending
+     * after their yes, or to be compared. They are there all the same, and with one of them not all is backed up.
+     */
+    func apart(_ there: [PhotoRef], but listed: [PickedPhoto], at place: PhotoTarget, of source: String) throws -> [PhotoRef: BackupStands] {
+        let ids = Set(there.map(\.id)).subtracting(listed.map(\.photo.id))
+        var all: [PhotoRef: BackupStands] = [:]
+        // Whether it has an original besides, nobody can say until Photos names its files.
+        for (one, off) in try older(at: place) where !off && ids.contains(one.id) && (Its.of(one.id).1 == .now || !ids.contains(Its.of(one.id).0)) { all[PhotoRef(id: one.id)] = .compares }
+        // Of a Live Photo each half is asked about by itself.
+        for (one, yes) in try mirror.photosAsked(at: place, of: source) where ids.contains(one.photo.id) && all[PhotoRef(id: one.photo.id)] != .mayBeThere { all[PhotoRef(id: one.photo.id)] = yes ? .waits : .mayBeThere }
+        for (id, record) in try mirror.photosHeld(at: place) where ids.contains(id) {
+            if let its = Self.held(record), its.source == source { all[PhotoRef(id: id)] = its.anyway ? .waits : its.unread ? .placeUnread(its.asks) : .placeInVideo(its.asks) }
+        }
+        return all
+    }
     /* When the last photo landed there, sent by this phone. */
     func lastLanded(at place: PhotoTarget) throws -> Date? { try mirror.photosLanded(at: place).flatMap(Double.init).map(Date.init(timeIntervalSince1970:)) }
     func landed(at place: PhotoTarget, _ at: Date) throws { try mirror.putPhotosLanded("\(at.timeIntervalSince1970)", at: place, gate: gate) }
     /* The large videos of these libraries on their way there, by the parts the server has. */
     func large(at place: PhotoTarget, of sources: [String]) throws -> BackupLarge? {
         let all = try waiting().filter { $0.left != true && $0.large.map { sources.contains($0.source) } == true && $0.upload.space.lowercased() == place.space && $0.upload.folder.lowercased() == place.folder }
-        return all.isEmpty ? nil : BackupLarge(videos: all.count, sent: all.reduce(0) { $0 + min(UInt64($1.large?.etags.count ?? 0) * PhotoParts.bytes, $1.size) }, size: all.reduce(0) { $0 + $1.size })
+        return all.isEmpty ? nil : BackupLarge(videos: all.count, sent: all.reduce(0) { $0 + min(UInt64($1.large?.there ?? 0) * PhotoParts.bytes, $1.size) }, size: all.reduce(0) { $0 + $1.size })
     }
     /* The Live Photos held back that nobody said yes to yet: by which of the two doubts there is. */
     func heldBack(at place: PhotoTarget, of sources: [String], unread: Bool) throws -> [PhotoRef: HeldBackup] {
@@ -299,4 +368,23 @@ struct PhotoList {
     func keyed(_ fingerprint: String) -> String {
         base64urlEncode(bytes: Data(HMAC<SHA256>.authenticationCode(for: Data(fingerprint.utf8), using: key)))
     }
+}
+
+/* The choice as the disk has it now, for whoever asks from any thread, over a connection of its own. */
+final class KeptChoice: @unchecked Sendable {
+    private let lock = NSLock()
+    private let list: PhotoList
+    init(_ list: sending PhotoList) { self.list = list }
+    func now() throws -> BackupChoice? { try lock.withLock { try list.chosen() } }
+    func choice(of place: PhotoTarget) throws -> Int { try lock.withLock { try list.choice(of: place) } }
+    /* From now on, and not from the first pass: another device may move the folder before one can begin. */
+    func choose(_ choice: BackupChoice, at place: PhotoTarget, offs: Int) throws { guard try lock.withLock({ try list.choose(choice, at: place, offs: offs) }) else { throw TurnedOff() } }
+    func stands(_ offs: Int) throws { guard try lock.withLock({ try list.offs() }) == offs else { throw TurnedOff() } }
+    /* Backup was turned off after the choice was made. */
+    struct TurnedOff: Error {}
+    var notes: BackupNotes {
+        BackupNotes(asked: { [self] one in try lock.withLock { try list.ask(one) } }, answered: { [self] id in try lock.withLock { try list.answered(id) } })
+    }
+    /* The record is written. Chosen again meanwhile, it owes nothing either. */
+    func told() throws { try lock.withLock { try list.owes(false) } }
 }
