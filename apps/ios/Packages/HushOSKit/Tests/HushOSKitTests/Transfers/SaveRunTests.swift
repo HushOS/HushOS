@@ -145,7 +145,7 @@ actor FakeWriter: SaveRunWriter {
         folderEpochs.append(folder.node.keyEpoch)
         if full > 0 {
             full -= 1
-            throw MakingRoom(status: 503, body: ["code": "unavailable", "data": ["retryInSeconds": 5]])!
+            throw MakingRoom(status: 503, body: ["code": "unavailable", "message": "HushOS is making room.", "data": ["retryInSeconds": 5]])!
         }
         let nodeId = replacing?.id ?? "node-\(n)"
         open.insert("up-\(n)")

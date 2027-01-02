@@ -62,7 +62,7 @@ extension OnFakeDrive {
         _ = try await vault.listChildren(of: server.b)
         let asked = full(server, 1, at: "uploads")
         guard case .makingRoom = try await look(vault, content, in: server.b, again: false) else { Issue.record("didn't wait"); return }
-        try happen(meanwhile, server, vault)
+        try await happen(meanwhile, server, vault)
         if meanwhile == .keyChanged {
             guard case .sealed = try await look(vault, content, in: server.b, again: true) else { Issue.record("not sealed"); return }
             let node = try #require(server.begins.last?["node"] as? [String: Any])
@@ -73,12 +73,16 @@ extension OnFakeDrive {
         }
     }
 
-    private func happen(_ meanwhile: Meanwhile, _ server: FakeDrive, _ vault: Vault) throws {
+    private func happen(_ meanwhile: Meanwhile, _ server: FakeDrive, _ vault: Vault) async throws {
         switch meanwhile {
         case .signedOut: vault.close()
         case .trashed: server.locked { _ = server.trashed.insert(server.b) }
         case .keyChanged: try server.locked { try server.rekeyHeld(server.b) }
-        case .cancelled: withUnsafeCurrentTask { $0?.cancel() }
+        case .cancelled:
+            // As Cancel on its row does.
+            let pause = RoomPause()
+            pause.end()
+            try await pause.rest(60)
         }
     }
 
@@ -107,7 +111,7 @@ extension OnFakeDrive {
         let asked = full(server, 1, at: "copy")
         let drive = server
         let copying = Task { [self] in
-            try await vault.copy(server.f, to: server.b, room: RoomWait(rest: { _ in try happen(meanwhile, drive, vault) }, making: { told.add($0) }))
+            try await vault.copy(server.f, to: server.b, room: RoomWait(rest: { _ in try await happen(meanwhile, drive, vault) }, making: { told.add($0) }))
         }
         if meanwhile == .keyChanged {
             let copied = try await copying.value
@@ -144,6 +148,7 @@ extension OnFakeDrive {
     /* Fails if somebody who doesn't wait is kept waiting, or is told of a server in trouble. */
     @Test func withNobodyWaitingItIsSaid() async throws {
         let server = try FakeDrive(), vault = try await looks.launched(server), asked = full(server, 9, at: "copy")
+        _ = try await vault.listChildren(of: server.b)
         await #expect { _ = try await vault.copy(server.g, to: server.a) } throws: { $0.localizedDescription == "Making room. Try again in a few minutes." }
         #expect(asked.all.count == 1)
     }
@@ -151,6 +156,7 @@ extension OnFakeDrive {
     /* A copy whose answer was lost may be there. Fails if it is sent again once there is room. */
     @Test func aCopyWithoutAnAnswerIsNotSentAgain() async throws {
         let server = try FakeDrive(), vault = try await looks.launched(server), asked = full(server, 1, at: "copy")
+        _ = try await vault.listChildren(of: server.b)
         server.afterAnswer = { method, parts in if method == "POST", parts.last == "copy" { throw URLError(.networkConnectionLost) } }
         await #expect(throws: (any Error).self) { _ = try await vault.copy(server.g, to: server.a, room: RoomWait(rest: { _ in })) }
         #expect(asked.all.count == 2)
