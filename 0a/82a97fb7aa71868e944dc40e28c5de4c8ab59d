@@ -1,0 +1,43 @@
+apps/web/src/lib/editor/editor-marks.test.ts
+  s_4677cab5ae2f49::t_ea36e2b7711788 65-77
+apps/web/src/lib/editor/editor-marks.ts
+  s_5d14f88ca591db::t_10de60b1e5a386 51-55,59-60,62-64
+apps/web/src/lib/trust/looked-at.test.ts
+  s_4677cab5ae2f49::t_4a633ab0a5d004 280-281,290,295-310
+apps/web/src/lib/trust/looked-at.ts
+  s_4677cab5ae2f49::t_cec8c9ae4977a8 191,196
+packages/drive/src/act-wait.ts
+  s_4677cab5ae2f49::t_3b72eed8259ce9 20-21,39-40,50
+packages/drive/src/client.halves.test.ts
+  s_4677cab5ae2f49::t_2f69d5541600ca 466-492
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_d0dcf49af342bf 108,1692,4500-4501,4519-4520,4522-4523
+packages/drive/src/evidence.ts
+  s_4677cab5ae2f49::t_6455af1947ad6c 235-237
+packages/drive/src/record-writers.ts
+  s_4677cab5ae2f49::t_f739f292192e9f 177
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0a82a97fb7aa71868e944dc40e28c5de4c8ab59d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_5d14f88ca591db": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d42d-cf5f-7742-8540-fab91b076ee9",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
