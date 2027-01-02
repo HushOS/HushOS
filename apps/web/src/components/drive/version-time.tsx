@@ -100,7 +100,11 @@ export function VersionTimeSetting({ workspaceId }: { workspaceId: string }) {
             setPicked(null);
             if (!stands()) return;
             sayFailed(error);
-            if (!noAnswer(error)) dropRefused(queryClient.getQueryCache().find({ queryKey }));
+            if (!noAnswer(error)) {
+                // First what is on its way: a query that holds nothing would go on with it.
+                await queryClient.cancelQueries({ queryKey });
+                dropRefused(queryClient.getQueryCache().find({ queryKey }));
+            }
             return void queryClient.invalidateQueries({ queryKey });
         }
         if (!stands()) return setPicked(null);

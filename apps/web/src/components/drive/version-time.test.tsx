@@ -114,13 +114,24 @@ test.each([
     await pressed(left);
 });
 
-test('whoever may not see it any more keeps nothing of it', async () => {
-    await page('1 year');
+test('whoever may not see it any more keeps nothing of it, nor gets it from a read from before', async () => {
+    const queryClient = await page('1 year');
+    let answer: (time: VersionTimeView) => void = () => {};
     api.versionTime
         .mockRejectedValue(unanswered())
+        .mockReturnValueOnce(
+            new Promise((done) => {
+                answer = done;
+            }),
+        )
         .mockRejectedValueOnce(Object.assign(new Error('No.'), { code: 'not-found', status: 404 }));
+    void queryClient.invalidateQueries({ queryKey: ['time'] });
     press('10 years');
-    await waitFor(() => expect(screen.queryByRole('button', { name: '1 year' })).toBeNull());
+    const gone = () => expect(screen.queryByRole('button', { name: '1 year' })).toBeNull();
+    await waitFor(gone);
+    answer(time('1 year'));
+    await new Promise((done) => setTimeout(done, 20));
+    gone();
 });
 
 test('a read from before a choice, answered after it, says nothing any more', async () => {
