@@ -442,6 +442,8 @@ export type AreaRotationInput = {
      * key the rotation takes away.
      */
     documents: RotatedDocumentWire[];
+    /* The highest version of the folder's list of its links that the app kept (AddLinksAt.seen), where it has one. */
+    linksSeen?: number;
     /*
      * The root's shares and links, carried as a family's key change carries
      * them (docs/family-sharing-design.md 3): the rosters their records name
@@ -971,6 +973,9 @@ export type GroupRequests = {
     groupCloseDevice: { groupId: string; workspaceId?: string };
 };
 
+/* A folder's list of its links that opened, at this version (AreaRotationInput.linksSeen). */
+export type LinksRead = { workspaceId: string; version: number };
+
 export type GroupStaged = {
     outboxId: string;
     body: RosterCallBody;
@@ -983,6 +988,8 @@ export type GroupStaged = {
     replaced: ReplacedDocument[];
     /* What each rotated folder's root did with its shares and links (design 3). */
     carries: FamilyCarryReport[];
+    /* The folders' lists of their links that were opened for this, by version. */
+    linksRead: LinksRead[];
     /*
      * An admission's newcomer and the key commitment of the contact pin it was
      * built from (the outbox's `admits`; keyCommitment in ./pins).
@@ -1131,6 +1138,7 @@ export type GroupResults = {
         stagedEnvelope: string;
         replaced: ReplacedDocument[];
         carries: FamilyCarryReport[];
+        linksRead: LinksRead[];
     };
     groupDrop: { dropped: boolean };
     groupGrants: { grants: GrantWire[] };
@@ -2622,8 +2630,10 @@ export function createGroupSession(host: GroupHost) {
         carryChain: AcceptedRosters,
         /* Where what was done with the root's shares and links is reported. */
         carries: FamilyCarryReport[],
+        /* Where the lists of links that opened are reported. */
+        linksRead: LinksRead[],
     ): Promise<RotationWire> {
-        const { workspaceId, targetEpoch, root } = rotation;
+        const { workspaceId, targetEpoch, root, linksSeen = 0 } = rotation;
         const toVersion = fromVersion + 1;
         if (root.parentId !== workspaceId || root.parentKeyEpoch !== toVersion)
             throw new CryptoError('This is not the root of the family folder being rotated.');
@@ -2714,9 +2724,12 @@ export function createGroupSession(host: GroupHost) {
                         }
                 }
             } else {
-                const seen = (read: number) => host.linksSeen(workspaceId, read);
+                const seen = (read: number) =>
+                    host.linksSeen(workspaceId, Math.max(read, linksSeen));
                 const opened = await openOrReplace(document, fromKey, workspaceId, seen);
                 if (opened.replaced) replaced.push({ workspaceId, kind: document.kind });
+                else if (document.kind === ADD_LINKS_DOCUMENT)
+                    linksRead.push({ workspaceId, version: document.version });
                 text = opened.text;
             }
             documents.push({
@@ -4261,6 +4274,7 @@ export function createGroupSession(host: GroupHost) {
                 needsCheck,
                 replaced: parts.replaced,
                 carries: parts.carries,
+                linksRead: parts.linksRead,
                 admits,
                 invitation,
                 invited,
@@ -4403,6 +4417,7 @@ export function createGroupSession(host: GroupHost) {
         const rotations: RotationWire[] = [];
         const replaced: ReplacedDocument[] = [];
         const carries: FamilyCarryReport[] = [];
+        const linksRead: LinksRead[] = [];
         for (const rotation of input.rotations) {
             const workspaceId = rotation.workspaceId;
             const key = secrets.areaKeys.get(workspaceId)!;
@@ -4419,6 +4434,7 @@ export function createGroupSession(host: GroupHost) {
                     replaced,
                     stagedChain,
                     carries,
+                    linksRead,
                 ),
             );
         }
@@ -4435,7 +4451,7 @@ export function createGroupSession(host: GroupHost) {
             };
         }
         if (grants.length > 0) body.grants = grants;
-        return { body, replaced, carries };
+        return { body, replaced, carries, linksRead };
     }
     async function restage(
         input: GroupRequests['groupRestage'],
@@ -4479,6 +4495,7 @@ export function createGroupSession(host: GroupHost) {
             let body = input.body;
             const replaced: ReplacedDocument[] = [];
             const carries: FamilyCarryReport[] = [];
+            const linksRead: LinksRead[] = [];
             if (input.rebuild) {
                 const rebuilt = new Map<string, RotationWire>();
                 for (const rotation of input.rebuild.rotations) {
@@ -4505,6 +4522,7 @@ export function createGroupSession(host: GroupHost) {
                             replaced,
                             stagedChain,
                             carries,
+                            linksRead,
                         ),
                     );
                 }
@@ -4525,6 +4543,7 @@ export function createGroupSession(host: GroupHost) {
                 stagedEnvelope: input.stagedEnvelope,
                 replaced,
                 carries,
+                linksRead,
             };
         } finally {
             if (!kept) zeroSecrets(secrets);
