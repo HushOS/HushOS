@@ -660,7 +660,8 @@ extension OnFakeDrive {
             defer { phone.done() }
             try await phone.vault.keepFamilyGuard(family.groupId, pin, of: history)
             var ending = phone.guards
-            ending.signedIn = { phone.vault.close(); return false }
+            // Weakly: the vault holds this store.
+            ending.signedIn = { [weak vault = phone.vault] in vault?.close(); return false }
             await phone.vault.adopt(familyGuard: ending)
             let owed = await phone.vault.oweFamilyGuard(family.groupId)
             await phone.vault.familyGuardLeft(owed, pin, of: history)

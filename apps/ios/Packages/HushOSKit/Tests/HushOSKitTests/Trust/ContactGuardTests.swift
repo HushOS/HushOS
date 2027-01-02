@@ -1505,9 +1505,10 @@ extension OnFakeDrive {
                 let asked = HookLog<Bool>()
                 var store = phone.guardStore
                 let at = writes + 1
-                store.signedIn = {
+                // Weakly: the vault holds this store.
+                store.signedIn = { [weak vault = phone.vault] in
                     asked.add(true)
-                    if asked.all.count >= at { phone.vault.close() }
+                    if asked.all.count >= at { vault?.close() }
                     return asked.all.count < at
                 }
                 await phone.vault.adopt(guard: store)

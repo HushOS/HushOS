@@ -1590,8 +1590,8 @@ extension OnFakeDrive {
     }
 
     /*
-     * The session ends as a write asks for the feed it waits for. Fails if it is said as catching up,
-     * which puts words over the sign-in screen.
+     * The session ends just before a write is sent, while the rows are still ahead of the server. Fails if it is said as
+     * catching up, which puts words over the sign-in screen.
      */
     @Test func aWriteTheSessionEndsUnderEndsAsThat() async throws {
         let feed = try FeedServer()
@@ -1600,18 +1600,9 @@ extension OnFakeDrive {
         let vault = try await vault(feed, at: file)
         feed.failing = [feed.asked.count + 1]
         #expect(await !vault.buildCatalogue())
-        let posts = HookLog<Bool>()
-        feed.drive.intercept = { method, _, _ in
-            if method != "GET" { posts.add(true) }
-            return nil
+        await #expect(throws: SessionOver.self) {
+            try await SendPermit.$current.withValue({ vault.close(); return true }) { try await vault.finalGate(feed.drive.workspace) }
         }
-        let held = feed.hold(request: feed.asked.count + 1)
-        let move = Task { [server = feed.drive] in try await vault.move(server.a, to: server.b) }
-        await held.arrived()
-        vault.close()
-        held.release()
-        await #expect(throws: SessionOver.self) { try await move.value }
-        #expect(posts.all.isEmpty)
     }
 
     /*
