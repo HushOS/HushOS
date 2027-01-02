@@ -27,6 +27,7 @@ import com.hushos.app.data.vault.CopiedInPart
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.PasteBegun
 import com.hushos.app.data.vault.addedMeanwhile
+import com.hushos.app.data.vault.folderStayed
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.forgetWorkspaces
@@ -815,15 +816,17 @@ class MakingRoomTest {
             answers(*Array(4) { full() })
             assertEquals(402, assertThrows(ApiError::class.java) { vault.moveAcross(own, family.rootId, begun = begun) }.status)
             val added = if (folder) server.folder(into, "Diary").also { server.file(it, "Page.txt", "page".toByteArray()) } else server.file(into, "Diary", "diary".toByteArray())
+            if (within) server.file(into, "Notes", "notes".toByteArray())
             vault.list(own, fresh = true)
-            answers(*Array(4) { full() })
+            // The folder in it comes first: what didn't fit of that goes, what was added to it stays, and the rest still doesn't fit.
+            if (within) answers(null, null, full(), full()) else answers(*Array(4) { full() })
             assertEquals("$at: still no room", 402, assertThrows(ApiError::class.java) { vault.moveAcross(own, family.rootId, begun = begun) }.status)
-            assertEquals(addedMeanwhile("Diary"), assertThrows(Refused::class.java) { vault.moveAcross(own, family.rootId, begun = begun) }.message)
+            assertEquals(if (within) folderStayed("Sub", 2) else addedMeanwhile("Diary"), assertThrows(Refused::class.java) { vault.moveAcross(own, family.rootId, begun = begun) }.message)
             assertEquals(at, into to null, server.node(added).let { it.parentId to it.trashedAt })
             assertNull(at, server.node(own).trashedAt)
             val made = server.child(family.rootId, at).id
             assertEquals("$at: the rest went", listOf("A.txt", "B.txt", "Sub") to listOf("C.txt", "D.txt"), names(made) to names(server.child(made, "Sub").id))
-            assertEquals("$at: and nothing else stayed", if (within) listOf("Sub") to listOf("Diary") else listOf("Diary", "Sub") to emptyList<String>(), names(own) to names(server.child(own, "Sub").id))
+            assertEquals("$at: and nothing else stayed", if (within) listOf("Sub") to listOf("Diary", "Notes") else listOf("Diary", "Sub") to emptyList<String>(), names(own) to names(server.child(own, "Sub").id))
         }
     }
 
