@@ -370,8 +370,11 @@ class BackupDeskTest {
     @Test
     fun whatItWouldTakeIsNotCountedOnceItIsOver() {
         take("one", "two")
-        val vault = launched().also { it.close() }
+        val vault = launched()
+        var asked = 0
+        storage.onList = { if (++asked == 1) vault.close() }
         assertThrows(SessionEnded::class.java) { BackupDesk(app, ::phone) { vault }.takes(choice) }
+        assertEquals("asked of the folder", 1, asked)
     }
 
     /*

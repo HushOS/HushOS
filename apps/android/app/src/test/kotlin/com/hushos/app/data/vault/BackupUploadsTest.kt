@@ -146,7 +146,8 @@ class BackupUploadsTest {
         assertTrue(vault.dropUnheard {})
         assertEquals(emptyList<String>() to asked, list.asks().map { it.id } to posts("begin-batch"))
 
-        vault.mirror.photoRows { it.execSQL("DROP TABLE photos_state") }
+        // It can still be read there, as on a full disk.
+        vault.mirror.photoRows { it.execSQL("CREATE TRIGGER full BEFORE INSERT ON photos_state BEGIN SELECT RAISE(ABORT, 'full'); END") }
         assertEquals(listOf(BackupBegun.Stopped(BackupStop.LATER)), vault.beginBackup(place, emptyList(), listOf(photo("three")), choice = 0) {})
         assertEquals("asked for room unnoted", asked, posts("begin-batch"))
     }
@@ -167,6 +168,7 @@ class BackupUploadsTest {
         server.refusesInBatch = { id -> if (refused.isEmpty() || id in refused) "over-quota".also { refused += id } else null }
         val begun = begin(photo("one"), photo("two"))
         assertEquals(BackupBegun.Stopped(BackupStop.FULL), begun[0])
+        assertEquals("all were answered", 0, PhotoList(app, vault.mirror, server.userId).asks().size)
         val more = begin(photo("three")).single() as BackupBegun.Ready
         val sent = listOf(begun[1] as BackupBegun.Ready, more).map { vault.sendBackup(it, before = {}) }
         server.refusesInBatch = { id -> if (id == sent[0].uploadId) "frozen" else null }
