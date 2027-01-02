@@ -85,7 +85,7 @@ fun ExtractSheet(model: DriveViewModel, @Suppress("UNUSED_PARAMETER") state: Dri
                     is Extract.Progress.Files -> "${progress.done} of ${progress.of} files" to progress.done.toFloat() / progress.of.coerceAtLeast(1)
                     Extract.Progress.Saving -> "Saving" to 1f
                 }
-                Text(line)
+                Text(if (run.makingRoom) com.hushos.app.data.transfers.MakingRoom.WORDS else line)
                 LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
             }
             run.failure?.let { Text(it, color = alpine.danger) }

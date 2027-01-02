@@ -312,6 +312,8 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     // version, until one is made or the option is touched.
     var held by retain { mutableStateOf<ImageClean.Cleaned?>(null) }
     var cleaning by remember { mutableStateOf(false) }
+    // The cleaned copy waits until its drive has room for it.
+    var makingRoom by remember { mutableStateOf(false) }
     var replacing by retain { mutableStateOf<ReplaceAct?>(null) }
     // The file's changes, read once as that question opens and kept past a rotation and its answer: a version since then is none it
     // told of. Null until they are, and nothing is replaced then.
@@ -392,7 +394,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         val cleaned = replaced ?: run {
             val startedFrom = openedVersion ?: throw ImageConvertRefused("This file has no content yet.")
             cleaning = true
-            try { model.cleanForSharing(source, mode, startedFrom, askedAt).getOrThrow() } finally { cleaning = false }
+            try { model.cleanForSharing(source, mode, startedFrom, askedAt) { makingRoom = it }.getOrThrow() } finally { cleaning = false }
         }
         grant(cleaned.item, cleaned)
         // Done once: the next share from this sheet is of the item as it is now, unless asked again.
@@ -561,7 +563,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         Column(Modifier.fillMaxWidth().heightIn(min = 560.dp).verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S6)) {
             ShareHeader(model, state, item)
             // Switched on, it stays to be switched off, whatever became of the file since.
-            if (offered != null || clean) CleanOption(item, offered, clean, cleanMode, cleaning, locked = busy, onClean = { clean = it; held = null }, onMode = { cleanMode = it })
+            if (offered != null || clean) CleanOption(item, offered, clean, cleanMode, cleaning, makingRoom, locked = busy, onClean = { clean = it; held = null }, onMode = { cleanMode = it })
             if (familyGroup != null) Text("Your family can see what you share.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
                 modifier = Modifier.padding(start = AlpineSpace.S6, end = AlpineSpace.S6, bottom = AlpineSpace.S3))
             val picked = chosen
@@ -756,7 +758,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
  * or the original replaced and its earlier versions deleted after a confirmation. Says what the copy is called.
  */
 @Composable
-private fun CleanOption(item: Opened, plan: ImageClean.Plan?, clean: Boolean, mode: ImageClean.Mode, cleaning: Boolean, locked: Boolean,
+private fun CleanOption(item: Opened, plan: ImageClean.Plan?, clean: Boolean, mode: ImageClean.Mode, cleaning: Boolean, makingRoom: Boolean, locked: Boolean,
                         onClean: (Boolean) -> Unit, onMode: (ImageClean.Mode) -> Unit) {
     val alpine = Alpine.colors
     Row(
@@ -784,7 +786,7 @@ private fun CleanOption(item: Opened, plan: ImageClean.Plan?, clean: Boolean, mo
     )
     if (cleaning) Row(Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-        Text("Removing location and camera details", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
+        Text(if (makingRoom) com.hushos.app.data.transfers.MakingRoom.WORDS else "Removing location and camera details", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
             modifier = Modifier.padding(start = AlpineSpace.S3))
     }
 }

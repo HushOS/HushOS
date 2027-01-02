@@ -513,6 +513,75 @@ class ImageEditSaveTest {
         assertTrue(vault.keptPicture(drafts, photo) is PictureLookup.Absent)
     }
 
+    private fun noRoomYet(asked: () -> Unit = {}) {
+        server.extraRoutes = { method, segments, _, _ ->
+            if (method == "POST" && segments == listOf("drive", "uploads")) asked().let { 503 } to org.json.JSONObject().put("code", "unavailable").put("message", "HushOS is making room in this drive.")
+                .put("data", org.json.JSONObject().put("retryInSeconds", 600)) else null
+        }
+    }
+
+    /*
+     * A photo's save waits for room, which may take hours, as the person closes the editor or the app locks. Fails if either waits with it,
+     * if the changes are dropped or called saved, or if giving the wait up is called a failure.
+     */
+    @Test
+    fun aSaveThatWaitsForRoomHoldsUpNeitherCloseNorTheLock() {
+        val edit = editing()
+        val before = version()
+        // Closed before the server says so, then once it waits.
+        noRoomYet { edit.closeWhenSaved() }
+        edit.save()
+        eventually("the close came too early") { edit.closeAfter == true && edit.free }
+        edit.closeHandled()
+        noRoomYet()
+        edit.save()
+        eventually("it never waited: ${edit.failure}") { edit.makingRoom }
+        assertEquals(CloseStep.WAIT, edit.requestClose())
+        edit.closeWhenSaved()
+        eventually("the close waits for room") { edit.closeAfter == true && edit.free }
+        edit.closeHandled()
+        assertEquals("what is unsaved is asked about", CloseStep.ASK, edit.requestClose())
+        assertEquals(listOf(null, null, false), listOf(edit.failure, edit.status, edit.makingRoom))
+
+        edit.save()
+        eventually("it never waited again") { edit.makingRoom }
+        assertFalse(edit.keepNow())
+        eventually("the lock waits for room") { edit.keepNow() }
+        assertTrue(vault.keptPicture(drafts, photo) is PictureLookup.Found)
+        assertEquals(before, version())
+    }
+
+    /* The same for a text: closing it gives the wait up and keeps what was typed. */
+    @Test
+    fun aTextThatWaitsForRoomCanBeClosed() {
+        server.file(trip, "Notes.txt", "first".toByteArray())
+        val notes = vault.list(trip, fresh = true).rows.single { it.name == "Notes.txt" }
+        current = vault
+        scope = UnconfinedScopes.create()
+        val edit = com.hushos.app.ui.viewers.TextEdit(notes, RuntimeEnvironment.getApplication(), scope, vault, current = { current }, saved = {}, lane = lane).also { it.load() }
+        eventually("the editor never opened the text: ${edit.phase}") { edit.phase == com.hushos.app.ui.viewers.TextEdit.Phase.Editing }
+        edit.buffer.append(", second")
+        edit.markEdited()
+        noRoomYet()
+        edit.save()
+        eventually("it never waited: ${edit.failure}") { edit.makingRoom }
+        edit.closeWhenSaved()
+        eventually("the close waits for room") { edit.closeAfter == true && !edit.saving }
+        assertTrue("what is unsaved is asked about", edit.changed())
+        assertEquals(listOf(null, false), listOf(edit.failure, edit.makingRoom))
+        // The app lock has the draft, and doesn't wait either.
+        edit.closeHandled()
+        edit.save()
+        eventually("it never waited again") { edit.makingRoom }
+        edit.keepNow()
+        eventually("the lock waits for room") { !edit.saving && edit.keepNow() }
+        // Saved after all once there is room, in the same editor.
+        server.extraRoutes = null
+        edit.save()
+        eventually("it was never saved: ${edit.failure}") { !edit.changed() && !edit.saving }
+        assertEquals("first, second", String(bytesOf(notes.id)))
+    }
+
     /*
      * Replace and delete, confirmed over a photo as its question found it: one request, and the saved version is the only one.
      * Another device saved and put the photo's version back while the question was up: the save lands, nothing is deleted, and it

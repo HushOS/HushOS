@@ -4741,7 +4741,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
                              attributes: Map<String, String>, job: String, moveOf: MoveOf?, progress: (Float) -> Unit,
                              expected: Expected? = null, onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {},
                              result: Boolean = false, held: Opened? = null, editSession: EditSessionSave? = null): Opened {
-        val unused = if (job.isEmpty()) null else unusedNumbers.take("upload:$job")
+        // A queued job's tries by its key, a save's by the very bytes it sends again: nothing of a name is kept with the number.
+        val asksAgain = if (job.isNotEmpty()) "upload:$job" else when (plain) {
+            is Plain.InMemory -> "save:${System.identityHashCode(plain.bytes)}"
+            is Plain.Streamed -> "save:${System.identityHashCode(plain.stream)}"
+            else -> null
+        }
+        val unused = asksAgain?.let(unusedNumbers::take)
         var refusedForRoom: () -> Unit = {}
         // The folder written into: `held`, a save run's checked destination, as the very row it names (workspace and all),
         // never looked up again by id (which answers with the own Drive's row first); else the folder its id resolves to.
@@ -4822,7 +4828,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             if (!family) nodes.key(parent) ?: throw ApiError(500, "Open the containing folder first.")
             val stands = familyEpoch(ws)
             val epoch = unused?.ifFor(parent, stands) ?: newEpoch(ws, family)
-            if (job.isNotEmpty()) refusedForRoom = { unusedNumbers.keep("upload:$job", com.hushos.app.data.transfers.UnusedNumbers.Number(parent, stands, epoch)) }
+            if (asksAgain != null) refusedForRoom = { unusedNumbers.keep(asksAgain, com.hushos.app.data.transfers.UnusedNumbers.Number(parent, stands, epoch)) }
             val madeNode = IdField.NODE.mint(ws)
             nodeId = madeNode.id
             val made = newNodeKey(nodeId, parent, epoch, family)
@@ -5199,7 +5205,7 @@ internal sealed interface Plain {
     }
 
     /* Read once, in order, as the core inflates it: never held whole. */
-    class Streamed(private val stream: com.hushos.app.data.transfers.EntryStream, override val modified: Long) : Plain {
+    class Streamed(internal val stream: com.hushos.app.data.transfers.EntryStream, override val modified: Long) : Plain {
         override val size get() = stream.size
         override fun open(): Reader = object : Reader {
             override fun read(offset: Long, into: ByteArray) = stream.read(offset, into)

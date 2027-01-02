@@ -263,7 +263,7 @@ fun PdfPagesSheet(model: DriveViewModel, state: DriveState, files: List<Opened>,
             } }
             item { Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
                 run.progress?.takeIf { busy }?.let { (done, all) ->
-                    Text("Saving")
+                    Text(if (run.makingRoom) com.hushos.app.data.transfers.MakingRoom.WORDS else "Saving")
                     LinearProgressIndicator(progress = { done.toFloat() / all.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
                 }
                 run.failure?.let { Text(it, color = alpine.danger) }

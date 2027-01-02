@@ -5854,7 +5854,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * One PDF's run, held here and not by its sheet, so a rotation or a fold keeps it going and the sheet
      * finds it again: progress (images done of all), what to say when it failed or stopped, and done.
      */
-    data class PdfRun(val running: Boolean = false, val progress: Pair<Int, Int>? = null, val failure: String? = null, val done: Boolean = false)
+    /* `makingRoom`, here and in the runs below: a result waits until its drive has room for it, and the sheet says so. */
+    data class PdfRun(val running: Boolean = false, val progress: Pair<Int, Int>? = null, val failure: String? = null, val done: Boolean = false, val makingRoom: Boolean = false)
     private val _pdfRun = kotlinx.coroutines.flow.MutableStateFlow(PdfRun())
     val pdfRun: kotlinx.coroutines.flow.StateFlow<PdfRun> = _pdfRun
     private var pdfJob: kotlinx.coroutines.Job? = null
@@ -5878,7 +5879,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         _pdfRun.value = PdfRun(running = true, progress = 0 to order.size)
         val session = pdfSession
         pdfJob = viewModelScope.launch {
-            val said = makeImagesPdf(selection, order, size, margin, name) { done, all ->
+            val said = makeImagesPdf(selection, order, size, margin, name, { now -> if (session == pdfSession) _pdfRun.update { it.copy(makingRoom = now) } }) { done, all ->
                 if (session == pdfSession) _pdfRun.update { it.copy(progress = done to all) }
             }
             if (session == pdfSession) _pdfRun.value = PdfRun(failure = said, done = said == null)
@@ -5895,9 +5896,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (pdfJob?.isActive != true) _pdfRun.value = PdfRun()
     }
 
+    /* A tool's writer: its saves wait while the drive makes room, until Stop or the session's end. */
+    private fun writerWaiting(opening: Vault, making: (Boolean) -> Unit) =
+        com.hushos.app.data.transfers.VaultSaveWriter(opening, waits = com.hushos.app.data.transfers.RoomWait(making = making)) { Auth.storage(context) }
+
     /* Null once saved, else what to say; a cancel of the calling coroutine stops it and cleans up what was made. */
     private suspend fun makeImagesPdf(selection: List<Opened>, images: List<Opened>, size: com.hushos.core.PageSize, margin: Boolean,
-                                      name: String, progress: (Int, Int) -> Unit): String? {
+                                      name: String, making: (Boolean) -> Unit, progress: (Int, Int) -> Unit): String? {
         val opening = vault ?: return com.hushos.core.toolFailedMessage()
         if (!com.hushos.app.data.transfers.ImagesPdf.oneFolder(selection)) return com.hushos.app.data.transfers.ImagesPdf.MIXED_FOLDERS
         // The account session this run began under: a 401 ends it only while it is still the one in use.
@@ -5910,7 +5915,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         var stopped: com.hushos.app.data.transfers.SaveRunStopped? = null
         val result = runCatching {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
+                val writer = writerWaiting(opening, making)
                 val (folder, _) = writer.editTarget(selection.first())
                 val saved = com.hushos.app.data.transfers.ImagesPdf.make(writer, opening, com.hushos.app.data.transfers.SaveRunJournal.of(context), images, folder,
                     size, margin, name, memory, heap, progress, stopped = { stopped = it })
@@ -5955,7 +5960,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         _convertRun.value = PdfRun(running = true, progress = 0 to images.size)
         val session = convertSession
         convertJob = viewModelScope.launch {
-            val said = convertImages(images, format, longest, strip) { done, all ->
+            val said = convertImages(images, format, longest, strip, { now -> if (session == convertSession) _convertRun.update { it.copy(makingRoom = now) } }) { done, all ->
                 if (session == convertSession) _convertRun.update { it.copy(progress = done to all) }
             }
             if (session == convertSession) _convertRun.value = PdfRun(failure = said, done = said == null)
@@ -5972,7 +5977,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Null once saved, else what to say; a cancel of the calling coroutine stops it and cleans up what was made. */
     private suspend fun convertImages(images: List<Opened>, format: com.hushos.core.ImageFormat, longest: UInt?, strip: Boolean,
-                                      progress: (Int, Int) -> Unit): String? {
+                                      making: (Boolean) -> Unit, progress: (Int, Int) -> Unit): String? {
         val opening = vault ?: return com.hushos.core.toolFailedMessage()
         if (!com.hushos.app.data.transfers.ImagesPdf.oneFolder(images)) return com.hushos.app.data.transfers.ImageConvert.MIXED_FOLDERS
         val signedIn = Shared.session(context)
@@ -5983,7 +5988,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         var stopped: com.hushos.app.data.transfers.SaveRunStopped? = null
         val result = runCatching {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
+                val writer = writerWaiting(opening, making)
                 val (folder, _) = writer.editTarget(images.first())
                 val saved = com.hushos.app.data.transfers.ImageConvert.make(writer, opening, com.hushos.app.data.transfers.SaveRunJournal.of(context),
                     images.map(opening::asSaved), folder, format, longest, strip, memory, heap, progress, stopped = { stopped = it })
@@ -6011,7 +6016,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * the calling coroutine stops it and removes what was made; a failure says why in words. `asked`: `asksToReplace`'s, for a
      * replacement.
      */
-    suspend fun cleanForSharing(item: Opened, mode: com.hushos.app.data.transfers.ImageClean.Mode, startedFrom: String, asked: ChangesShown?):
+    suspend fun cleanForSharing(item: Opened, mode: com.hushos.app.data.transfers.ImageClean.Mode, startedFrom: String, asked: ChangesShown?, making: (Boolean) -> Unit = {}):
         Result<com.hushos.app.data.transfers.ImageClean.Cleaned> {
         val run = beginDelete(item.node.workspaceId) ?: return Result.failure(com.hushos.app.data.transfers.ImageConvertRefused(com.hushos.core.toolFailedMessage()))
         val opening = run.session.owner
@@ -6025,7 +6030,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val result = runCatching {
             try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
+                    val writer = writerWaiting(opening, making)
                     val drive = com.hushos.app.data.transfers.VaultCleanDrive(writer, opening,
                         com.hushos.app.data.transfers.SaveRunJournal.of(context), memory, heap) { families.trashMayWrite(run.mark, run.session, item.node.workspaceId) }
                     com.hushos.app.data.transfers.ImageClean.make(drive, item, mode, startedFrom, asked).also { made.set(it) }
@@ -6060,6 +6065,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val progress: com.hushos.app.data.transfers.Extract.Progress? = null,
         val failure: String? = null,
         val done: Boolean = false,
+        val makingRoom: Boolean = false,
     )
     private val _extractRun = kotlinx.coroutines.flow.MutableStateFlow(ExtractRun())
     val extractRun: kotlinx.coroutines.flow.StateFlow<ExtractRun> = _extractRun
@@ -6129,7 +6135,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             var stopped: com.hushos.app.data.transfers.SaveRunStopped? = null
             val result = runCatching {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
+                    val writer = writerWaiting(opening) { now -> if (session == extractSession) _extractRun.update { it.copy(makingRoom = now) } }
                     com.hushos.app.data.transfers.Extract.run(writer, opening, com.hushos.app.data.transfers.SaveRunJournal.of(context),
                         archive, folder, password, extractLimits(), extractHeap(), progress = { progress ->
                             if (session == extractSession) _extractRun.update { it.copy(progress = progress) }
@@ -6182,6 +6188,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val progress: com.hushos.app.data.transfers.Compress.Progress? = null,
         val failure: String? = null,
         val done: Boolean = false,
+        val makingRoom: Boolean = false,
     )
     private val _compressRun = kotlinx.coroutines.flow.MutableStateFlow(CompressRun())
     val compressRun: kotlinx.coroutines.flow.StateFlow<CompressRun> = _compressRun
@@ -6239,7 +6246,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             var stopped: com.hushos.app.data.transfers.SaveRunStopped? = null
             val result = runCatching {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
+                    val writer = writerWaiting(opening) { now -> if (session == compressSession) _compressRun.update { it.copy(makingRoom = now) } }
                     com.hushos.app.data.transfers.Compress.run(writer, opening, com.hushos.app.data.transfers.SaveRunJournal.of(context),
                         walked, folder, name, progress = { progress ->
                             if (session == compressSession) _compressRun.update { it.copy(progress = progress) }
@@ -6289,6 +6296,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val progress: Pair<Int, Int>? = null,
         val failure: String? = null,
         val done: Boolean = false,
+        val makingRoom: Boolean = false,
     )
     private val _pagesRun = kotlinx.coroutines.flow.MutableStateFlow(PagesRun())
     val pagesRun: kotlinx.coroutines.flow.StateFlow<PagesRun> = _pagesRun
@@ -6357,7 +6365,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             var stopped: com.hushos.app.data.transfers.SaveRunStopped? = null
             val result = runCatching {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
+                    val writer = writerWaiting(opening) { now -> if (session == pagesSession) _pagesRun.update { it.copy(makingRoom = now) } }
                     com.hushos.app.data.transfers.PdfPages.save(writer, com.hushos.app.data.transfers.SaveRunJournal.of(context), files, read,
                         folder, choice, pdfPagesLimits(), progress = { done, all ->
                             if (session == pagesSession) _pagesRun.update { it.copy(progress = done to all) }

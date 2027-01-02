@@ -194,7 +194,7 @@ fun ImagesPdfSheet(model: DriveViewModel, state: DriveState, images: List<Opened
                 ImagesPdf.Stage.FINE -> {}
             }
             progress?.let { (done, all) ->
-                Text(if (done < all) "$done of $all ${if (all == 1) "image" else "images"}" else "Saving")
+                Text(if (run.makingRoom) com.hushos.app.data.transfers.MakingRoom.WORDS else if (done < all) "$done of $all ${if (all == 1) "image" else "images"}" else "Saving")
                 LinearProgressIndicator(progress = { done.toFloat() / all.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
             }
             // One folder for all of them, or nothing is converted (search results can mix folders).

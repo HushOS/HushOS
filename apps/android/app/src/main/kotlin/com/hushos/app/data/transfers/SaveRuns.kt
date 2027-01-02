@@ -385,6 +385,8 @@ enum class SaveAbortFate { ABORTED, GONE, FINISHED, FINISHING, DENIED, HELD, UNK
 
 /* What a run asks of the drive. The vault is one (VaultSaveWriter); tests stand one in. */
 interface SaveRunWriter {
+    /* Who waits with the run where the drive has no room yet (MakingRoom). Null: that is refused like anything else. */
+    val waits: RoomWait? get() = null
     /* The signed-in account's user id, or null when none is: written into every row, and only its rows recovered. */
     val account: String?
     /* Why `target` may not be written now, or null; a key change still walking it is no refusal (uploads wait it out). */
@@ -1332,15 +1334,41 @@ class SaveRun private constructor(
         }
     }
 
+    /* How many of its uploads wait for room: whoever watches hears of the first and the last. */
+    private var making = 0
+    private fun making(room: RoomWait, one: Int) = synchronized(lock) {
+        val before = making
+        making += one
+        if ((before == 0) != (making == 0)) room.making(making > 0)
+    }
+
+    /*
+     * The drive has no room yet (MakingRoom): as long as the server said, or until whoever started the run is gone, the run stops or
+     * they give it up (RoomWait.end), which stops the run as Cancel does.
+     */
+    private fun waitForRoom(room: RoomWait, ms: Long) {
+        try {
+            room.pause(ms) { !holds() || !journal.live || synchronized(lock) { stopping != null } }
+        } catch (_: RoomWaitEnded) {
+            throw stop(SaveRunStopped.Reason.CANCELLED)
+        } catch (error: Exception) {
+            throw failed(error)
+        }
+        if (!journal.live) abandon()
+        synchronized(lock) { stopping }?.let { throw it.get() }
+        if (!holds()) throw stop(SaveRunStopped.Reason.CANCELLED)
+    }
+
     /* A key change's wait: when it began and how many pauses so far. */
     private class Wait(var since: Long?, var attempt: Int)
 
     /*
      * After a pause for a key change: the folder and the chain above it as the server holds them now, and the file replaced.
      * A refresh the key change still holds up (a ledger that hasn't learned the new keys yet) pauses again, until
-     * GIVE_UP_MS; a file gone is `stale`; anything else stops the run.
+     * GIVE_UP_MS; a file gone is `stale`; anything else stops the run. `silent`: after a wait for room, which may have taken hours,
+     * nothing answering isn't the end either; it waits once more and looks again.
      */
-    private fun refreshed(folder: Opened, replacing: Opened?, wait: Wait): Pair<Opened, Opened?> {
+    private fun refreshed(folder: Opened, replacing: Opened?, wait: Wait, silent: (() -> Unit)? = null): Pair<Opened, Opened?> {
         while (true) {
             try {
                 val folderNow = writer.refreshFolder(folder)
@@ -1358,6 +1386,7 @@ class SaveRun private constructor(
             } catch (error: Exception) {
                 if (error is InterruptedException) throw failed(error)
                 synchronized(lock) { stopping }?.let { throw it.get() }
+                if (silent != null && SaveRuns.noAnswer(error)) { silent(); continue }
                 if (!FamilyUploads.waits(error, true)) throw stop(SaveRunStopped.Reason.FAILED, SaveRuns.reason(error))
                 val start = wait.since ?: now()
                 wait.since = start
@@ -1435,13 +1464,16 @@ class SaveRun private constructor(
         var since: Long? = null
         var attempt = 0
         var rekeys = 0
-        while (true) {
+        // Who it waits with for room, from the first refusal until it is let in.
+        var waiting: RoomWait? = null
+        try { while (true) {
             var started: Vault.BegunIds? = null
             val version = replacing != null
             try {
                 // The begin's ids are on disk before a part is sent (a refused write aborts the upload there).
                 val onBegun: (Vault.BegunIds) -> Unit = { ids ->
                     started = ids
+                    waiting?.let { waiting = null; making(it, -1) }
                     noteBegun(ids, folder.id, tracked, version)
                     // And whether they may still go, once more: the write's turn and the reservation may have taken a while.
                     if (!holds()) throw IllegalStateException("This was closed before the save finished.")
@@ -1494,6 +1526,20 @@ class SaveRun private constructor(
             } catch (error: Exception) {
                 if (error is InterruptedException) throw failed(error)
                 synchronized(lock) { stopping }?.let { throw it.get() }
+                val room = writer.waits
+                if (error is MakingRoom && room != null) {
+                    // Nothing was begun. However long it takes: then the folder, the keys and the file replaced are looked up again, and
+                    // all of it is sealed afresh. A key change met after that has its own half hour.
+                    if (waiting == null) { waiting = room; making(room, 1) }
+                    waitForRoom(room, error.waitMs)
+                    val wait = Wait(null, 0)
+                    val (folderFresh, replacingFresh) = refreshed(folderNow, replacing, wait) { waitForRoom(room, error.waitMs) }
+                    folderNow = folderFresh
+                    replacing = replacingFresh
+                    since = wait.since
+                    attempt = wait.attempt
+                    continue
+                }
                 val rekeyed = error is SaveRekeyed
                 if (rekeyed || FamilyUploads.waits(error, since != null)) {
                     // A key change reached the file or its folder: what this upload began is over, the file is looked up
@@ -1525,7 +1571,7 @@ class SaveRun private constructor(
                 throw stop(if (noRoom) SaveRunStopped.Reason.NO_ROOM else SaveRunStopped.Reason.FAILED, if (noRoom) null else SaveRuns.reason(error),
                     refused = error is NotAuthenticated)
             }
-        }
+        } } finally { waiting?.let { making(it, -1) } }
     }
 
     /* Stops the run once: the first caller cleans up (outside the lock), every other one waits for its outcome. */
@@ -1647,7 +1693,7 @@ class SaveRun private constructor(
 
 /* The vault as a run's drive. */
 class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJournal.Epoch = SaveRunJournal.account,
-                      private val storage: () -> StorageAllowance) : SaveRunWriter {
+                      override val waits: RoomWait? = null, private val storage: () -> StorageAllowance) : SaveRunWriter {
     override val account: String? get() = vault.api.session.userId
     /*
      * The session this writer was made in (the journal's, and the vault's): checked before every clean-up request, each batch,

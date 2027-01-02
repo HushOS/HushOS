@@ -71,7 +71,7 @@ fun CompressSheet(model: DriveViewModel, @Suppress("UNUSED_PARAMETER") state: Dr
                         progress.done.toFloat() / progress.of.coerceAtLeast(1)
                     Compress.Progress.Saving -> "Saving" to null
                 }
-                Text(line)
+                Text(if (run.makingRoom) com.hushos.app.data.transfers.MakingRoom.WORDS else line)
                 if (fraction != null) LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
                 else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }

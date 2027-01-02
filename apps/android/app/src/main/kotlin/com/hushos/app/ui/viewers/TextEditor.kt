@@ -74,6 +74,7 @@ import com.hushos.app.data.editor.LineMap
 import com.hushos.app.data.editor.MdPiece
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.transfers.RoomWait
 import com.hushos.app.data.transfers.SaveRunJournal
 import com.hushos.app.data.transfers.SaveRunStopped
 import com.hushos.app.data.transfers.SaveRuns
@@ -579,12 +580,26 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
     /* The save on its way: cancelled with the session (its run start and upload also ask the session themselves). */
     private var saveJob: Job? = null
 
-    private fun writer(vault: Vault) = VaultSaveWriter(vault, storage = { Auth.storage(context) })
+    /* Who waits with the save where the drive makes room first, and whether it does so now. */
+    private var room = RoomWait()
+    var makingRoom by mutableStateOf(false); private set
+    private fun waits() = RoomWait(making = { now ->
+        makingRoom = now
+        // Closed, or the app about to lock, before it came to wait: asked again, now that it does.
+        if (now) scope.launch {
+            if (closing) room.end()
+            AppLock.putAwayAgain(context)
+        }
+    }).also { room = it }
+
+    private fun writer(vault: Vault, waits: RoomWait? = null) = VaultSaveWriter(vault, waits = waits) { Auth.storage(context) }
     private fun start(vault: Vault) = TextSave.runs(writer(vault), SaveRunJournal.of(context))
 
-    /* Close while saving: wait for the save to settle. */
+    /* Close while saving: wait for the save to settle. One that waits for room may take hours: it is given up, and the changes are asked about. */
     fun closeWhenSaved() {
-        if (saving) closing = true
+        if (!saving) return
+        closing = true
+        if (makingRoom) room.end()
     }
 
     fun closeHandled() {
@@ -596,7 +611,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         saving = false
         if (closing) {
             closing = false
-            closeAfter = landed
+            closeAfter = landed || room.ended
         }
         // A lock that waited for this goes on.
         if (underWay.settled()) AppLock.putAwayAgain(context)
@@ -725,6 +740,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         val from = onTopOf ?: startedFrom
         val (using, send) = saveSession.save(from, System.currentTimeMillis())
         saving = true
+        val waits = waits()
         underWay.began(over = true)
         failure = null
         status = null
@@ -735,7 +751,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 runCatching {
                     // In the file's encoding, byte order mark and line breaks (a table's, each row's and cell's); unchanged, the bytes it had.
                     val bytes = state.bytes(text, dialect)
-                    val writer = writer(vault)
+                    val writer = writer(vault, waits)
                     val found = writer.editTargetIfThere(file, destination).also { gone = it == null }
                     val listed = found?.second
                     bytes to (if (listed == null) TextSaved.Stale(null)
@@ -775,7 +791,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                         saved(done.item.node.parentId)
                     }
                 }
-            }.onFailure { failure = if (confirmed()) failureWords(it) else null }
+            }.onFailure { failure = if (confirmed() && !waits.ended) failureWords(it) else null }
             settledSave(result.getOrNull()?.second is TextSaved.Saved)
         }
     }
@@ -794,6 +810,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         val file = target
         val from = source
         saving = true
+        val waits = waits()
         underWay.began(over = false)
         failure = null
         saveJob?.cancel()
@@ -804,7 +821,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 runCatching {
                     // The copy keeps the file's encoding and line breaks too, written out off the main thread.
                     val bytes = state.bytes(text, dialect)
-                    val writer = writer(vault)
+                    val writer = writer(vault, waits)
                     val folder = if (mine) writer.myFiles() else writer.editTargetIfThere(file, destination)?.first
                     into = folder
                     gone = folder == null
@@ -848,7 +865,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 flushDraft()
                 status = EditorWords.savedCopy(made.file.name)
                 saved(made.file.node.parentId)
-            }.onFailure { failure = if (confirmed()) failureWords(it) else null }
+            }.onFailure { failure = if (confirmed() && !waits.ended) failureWords(it) else null }
             settledSave(result.getOrNull() != null)
         }
     }
@@ -957,11 +974,14 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
 
     /*
      * Whether what is unsaved is on the disk: the app is about to lock, and nothing can be sealed after. Where it isn't yet, it is
-     * written off the main thread, and the lock is asked for again once it landed.
+     * written off the main thread, and the lock is asked for again once it landed. A save that waits for room is given up for it: that
+     * may take hours.
      */
     fun keepNow(): Boolean {
+        if (makingRoom) room.end()
         // A cell still typed into goes into the table, as Done puts it there.
         cellEdit?.let { at ->
+            if (saving) awaited()
             if (saving || !TextEditing.writable(at.value)) return false
             cellEdit = null
             tableEdit { it.set(at.row.toUInt(), at.column.toUInt(), at.value) }
@@ -1215,7 +1235,7 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, checkAgain: () -> Unit =
                         } ?: Spacer(Modifier.height(0.dp))
                     }
                     TextEdit.Phase.Editing -> {
-                        val line = if (edit.closing) EditorWords.FINISHING else edit.failure ?: edit.status.takeIf { !edit.edited }
+                        val line = if (edit.closing) EditorWords.FINISHING else if (edit.makingRoom) com.hushos.app.data.transfers.MakingRoom.WORDS else edit.failure ?: edit.status.takeIf { !edit.edited }
                         line?.let { Note(it, failed = !edit.closing && edit.failure != null) }
                         if (edit.previewTooLong && !side) Note(EditorWords.PREVIEW_TOO_LONG)
                         if (edit.table != null && !edit.tableShowable) Note(TableEditing.TOO_LARGE)

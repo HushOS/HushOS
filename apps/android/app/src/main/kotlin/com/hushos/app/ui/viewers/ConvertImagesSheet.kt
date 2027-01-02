@@ -110,7 +110,7 @@ fun ConvertImagesSheet(model: DriveViewModel, images: List<Opened>, dismiss: () 
                 }
             }
             run.progress.takeIf { busy }?.let { (done, all) ->
-                Text("$done of $all ${if (all == 1) "image" else "images"}")
+                Text(if (run.makingRoom) com.hushos.app.data.transfers.MakingRoom.WORDS else "$done of $all ${if (all == 1) "image" else "images"}")
                 LinearProgressIndicator(progress = { done.toFloat() / all.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
             }
             if (!oneFolder) Text(ImageConvert.MIXED_FOLDERS, color = alpine.danger)
