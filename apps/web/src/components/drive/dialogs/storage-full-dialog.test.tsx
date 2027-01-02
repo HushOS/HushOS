@@ -162,7 +162,7 @@ async function opened() {
 
 test.each([
     [
-        /^Empty trash/,
+        /^Empty Trash/,
         'Empty Trash',
         'All 3 items (900 B with earlier versions) are deleted. This can’t be undone.',
         `trash up to ${world.full.trashUpTo}`,
@@ -210,7 +210,7 @@ test.each([
 test('the Trash’s count is only from a reading for the question, and it can’t be answered before all is known', async () => {
     const { user } = await opened();
     const ask = async (says: string, may: boolean) => {
-        await user.click(screen.getByRole('button', { name: /^Empty trash/ }));
+        await user.click(screen.getByRole('button', { name: /^Empty Trash/ }));
         const question = within(await screen.findByRole('alertdialog'));
         await question.findByText(says);
         const yes = question.getByRole<HTMLButtonElement>('button', { name: 'Empty Trash' });
@@ -244,7 +244,7 @@ test.each([
     ['what is left can’t be read', () => (world.unread = true)],
 ])('the Trash is just emptied when %s', async (_what, then) => {
     const { user } = await opened();
-    await user.click(screen.getByRole('button', { name: /^Empty trash/ }));
+    await user.click(screen.getByRole('button', { name: /^Empty Trash/ }));
     const question = within(await screen.findByRole('alertdialog'));
     const yes = question.getByRole('button', { name: 'Empty Trash' });
     await waitFor(() => expect(yes).toBeEnabled());
@@ -257,7 +257,7 @@ test('refused because more came through links, it asks again, of the Trash as it
     const { user } = await opened();
     // Of another folder, which was put in right after the Trash was read for the question, nothing is said.
     world.waits = { 41: 2, now: 9 };
-    await user.click(screen.getByRole('button', { name: /^Empty trash/ }));
+    await user.click(screen.getByRole('button', { name: /^Empty Trash/ }));
     const question = within(await screen.findByRole('alertdialog'));
     await question.findByText(/^All 3 items/);
     await question.findByText(/^2 files sent through links/);
@@ -280,7 +280,7 @@ test.each([
 ])('links switched off %s, files that wait are still said once, and go then', async (_, can) => {
     Object.assign(world, can, { off: true, waits: { 41: 4, 47: 11 } });
     const { user } = await opened();
-    await user.click(screen.getByRole('button', { name: /^Empty trash/ }));
+    await user.click(screen.getByRole('button', { name: /^Empty Trash/ }));
     const question = within(await screen.findByRole('alertdialog'));
     await question.findByText(/^All 3 items/);
     const yes = question.getByRole('button', { name: 'Empty Trash' });
@@ -315,7 +315,7 @@ test.each([
     'what went before a refusal is said though the files %s by then',
     async (_, then, shut, before) => {
         const { user } = await opened();
-        await user.click(screen.getByRole('button', { name: /^Empty trash/ }));
+        await user.click(screen.getByRole('button', { name: /^Empty Trash/ }));
         const question = within(await screen.findByRole('alertdialog'));
         const yes = question.getByRole<HTMLButtonElement>('button', { name: 'Empty Trash' });
         await waitFor(() => expect(yes).toBeEnabled());
@@ -332,7 +332,7 @@ test('the Trash read at the second try: what waits is counted for that reading',
     const { queryClient, user } = await opened();
     world.unread = true;
     world.waits = { 41: 2, now: 9 };
-    await user.click(screen.getByRole('button', { name: /^Empty trash/ }));
+    await user.click(screen.getByRole('button', { name: /^Empty Trash/ }));
     const question = within(await screen.findByRole('alertdialog'));
     await question.findByText(/^9 files sent through links/);
     world.unread = false;
@@ -346,7 +346,7 @@ test('of an empty Trash nothing is said that waits in it', async () => {
     // A folder comes in right after the Trash was read for the question.
     world.drive = { ...world.full, trashItems: 0, trashUpTo: null as never };
     world.waits = { now: 3 };
-    await user.click(screen.getByRole('button', { name: /^Empty trash/ }));
+    await user.click(screen.getByRole('button', { name: /^Empty Trash/ }));
     const question = within(await screen.findByRole('alertdialog'));
     await question.findByText('The Trash is empty.');
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
@@ -360,7 +360,7 @@ test('earlier versions that would free nothing aren’t offered', async () => {
 });
 
 const ways = [
-    [/^Empty trash/, 'Empty Trash'],
+    [/^Empty Trash/, 'Empty Trash'],
     [/^Remove earlier versions/, 'Remove earlier versions'],
 ] as const;
 const ends = [
@@ -407,7 +407,7 @@ test('a reading of the Trash that comes after Cancel changes no figures', async 
     let arrive = () => {};
     world.held = new Promise((resolve) => (arrive = resolve));
     world.drive = { ...world.full, trashBytes: '1' };
-    await user.click(screen.getByRole('button', { name: /^Empty trash/ }));
+    await user.click(screen.getByRole('button', { name: /^Empty Trash/ }));
     const question = within(await screen.findByRole('alertdialog'));
     await user.click(question.getByRole('button', { name: 'Cancel' }));
     await act(async () => arrive());

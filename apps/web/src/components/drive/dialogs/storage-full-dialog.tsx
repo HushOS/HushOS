@@ -254,7 +254,7 @@ export function StorageFullDialog({ userId }: { userId: string }) {
                     )}
                     <Way
                         icon={Trash2Icon}
-                        label="Empty trash"
+                        label="Empty Trash"
                         detail={
                             !breakdown.data
                                 ? ''
