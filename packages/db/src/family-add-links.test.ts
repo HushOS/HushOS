@@ -55,6 +55,7 @@ import {
     READ_BACK_MINUTES,
     WAITING_PAGE,
 } from './take-in';
+import { waitingCounts } from './waiting';
 
 /*
  * Links that let people add files to a family's folder, and what they bring, as the family's and no one
@@ -101,7 +102,10 @@ const space = async () => {
 };
 const purge = async (who: Who, nodeId: string) => {
     await drive.trashNode({ workspaceId: f.areaId, nodeId, writer: f.creator.userId });
-    return (await drive.purgeNode({ workspaceId: f.areaId, nodeId, writer: who.userId })).status;
+    // Told of all that waits there.
+    const waiting = await waitingCounts(who.userId);
+    return (await drive.purgeNode({ workspaceId: f.areaId, nodeId, writer: who.userId, waiting }))
+        .status;
 };
 /* A link of a member's whom no member list names (linksOf, joined), so that they can't make one themself. */
 async function madeAs(who: Who) {

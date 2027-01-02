@@ -57,6 +57,8 @@ export type GroupErrorCode =
     | 'takeover-wait'
     /* Taking over: the 30 days aren't over, or nothing runs. */
     | 'takeover-not-due'
+    /* As Drive's code of that name (@hushos/drive/protocol). */
+    | 'files-waiting'
     | 'too-large'
     | 'rate-limited'
     | 'unavailable';
@@ -79,6 +81,8 @@ export const INVITATION_DAYS = 7;
 /* Body caps, before anything is parsed (docs/groups-server.md 4, "Body caps"). */
 export const SMALL_BODY_BYTES = 16 * 1024;
 export const CREATE_BODY_BYTES = 96 * 1024;
+/* The last one leaving names every link with files that wait (Drive's MAX_WAITING_LINKS): about 54 KB. */
+export const LEAVE_BODY_BYTES = 64 * 1024;
 /*
  * A full call of seals and one of grants, in their largest form (both people on identity version 3): each
  * as base64, with the ids and versions around it. The calls carry little else: with a new group key's seals

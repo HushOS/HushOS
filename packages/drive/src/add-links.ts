@@ -51,6 +51,7 @@ import {
     tooDeep,
     trashed,
 } from './server';
+import type { MAX_WAITING_LINKS } from './protocol';
 import { linkChanged, linkHeld, requireOpen, visiting } from './sent-files';
 
 /*
@@ -69,6 +70,9 @@ const sealed = (input: Omit<AddLinkSealInput, 'makerRecord'>) => ({
     hasPassword: input.hasPassword,
 });
 const recorded = (record: string) => decodeEnvelope(record, SIZES.addFiles.makerRecord);
+
+/* As many as a delete of the whole drive may name with files that wait, and never more. */
+const PER_DRIVE: typeof MAX_WAITING_LINKS = addLinksRepository.MAX_ADD_LINKS_PER_DRIVE;
 
 type Row = Awaited<ReturnType<typeof addLinksRepository.listAddLinks>>[number];
 /* Whoever made it, or the link itself: an id that names no person, and no other link's (AddLinkView). */
@@ -154,6 +158,12 @@ export async function createAddLink(
             throw new DriveError(
                 'too-many-links',
                 'This has as many links as it can have. Turn one off first.',
+                409,
+            );
+        case 'too-many-in-drive':
+            throw new DriveError(
+                'too-many-links',
+                `This drive has ${PER_DRIVE} links. Turn one off and add or delete its waiting files.`,
                 409,
             );
         case 'conflict':
