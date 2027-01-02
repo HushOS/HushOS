@@ -144,10 +144,10 @@ data class BackupFound(val seen: BackupSeen, val asked: List<AskedPhoto>, val lo
 /*
  * Follows one run (`BackupRun.run`: `listed` with the photos of each round, then `told`, then `ended`) and keeps what it found.
  * A photo the run hasn't looked at yet stands where the phone's list has it, or every hour the screen would begin at nothing. As
- * long as it finds nothing new, what the last whole run found stays: that one looked at every photo. `mark`, `has`: the library's own.
+ * long as it finds nothing new, what the last whole run found stays: that one looked at every photo. `mark`, `unlisted`: the library's own.
  */
-internal class BackupWatch(private val list: PhotoList, private val place: PhotoTarget, private val source: String, private val mark: (PickedPhoto) -> String?, private val has: (PhotoRef) -> Boolean = { false }) {
-    constructor(list: PhotoList, place: PhotoTarget, from: PhotoLibrary) : this(list, place, from.source, from::markOf, from::has)
+internal class BackupWatch(private val list: PhotoList, private val place: PhotoTarget, private val source: String, private val mark: (PickedPhoto) -> String?, private val unlisted: () -> List<PhotoRef> = { emptyList() }) {
+    constructor(list: PhotoList, place: PhotoTarget, from: PhotoLibrary) : this(list, place, from.source, from::markOf, from::unlisted)
     /* `looked`: by this run. */
     private class Its(val stands: BackupStands, val size: Long, val looked: Boolean, val video: Boolean)
     private val all = HashMap<PhotoRef, Its>()
@@ -168,7 +168,8 @@ internal class BackupWatch(private val list: PhotoList, private val place: Photo
     fun listed(photos: List<PickedPhoto>) {
         val stood = list.stood(place)
         val here = photos.mapTo(HashSet()) { it.photo }
-        apart = list.apart(place, source) { it !in here && has(it) }
+        // Not those that are only not to be backed up, as videos once they are off: nothing ever becomes of them.
+        apart = list.apart(place, source, unlisted().filterTo(HashSet()) { it !in here })
         all.keys.filter { it !in here }.forEach { put(it, null) }
         for ((photo, stands) in apart) put(photo, Its(stands, 0, looked = true, video = false))
         for (one in photos) all[one.photo].let { was -> put(one.photo, Its(was?.stands ?: stood[one.photo] ?: BackupStands.WAITS, one.size ?: 0, was?.looked == true, one.isVideo)) }

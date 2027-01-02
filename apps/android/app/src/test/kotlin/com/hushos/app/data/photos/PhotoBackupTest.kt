@@ -210,7 +210,7 @@ class PhotoBackupTest {
         // One the person said yes to is left out for now, while its app fetches it anew, and so is one she wasn't asked about yet.
         list.mayBeThere(target, "partly", listOf(AskedPhoto(PhotoRef("6"), "print"), AskedPhoto(PhotoRef("10"), "print")), emptyList())
         list.anyway(target, listOf(AskedPhoto(PhotoRef("6"), "print")))
-        BackupWatch(list, target, "partly", { "1" }, { it.id == "6" }).run {
+        BackupWatch(list, target, "partly", { "1" }, { listOf(PhotoRef("6")) }).run {
             listed(listOf(photo("3"), photo("6")))
             listed(listOf(photo("3")))
             assertEquals("a run cut off here", 2, list.found(target, listOf("partly"))!!.seen.photos)
@@ -220,7 +220,7 @@ class PhotoBackupTest {
         assertEquals(mapOf(BackupStands.IN_HUSHOS to 1, BackupStands.WAITS to 1), list.found(target, listOf("partly"))!!.seen.counts)
         // So is one that was there as backup was turned on and has to be compared: that isn't all.
         list.keepOlder(target, listOf(PhotoRef("7"), PhotoRef("11")), off = false)
-        BackupWatch(list, target, "older", { "1" }, { it.id == "7" }).run { listed(listOf(photo("3"))); told(mapOf(PhotoRef("3") to BackupStands.IN_HUSHOS)); ended(BackupEnds.Through) }
+        BackupWatch(list, target, "older", { "1" }, { listOf(PhotoRef("7")) }).run { listed(listOf(photo("3"))); told(mapOf(PhotoRef("3") to BackupStands.IN_HUSHOS)); ended(BackupEnds.Through) }
         assertEquals(BackupSays.Checking(1, 2), list.found(target, listOf("older"))!!.seen.says(0))
         list.notOlder(target, listOf(PhotoRef("7"), PhotoRef("11")))
         // A large video of another folder is on its way.
@@ -483,6 +483,35 @@ class PhotoBackupTest {
         val all = listOf(PickedPhoto(there, "a.mp4", "video/mp4", 1, 1), PickedPhoto(new, "b.mp4", "video/mp4", 1, 1), PickedPhoto(PhotoRef("photo"), "c.jpg", "image/jpeg", 1, 1))
         assertEquals(listOf(there, PhotoRef("photo")), list.wanted(target, all, videos = false).map { it.photo })
         assertEquals(all, list.wanted(target, all, videos = true))
+    }
+
+    /*
+     * Videos are off, and some were on the phone as backup was turned on again, or had a yes. Fails if the screen waits for them
+     * for ever, or if it calls all backed up while one that is still being copied has to be compared.
+     */
+    @Test
+    fun whatIsLeftOutIsNotWaitedFor() {
+        val list = PhotoList(app, vault.mirror, server.userId)
+        val target = PhotoTarget(server.workspace, camera, open = false)
+        assertTrue(Shared.writePhotoBackup(app, server.userId, BackupChoice(listOf(tree), mobileData = true, videos = false)))
+        take("one", 1)
+        for (name in listOf("a", "b")) storage.entries["$FOLDER/$name.mp4"] = PickedFolderTest.Storage.Entry(FOLDER, "video/mp4", "clip $name", 6, 1)
+        val from = PickedFolder(app.contentResolver, tree, list::keyed)
+        val (a, b) = from.photos {}.filter { it.isVideo }.map { it.photo }
+        list.keepOlder(target, listOf(a), off = false)
+        list.mayBeThere(target, from.source, listOf(AskedPhoto(b, "print")), emptyList())
+        list.anyway(target, listOf(AskedPhoto(b, "print")))
+        fun says() = list.found(target, listOf(from.source))!!.says()
+        BackupWatch(list, target, from).listed(list.wanted(target, from.photos {}, videos = false))
+        assertEquals("one to send, and nothing else", BackupSays.Going(0, 1), says())
+        pass()
+        assertTrue("${says()}", says() is BackupSays.Done)
+        // On its way to the phone still, and nobody knows what it will be.
+        storage.entries["$FOLDER/late.jpg"] = PickedFolderTest.Storage.Entry(FOLDER, "image/jpeg", "late", 4, 1, partial = true)
+        from.photos {}
+        list.keepOlder(target, from.unlisted, off = false)
+        pass()
+        assertEquals(BackupSays.Checking(1, 2), says())
     }
 
     /* The person takes mobile data back, or the folder off the list, while a pass goes on. Fails if anything of the next batch is still sent. */

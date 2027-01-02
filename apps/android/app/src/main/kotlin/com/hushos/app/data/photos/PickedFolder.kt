@@ -43,7 +43,7 @@ class PickedFolder internal constructor(private val resolver: ContentResolver, p
     private val root = DocumentsContract.getTreeDocumentId(tree)
     @Volatile private var paths: Map<String, String>? = null
     /* Those the last listing left out because their files weren't whole yet. */
-    @Volatile var unlisted: List<PhotoRef> = emptyList()
+    @Volatile override var unlisted: List<PhotoRef> = emptyList()
         private set
     /* Each folder that was read, and its date just before. */
     @Volatile private var dates: Map<String, Long> = emptyMap()

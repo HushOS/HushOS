@@ -206,12 +206,12 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
     /* Of which photos of a library anything is asked, or was answered. */
     fun askedOf(place: PhotoTarget, source: String): List<PhotoRef> = mirror.photosRead { db -> asked(db, place, source) }.keys.map { it.photo }
     /*
-     * Of the photos of a library that it has (`has`) and doesn't list just now, those that wait for the person's answer, for the
+     * Of the photos that a library can't list just now (`unlisted`), those that wait for the person's answer, for the
      * sending after their yes, or to be compared. With one of them not all is backed up.
      */
-    fun apart(place: PhotoTarget, source: String, has: (PhotoRef) -> Boolean): Map<PhotoRef, BackupStands> = mirror.photosRead { db ->
+    fun apart(place: PhotoTarget, source: String, unlisted: Set<PhotoRef>): Map<PhotoRef, BackupStands> = mirror.photosRead { db ->
         older(db, place).filterValues { !it }.mapValues { BackupStands.COMPARES } + asked(db, place, source).entries.associate { (one, yes) -> one.photo to if (yes) BackupStands.WAITS else BackupStands.MAY_BE_THERE }
-    }.filterKeys(has)
+    }.filterKeys { it in unlisted }
     /* Nor about any of a library that isn't in it now. */
     fun onlyAsked(place: PhotoTarget, source: String, here: Set<PhotoRef>) =
         notAsked(place, askedOf(place, source).filter { it !in here })
