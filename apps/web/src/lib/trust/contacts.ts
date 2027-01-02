@@ -1093,19 +1093,20 @@ async function rememberKeys(
     );
 }
 
-/* By account and contact, the notes this browser couldn't write that what it judges goes by already. */
-const notesUnsaved = new Map<string, string>();
+/* By account and contact, the settings whose note this browser couldn't write, and judges by already. */
+const notesUnsaved = new Map<string, number>();
 /*
  * The same for an entry of these keys that only learns a note (withOnlyVersion2). Nobody waits for
  * one: where this browser can't write it, it is missing, and the next look tries again. What was
- * judged without it is judged again all the same, once for each note. An entry that can't be read
- * any more either is another matter, and stops the caller.
+ * judged without it is judged again all the same, once until the settings change (`at`). An entry
+ * that can't be read any more either is another matter, and stops the caller.
  */
 async function rememberNotes(
     userId: string,
     contactId: string,
     entry: GuardEntry,
     pin: Pin,
+    at: number,
     keep: PendingAct | null,
 ): Promise<GuardEntry> {
     try {
@@ -1115,9 +1116,8 @@ async function rememberNotes(
         const [stored] = await readGuard(userId, contactId);
         if (stored === null) throw error;
         const looked = `${userId} ${contactId}`;
-        const notes = withOnlyVersion2(entry.onlyVersion2, pin.onlyVersion2).join(' ');
-        if (notesUnsaved.get(looked) !== notes) {
-            notesUnsaved.set(looked, notes);
+        if (notesUnsaved.get(looked) !== at) {
+            notesUnsaved.set(looked, at);
             guardMoved(null);
         }
         return stored;
@@ -1176,7 +1176,7 @@ async function guardedView(userId: string) {
                     notesLeft(entry, pin.onlyVersion2) &&
                     (await agreement(entry, pin)) === 'agrees'
                 )
-                    await rememberNotes(userId, contactId, entry, pin, kept);
+                    await rememberNotes(userId, contactId, entry, pin, at, kept);
             }
             [entries] = await read();
         }
@@ -1467,7 +1467,7 @@ async function stand(
             if (entry === null || (trust === 'verified' && !entry.verified))
                 entry = await rememberKeys(userId, contactId, entry, pin, kept);
             else if (notesLeft(entry, pin.onlyVersion2))
-                entry = await rememberNotes(userId, contactId, entry, pin, kept);
+                entry = await rememberNotes(userId, contactId, entry, pin, loaded.version, kept);
         }
         return { kind: 'ok', pin, entry, followed: false };
     }

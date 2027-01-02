@@ -947,6 +947,13 @@ describe('a contact who began on version 3', () => {
             const revision = guardRevision();
             for (let item = 0; item < 3; item++) await trustGrantee(ME, MAYA, contact);
             expect(guardRevision()).toBe(revision);
+            // Dropped by an older app and noted again: judged anew each time.
+            await save(older);
+            bindContactsToQueries(new QueryClient());
+            expect((await signers()).onlyVersion2).toBeUndefined();
+            await save({ ...older, onlyVersion2: [contact.signingPublicKey] });
+            await trustGrantee(ME, MAYA, contact);
+            expect((await signers()).onlyVersion2).toEqual([contact.signingPublicKey]);
         } finally {
             bindContactsToQueries(undefined as never);
         }
