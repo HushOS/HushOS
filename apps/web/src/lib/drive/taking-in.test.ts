@@ -152,6 +152,14 @@ test('somebody she wasn’t told of can open the folder: nothing goes in until s
     expect(now().aside).toEqual([]);
 });
 
+test('one that waits for the settings key is said nothing of, and holds up none of the others', async () => {
+    const { server, now, round } = drive();
+    server.files = [file('own', { opened: undefined, error: 'wait' }), file('b')];
+    await round();
+    expect(server.sent.map(({ names }) => names)).toEqual([['b.pdf']]);
+    expect(now().aside).toEqual([]);
+});
+
 test('a damaged file stays out, one that doesn’t open too, and the rest go in', async () => {
     const { server, round, aside } = drive();
     server.files = [

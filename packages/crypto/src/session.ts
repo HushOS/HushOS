@@ -274,7 +274,7 @@ import {
     type SignerPairs,
     type SignerPin,
 } from './trust/writer-keys';
-import { encode, decode, wrappingKey, checkProfile } from './primitives/keys';
+import { copyOf, encode, decode, wrappingKey, checkProfile } from './primitives/keys';
 import {
     accountKeyContext,
     ENVELOPE_VERSION,
@@ -2847,10 +2847,11 @@ export function createCryptoSession() {
         name,
     }: CryptoRequests['driveSentCheck']): Promise<CryptoResults['driveSentCheck']['is']> {
         const sent = addLinks.sentRecord(workspaceId, objectId);
-        const { version } = node;
-        if (!sent || node.id !== sent.nodeId || version?.id !== sent.versionId) return 'unknown';
+        if (!sent) return 'unknown';
         const wipe: Uint8Array[] = [sent.contentKey];
         try {
+            const { version } = node;
+            if (node.id !== sent.nodeId || version?.id !== sent.versionId) return 'unknown';
             // A later version's: that it doesn't open here says nothing of it.
             if (
                 node.envelopeSuite !== NODE_ENVELOPE_SUITE ||
@@ -2860,9 +2861,9 @@ export function createCryptoSession() {
             // A copy: let go of meanwhile, it would read as a file that doesn't open.
             let parentKey: Uint8Array;
             try {
-                parentKey = ledger
-                    .parentKeyFor(workspaceId, node.parentId, node.parentKeyEpoch)
-                    .slice();
+                parentKey = copyOf(
+                    ledger.parentKeyFor(workspaceId, node.parentId, node.parentKeyEpoch),
+                );
             } catch (error) {
                 if (error instanceof CryptoError) return 'unknown';
                 throw error;

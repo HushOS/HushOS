@@ -11,7 +11,7 @@ import {
 } from './api';
 import type { Rpc } from './client';
 import { SignedTooLongAgo } from './signed-writes';
-import { markUnsent } from './write-gate';
+import { markUnsent, WriteRefused } from './write-gate';
 
 /*
  * A visitor's page as it talks to the server: what it sends before the address and password have
@@ -467,7 +467,10 @@ describe('in a family’s folder', () => {
                 },
             }),
             opened: [] as { links: object[]; families: object[] }[],
+            open: (_file: object): object => ({ name: 'a.jpg', size: 1 }),
             settingsKey: 0,
+            /* Opening the settings key. */
+            unlock: async () => {},
             page: { links: [] as object[], files: [] as object[], after: null },
             asked: [] as unknown[][],
             /* The rows as the server would answer for them, where that is asked apart. */
@@ -483,6 +486,8 @@ describe('in a family’s folder', () => {
             read: { state: 'here', links: [] as { linkId: string; nodeId: string }[] },
             writes: [] as { over: string[]; own?: { links: object[] } }[],
             put: [] as object[],
+            /* What the list is once it was written. */
+            written: () => void (device.read.links = []),
             stale: 0,
             lost: [] as [string, number][],
         };
@@ -515,7 +520,7 @@ describe('in a family’s folder', () => {
             if (operation === 'driveAddLinksWrite') {
                 const { over, own } = input as unknown as (typeof device.writes)[number];
                 device.writes.push({ over, own });
-                const changes = over.length || own?.links.length;
+                const changes = over.length || (own?.links.length && !device.put.length);
                 return {
                     write: changes
                         ? { over: row.version, envelope: 'next', workspaceKeyVersion: 2 }
@@ -541,7 +546,7 @@ describe('in a family’s folder', () => {
                 return { ...device.read, seen: row?.version ?? 0 };
             if (operation === 'driveSentOpen') {
                 device.opened.push({ links, families });
-                return { files: files.map(() => ({ name: 'a.jpg', size: 1 })) };
+                return { files: files.map(device.open) };
             }
             return {};
         }) as unknown as Rpc;
@@ -566,6 +571,7 @@ describe('in a family’s folder', () => {
             putDocument: async (_ws: string, _kind: string, input: object) => {
                 first();
                 device.put.push(input);
+                device.written();
             },
             createAddLink: async (_ws: string, _node: string, input: { document?: object }) => {
                 first();
@@ -578,7 +584,7 @@ describe('in a family’s folder', () => {
             },
             takeIn: async (_ws: string, readBack: boolean, files: TakeInInput[]) => {
                 device.taken.push(...files.map((one) => ({ ...one, readBack })));
-                return { results: files.map(device.take) };
+                return { results: await Promise.all(files.map(device.take)) };
             },
         } as unknown as DriveApi;
         const links = createMakersLinks({
@@ -591,6 +597,7 @@ describe('in a family’s folder', () => {
             },
             keyholder: async () => {
                 device.settingsKey++;
+                await device.unlock();
                 return 'bob';
             },
             epochs: async () => 10,
@@ -719,6 +726,28 @@ describe('in a family’s folder', () => {
         }
     });
 
+    test('without the settings key the family’s files open all the same, and one’s own wait', async () => {
+        const { device, links } = member();
+        device.page.links = [
+            { id: 'own', workspaceId: 'mine', nodeId: 'inbox', generation: 1, record: 'record' },
+            { id: 'ana', workspaceId: AREA, nodeId: 'folder' },
+        ];
+        device.page.files = [
+            { id: '1', linkId: 'own', objectId: 'object-1' },
+            { id: '2', linkId: 'ana', objectId: 'object-2' },
+        ];
+        device.unlock = () => Promise.reject(new TypeError('network'));
+        device.open = (file) =>
+            (file as { linkId: string }).linkId === 'own'
+                ? { error: 'wait' }
+                : { name: 'a.jpg', size: 1 };
+        const { files } = await links.waitingFiles(undefined, () => true);
+        expect(files.map(({ file: { id }, error }) => [id, error])).toEqual([
+            ['1', 'wait'],
+            ['2', undefined],
+        ]);
+    });
+
     test('files for a folder whose list a later version wrote wait for that version', async () => {
         const { device, links } = member();
         device.page.links = [{ id: 'ana', workspaceId: AREA, nodeId: 'folder' }];
@@ -782,6 +811,37 @@ describe('in a family’s folder', () => {
         // And costs one look each time it is listed.
         expect(device.checked).toHaveLength(1);
     });
+
+    test.each([
+        [
+            'is refused',
+            ({ id }: TakeInInput): unknown => ({ id, status: 'refused', code: 'audience' }),
+            1,
+        ],
+        [
+            'is refused with the whole request',
+            () => {
+                throw new DriveApiError('Its keys are changing.', 'rotating', 409);
+            },
+            1,
+        ],
+        ['never leaves', () => Promise.reject(new WriteRefused()), 1],
+        // It may have landed: once more could undo what another device made of it since.
+        ['gets no answer', () => Promise.reject(new TypeError('network')), 0],
+    ])(
+        'making one again that %s is tried again only where nothing was made',
+        async (_, answer, again) => {
+            const { device, links } = broken();
+            const landing = device.take;
+            device.take = answer as typeof device.take;
+            await links.readBack(AREA, [taken('a')], undefined, place).catch(() => {});
+            expect([device.taken.length, device.closed]).toEqual([1, []]);
+            device.take = landing;
+            await links.readBack(AREA, [taken('a')], undefined, place);
+            expect(device.taken).toHaveLength(1 + again);
+            expect(device.closed).toEqual(again ? [['a']] : []);
+        },
+    );
 
     test.each([
         [
@@ -897,17 +957,15 @@ describe('in a family’s folder', () => {
             made('ana', { maker: null, madeById: 'ana' }),
         ];
         await links.tidyAddLinks(AREA, {});
-        expect(device.writes).toMatchObject([
-            {
-                over: ['over'],
-                own: {
-                    links: [
-                        { linkId: 'one', generation: 3 },
-                        { linkId: 'two', generation: 2 },
-                    ],
-                },
+        expect(device.writes[0]).toMatchObject({
+            over: ['over'],
+            own: {
+                links: [
+                    { linkId: 'one', generation: 3 },
+                    { linkId: 'two', generation: 2 },
+                ],
             },
-        ]);
+        });
         expect(device.put).toEqual([{ version: 4, envelope: 'next', keyVersion: 2 }]);
     });
 
@@ -940,6 +998,35 @@ describe('in a family’s folder', () => {
         await links.tidyAddLinks(AREA, { gone: async () => (userId) => userId === 'ana' });
         // At the version it read, so that one with the link on it since refuses this.
         expect(device.lost).toEqual([['missing', 4]]);
+    });
+
+    test('what a write of the list leaves to do is done in the same go, by the list as it is then', async () => {
+        const { device, links } = member();
+        device.read.links = listed('there', 'over');
+        device.made.links = [made('there', missing), made('missing', missing)];
+        device.written = () => {
+            device.read.links = listed('there');
+            device.list = async () => ({
+                document: {
+                    kind: 'add-links',
+                    version: 5,
+                    envelope: 'next',
+                    envelopeSuite: 1,
+                    workspaceKeyVersion: 2,
+                },
+            });
+        };
+        await links.tidyAddLinks(AREA, { gone: async () => () => true });
+        expect(device.put).toHaveLength(1);
+        expect(device.lost).toEqual([['missing', 5]]);
+    });
+
+    test('a list that is never done being written isn’t written for ever', async () => {
+        const { device, links } = member();
+        device.written = () => {};
+        device.read.links = listed('over');
+        await links.tidyAddLinks(AREA, { gone: async () => () => true });
+        expect(device.put).toHaveLength(3);
     });
 
     test.each([

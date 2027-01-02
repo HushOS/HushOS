@@ -15,7 +15,7 @@ import { audienceSaid, openerEntry, type Opener } from '@hushos/drive/openers';
 export type FolderAt = { workspaceId: string; folderId: string };
 /* A file's: its object's id is unique among all the drives. */
 type Aside = FolderAt & {
-    file: WaitingFile;
+    file: Exclude<WaitingFile, { error: 'wait' }>;
     /* `linkFolderId`: the folder its link is on, whatever other one was chosen since. */
     linkFolderId: string;
     /* This person says what becomes of it: they made the link, or manage the family. Others aren't told of it. */
@@ -219,6 +219,8 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
                 if (!link || link.trashed.length) continue;
                 const linkFolderId = link.nodeId;
                 listed.add(file.file.objectId);
+                // Nothing can be said of it yet.
+                if (file.error === 'wait') continue;
                 const at = instead.get(file.file.objectId) ?? {
                     workspaceId: file.workspaceId,
                     folderId: linkFolderId,
