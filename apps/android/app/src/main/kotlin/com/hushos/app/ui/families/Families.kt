@@ -403,7 +403,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                                         val roles = if (!manages || you || who == null) emptyList() else buildList {
                                             if ("members" in member.roles) add("Stop them managing the family" to { families.askRole(RoleAsk(groupId, ref, RoleKind.STOP)) })
                                             else add("Let them manage the family" to { families.askRole(RoleAsk(groupId, ref, RoleKind.MANAGE)) })
-                                            standInItem(families, groupId, view, member, ref) { id -> served(id).let { FamilyMemberRef(id, it?.email.orEmpty(), it?.name ?: "Someone") } }?.let(::add)
+                                            standInItem(families, groupId, view, member, ref) { id -> served(id)?.let { FamilyMemberRef(id, it.email.orEmpty(), it.name) } }?.let(::add)
                                             // Not while a handover is left half done: Finish handing over is the way on from there.
                                             if (iAmOrganizer && "billing" !in member.roles && com.hushos.app.data.families.handoverToFinish(view, me) == null)
                                                 add("Make them the organizer" to { families.askRole(RoleAsk(groupId, ref, RoleKind.ORGANIZER)) })

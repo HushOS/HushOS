@@ -1917,8 +1917,7 @@ struct FamilyPage: View {
                                     }
                                 }
                                 StandInItem(groupId: groupId, view: view, member: member, ref: ref) { id in
-                                    let who = served(id)
-                                    return FamilyMemberRef(userId: id, email: who?.email ?? "", name: who?.name ?? "Someone")
+                                    served(id).map { FamilyMemberRef(userId: id, email: $0.email ?? "", name: $0.name) }
                                 }
                                 // Not while a handover is left half done: Finish handing over is the way on from there.
                                 if view.members.contains(where: { $0.userId.lowercased() == me && $0.roles.contains("billing") }), !member.roles.contains("billing"),

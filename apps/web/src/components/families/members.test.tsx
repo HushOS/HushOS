@@ -327,6 +327,7 @@ describe('giving a role', () => {
 describe('naming a stand-in', () => {
     const NAME = 'Make them the stand-in';
     const STOP = 'Remove as stand-in';
+    const STRANGER = 'e5e5e5e5-0000-4000-8000-000000000005';
     const on = { identityV3: true };
     const viewNaming = (standIn: string | null, managers: string[] = [], unknownPolicies = false) =>
         ({
@@ -349,7 +350,7 @@ describe('naming a stand-in', () => {
         await user.click(screen.getByRole('menuitem', { name: NAME }));
         const asked = await screen.findByRole('alertdialog', { name: 'Make Sam the stand-in?' });
         expect(asked.textContent).toContain(
-            'If nobody who manages Holm family opens HushOS for 30 days, Sam can take over. Everyone in the family sees this. Sam replaces Ana.',
+            'Sam can ask to take over. If nobody who manages Holm family opens HushOS in the 30 days after that, Sam can manage it. Everyone in the family sees this. Sam replaces Ana.',
         );
         expect(stageChange).not.toHaveBeenCalled();
         await user.click(within(asked).getByRole('button', { name: 'Make stand-in' }));
@@ -368,6 +369,7 @@ describe('naming a stand-in', () => {
     test.each([
         ['before the switch', { view: viewNaming(null), can: {} }, []],
         ['to somebody who doesn’t manage', { view: viewNaming(null), can: on, manager: false }, []],
+        ['while whom they replace has no name here', { view: viewNaming(STRANGER), can: on }, []],
         ['for somebody who manages', { view: viewNaming(null, [SAM]), can: on }, []],
         ['over settings this app can’t read', { view: viewNaming(null, [], true), can: on }, []],
         ['ending it, also with the switch off', { view: viewNaming(SAM), can: {} }, [STOP]],

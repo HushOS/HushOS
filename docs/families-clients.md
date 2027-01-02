@@ -143,8 +143,8 @@ Making someone else the organizer is two calls: billing to them, then this accou
 `docs/groups-design.md` 3.7 is the design.
 
 - **Naming one** is a change of the `standIn` policy, through the staging gate as the sharing setting is.
-    - Offered to whoever manages the family, for an active member who doesn't, where `/drive/capabilities` says `identityV3`. Unread, or with a policy this app doesn't know, it isn't offered. Ending it needs no switch.
-    - The question names whom they replace. Ending it asks nothing: it takes nothing from anybody.
+    - Offered to whoever manages the family, for an active member who doesn't, where `/drive/capabilities` says `identityV3`, asked at each entry to the page: no answer leaves what was known, a no takes the offer away. Unread, or with a policy this app doesn't know, it isn't offered. Ending it needs no switch.
+    - The question names whom they replace, and isn't offered while this device has no name for them. It says that the 30 days begin when the stand-in asks. Ending it asks nothing: it takes nothing from anybody.
     - Judged on the list just synced, at every attempt: who manages, who is there, who is named. Somebody the question didn't name is never replaced; somebody named since stays when an earlier one is let go of.
 - **"I'm here" ends a take-over** (route 32), and only what a person does sends it: HushOS on screen again after it was away, unlocked by hand, signed in to by hand, a notice tapped. Nothing in the background does.
 - An act is noted when it happens, for the account signed in then. The drive may open seconds later: were it another account's by then, it says nothing, also through the last account's families while those are still read.

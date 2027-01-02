@@ -762,14 +762,13 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         confirmRole()
     }
 
-    /* Whether the server lets a family name a stand-in, asked as a manager opens the family's page; without an answer it isn't offered. */
+    /* Whether the server lets a family name a stand-in, asked each time a manager opens the family's page; no answer leaves what was known. */
     var standInsOffered by mutableStateOf(false)
         private set
 
     suspend fun noteStandIns(session: FamilySession) {
-        if (standInsOffered) return
-        val offered = gate.run(session) { session.owner.families.standInsOffered() }?.getOrNull()
-        if (gate.current(session)) standInsOffered = offered == true
+        val offered = gate.run(session) { session.owner.families.standInsOffered() }?.getOrNull() ?: return
+        if (gate.current(session)) standInsOffered = offered
     }
 
     /* A member's first name as route 3 or route 16 last named them, for a sentence about them. */

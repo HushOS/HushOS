@@ -56,11 +56,14 @@ export function useStandIn({
     const [asking, setAsking] = useState<{ member: FamilyMember; replaces: string | null } | null>(
         null,
     );
-    const nameOf = (id: string) => {
+    const knownAs = (id: string) => {
         const member = members.find((at) => at.userId === id);
-        return member ? firstName(member.name) : (names[id] ?? 'Someone');
+        return member ? firstName(member.name) : names[id];
     };
+    const nameOf = (id: string) => knownAs(id) ?? 'Someone';
     const named = view?.policies.standIn ?? null;
+    // A list newer than the names read: the question can't say yet whom it replaces.
+    const sayable = named === null || knownAs(named) !== undefined;
     const open = manager && view !== null && !view.unknownPolicies;
     const holds = (member: FamilyMember) =>
         view?.members.some(
@@ -105,7 +108,7 @@ export function useStandIn({
                 ? null
                 : named === member.userId
                   ? 'stop'
-                  : offered === true && holds(member)
+                  : offered === true && sayable && holds(member)
                     ? 'name'
                     : null,
         ask: (member: FamilyMember) => setAsking({ member, replaces: named }),
@@ -167,8 +170,9 @@ export function StandInQuestion({
                         <AlertDialogHeader>
                             <AlertDialogTitle>Make {question.who} the stand-in?</AlertDialogTitle>
                             <AlertDialogDescription>
-                                If nobody who manages {family} opens HushOS for 30 days,{' '}
-                                {question.who} can take over. Everyone in the family sees this.
+                                {question.who} can ask to take over. If nobody who manages {family}{' '}
+                                opens HushOS in the 30 days after that, {question.who} can manage
+                                it. Everyone in the family sees this.
                                 {question.replaces &&
                                     ` ${question.who} replaces ${question.replaces}.`}
                             </AlertDialogDescription>

@@ -11,10 +11,11 @@ import com.hushos.app.data.families.FamilyView
 
 /* What a manager's menu on `member`'s row says of it. Ending it is offered whatever the server takes now. `who`: somebody of the family by id. */
 internal fun standInItem(families: FamiliesModel, groupId: String, view: FamilyView, member: FamilyMember, ref: FamilyMemberRef,
-                         who: (String) -> FamilyMemberRef): Pair<String, () -> Unit>? = when {
+                         who: (String) -> FamilyMemberRef?): Pair<String, () -> Unit>? = when {
     view.unknownPolicies -> null
     view.standIn.equals(member.userId, ignoreCase = true) -> "Remove as stand-in" to { families.stopStandIn(groupId, ref) }
-    families.standInsOffered && "members" !in member.roles ->
+    // A list newer than the names read: the question can't say yet whom it replaces.
+    families.standInsOffered && "members" !in member.roles && view.standIn?.let(who).let { it != null || view.standIn == null } ->
         "Make them the stand-in" to { families.askRole(RoleAsk(groupId, ref, RoleKind.STAND_IN, view.standIn?.let(who))) }
     else -> null
 }
@@ -22,6 +23,6 @@ internal fun standInItem(families: FamiliesModel, groupId: String, view: FamilyV
 /* Title, body and action of the question. */
 internal fun standInQuestion(who: String, replaces: String?, family: String) = Triple(
     "Make $who the stand-in?",
-    "If nobody who manages $family opens HushOS for 30 days, $who can take over. Everyone in the family sees this." + replaces?.let { " $who replaces $it." }.orEmpty(),
+    "$who can ask to take over. If nobody who manages $family opens HushOS in the 30 days after that, $who can manage it. Everyone in the family sees this." + replaces?.let { " $who replaces $it." }.orEmpty(),
     "Make stand-in",
 )

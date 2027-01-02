@@ -1281,7 +1281,7 @@ struct FamilyRoleDialogs: ViewModifier {
         case .organizer, .finish: return "\(who) takes over the family’s billing."
         case .standIn:
             let replaced = ask.replaces.map { " \(who) replaces \(firstName($0.name))." } ?? ""
-            return "If nobody who manages \(family) opens HushOS for 30 days, \(who) can take over. Everyone in the family sees this.\(replaced)"
+            return "\(who) can ask to take over. If nobody who manages \(family) opens HushOS in the 30 days after that, \(who) can manage it. Everyone in the family sees this.\(replaced)"
         case .noStandIn: return ""
         }
     }

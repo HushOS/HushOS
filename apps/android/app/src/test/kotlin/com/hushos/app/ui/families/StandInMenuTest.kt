@@ -70,42 +70,57 @@ class StandInMenuTest {
     private val ref get() = FamilyMemberRef(server.grace.id, "grace@example.org", "Grace Hopper")
     private fun item(userId: String = server.grace.id, over: FamilyView = view) = standInItem(model, family.groupId, over,
         over.members.single { it.userId.equals(userId, ignoreCase = true) }, ref) { ref }
-    private fun settle() {
+    /* The notice comes after the button is free again: waited for by itself. */
+    private fun says(words: String) {
         val end = System.currentTimeMillis() + 15_000
-        while (model.roleBusy != null && System.currentTimeMillis() < end) Thread.sleep(20)
+        while (words !in host.said && System.currentTimeMillis() < end) Thread.sleep(20)
+        assertEquals(words, host.said.lastOrNull())
     }
-    private fun switchOn() {
+    private fun answers(status: Int, body: JSONObject) {
         val served = server.extraRoutes
-        server.extraRoutes = { method, parts, query, body ->
-            if (parts == listOf("drive", "capabilities")) 200 to JSONObject().put("identityV3", true) else served?.invoke(method, parts, query, body)
+        server.extraRoutes = { method, parts, query, sent ->
+            if (parts == listOf("drive", "capabilities")) status to body else served?.invoke(method, parts, query, sent)
         }
     }
+    private fun enter() = runBlocking { model.noteStandIns(model.begin()!!) }
 
     @Test
     fun offeredOnceTheServerTakesOneAndAskedBeforeItIsSigned() {
         runBlocking { model.refreshFamilies(force = true); model.noteStandIns(model.begin()!!) }
         assertNull(item())
-        switchOn()
-        runBlocking { model.noteStandIns(model.begin()!!) }
+        answers(200, JSONObject().put("identityV3", true))
+        enter()
         // Sam manages the family already, and over settings this app can't read nothing is offered.
         assertNull(item(family.creator.id))
         assertNull(item(over = view.copy(unknownPolicies = true)))
+        // Whom they would replace has to have a name here, or the question couldn't say it.
+        val named = view.copy(standIn = server.userId)
+        assertEquals("Make them the stand-in", item(over = named)?.first)
+        assertNull(standInItem(model, family.groupId, named, named.members.single { it.userId.equals(server.grace.id, ignoreCase = true) }, ref) { null })
+        // Asked at each entry: no answer leaves what was known, a no takes the offer away.
+        answers(503, JSONObject().put("code", "unavailable").put("message", "No."))
+        enter()
+        assertEquals("Make them the stand-in", item()?.first)
+        answers(200, JSONObject())
+        enter()
+        assertNull(item())
+        answers(200, JSONObject().put("identityV3", true))
+        enter()
         val (label, ask) = item()!!
         assertEquals("Make them the stand-in", label)
         ask()
         assertEquals(RoleAsk(family.groupId, ref, RoleKind.STAND_IN), model.roleAsk)
         assertTrue(family.rotatingCalls.isEmpty())
         model.confirmRole()
-        settle()
-        assertEquals(listOf("Grace is the stand-in"), host.said.toList())
+        says("Grace is the stand-in")
+        assertEquals(1, host.said.size)
         // Ending it is offered whatever the server takes now, and goes without a question.
         model.reset()
         runBlocking { model.refreshFamilies(force = true) }
         val (end, stop) = item()!!
         assertEquals("Remove as stand-in", end)
         stop()
-        settle()
-        assertEquals("Grace is no longer the stand-in", host.said.last())
+        says("Grace is no longer the stand-in")
         // The page is drawn anew after it is said.
         val until = System.currentTimeMillis() + 15_000
         while (view.standIn != null && System.currentTimeMillis() < until) Thread.sleep(20)
@@ -116,7 +131,7 @@ class StandInMenuTest {
     fun theQuestionSaysWhoIsReplaced() {
         val (title, body, action) = standInQuestion("Sam", "Pat", "Walker")
         assertEquals(listOf("Make Sam the stand-in?", "Make stand-in"), listOf(title, action))
-        assertEquals("If nobody who manages Walker opens HushOS for 30 days, Sam can take over. Everyone in the family sees this. Sam replaces Pat.", body)
-        assertEquals("If nobody who manages Walker opens HushOS for 30 days, Sam can take over. Everyone in the family sees this.", standInQuestion("Sam", null, "Walker").second)
+        assertEquals("Sam can ask to take over. If nobody who manages Walker opens HushOS in the 30 days after that, Sam can manage it. Everyone in the family sees this. Sam replaces Pat.", body)
+        assertEquals("Sam can ask to take over. If nobody who manages Walker opens HushOS in the 30 days after that, Sam can manage it. Everyone in the family sees this.", standInQuestion("Sam", null, "Walker").second)
     }
 }
