@@ -1,0 +1,45 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/PasteBegun.kt
+  s_4677cab5ae2f49::t_23e2c4fa8749fe 1-16
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_92e4663d9e35e4 2034-2035,2049,2057,2060-2064,2073,2080,2103,2113,2143,2146,2156,4096,4098-4107,4119,4125,4177,4197-4198,4204-4205,4210,4245
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_3314b4b523a389 1002
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_a57ea0a5efe6a5 228-229,235-243,256,1208,2116-2118,2126-2127,4823,4826-4833,4968-4970,4975-4979,4996-5014,5017-5057,5059,5061-5062
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/NodeRow.kt
+  s_4677cab5ae2f49::t_ed1eee0c452519 257
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/PendingUploads.kt
+  s_4677cab5ae2f49::t_a5c6313cca72be 63,65,84-86
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/MakingRoomTest.kt
+  s_4677cab5ae2f49::t_f5c6ba0671e2d7 26,600-664
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/WritesShownTest.kt
+  s_4677cab5ae2f49::t_8dc827cd87a26f 691-707
+apps/android/AGENTS.md
+  s_ec35afc15ea103::t_32263303e9b491 1066
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_ec35afc15ea103::t_3177d2bd6f0e11 601,618,624,684-685,689,692,699,703-704,707,713,717,719,723-726,732,748,3308-3379
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fb85873df038533636ccac88daff8c99e583fd10",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_ec35afc15ea103": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-af0ea8b260d4efccf",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
