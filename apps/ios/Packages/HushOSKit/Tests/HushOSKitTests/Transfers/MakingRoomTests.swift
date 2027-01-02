@@ -197,6 +197,8 @@ extension OnFakeDrive {
         #expect(MakingRoom.pause(until: [now + 20], began: began, now: now) == 20 && MakingRoom.pause(until: [now + 600], began: began, now: now) == 60)
         // The longest the server asks for, said well into the pass.
         #expect(MakingRoom.pause(until: [began + 5 + 900], began: began, now: began + 5) == 60)
+        // Written before the clock was set back: it was due, and the pass couldn't send it.
+        #expect(MakingRoom.pause(until: [began + 86_400], began: began, now: now) == nil)
         #expect(MakingRoom.pause(until: [began, .distantPast], began: began, now: now) == nil)
     }
 

@@ -638,19 +638,29 @@ extension Vault {
     }
 
     /*
-     * What is copied or moved: its bytes may be here from before a long wait, and a row held says nothing of its going. Only the server's
-     * answer for the item itself ends it, wherever it is by now: it may be shared by itself and with a folder above it, or moved, or not
-     * open here. In the Trash its versions are still served, and what is in it isn't.
+     * What is copied or moved: its bytes may be here from before a long wait, and a row held says nothing of its going. Listed in its
+     * folder it is there, its row as it is now. Else only the server's answer for the item itself ends it, wherever it is by now: it may
+     * be shared by itself and with a folder above it, or moved. In the Trash its versions are still served, and what is in it isn't.
      */
     private func requireStillThere(_ item: Opened, lookedAt parent: String) async throws {
-        let gone = notThere("This item no longer exists.")
-        if try await answersGone(item.ref, isFolder: item.isFolder) { throw gone }
-        if !item.isFolder {
-            do { _ = try await api.children(of: item.id, workspaceId: item.node.workspaceId, after: nil, certain: true) } catch DriveAPIError.trashed { throw gone } catch DriveAPIError.notFound {}
+        let space = item.node.workspaceId
+        // What stands at the top of somebody's share has no folder here to look in: its row comes with the shares (DriveStore.room).
+        if let folder = item.node.parentId, self.item(NodeRef(workspaceId: space, nodeId: folder)) != nil {
+            // Listed a moment ago; and a copy within a drive is the server's to refuse.
+            if folder == parent { return }
+            if isFamilyWorkspace(space) { try await outsideWriteTurn { await familyJudge?.recheck(space) } }
+            do {
+                if try await openListing(of: folder, in: space).listing.children.contains(where: { $0.ref == item.ref }) { return }
+            } catch DriveAPIError.trashed {} catch DriveAPIError.notFound {}
         }
-        // Its row as it is now. What stands at the top of somebody's share has no folder here to look in, and one it was moved out of may be gone.
-        guard let folder = item.node.parentId, folder != parent, self.item(NodeRef(workspaceId: item.node.workspaceId, nodeId: folder)) != nil else { return }
-        do { try await lookAgain([folder], changedIn: item.node.workspaceId) } catch DriveAPIError.trashed {} catch DriveAPIError.notFound {}
+        // Every version is told of, which may be many: nothing else is held up by it.
+        let gone = try await outsideWriteTurn {
+            if try await answersGone(item.ref, isFolder: item.isFolder) { return true }
+            if item.isFolder { return false }
+            do { _ = try await api.children(of: item.id, workspaceId: space, after: nil, certain: true) } catch DriveAPIError.trashed { return true } catch DriveAPIError.notFound {}
+            return false
+        }
+        if gone { throw notThere("This item no longer exists.") }
     }
 
     /*

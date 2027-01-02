@@ -789,11 +789,14 @@ final class DriveStore {
     private var roomWaits: [UUID: RoomPause] = [:]
     private var givenUp: Set<UUID> = []
 
-    /* Who waits for `ticket` while the server makes room for it. */
-    private func room(for ticket: UUID) -> RoomWait {
+    /* Who waits for `ticket` while the server makes room for it. A copy `of` something shared goes by the shares as they are after each pause. */
+    private func room(for ticket: UUID, of item: Opened? = nil) -> RoomWait {
         let pause = RoomPause()
         roomWaits[ticket] = pause
-        return RoomWait(pause, making: { waits in Task { @MainActor in self.sayMakingRoom(ticket, waits) } })
+        let drive = item?.node.workspaceId.lowercased()
+        return RoomWait(pause, looking: {
+            if await self.mounts.contains(where: { $0.share.workspaceId.lowercased() == drive }) { await self.refreshMounts() }
+        }, making: { waits in Task { @MainActor in self.sayMakingRoom(ticket, waits) } })
     }
 
     private func sayMakingRoom(_ ticket: UUID, _ waits: Bool) {
@@ -2799,7 +2802,7 @@ final class DriveStore {
                 } else {
                     // Signed by what the original verified as: someone's share is vouched for only from a checked contact, a family
                     // folder's file only as its member list judges it.
-                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copyAcross(item.id, to: folder, name: naming?.value[index], room: room(for: ticket)) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
+                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copyAcross(item.id, to: folder, name: naming?.value[index], room: room(for: ticket, of: item)) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
                     finish(ticket, failed: !ok, message: why)
                 }
             }
@@ -3668,7 +3671,7 @@ final class DriveStore {
         var why: String?
         let ok = await perform(in: root, failed: { why = $0 }) {
             // Signed by what it verified as: a checked contact's own work stays clean, anything else is re-sealed.
-            _ = try await vault.copyAcross(item.id, to: root, name: name, room: room(for: ticket)) { fraction in Task { @MainActor in self.progress(ticket, fraction) } }
+            _ = try await vault.copyAcross(item.id, to: root, name: name, room: room(for: ticket, of: item)) { fraction in Task { @MainActor in self.progress(ticket, fraction) } }
         }
         finish(ticket, failed: !ok, message: why)
     }

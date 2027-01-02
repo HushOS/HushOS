@@ -40,11 +40,11 @@ public struct MakingRoom: WordedError, Equatable {
 
     /*
      * How long until something that waits is due again, for a pass that began at `began`. One that became due while the pass ran was
-     * passed over by it, so it goes at once; one that was due before had its turn, or can't go for another reason. Never longer than a
-     * minute: the clock may be set back meanwhile (`isDue`).
+     * passed over by it, so it goes at once; one that was due before had its turn, or can't go for another reason, and so
+     * had one further off than the longest wait (`isDue`). Never longer than a minute: the clock may be set back meanwhile.
      */
     public static func pause(until waits: [Date], began: Date, now: Date = Date()) -> TimeInterval? {
-        waits.filter { $0 > began }.min().map { min(max(1, $0.timeIntervalSince(now)), 60) }
+        waits.filter { $0 > began && $0 <= now.addingTimeInterval(longest) }.min().map { min(max(1, $0.timeIntervalSince(now)), 60) }
     }
 }
 
@@ -64,8 +64,9 @@ public struct RoomWait: Sendable {
         self.making = making
     }
 
-    public init(_ pause: RoomPause, making: @escaping @Sendable (Bool) -> Void = { _ in }) {
-        self.init(rest: { try await pause.rest($0) }, going: { if pause.isOver { throw CancellationError() } }, making: making)
+    /* `looking`: what the app looks at itself after each pause, before the item is asked about. */
+    public init(_ pause: RoomPause, looking: @escaping @Sendable () async -> Void = {}, making: @escaping @Sendable (Bool) -> Void = { _ in }) {
+        self.init(rest: { try await pause.rest($0); await looking() }, going: { if pause.isOver { throw CancellationError() } }, making: making)
     }
 }
 
