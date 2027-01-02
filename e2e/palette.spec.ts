@@ -84,4 +84,8 @@ test('locks this device, after asking', async () => {
     await expect(
         page.getByRole('heading', { level: 1, name: 'HushOS is locked here' }),
     ).toBeVisible();
+    // Places are still offered, and nothing that needs the account's keys.
+    await page.keyboard.press(`${await shortcutModifier(page)}+k`);
+    await expect(page.getByRole('option', { name: 'Contacts' })).toBeVisible();
+    await expect(page.getByRole('option', { name: 'Empty Trash' })).toHaveCount(0);
 });

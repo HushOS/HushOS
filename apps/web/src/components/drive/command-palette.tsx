@@ -549,16 +549,20 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
                     )}
                     {!chosen && (
                         <>
-                            <CommandSeparator />
-                            <CommandGroup heading="Trash">
-                                <CommandItem
-                                    value="empty trash"
-                                    onSelect={run(() => setConfirm('empty-trash'))}
-                                >
-                                    <Trash2Icon />
-                                    Empty Trash
-                                </CommandItem>
-                            </CommandGroup>
+                            {unlocked && (
+                                <>
+                                    <CommandSeparator />
+                                    <CommandGroup heading="Trash">
+                                        <CommandItem
+                                            value="empty trash"
+                                            onSelect={run(() => setConfirm('empty-trash'))}
+                                        >
+                                            <Trash2Icon />
+                                            Empty Trash
+                                        </CommandItem>
+                                    </CommandGroup>
+                                </>
+                            )}
                             <CommandSeparator />
                             <CommandGroup heading="This device">
                                 {unlocked && (

@@ -3,7 +3,7 @@ import { useEffect, useId, useState } from 'react';
 import { useSessionQuestion } from '@/lib/account/session-question';
 import { authClient } from '@/lib/auth/auth-client';
 import { BREAKDOWN, emptyTrashText } from '@/lib/billing/storage';
-import { driveClient, driveOpenQueryOptions } from '@/lib/drive/drive';
+import { driveClient, driveKeys, driveOpenQueryOptions } from '@/lib/drive/drive';
 import { myTrashWords } from '@/lib/drive/trash-place';
 import {
     activeFamily,
@@ -49,7 +49,11 @@ export function useTrashQuestion(open: boolean, end: () => void) {
     const { data } = now;
     useEffect(() => {
         // The figures beside the question are then these too. Not once it is closed: they may be older, or nobody's here.
-        if (open && data && stands()) queryClient.setQueryData(BREAKDOWN, data);
+        if (!open || !data || !stands()) return;
+        queryClient.setQueryData(BREAKDOWN, data);
+        // Restored elsewhere, which the feed doesn't say: a list on screen still has what was there.
+        if (data.trashItems === 0)
+            void queryClient.invalidateQueries({ queryKey: driveKeys.trash });
     }, [open, data, stands, queryClient]);
     const nothing = data?.trashItems === 0;
     const upTo = data?.trashUpTo ?? undefined;

@@ -70,6 +70,7 @@ vi.mock('@/lib/drive/drive', () => ({
     formatBytes: (bytes: unknown) => `${String(bytes)} B`,
     invalidateFolders: async () => {},
     stillWanted: () => () => {},
+    driveKeys: { trash: ['drive', 'trash'] },
     driveClient: {
         storageBreakdown: async () => {
             await world.held;
@@ -167,29 +168,34 @@ test.each([
 
 test('the Trash’s count is only from a reading for the question, and it can’t be answered before all is known', async () => {
     const { user } = await opened();
-    const ask = async (says: string) => {
+    const ask = async (says: string, may: boolean) => {
         await user.click(screen.getByRole('button', { name: /^Empty trash/ }));
         const question = within(await screen.findByRole('alertdialog'));
         await question.findByText(says);
         const yes = question.getByRole<HTMLButtonElement>('button', { name: 'Empty Trash' });
-        const may = !yes.disabled;
+        // What it says without a count stands there from the start, before anything was read.
+        if (may) await waitFor(() => expect(yes).toBeEnabled());
+        else {
+            await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+            expect(yes).toBeDisabled();
+        }
         await user.click(question.getByRole('button', { name: 'Cancel' }));
         await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-        return may;
     };
     // Another device put more in since the figures on screen.
     world.drive = { ...world.full, trashBytes: '9000', trashItems: 30 };
-    expect(
-        await ask('All 30 items (9000 B with earlier versions) are deleted. This can’t be undone.'),
-    ).toBe(true);
+    await ask(
+        'All 30 items (9000 B with earlier versions) are deleted. This can’t be undone.',
+        true,
+    );
     // A server that can't say up to when empties whatever is there by then: no count of it holds.
     const { trashUpTo: _, ...before } = world.full;
     world.drive = before as typeof world.full;
     const everything = 'Everything in the Trash is deleted for good. This can’t be undone.';
-    expect(await ask(everything)).toBe(true);
+    await ask(everything, true);
     world.unread = true;
     world.lost = { state: 'failed' };
-    expect(await ask(everything)).toBe(false);
+    await ask(everything, false);
 });
 
 test.each([

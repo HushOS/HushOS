@@ -341,10 +341,10 @@ const REPLY = {
     supersededBytes: '0',
     removableBytes: '0',
 };
-async function askedToEmptyMine() {
+async function askedToEmptyMine(items = [row('a', 'house', 'Lease.pdf')]) {
     const emptied: (string | undefined)[] = [];
     // One is listed; another device put more in since.
-    const user = await show([row('a', 'house', 'Lease.pdf')], {
+    const user = await show(items, {
         kind: 'mine',
         words: myTrashWords(false),
         empty: async (_run, going, _onGone, upTo) => {
@@ -394,6 +394,18 @@ test('the question goes with its session, and a yes in the same moment empties n
         session.unlocked('me');
         yes.click();
     });
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(emptied).toEqual([]);
+});
+
+test('emptied or restored elsewhere, what was there goes off the list, and the question with it', async () => {
+    const items = [row('a', 'house', 'Lease.pdf')];
+    waits.breakdown = async () => ({ ...REPLY, trashItems: 0, trashBytes: '0', trashUpTo: null });
+    const { user, emptied } = await askedToEmptyMine(items);
+    items.length = 0;
+    await user.click(screen.getByRole('button', { name: 'Empty Trash' }));
+    await screen.findByText('Trash is empty');
+    expect(screen.queryByText('Lease.pdf')).toBeNull();
     await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(emptied).toEqual([]);
 });
