@@ -1,0 +1,33 @@
+apps/web/src/lib/drive/taking-in.test.ts
+  s_4677cab5ae2f49::t_15c30cd0727017 153-160
+apps/web/src/lib/drive/taking-in.ts
+  s_4677cab5ae2f49::t_eeb2348dc3e2bf 18,222-223
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_9b4e8396096ace 955
+packages/crypto/src/drive/session-add-links.ts
+  s_4677cab5ae2f49::t_fccd89ebbf74a1 3,228-229,703-709,731,758
+packages/crypto/src/session.add-links.test.ts
+  s_4677cab5ae2f49::t_dfc5f76f357df8 524-526
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_5057c1e6aa1bb1 277,2850,2853-2854,2864-2866
+packages/drive/src/add-links-client.test.ts
+  s_4677cab5ae2f49::t_8e9d19b0250b76 14,470,472-473,489-490,523,549,574,587,600,729-750,815-845,960-966,968,1003-1031
+packages/drive/src/add-links-client.ts
+  s_4677cab5ae2f49::t_20e2ba4d4134b8 51-52,422-442,445,448-467,481-484,486,505-506,758-759,777-790,792
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e59ab91ca2772b7acb0258b420cea1ecf5795cdd",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
