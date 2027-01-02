@@ -1955,6 +1955,7 @@ const cases: Record<string, Case> = {
             storage: {
                 trashBytes: '9007199254740993',
                 trashItems: 12,
+                trashUpTo: '4711',
                 supersededBytes: '0',
                 supersededVersions: 0,
                 removableBytes: '0',
@@ -1963,6 +1964,7 @@ const cases: Record<string, Case> = {
             'earlier versions, the last replaced within a millisecond': {
                 trashBytes: '0',
                 trashItems: 0,
+                trashUpTo: null,
                 supersededBytes: '7',
                 supersededVersions: 1,
                 removableBytes: '7',

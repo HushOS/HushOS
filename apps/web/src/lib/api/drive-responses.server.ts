@@ -1418,6 +1418,8 @@ export const freezeNodesResponse = t.Object({
 export const storageResponse = t.Object({
     trashBytes: t.String(),
     trashItems: t.Integer(),
+    // The drive's change number, as text: nothing for an app to read.
+    trashUpTo: t.Nullable(t.String()),
     supersededBytes: t.String(),
     supersededVersions: t.Integer(),
     removableBytes: t.String(),
