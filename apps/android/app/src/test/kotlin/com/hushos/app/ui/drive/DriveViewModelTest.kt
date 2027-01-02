@@ -527,39 +527,39 @@ class DriveViewModelTest {
     }
 
     /*
-     * The storage figures are asked for twice, and the first answer comes last, with what was true before; then one comes after the
-     * sign-out. Fails if the older figures take the newer ones' place, where they would stay, or if an account's are left for the next.
+     * The storage figures are asked for twice, and the first answer comes last, with what was true before; then one is
+     * here as the person signs out, and waits for the screen. Fails if the older figures take the newer ones' place, where they would
+     * stay, or if an account's are left for the next.
      */
     @Test
     fun anOlderAnswerAboutStorageNeverReplacesANewerOne() {
         settle()
         val asks = java.util.concurrent.atomic.AtomicInteger()
-        val lets = List(2) { java.util.concurrent.CountDownLatch(1) }
+        val let = java.util.concurrent.CountDownLatch(1)
         fun figures(removable: Int) = org.json.JSONObject().put("trashBytes", "0").put("trashItems", 0).put("supersededBytes", "0").put("supersededVersions", 0)
             .put("removableBytes", "$removable").put("removableUpTo", "2026-12-01T00:00:00.123456Z")
         // Held before it is answered: the second ask is the first to have one.
         val answers = java.util.concurrent.ConcurrentLinkedQueue(listOf(30, 0, 50))
         server.extraRoutes = { _, parts, _, _ -> if (parts.first() == "drive" && parts.last() == "storage") 200 to figures(answers.poll() ?: 70) else null }
         server.beforeAnswer = { _, path ->
-            if (path.substringBefore('?').endsWith("/storage")) when (asks.incrementAndGet()) { 1 -> lets[0]; 3 -> lets[1]; else -> null }?.await(30, java.util.concurrent.TimeUnit.SECONDS)
+            if (path.substringBefore('?').endsWith("/storage") && asks.incrementAndGet() == 1) let.await(30, java.util.concurrent.TimeUnit.SECONDS)
         }
         try {
             val first = model.refreshStorage()
             eventually("the first is out") { asks.get() == 1 }
             val second = model.refreshStorage()
             eventually("the second's") { second.isCompleted && model.state.value.storage?.removableBytes == 30L }
-            lets[0].countDown()
+            let.countDown()
             eventually("the first's") { first.isCompleted }
             assertEquals(30L, model.state.value.storage?.removableBytes)
-            val left = model.refreshStorage()
-            eventually("one more is out") { asks.get() == 3 }
+            val last = model.refreshStorage()
+            Thread.sleep(700)
+            assertEquals("answered, and not shown yet", 3 to false, asks.get() to last.isCompleted)
             model.signOut()
-            eventually("signed out") { signOutEnded() && model.state.value.gate == Gate.SIGNED_OUT }
-            lets[1].countDown()
-            eventually("its answer") { left.isCompleted }
+            eventually("signed out") { signOutEnded() && model.state.value.gate == Gate.SIGNED_OUT && last.isCompleted }
             assertNull(model.state.value.storage)
         } finally {
-            lets.forEach { it.countDown() }
+            let.countDown()
         }
     }
 
