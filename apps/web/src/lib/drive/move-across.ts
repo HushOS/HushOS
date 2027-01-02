@@ -107,6 +107,8 @@ export const copyAcross = (
 
 type Options = {
     onProgress?: (done: number) => void;
+    /* Told of the very tree that is about to go, before anything of it is made. Throws where it may not. */
+    ahead?: (childrenOf: (folder: DriveNode) => Promise<DriveNode[]>) => Promise<void>;
     /*
      * Each folder moved with one of `nodes`, with the one made for it, once the move has gone through:
      * every file landed and the old folder is in the Trash. Never for one whose old folder stays, so
@@ -205,6 +207,7 @@ async function sendAcross(
     // Who wrote it and every file's size first: a move that stops halfway for one of them leaves a mess.
     const ahead = await checkedAhead(nodes);
     for (const node of nodes) await refuseLarge(node, ahead.children, copies);
+    await options.ahead?.(ahead.children);
     try {
         for (const node of nodes) {
             const name = free.next(node.name);

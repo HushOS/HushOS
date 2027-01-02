@@ -1,7 +1,5 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { MAX_MOVE_OUT_CHECK } from '@hushos/drive/protocol';
-import type { QueryClient } from '@tanstack/react-query';
-import { folderQueryOptions } from '@/lib/drive/drive';
 import { driveApi } from '@/lib/drive/drive-api';
 
 /*
@@ -24,11 +22,12 @@ export function withTheirs(nodes: readonly DriveNode[], picked: readonly DriveNo
 
 /*
  * Those of `groups` that stay, by their first item's id. One with a file in it that may not go, however deep,
- * stays whole. Throws where the server gives no answer: then it is for the move itself to find out.
+ * stays whole. Where the server or a listing gives no answer, what is known by then still stays; of the rest the
+ * move itself finds out. `childrenOf` is asked about each folder in them.
  */
 export async function staying(
-    queryClient: QueryClient,
     groups: readonly DriveNode[][],
+    childrenOf: (folder: DriveNode) => Promise<readonly DriveNode[]>,
     signal?: AbortSignal,
 ) {
     const files: { id: string; workspaceId: string; group: string }[] = [];
@@ -37,12 +36,10 @@ export async function staying(
         const its = group[0]!.id;
         while (stack.length) {
             signal?.throwIfAborted();
-            const { id, kind, workspaceId } = stack.pop()!;
-            if (kind === 'file') files.push({ id, workspaceId, group: its });
-            else {
-                const listing = await queryClient.fetchQuery(folderQueryOptions(id, workspaceId));
-                stack.push(...listing.children);
-            }
+            const node = stack.pop()!;
+            if (node.kind === 'file')
+                files.push({ id: node.id, workspaceId: node.workspaceId, group: its });
+            else for (const child of await childrenOf(node).catch(() => [])) stack.push(child);
         }
     }
     const stays = new Set<string>();
@@ -54,9 +51,12 @@ export async function staying(
             if (!stays.has(files[at]!.group)) some.push(files[at]!);
         if (!some.length) break;
         const ids = some.map(({ id }) => id);
-        const answer = new Set((await driveApi.checkMoveOut(some[0]!.workspaceId, ids)).stays);
+        const said = await driveApi.checkMoveOut(some[0]!.workspaceId, ids).catch(() => null);
+        if (!said) break;
+        const answer = new Set(said.stays);
         for (const { id, group } of some) if (answer.has(id)) stays.add(group);
     }
+    signal?.throwIfAborted();
     return stays;
 }
 

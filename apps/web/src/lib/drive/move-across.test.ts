@@ -376,6 +376,19 @@ describe('a move across spaces', () => {
         world.left = false;
     });
 
+    test('is told of the tree that goes before any of it is made, and stops there when refused', async () => {
+        world.made.length = 0;
+        world.queued.length = 0;
+        const ahead = async (childrenOf: (folder: DriveNode) => Promise<DriveNode[]>) => {
+            const names = (await childrenOf(folder)).map(({ name }) => name);
+            throw new Error(`Not ${names.join()}`);
+        };
+        const going = moveAcross(queryClient, [folder], destination, { ahead });
+        await expect(going).rejects.toThrow('Not payroll.xlsx');
+        expect(world.made).toEqual([]);
+        expect(world.queued).toEqual([]);
+    });
+
     test('a folder made read-only after the move began sends nothing more into it', async () => {
         world.made.length = 0;
         world.queued.length = 0;

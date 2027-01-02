@@ -15,17 +15,41 @@ const top = node('family-root', null, 'family-ws', 'folder');
 const his = node('his.txt', 'family-root');
 const hers = node('hers.txt', 'family-root');
 const also = node('also-hers.txt', 'family-root');
-const world = vi.hoisted(() => ({ manages: false }));
-const { checkMoveOut, moveAcross, copyAcross } = vi.hoisted(() => ({
+const world = vi.hoisted(() => ({ manages: false, inside: {} as Record<string, DriveNode[]> }));
+const { checkMoveOut, moveAcross, copyAcross, said } = vi.hoisted(() => ({
     checkMoveOut: vi.fn(),
-    moveAcross: vi.fn(async () => 1),
+    // As the real one: it lets the dialog see the tree before anything of it goes.
+    moveAcross: vi.fn(
+        async (
+            _client: unknown,
+            _nodes: unknown,
+            _to: unknown,
+            options: { ahead?: (childrenOf: () => Promise<DriveNode[]>) => Promise<void> },
+        ) => {
+            await options.ahead?.(async () => []);
+            return 1;
+        },
+    ),
     copyAcross: vi.fn(async () => 1),
+    said: vi.fn(),
 }));
 vi.mock('@/lib/auth/auth-client', () => ({ authClient: { store: { subscribe() {} } } }));
 vi.mock('@/lib/drive/drive-api', () => ({ driveApi: { checkMoveOut } }));
 vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => true }));
 vi.mock('@/lib/trust/contacts', () => ({}));
-vi.mock('@/lib/drive/backup-here', () => ({ backupRecord: () => ({}) }));
+vi.mock('@/lib/drive/backup-here', async (original) => ({
+    ...((await original()) as object),
+    backupRecord: () => ({ said, moved: async () => true }),
+    seersOf: async () => [
+        {
+            kind: 'person',
+            contact: 'Ida Berg',
+            email: 'ida@example.com',
+            who: 'person:ida',
+            shares: ['s1'],
+        },
+    ],
+}));
 vi.mock('@/lib/drive/move-across', () => ({ moveAcross, copyAcross }));
 vi.mock('@/lib/drive/drive', () => ({
     inShare: () => false,
@@ -42,7 +66,7 @@ vi.mock('@/lib/drive/drive', () => ({
             queryFn: async () => ({
                 folder: id === 'my-root' ? mine : top,
                 ancestors: [],
-                children: [],
+                children: world.inside[id] ?? [],
             }),
         }),
     sharedQueryOptions: queryOptions({ queryKey: ['drive', 'shared'], queryFn: async () => [] }),
@@ -68,8 +92,10 @@ const { MoveDialog } = await import('./move-dialog');
 
 beforeEach(() => {
     world.manages = false;
+    world.inside = {};
     moveAcross.mockClear();
     copyAcross.mockClear();
+    said.mockReset().mockResolvedValue(null);
     checkMoveOut.mockReset().mockImplementation(async (_space: string, ids: string[]) => ({
         stays: ids.filter((id) => id !== his.id),
     }));
@@ -102,7 +128,7 @@ const press = async (user: ReturnType<typeof userEvent.setup>, name: string) => 
     await user.click(screen.getByRole('button', { name }));
 };
 /* What was sent: the items of the one call. */
-const sent = (by: typeof moveAcross) =>
+const sent = (by: { mock: { calls: unknown } }) =>
     (by.mock.calls as unknown as [unknown, DriveNode[]][]).map(([, nodes]) =>
         nodes.map(({ id }) => id),
     );
@@ -139,4 +165,42 @@ test('without an answer the move goes on, and a manager is asked nothing', async
     await press(await toMyFiles([hers]), 'Move here');
     await waitFor(() => expect(moveAcross).toHaveBeenCalledTimes(2));
     expect(checkMoveOut).not.toHaveBeenCalled();
+});
+
+test('what came to stay since is said at the press, before anything moves', async () => {
+    checkMoveOut.mockResolvedValueOnce({ stays: [] });
+    const user = await toMyFiles([hers, his]);
+    await press(user, 'Move here');
+    await screen.findByText('What can move has just changed. Check it and try again.');
+    await screen.findByText('“hers.txt” stays. Only a family manager can move it out.');
+    moveAcross.mockClear();
+    await press(user, 'Move here');
+    await waitFor(() => expect(sent(moveAcross)).toEqual([[his.id]]));
+});
+
+test('nobody is said to see the photos of a backup folder that stays', async () => {
+    const camera = node('Camera', 'family-root', 'family-ws', 'folder');
+    const photo = node('photo.jpg', 'Camera');
+    world.inside = { Camera: [photo] };
+    said.mockImplementation(async (nodes: DriveNode[]) =>
+        nodes.includes(camera)
+            ? {
+                  folders: [
+                      {
+                          place: { space: 'family-ws', folder: 'Camera' },
+                          name: 'Camera',
+                          here: true,
+                          devices: ['Sam’s iPhone'],
+                      },
+                  ],
+                  asked: { record: 'r', undone: 0 },
+              }
+            : null,
+    );
+    const user = await toMyFiles([camera, his]);
+    await screen.findByText('“Camera” stays. Only a family manager can move it out.');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Move here' })).toBeEnabled());
+    expect(screen.queryByText(/photos, and new ones/)).toBeNull();
+    await press(user, 'Move here');
+    await waitFor(() => expect(sent(moveAcross)).toEqual([[his.id]]));
 });

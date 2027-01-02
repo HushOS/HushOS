@@ -1,11 +1,9 @@
 import type { DriveNode } from '@hushos/drive/client';
-import type { QueryClient } from '@tanstack/react-query';
 import { beforeEach, expect, test, vi } from 'vitest';
 
 /* What a member is told stays of a move out of a family folder, by who the server says may move what. */
 const { checkMoveOut } = vi.hoisted(() => ({ checkMoveOut: vi.fn() }));
 vi.mock('@/lib/drive/drive-api', () => ({ driveApi: { checkMoveOut } }));
-vi.mock('@/lib/drive/drive', () => ({ folderQueryOptions: (id: string) => ({ id }) }));
 const { staying, withTheirs } = await import('./move-out');
 
 const item = (id: string, kind: 'file' | 'folder' = 'file') =>
@@ -13,9 +11,7 @@ const item = (id: string, kind: 'file' | 'folder' = 'file') =>
 const files = (name: string, count: number) =>
     Array.from({ length: count }, (_, at) => item(`${name}-${at}`));
 let inside: Record<string, DriveNode[]>;
-const queryClient = {
-    fetchQuery: async ({ id }: { id: string }) => ({ children: inside[id] ?? [] }),
-} as unknown as QueryClient;
+const childrenOf = async ({ id }: DriveNode) => inside[id] ?? [];
 let hers: Set<string>;
 beforeEach(() => {
     inside = {};
@@ -25,7 +21,7 @@ beforeEach(() => {
     }));
 });
 const stays = async (nodes: DriveNode[], picked = nodes) => [
-    ...(await staying(queryClient, withTheirs(nodes, picked))),
+    ...(await staying(withTheirs(nodes, picked), childrenOf)),
 ];
 
 test('a folder stays whole for one file deep inside it, and what was picked beside it goes', async () => {
@@ -58,4 +54,14 @@ test('the whole folder is asked about, 200 at a time, and no more once it is kno
     hers = new Set(files('large', 450).map(({ id }) => id));
     expect(await stays([item('large', 'folder'), item('his')])).toEqual(['large']);
     expect(checkMoveOut.mock.calls.map(([, ids]) => ids.length)).toEqual([200, 1]);
+});
+
+test('what is known to stay stays, when a later answer doesn’t come', async () => {
+    inside = { plans: [item('hers'), item('his')], large: files('large', 450) };
+    hers = new Set(['hers']);
+    checkMoveOut.mockImplementationOnce(async (_space: string, ids: string[]) => ({
+        stays: ids.filter((id) => hers.has(id)),
+    }));
+    checkMoveOut.mockRejectedValue(new Error('Offline.'));
+    expect(await stays([item('plans', 'folder'), item('large', 'folder')])).toEqual(['plans']);
 });
