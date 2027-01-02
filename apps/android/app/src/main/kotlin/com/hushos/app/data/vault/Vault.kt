@@ -3432,10 +3432,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * Every chunk is fetched, the padding of a suite 3 object included, so the store never learns where the file ends;
      * the core returns only the file's own bytes. `sealed`: the object as the server has it instead, thumbnail and all, each
      * piece opened before it is written, left at the `.part` this names for the kept store to look at. `forApp`: the file as it was
-     * listed for another app that opens it, which every address of it is held against (`asServed`).
+     * listed for another app that opens it, which every address of it is held against (`asServed`). `within`: what else everything is
+     * written under, inside every other lock (ReadableCopy.write).
      */
     fun download(id: String, destination: File, version: VersionListView? = null, expectedVersionId: String? = null, workspaceId: String? = null,
-                 familyEpochAt: Long? = null, sweptToo: Boolean = true, sealed: ((Content) -> File)? = null, forApp: Opened? = null, progress: (Float) -> Unit = {}): OpenedVersion {
+                 familyEpochAt: Long? = null, sweptToo: Boolean = true, sealed: ((Content) -> File)? = null, forApp: Opened? = null,
+                 within: (() -> Unit) -> Unit = { it() }, progress: (Float) -> Unit = {}): OpenedVersion {
         // A family file's folder may be let go of while this runs (a removal): what it was before anything is opened. Its
         // read copies may be swept meanwhile too (a cache clean): nothing is written after that either.
         val began = HashMap(familyEpochs)
@@ -3467,7 +3469,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 lock = familyCopiesLock,
                 // And only while the account it opened for is still here (the wipe's lock, after the copies lock as
                 // everywhere): an account's wipe before this vault closes (deletion, the device removed) stops it too.
-                guard = { step -> Reservations.whileAccount(ledgerGeneration) { step() } ?: throw SessionEnded() },
+                guard = { step -> Reservations.whileAccount(ledgerGeneration) { var done: Any = Unit; within { done = step() }; done } ?: throw SessionEnded() },
                 check = {
                     if (closed) throw SessionEnded()
                     if (family) {
