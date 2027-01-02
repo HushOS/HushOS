@@ -2,7 +2,6 @@ import { and, count, eq, inArray, isNull, lte, max, sql } from 'drizzle-orm';
 import { dropSentFiles, endAddLinks } from './add-links-end';
 import { db } from './client';
 import { lockWorkspace, markTrashed, MAX_NODE_BATCH, moreChangeSeqs, type Tx } from './drive';
-import { clock } from './earlier-versions';
 import { mayEnd } from './family-shares';
 import { driveAddLinks, driveNodes, driveSentFiles } from './schema';
 
@@ -154,7 +153,7 @@ export async function undoLink(
         const ids = found.length ? await stillAlone(tx, found) : [];
         if (ids.length) {
             await moreChangeSeqs(tx, workspaceId, ids.length);
-            await markTrashed(tx, ids, seq + 1, await clock(tx));
+            await markTrashed(tx, ids, seq + 1, new Date());
         }
         return {
             status: 'ok' as const,

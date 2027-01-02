@@ -1352,7 +1352,7 @@ export async function purgeNode(userId: string, workspaceId: string, nodeId: str
         case 'forbidden':
             throw notYoursToDelete();
         case 'waits':
-        case 'later':
+        case 'changed':
             throw new Error('Only the clean-up of the Trash and emptying it pass an item over.');
         case 'ok':
             return { purged: true };
@@ -2081,7 +2081,7 @@ export async function storageBreakdown(userId: string, workspaceId: string) {
     return {
         trashBytes: breakdown.trashBytes.toString(),
         trashItems: breakdown.trashItems,
-        trashUpTo: breakdown.trashUpTo,
+        trashUpTo: breakdown.trashUpTo === null ? null : String(breakdown.trashUpTo),
         supersededBytes: breakdown.supersededBytes.toString(),
         supersededVersions: breakdown.supersededVersions,
         removableBytes: breakdown.removableBytes.toString(),
@@ -2224,10 +2224,6 @@ const isMoment = (text: string) => {
     const at = new Date(`${second}Z`);
     return !Number.isNaN(at.getTime()) && at.toISOString() === `${second}.000Z`;
 };
-function checkMoment(upTo: string | undefined) {
-    if (upTo !== undefined && !isMoment(upTo))
-        throw new DriveError('invalid', 'That is not a time.', 400);
-}
 
 /*
  * Removes every file's earlier version now, a batch at a time; current versions are never touched.
@@ -2240,7 +2236,8 @@ export async function discardSupersededVersions(
     workspaceId: string,
     { batch, upTo }: { batch?: number; upTo?: string } = {},
 ) {
-    checkMoment(upTo);
+    if (upTo !== undefined && !isMoment(upTo))
+        throw new DriveError('invalid', 'That is not a time.', 400);
     await requireHolder(userId, workspaceId, notEveryVersion);
     const { status, purged } = await driveRepository.discardSupersededVersions(
         workspaceId,
@@ -2255,16 +2252,21 @@ export async function discardSupersededVersions(
 /*
  * Empties the trash a batch of roots at a time; the client calls until nothing remains. Refused part
  * of the way too, as discardSupersededVersions. With `upTo`, the `trashUpTo` of the storage somebody was
- * shown, both the emptying and what it says remains are about what was in it then.
+ * shown, both the emptying and what it says remains are about what was in it then and hasn't changed.
  */
 export async function emptyTrash(
     userId: string,
     workspaceId: string,
     { upTo }: { upTo?: string } = {},
 ) {
-    checkMoment(upTo);
+    // Every number of 15 digits is a number to JavaScript too.
+    if (upTo !== undefined && !/^\d{1,15}$/.test(upTo))
+        throw new DriveError('invalid', 'That is not what the storage said.', 400);
     await requireHolder(userId, workspaceId, notWholeTrash);
-    const result = await driveRepository.emptyTrash(workspaceId, { writer: userId, upTo });
+    const result = await driveRepository.emptyTrash(workspaceId, {
+        writer: userId,
+        upTo: upTo === undefined ? undefined : Number(upTo),
+    });
     if (result.status === 'forbidden') throw notWholeTrash();
     return { purged: result.purged, remaining: result.remaining };
 }

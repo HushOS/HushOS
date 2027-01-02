@@ -1377,7 +1377,7 @@ export const driveApi = new Elysia()
                 {
                     params: t.Object({ id: uuidSchema }),
                     // The `trashUpTo` of the storage somebody was shown, if their app knows it.
-                    body: t.Object({ upTo: t.Optional(t.String({ maxLength: 40 })) }),
+                    body: t.Object({ upTo: t.Optional(t.String({ maxLength: 20 })) }),
                     response: { 200: drainResponse },
                 },
                 async ({ user, params, body }) =>

@@ -1948,7 +1948,7 @@ const cases: Record<string, Case> = {
             storage: {
                 trashBytes: '9007199254740993',
                 trashItems: 12,
-                trashUpTo: '2026-12-30T09:00:00.123000Z',
+                trashUpTo: '4711',
                 supersededBytes: '0',
                 supersededVersions: 0,
                 removableBytes: '0',

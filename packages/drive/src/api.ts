@@ -1549,9 +1549,9 @@ export type StorageBreakdown = {
     trashBytes: string;
     trashItems: number;
     /*
-     * When the last thing in the Trash was put there, null where it is empty. Sent back as `upTo` when it is
-     * emptied, it leaves alone what comes in after this answer. Left out by a server from before it, which empties
-     * all there is whatever `upTo` says.
+     * What these figures were read at, null with nothing in the Trash: for the server only, and nothing to read
+     * from it here. Sent back as `upTo` when the Trash is emptied, it leaves alone what came in or changed after
+     * this answer. Left out by a server from before it, which empties all there is whatever `upTo` says.
      */
     trashUpTo?: string | null;
     /* Earlier versions, but for those of files in the Trash: `trashBytes` has them. */
