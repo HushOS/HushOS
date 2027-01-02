@@ -555,12 +555,13 @@ function ByMe() {
         setSharing(node.openError ? await openOutgoing(node) : node);
     }
     /* What it brought stays: to undo that too is offered in the folder's sheet, also after this. */
-    async function stopAdding({ node, id }: OutgoingAddLink) {
+    async function stopAdding(link: OutgoingAddLink) {
+        const { node, id } = link;
         setBusy(id);
         try {
             const client = clientFor(node.workspaceId);
             await client.awaitFeed(node.workspaceId);
-            await client.stopAddLink(node.workspaceId, id);
+            await client.stopAddLink(node.workspaceId, link);
             cue('close');
             toast.add({ type: 'success', title: 'Link turned off' });
         } catch (cause) {

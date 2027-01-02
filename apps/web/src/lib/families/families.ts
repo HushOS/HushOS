@@ -74,12 +74,19 @@ export {
 
 const contexts = new Map<string, GroupContext>();
 /* One data-layer context per account: its store, settings access and locks. */
+const settleLinks: GroupContext['settleLinks'] = async (...chosen) =>
+    (await import('@/lib/families/family-links')).settleAnswers(...chosen);
 export function familyContext(userId: string) {
     let ctx = contexts.get(userId);
     if (!ctx) {
         // Onto the context itself: what gives folders new keys is loaded later and read through it.
         const heard = familySynced;
-        ctx = Object.assign(groupContext(userId), { documentsCleared, heard, waitsForContinue });
+        ctx = Object.assign(groupContext(userId), {
+            documentsCleared,
+            heard,
+            waitsForContinue,
+            settleLinks,
+        });
         contexts.set(userId, ctx);
     }
     return ctx;

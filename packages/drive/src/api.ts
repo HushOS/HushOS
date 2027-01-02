@@ -1315,6 +1315,8 @@ export type AddLinksView = {
         madeById: string;
         /* Null while it is live, and past its date until the server has ended it. */
         endedAt: string | null;
+        /* The choice it waits for, as AddLinkView has it, which an undo names; null for none. */
+        since: string | null;
         /* Files that would go to the Trash, */
         files: number;
         /* that somebody has changed since, which stay (a tag is no change here: the server can't read it), */
@@ -1471,7 +1473,18 @@ export type AddLinkInput = AddLinkSealInput & {
     /* With the link in it: always on a family's folder, and never in My files. */
     document?: AddLinksDocument;
     /* A new address: the link on the same folder that ends for this one. */
-    replaces?: string;
+    replaces?: ReplacedLink;
+};
+/* A link as this person was shown it: `link-changed` if another device has changed or settled it since. */
+export type ReplacedLink = {
+    id: string;
+    generation: number;
+    /* As it was sealed. */
+    title: string;
+    spaceLimit: string | null;
+    expiresAt: string;
+    /* Its choice's time; null where it waited for none. */
+    since: string | null;
 };
 export type AddLinkChange = {
     /* The link's as this device last had it: `stale` when its password was changed since. */
@@ -2193,6 +2206,11 @@ export interface DriveApi {
         linkId: string,
         documentVersion: number,
     ): Promise<{ link: AddLinkView }>;
+    /*
+     * A manager's: a link whose maker has gone goes on as it is. `since`: the choice they were shown
+     * (AddLinkView); `stale` where that is another or answered by now.
+     */
+    keepAddLink(workspaceId: string, linkId: string, since: string): Promise<{ link: AddLinkView }>;
     /* Every one the caller made that is live, with its folder to name it. */
     myAddLinks(): Promise<{ links: (AddLinkView & { node: NodeView })[] }>;
     updateAddLink(
@@ -2200,12 +2218,24 @@ export interface DriveApi {
         linkId: string,
         input: AddLinkChange,
     ): Promise<{ link: AddLinkView }>;
-    stopAddLink(workspaceId: string, linkId: string): Promise<{ revoked: boolean }>;
-    /* Turns it off too, if it is on. Cut off part way, asking again goes on. `waitingUntil` is AddLinksView's. */
+    /*
+     * `since`: the choice the link was shown with (AddLinkView), null for none. `stale` where it waits for another
+     * by now, or for none any more: whoever asked is shown it as it is.
+     */
+    stopAddLink(
+        workspaceId: string,
+        linkId: string,
+        since: string | null,
+    ): Promise<{ revoked: boolean }>;
+    /*
+     * Turns it off too, if it is on, with `since` as there. Cut off part way, asking again goes on.
+     * `waitingUntil` is AddLinksView's.
+     */
     undoAddLink(
         workspaceId: string,
         linkId: string,
         waitingUntil: string | null,
+        since: string | null,
     ): Promise<{ trashed: number; deleted: number }>;
     /* What waits for this account in every drive, and taking it in, up to MAX_UPLOAD_BATCH at once. */
     waitingFiles(after?: string, everyone?: boolean): Promise<WaitingFilesView>;

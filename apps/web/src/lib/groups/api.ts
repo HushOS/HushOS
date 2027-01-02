@@ -167,7 +167,7 @@ export function createGroupsApi(client = () => apiClient()) {
         removeMember: (
             groupId: string,
             userId: string,
-            call: RosterCallBody & { endsLapsed?: string[] },
+            call: RosterCallBody & { endsLapsed?: string[]; addLinks?: AddLinkAnswers },
         ) =>
             answer(
                 groups(groupId).members({ userId }).remove.post(body(call)),
@@ -233,6 +233,11 @@ export function createGroupsApi(client = () => apiClient()) {
     };
 }
 
+/*
+ * What becomes of links for adding files that somebody made, said with their removal, by the links' ids.
+ * One it doesn't name takes nothing until a manager has chosen.
+ */
+export type AddLinkAnswers = { keep: string[]; stop: string[] };
 export type GroupsApi = ReturnType<typeof createGroupsApi>;
 
 /* A plan someone pays for that gives nothing, as `ends-lapsed` and the removal preview name it. */

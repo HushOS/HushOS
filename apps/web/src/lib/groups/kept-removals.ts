@@ -1,4 +1,5 @@
 import type { GroupView } from '@hushos/crypto';
+import type { AddLinkAnswers } from './api';
 import { sameSession, type GroupContext } from './context';
 import { noticeCopy, refusalCopy } from './copy';
 import type { RemovalRow } from './store';
@@ -23,6 +24,8 @@ export type KeptRemoval = {
     /* When the manager confirmed it (ms), or when one kept without a time was first seen. */
     at?: number;
     endsLapsed: string[];
+    /* What the manager chose for links they made, by the links' ids: it stands however late this ends. */
+    addLinks?: AddLinkAnswers;
     demote: boolean;
     /*
      * Their entry on the member list as the manager was shown it, and the one this removal's own
@@ -35,6 +38,12 @@ export type KeptRemoval = {
     outboxId: string | null;
     /* A kept call that took them out landed; said once the member list was read (sayRemoved). */
     landed?: true;
+    /*
+     * They are out, and `addLinks` is still to be done in these folders of the family: no removal any
+     * more (keptRemovals), and let go of once that is done (settleOut). `left`: the version of the member
+     * list that has them as gone, so that it is never done for another time they left.
+     */
+    out?: { folders: string[]; left?: number };
 };
 
 /* An entry's every field, so nothing of it can have moved unseen. */
@@ -65,6 +74,8 @@ export const demotedEntry = (entry: FamilyEntry, rosterVersion: number): FamilyE
     sinceVersion: rosterVersion + 1,
 });
 
+const entryOf = (view: GroupView, userId: string) =>
+    view.members.find((member) => member.userId === userId);
 export const activeEntry = (view: GroupView, userId: string) =>
     view.members.find((member) => member.userId === userId && member.status === 'active');
 
@@ -130,7 +141,7 @@ export async function loadRemovals(ctx: GroupContext, groupId: string) {
 export async function keptRemovals(ctx: GroupContext, groupId: string) {
     const rows = await ctx.store.removals(ctx.userId, groupId);
     const kept = await Promise.all(rows.map((row) => open(ctx, row)));
-    return kept.filter((removal) => removal !== null);
+    return kept.filter((removal) => removal !== null).filter((removal) => !removal.out);
 }
 
 /* Whom they are about, with their first name. */
@@ -171,13 +182,72 @@ export const removedWords = (first: string, family: string) =>
  */
 export async function sayRemoved(
     ctx: GroupContext,
+    groupId: string,
     ended: readonly KeptRemoval[],
     view: GroupView,
 ) {
-    for (const { id, userId, first, family } of ended) {
-        await ctx.store.deleteRemoval(id);
-        if (!activeEntry(view, userId)) ctx.removalEnded?.(removedWords(first, family), true);
+    for (const { landed: _, ...removal } of ended) {
+        const { id, userId, first, family } = removal;
+        const gone = !activeEntry(view, userId);
+        // Done by the next pass (continueRemovals): a sync waits for nothing but its own family.
+        if (gone && asksOfLinks(ctx, removal))
+            await keepRemoval(ctx, groupId, {
+                ...removal,
+                out: {
+                    folders: Object.keys(view.areas),
+                    left: entryOf(view, userId)?.sinceVersion,
+                },
+            });
+        else await ctx.store.deleteRemoval(id);
+        if (gone) ctx.removalEnded?.(removedWords(first, family), true);
     }
+}
+
+/* Whether something was chosen for links of theirs that no call has told the server. */
+const asksOfLinks = (ctx: GroupContext, { addLinks }: KeptRemoval) =>
+    Boolean(ctx.settleLinks && addLinks && (addLinks.keep.length || addLinks.stop.length));
+
+/*
+ * Lets go of a removal whose person is out. They may have left by themselves, or another manager's
+ * device taken them off the list: what was chosen for their links here is done first, and kept until
+ * there was an answer, for as long as a removal would be.
+ */
+export async function letOut(
+    ctx: GroupContext,
+    groupId: string,
+    removal: KeptRemoval,
+    folders: readonly string[],
+    /* The member list as it is now; without one it is done the next time. */
+    now: () => Promise<GroupView | null>,
+) {
+    if (!asksOfLinks(ctx, removal)) return ctx.store.deleteRemoval(removal.id);
+    const out = { ...removal, out: { folders: [...folders] } };
+    await keepRemoval(ctx, groupId, out);
+    const view = await now();
+    if (view) await settleOut(ctx, groupId, out, view);
+}
+/* Goes on with one, over the member list as it is now: a folder that gives no answer waits for the next time. */
+export async function settleOut(
+    ctx: GroupContext,
+    groupId: string,
+    removal: KeptRemoval,
+    view: GroupView,
+) {
+    const entry = entryOf(view, removal.userId);
+    const { folders, left } = removal.out!;
+    const gone = entry?.status === 'left' ? entry.sinceVersion : undefined;
+    // Let in again since, and perhaps gone again: what becomes of their links then is asked anew.
+    const another =
+        entry?.status === 'active' ? !holdsTo(removal, entry) : left !== undefined && gone !== left;
+    if (another || tooLongAgo(ctx, removal) || !asksOfLinks(ctx, removal))
+        return ctx.store.deleteRemoval(removal.id);
+    // Which departure it is for is kept before anything is asked: a tab may close in between.
+    const keep = (still: readonly string[]) =>
+        keepRemoval(ctx, groupId, { ...removal, out: { folders: [...still], left: gone } }, true);
+    if (left === undefined) await keep(folders);
+    const open = await ctx.settleLinks!(folders, removal.addLinks!).catch(() => folders);
+    if (!open.length) return ctx.store.deleteRemoval(removal.id);
+    await keep(open);
 }
 
 /* How long a removal may go on by itself: past this, only the manager asking again removes anyone. */

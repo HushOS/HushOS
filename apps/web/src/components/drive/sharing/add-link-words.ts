@@ -7,11 +7,19 @@ import { formatSpace } from '@/lib/platform/format';
  * tells one from another where several are alike.
  */
 
-/* A link with its title as this account's own device opens it: '' for none, null for one that isn't its own or doesn't open. */
+/*
+ * A link with its title as this device opens it: '' for none, null for one that isn't this person's to see or
+ * doesn't open.
+ */
 export type TitledAddLink = { link: AddLinkView; title: string | null };
 /* Shut until a manager has chosen: whoever made it was removed, or nobody can open what it would bring. */
 export const takesNothing = ({ choice }: Pick<AddLinkView, 'choice'>) =>
     choice !== undefined && choice.after !== 'left';
+/* Its title opens only with a password this device doesn't know: somebody else gave it that one. */
+export const titleUnknown = ({ link, title }: TitledAddLink) =>
+    title === null &&
+    link.hasPassword &&
+    (link.manage !== undefined || link.maker?.recordGeneration !== undefined);
 export type AddLinkUndo = AddLinksView['undo'][number];
 
 /* Between the facts of a row. It stays at the end of a line, and the next begins with a word. */
@@ -59,19 +67,25 @@ export function tellApart({ link, title }: TitledAddLink, among: readonly Titled
  * "Can add files · 12 files, 340 MB · used today, 14:08 · ends 22 Jan · password", after "Link 2" where
  * another reads the same. The kind is left out
  * where the row's own heading says it, and how much there is where the link is another member's (`by`).
+ * One that is shut says so in the kind's place. `decides`: whether this person may choose what becomes of it.
  */
 export function describeAddLink(
     link: AddLinkView,
     titled: boolean,
-    { by, made, number }: { by?: string | null } & Partial<Apart> = {},
+    {
+        by,
+        made,
+        number,
+        decides = true,
+    }: { by?: string | null; decides?: boolean } & Partial<Apart> = {},
 ) {
     const { maker } = link;
+    const shut = takesNothing(link) && (decides ? 'not taking files' : 'waiting for a manager');
     return capital(
         [
             number ? `link ${number}` : null,
-            titled ? 'can add files' : null,
+            shut || (titled ? 'can add files' : null),
             madeWords(made, by),
-            takesNothing(link) ? 'not taking files' : null,
             // A no-break space, so that a narrow row never ends between the number and its unit.
             maker?.files
                 ? `${files(maker.files)}, ${formatSpace(maker.bytes).replace(' ', '\u00a0')}`

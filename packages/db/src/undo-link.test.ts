@@ -43,7 +43,7 @@ const trashed = async (...of: { id: string }[]) =>
     Promise.all(of.map(async ({ id }) => (await row(id)).trashedAt !== null));
 // All that waits, unless told otherwise: the database's clock and this one's may differ a little.
 const undo = (on: { id: string }, waitingUntil: Date | null = new Date(Date.now() + 60_000)) =>
-    undoLink(workspaceId, on.id, userId, waitingUntil);
+    undoLink(workspaceId, on.id, userId, waitingUntil, null);
 const offered = () => listUndo(workspaceId, d.inbox.id, userId);
 
 /* A new version somebody uploads onto it, open until `finish`. */
@@ -244,7 +244,7 @@ test('a file taken in while it counts is counted where it was', async () => {
 test('is there after the link ended, for as long as there is something of it', async () => {
     const on = await d.link();
     const file = await d.takenIn(await d.waiting(on));
-    await links.stopAddLink(workspaceId, on.id, userId);
+    await links.stopAddLink(workspaceId, on.id, userId, null);
     expect(await offered()).toMatchObject([
         { linkId: on.id, endedAt: expect.any(Date), files: 1, waiting: 0 },
     ]);
