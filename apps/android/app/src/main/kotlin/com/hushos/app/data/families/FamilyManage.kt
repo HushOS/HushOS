@@ -1,6 +1,7 @@
 package com.hushos.app.data.families
 
 import com.hushos.app.data.account.Auth
+import com.hushos.app.data.drive.ADD_LINKS_KIND
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Refused
@@ -619,7 +620,7 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
         // before its entry goes: a process killed in between loses nothing, and a crash before the delete says it once.
         if (saysLater && said != null) KeptEnd.of(current.outboxId, route, said)?.let { outbox.keepEnd(userId, groupId, it) }
         // Documents a landed rotation carried on empty: kept to be said (FamilySync.takeCleared) before its notes go with the entry.
-        if (end == CallEnd.Landed) outbox.keepUnsaid(userId, groupId, outbox.cleared(userId, groupId, current.outboxId).map(::clearedWords))
+        if (end == CallEnd.Landed) outbox.keepUnsaid(userId, groupId, outbox.cleared(userId, groupId, current.outboxId).filter { it != ADD_LINKS_KIND }.map(::clearedWords))
         // Every finish is the entry's end for good. The removal it belongs to (by the link written before the entry was) goes
         // first, durably, when that end is the removal's own: its removal call landed or refused, or any entry of it lost
         // unopened or refused. Nothing then continues it over what the person was told. A step that landed (its demotion, a
@@ -1257,6 +1258,8 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
         }
         when (call) {
             is RosterCall.Staged -> {
+                // Read, whatever comes of the call.
+                vault.linksSeen.raise(this.userId, call.call.linksRead)
                 val waited = owing?.let { keepsWaiting(it, call.call) }.orEmpty()
                 if (waited.isNotEmpty()) {
                     val asked = accountsChanged(groupId, owing!!, waited)
