@@ -110,6 +110,7 @@ extension DriveStore {
         lettingIn = nil
         letInOpening = nil
         familyStopKeys = [:]
+        standInsOffered = false
         roleChanges.reset()
         for groupId in familyStates.keys { familyGenerations.published(groupId) }
         familyRevisions = FamilyRevisions()
@@ -1542,6 +1543,7 @@ struct FamilyPage: View {
             guard let summary else { return }
             if store.manages(groupId) { await store.loadManaged(summary) } else { await store.letGoOfRemovals(summary) }
         }
+        .task(id: store.manages(groupId)) { if store.manages(groupId) { await store.noteStandIns() } }
         // The plan, with this account's own figures for what is free: again after every finished check of the family.
         .task(id: "\(summary?.state ?? "")-\(store.familyRefreshed[groupId] ?? 0)") {
             if summary?.state == "active" { await store.readFamilyPlan(groupId) }
@@ -1919,6 +1921,9 @@ struct FamilyPage: View {
                                     Button("Let them manage the family", systemImage: "person.badge.key") {
                                         store.askRole(RoleAsk(groupId: groupId, member: ref, kind: .manage))
                                     }
+                                }
+                                StandInItem(groupId: groupId, view: view, member: member, ref: ref) { id in
+                                    served(id).map { FamilyMemberRef(userId: id, email: $0.email ?? "", name: $0.name) }
                                 }
                                 // Not while a handover is left half done: Finish handing over is the way on from there.
                                 if view.members.contains(where: { $0.userId.lowercased() == me && $0.roles.contains("billing") }), !member.roles.contains("billing"),

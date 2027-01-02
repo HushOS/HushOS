@@ -2186,7 +2186,11 @@ function writableDocumentKind(kind: string) {
 export async function workspaceDocument(userId: string, workspaceId: string, kind: string) {
     await requireMember(userId, workspaceId);
     const row = await driveRepository.getWorkspaceDocument(workspaceId, documentKind(kind));
-    return { document: row ? documentView(row) : null };
+    if (!row) return { document: null };
+    const { workspaceKeyVersion } = row;
+    // Said of these alone: a device that is behind the folder's key must not take one for damaged.
+    const under = FAMILY_DOCUMENT_KINDS.includes(kind) ? { workspaceKeyVersion } : {};
+    return { document: { ...documentView(row), ...under } };
 }
 export async function putWorkspaceDocument(
     userId: string,

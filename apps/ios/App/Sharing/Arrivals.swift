@@ -330,28 +330,54 @@ extension DriveStore {
     /*
      * The one way out of HushOS for a file: `go` hands it to another app, or saves it, once the person said yes where it came
      * through a link and can run on a computer. `file` is what goes, so a row fetched as something else than was tapped, or a
-     * kept copy, is asked about as what it is.
+     * kept copy, is asked about as what it is. `session`: the one it was asked for in, which may have ended while the file came
+     * down: then nothing is asked and nothing goes.
      */
-    func handOver(_ file: Leaving, _ way: WayOut, go: @escaping @MainActor () -> Void) {
+    func handOver(_ file: Leaving, _ way: WayOut, in session: Session?, go: @escaping @MainActor () -> Void) {
+        guard let session, stands(session) else { return }
         guard runAgreed.asks(file) else { return go() }
-        guard let session = beginSession() else { return }
         let question = UIAlertController(title: way.title(file.name), message: RunAgreed.words(file), preferredStyle: .alert)
         question.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         question.addAction(UIAlertAction(title: way.action, style: .default) { [weak self] _ in
             // Asked under one session, answered under none or another: nothing goes.
-            guard let self, self.current(session) else { return }
+            guard let self, self.stands(session) else { return }
             self.runAgreed.agree(file)
             go()
         })
         TextPrompt.topController()?.present(question, animated: true)
     }
 
+    /* `session` goes on and the app lock isn't up: what was waited for may still be shown, or handed to another app. */
+    func stands(_ session: Session) -> Bool { current(session) && !LockWindow.covers }
+
     /* A copy to the system's share sheet. */
-    func sendCopy(_ copy: URL, as file: Leaving) {
-        handOver(file, .send) {
-            // Looked for as it goes: a family let go of meanwhile took its copy with it, and nothing is handed on.
-            guard FileManager.default.fileExists(atPath: copy.path) else { return }
-            TextPrompt.topController()?.present(UIActivityViewController(activityItems: [copy], applicationActivities: nil), animated: true)
+    func sendCopy(_ copy: CopyUse, as file: Leaving, in session: Session?) {
+        handOver(file, .send, in: session) { HandedCopy.present(copy) }
+    }
+}
+
+/*
+ * A readable copy as another app is given it: marked as handed over from here on, never while anything is still asked or waited for.
+ * It stays until the system says that is over, and longer where the other app may read it after that.
+ */
+@MainActor
+enum HandedCopy {
+    static func present(_ copy: CopyUse) {
+        let sheet = sheet(copy)
+        // Asked once it is marked: a family let go of meanwhile, or a lock, took its copy with it, and nothing is handed on.
+        guard copy.stands else { return }
+        TextPrompt.topController()?.present(sheet, animated: true)
+    }
+
+    static func sheet(_ copy: CopyUse, done: @escaping () -> Void = {}) -> UIActivityViewController {
+        let (file, handed) = (copy.file, copy.handed())
+        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        // Its own end, or its going without one (the app lock closes it), lets go of the copy with it.
+        sheet.completionWithItemsHandler = { activity, completed, _, _ in
+            if CopyUse.readsLater(file, activity?.rawValue, completed: completed) { handed?.given() }
+            handed?.letGo()
+            done()
         }
+        return sheet
     }
 }

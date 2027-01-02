@@ -449,10 +449,10 @@ import Testing
             #expect(try await Offline.copyKept(phone.row(place, "plan.txt"), family: nil, to: sent, gate: gate))
             try start(phone)
             #expect(!phone.has(Offline.root()))
-            for file in [opened, sent] { #expect(try String(contentsOf: file, encoding: .utf8) == "plan") }
+            for file in [opened.file, sent] { #expect(try String(contentsOf: file, encoding: .utf8) == "plan") }
             // Asked for by the entry as it was before.
             #expect(Offline.isHere(entry))
-            #expect(try await Offline.openedCopy(entry, own: phone.drive, gate: gate, in: temporary) == opened)
+            #expect(try await Offline.openedCopy(entry, own: phone.drive, gate: gate, in: temporary)?.file == opened.file)
         }
     }
 }

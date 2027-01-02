@@ -217,7 +217,8 @@ export type RunRow = {
     /*
      * Folders whose creation was sent (written with the id, before it went) and not yet known
      * answered, with when: one a clean-up doesn't find may still be made, so the row stays until
-     * a later look finds it, or until CREATION_SETTLE_MS has passed since it was sent.
+     * a later look finds it (`at` is 0 from then on), or until CREATION_SETTLE_MS has passed since
+     * it was sent.
      */
     uncertain?: { id: string; at: number }[];
     /*

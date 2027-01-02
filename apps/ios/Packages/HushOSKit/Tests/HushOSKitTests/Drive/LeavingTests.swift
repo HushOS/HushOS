@@ -66,15 +66,15 @@ struct LeavingTests {
      */
     @Test func everyWayOutIsKnown() throws {
         let app = Checkout.file("apps/ios/App")
-        let ways = /UIActivityViewController\(|UIDocumentInteractionController\(url|\bActivityView\(url|\.fileExporter\(|forExporting/
+        let ways = /UIActivityViewController\(|UIDocumentInteractionController\(url|HandedCopy\.(?:sheet|present)\(|\.fileExporter\(|forExporting/
         var found: [String: Int] = [:]
         for case let file as URL in try #require(FileManager.default.enumerator(at: app, includingPropertiesForKeys: nil)) where file.pathExtension == "swift" {
             let count = try String(contentsOf: file, encoding: .utf8).matches(of: ways).count
             if count > 0 { found[file.lastPathComponent] = count }
         }
         #expect(found == [
-            // DriveStore.sendCopy, OpenIn's inside handOver, and the kept copy's behind it; ActivityView itself, and a link's address.
-            "Arrivals.swift": 1, "NodeActions.swift": 3, "Viewer.swift": 1,
+            // DriveStore.sendCopy and the sheet it puts up, OpenIn's inside handOver, and the kept copy's behind it; and a link's address.
+            "Arrivals.swift": 2, "NodeActions.swift": 2, "Viewer.swift": 1,
             // A link's visitor, who isn't asked.
             "Received.swift": 1,
             // The recovery kit and the backup codes.

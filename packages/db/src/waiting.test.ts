@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { linksOf } from '../test/family-links';
-import { addLinkInput, behindRow, closeDatabase, resetDatabase } from '../test/helpers';
+import { addLinkInput, behindRow, closeDatabase, lockWaits, resetDatabase } from '../test/helpers';
 import { familyOf, seed, selfGrant, type Family } from '../test/sharing-family';
 import * as signed from '../test/signed';
 import { driveWithInbox, envelopes } from '../test/taking';
@@ -62,20 +62,11 @@ describe('a family', () => {
     const live = async (workspaceId = f.areaId) =>
         (await db.select().from(workspaces).where(eq(workspaces.id, workspaceId)))[0]!.deletedAt ===
         null;
-    const row = () => ({
-        text: 'select 1 from workspaces where id = $1 for update',
-        values: [f.areaId],
-    });
-
-    test('a folder with files others were sent: a manager who wasn’t told of all of them deletes nothing', async () => {
-        const [theirs, own] = [await to.made(f.member), await to.made(f.creator)];
-        await to.sent(theirs);
-        await to.sent(own);
-        const before = await told();
-        expect(before).toHaveLength(2);
-        await to.sent(theirs);
+    /* Somebody else has the folder shared with them. */
+    const shared = async () => {
+        const id = randomUUID();
         await db.insert(driveShares).values({
-            id: randomUUID(),
+            id,
             workspaceId: f.areaId,
             nodeId: f.root.id,
             granterUserId: f.creator.userId,
@@ -84,6 +75,41 @@ describe('a family', () => {
             keyEpoch: f.root.keyEpoch,
             shareEnvelope: randomBytes(4565),
         });
+        return id;
+    };
+    /*
+     * `second` begun while `first` has the drive's row and waits for a later one, `id` in `table`. That is let go
+     * once `second` waits as well, or is done, if it waits for nothing. Gives back what each came to.
+     */
+    async function inOrder<A, B>(
+        [table, id]: ['drive_shares' | 'drive_sent_files', string],
+        first: () => Promise<A>,
+        second: () => Promise<B>,
+    ) {
+        let then!: Promise<B>;
+        const text = `select 1 from ${table} where id = $1 for update`;
+        const one = await behindRow({ text, values: [id] }, first, async (held) => {
+            const free = 'select 1 from workspaces where id = $1 for update skip locked';
+            expect(await held.query(free, [f.areaId])).toEqual([]);
+            let done = false;
+            const settled = () => void (done = true);
+            then = second();
+            then.then(settled, settled);
+            await expect
+                .poll(async () => done || (await lockWaits()) > 1, { timeout: 10_000 })
+                .toBe(true);
+        });
+        return { first: one, second: then };
+    }
+
+    test('a folder with files others were sent: a manager who wasn’t told of all of them deletes nothing', async () => {
+        const [theirs, own] = [await to.made(f.member), await to.made(f.creator)];
+        await to.sent(theirs);
+        await to.sent(own);
+        const before = await told();
+        expect(before).toHaveLength(2);
+        await to.sent(theirs);
+        await shared();
         const head = f.head();
         const files = await sentRows();
         for (const waiting of [undefined, before])
@@ -102,24 +128,20 @@ describe('a family', () => {
         expect(await waitingCounts(f.creator.userId)).toEqual([]);
     });
 
-    test('one that comes as the folder is being deleted is counted', async () => {
+    test('one that lands just before the folder goes is counted, and nothing goes', async () => {
         const link = await to.made(f.member);
-        await to.sent(link);
+        const there = await to.sent(link);
+        const late = await to.sending(link);
         const before = await told();
-        const coming = await to.sending(link);
-        // It holds the drive's row as the deletion comes to it, and is there before that goes on.
-        const deleted = behindRow(
-            row(),
-            () => deletes(before),
-            (held) =>
-                held.query(
-                    `update drive_sent_files set status = 'waiting', received_at = clock_timestamp(),
-                         multipart_id = null, expires_at = null, completing_at = null
-                     where id = $1`,
-                    [coming.input.id],
-                ),
+        const came = await inOrder(['drive_sent_files', late.input.id], late.finish, () =>
+            deletes(before),
         );
-        expect(await refusal(deleted)).toEqual({ [link.id]: 2 });
+        expect(await refusal(came.second)).toEqual({ [link.id]: 2 });
+        expect(came.first).toEqual({ status: 'received' });
+        expect(await live()).toBe(true);
+        expect(await sentRows()).toEqual([there.id, late.input.id].sort());
+        expect((await to.row(link.id)).revokedAt).toBeNull();
+        expect(await drive.auditUsage()).toEqual([]);
     });
 
     test('one that is still coming as the folder goes finds its link gone', async () => {
@@ -127,18 +149,15 @@ describe('a family', () => {
         await to.sent(link);
         const late = await to.sending(link);
         const now = await told();
-        let came: ReturnType<typeof late.finish> | undefined;
-        const last = await behindRow(
-            row(),
+        const went = await inOrder(
+            ['drive_shares', await shared()],
             () => deletes(now),
-            async () => {
-                came = late.finish();
-                came.catch(() => {});
-            },
+            late.finish,
         );
-        expect(last.status).toBe('ok');
-        expect((await came!).status).not.toBe('received');
+        expect(went.first.status).toBe('ok');
+        expect(await went.second).toEqual({ status: 'gone' });
         expect(await sentRows()).toEqual([]);
+        expect(await drive.auditUsage()).toEqual([]);
     });
 
     test('the last one leaves only once they were told of every folder; a sender can’t put it off for ever', async () => {

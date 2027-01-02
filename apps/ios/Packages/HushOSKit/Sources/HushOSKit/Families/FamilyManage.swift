@@ -146,7 +146,12 @@ public enum ManageWords {
         let family = family ?? "this family"
         let detail = answer.detail
         switch answer.code {
-        case "invalid": return "Couldn’t save that change. Try again."
+        case "invalid":
+            switch detail["reason"] as? String {
+            case "stand-in": return StandInWords.notOffered
+            case "stand-in-managers": return StandInWords.tooMany
+            default: return "Couldn’t save that change. Try again."
+            }
         case "succession-due": return "A manager needs to finish an earlier change first. Try again later."
         case "left-due": return "Someone left the family. A manager must finish that before anyone joins or roles change."
         case "members-changed", "stale": return "\(family) changed while you were working on it. Try again."

@@ -5949,8 +5949,11 @@ export async function purgeNode(input: {
     writer?: string;
     emptying?: boolean;
     unchangedSince?: number;
-    /* The sweep's: refused where something in it is still to be compared or taken in (purgeExpiredTrash). */
-    expired?: boolean;
+    /*
+     * The sweep's, in days: refused unless it has been in the Trash for longer still, and where something in it
+     * is still to be compared or taken in (purgeExpiredTrash).
+     */
+    expiredAfter?: number;
     /* What the person was told waits, in it at least (waiting.ts). */
     waiting?: WaitingTold[];
 }) {
@@ -5978,8 +5981,13 @@ export async function purgeNode(input: {
                 select 1 as one from changed where id = ${input.nodeId}`);
             if (rows.length) return { status: 'changed' as const };
         }
-        if (input.expired) {
+        if (input.expiredAfter !== undefined) {
+            const [expired] = await tx
+                .select({ id: driveNodes.id })
+                .from(driveNodes)
+                .where(and(eq(driveNodes.id, input.nodeId), trashedLongerThan(input.expiredAfter)));
             if (
+                !expired ||
                 (await hasReplacedIn(tx, input.workspaceId, input.nodeId)) ||
                 (await hasWaitingIn(tx, input.workspaceId, input.nodeId))
             )
@@ -6491,10 +6499,15 @@ export async function purgeDescendants(limit = 1000) {
     return purged;
 }
 
+/* By the time it was put in the Trash last. */
+const trashedLongerThan = (days: number) =>
+    sql`${driveNodes.trashedAt} < now() - make_interval(days => ${days})`;
+
 /*
  * Trash roots past retention, purged like a person's delete-forever would. Not one that has, itself or
  * in it, something a manager's device still has to compare (kept.ts, keepReplaced), or files sent through
  * links that are still to be taken in (waiting.ts): it waits for that, or for somebody who may delete it.
+ * How long each has been there is asked again as it goes (purgeNode).
  */
 export async function purgeExpiredTrash(retentionDays: number, limit = 100) {
     const rows = await db
@@ -6502,7 +6515,7 @@ export async function purgeExpiredTrash(retentionDays: number, limit = 100) {
         .from(driveNodes)
         .where(
             and(
-                sql`${driveNodes.trashedAt} < now() - make_interval(days => ${retentionDays})`,
+                trashedLongerThan(retentionDays),
                 isNull(driveNodes.purgedAt),
                 // Here and not after the limit, or as many of them as that would hold up all the rest.
                 sql`${driveNodes.id} not in (${withReplaced(sql`select p.workspace_id from drive_replaced_parts p`)})`,
@@ -6516,7 +6529,7 @@ export async function purgeExpiredTrash(retentionDays: number, limit = 100) {
         const result = await purgeNode({
             workspaceId: row.workspaceId,
             nodeId: row.id,
-            expired: true,
+            expiredAfter: retentionDays,
         });
         if (result.status === 'ok') purged++;
     }
@@ -8846,6 +8859,7 @@ export type DocumentRow = {
     envelopeSuite: number;
     updatedAt: Date;
 };
+/* With the workspace's key version, which each of its documents is under: a change of that key seals them all again. */
 export async function getWorkspaceDocument(workspaceId: string, kind: string) {
     const [row] = await db
         .select({
@@ -8854,12 +8868,14 @@ export async function getWorkspaceDocument(workspaceId: string, kind: string) {
             envelope: workspaceDocuments.envelope,
             envelopeSuite: workspaceDocuments.envelopeSuite,
             updatedAt: workspaceDocuments.updatedAt,
+            workspaceKeyVersion: workspaces.workspaceKeyVersion,
         })
         .from(workspaceDocuments)
+        .innerJoin(workspaces, eq(workspaces.id, workspaceDocuments.workspaceId))
         .where(
             and(eq(workspaceDocuments.workspaceId, workspaceId), eq(workspaceDocuments.kind, kind)),
         );
-    return (row as DocumentRow | undefined) ?? null;
+    return (row as (DocumentRow & { workspaceKeyVersion: number }) | undefined) ?? null;
 }
 export type PutDocument = {
     workspaceId: string;

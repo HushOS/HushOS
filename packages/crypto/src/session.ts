@@ -197,6 +197,8 @@ import {
     CHUNK_SIZE,
     CONTENT_SUITE,
     KEY_ENVELOPE_BYTES,
+    NODE_ENVELOPE_SUITE,
+    READABLE_CONTENT_SUITES,
     chunkCount,
     chunkPlaintextLength,
     contentLength,
@@ -211,6 +213,7 @@ import {
     generateContentNonce,
     generateKey,
     openMetadata,
+    openNodeKey,
     sealMetadata,
     sealVersion,
     PHOTO_ATTRIBUTE,
@@ -228,8 +231,14 @@ import {
 import { historyKeyId, listSignerOf, type ListCheck, type ListSigner } from './drive/history';
 import { listsInVersion2 } from './drive/list-signers';
 import { groupKeptIntegrity, isKeptInVersion2 } from './groups/kept-records';
+import { halvesIn } from './drive/half-id';
 import { createHeldHalves } from './drive/held-halves';
-import { createOwnSignatures, type OwnSigner, type SignedNow } from './drive/own-signatures';
+import {
+    createOwnSignatures,
+    type OwnSigner,
+    type RequestHalves,
+    type SignedNow,
+} from './drive/own-signatures';
 import {
     pastUntold,
     underPastKey,
@@ -247,7 +256,7 @@ import {
     type RowVerdict,
     type ServedHalves,
 } from './drive/row-verdict';
-import { namedVersion } from './drive/record-signature';
+import { isKeyChange, namedVersion } from './drive/record-signature';
 import { recordOfRow, type SignedRecord, type TrustedWriter } from './drive/signed-records';
 import { READ_HEARTBEAT_MS, readRange, slots } from './drive/store-read';
 import { client, ready } from '@serenity-kit/opaque';
@@ -281,7 +290,7 @@ import {
     type SignerPairs,
     type SignerPin,
 } from './trust/writer-keys';
-import { encode, decode, wrappingKey, checkProfile } from './primitives/keys';
+import { copyOf, encode, decode, wrappingKey, checkProfile } from './primitives/keys';
 import {
     accountKeyContext,
     ENVELOPE_VERSION,
@@ -289,6 +298,7 @@ import {
     KEY_STRETCHING,
     OPAQUE_IDENTIFIERS,
     type AccountKeyEnvelope,
+    KEYS_MOVED,
 } from './protocol';
 
 /* The `backup` record as the server gave it, and what this browser knows of it. `me`: this device's id. */
@@ -732,6 +742,11 @@ type BaseRequests = {
      * kept as previous for their unrotated children; drop forgets the rest.
      */
     driveRotateCommit: { workspaceId: string; nodeIds: string[] };
+    /*
+     * The lattice halves of one request of a key change, by every signature of version 2 that driveRotateNodes made for
+     * its items. Null where they can't be made any more: they are locked again then, and nothing of them is sent.
+     */
+    driveRotateHalves: { signatures: string[] };
     driveRotateDrop: { workspaceId: string; nodeIds: string[] };
     /*
      * Creates nodes in order: a fresh key each, wrapped under the parent's key, and
@@ -1080,6 +1095,18 @@ type BaseRequests = {
         node: { parentId: string; parentKeyEpoch: number; keyEpoch: number };
         name: string;
         photo: Omit<PhotoDetails, 'fingerprint'>;
+    };
+    /*
+     * Whether the file made of one held here is what was sent, by `node` alone, its row as the server has it,
+     * `version` the one that was made of it: opened under its folder's key, never with a key held for the file.
+     * `name`: what this device called it, where it has that name still. `envelopeSuite` is the row's, which is
+     * opened in no form but this version's own. Nothing is kept.
+     */
+    driveSentCheck: {
+        workspaceId: string;
+        objectId: string;
+        node: DriveNodeEnvelopes & { envelopeSuite: number };
+        name?: string;
     };
     /*
      * The raw keys of one node, for the person who owns them: the node key and,
@@ -1432,6 +1459,7 @@ type BaseResults = {
         } | null;
     };
     driveRotateCommit: { committed: number };
+    driveRotateHalves: { halves: RequestHalves | null };
     driveRotateDrop: { dropped: number };
     driveCreateNodes: {
         nodes: {
@@ -1502,7 +1530,13 @@ type BaseResults = {
         metadataSignature: string;
         contentKeyEnvelope: string;
         versionSignature: string;
+        keyId: string;
     };
+    /*
+     * `shut`: its key, its name or its version doesn't open. `other`: it opens, as something else. `unknown`: that
+     * can't be told here, for want of its folder's key or of what was sent, or in a form of a later version.
+     */
+    driveSentCheck: { is: 'same' | 'other' | 'shut' | 'unknown' };
     driveUploadDigest: { digest: string };
     /* `check`: of the file's own bytes in the chunk (see driveUploadPrepare); null where it is all padding. */
     driveUploadEncrypt: { digest: string; bytes: number; check: string | null };
@@ -2118,6 +2152,8 @@ export function createCryptoSession() {
             if (integrity !== 'unchecked' || !stored) return { integrity };
             // Whose account is gone from the row: no half that comes says who they were.
             if (!record.signer) return { integrity };
+            // It speaks of the change, not of who wrote it, whatever comes.
+            if (isKeyChange(stored)) return { integrity };
             let writer = pairsAt(record.signer);
             if (!writer) {
                 const id = record.signer.toLowerCase();
@@ -2183,6 +2219,8 @@ export function createCryptoSession() {
                 ? await keptBy(of, edAlone)
                 : null;
             const { rekeySignature, origin: was } = of.record;
+            // A change of keys said to be somebody's work, which neither can be told of whatever comes.
+            const never = !!was.signature && isKeyChange(was.signature);
             const open = async (
                 said: RowVerdict,
                 byHalf: RowVerdict | undefined,
@@ -2194,8 +2232,9 @@ export function createCryptoSession() {
                 // Wrong whatever comes.
                 if (byHalf === 'bad-signature' && wrong) return { integrity: byHalf };
                 const waits =
-                    byHalf !== 'unchecked' ||
-                    (await unheardOf(whose, signature && namedVersion(signature)));
+                    !never &&
+                    (byHalf !== 'unchecked' ||
+                        (await unheardOf(whose, signature && namedVersion(signature))));
                 return { integrity: said, ...(waits ? { waits } : {}) };
             };
             const { integrity: by, ...waits } = await open(
@@ -2225,7 +2264,7 @@ export function createCryptoSession() {
                 return check ? check(list, listed, signature) : 'unchecked';
             };
         };
-        return { read, readFor, kept, keptFor, listsOf, listsAlone };
+        return { read, readFor, kept, keptFor, listsOf, listsAlone, people };
     }
     /* Whom `signers` trusts and the reader of what they signed, by all that is known of their keys. */
     async function trustedReader(input: {
@@ -2887,6 +2926,15 @@ export function createCryptoSession() {
         return async (userId) =>
             userId.toLowerCase() === me ? listSignerOf(own, true, await listsOf(me)) : null;
     }
+    /* What is known here of whoever wrote a record that a key change locks again (kept-writer.ts). */
+    type Writers = (userId: string) => Promise<Vouched | null>;
+    function familyWriters(workspaceId: string, group: GroupRotationTrust): Writers {
+        let all: ReturnType<typeof groups.writersOf> | null = null;
+        return async (userId) => {
+            all ??= groups.writersOf(workspaceId, group);
+            return all.verdicts.known(userId);
+        };
+    }
     function familyCloser(workspaceId: string, group: GroupRotationTrust): Closer {
         return (userId) => {
             const { verdicts, active } = groups.writersOf(workspaceId, group);
@@ -2912,22 +2960,24 @@ export function createCryptoSession() {
         parentKey: Uint8Array;
         carried?: ReadonlySet<string>;
         closer: Closer;
+        writers: Writers;
         goesBack?: boolean;
     }) {
         return rekeyNodeRecords({
             ...input,
             ownerKind: isArea(input.workspaceId) ? 'group' : 'personal',
-            signer: rotationSigner,
+            signer: () => rotationSigner(input.node.id),
         });
     }
-    /* The open identity, as a rotation signs with it: read at each signature, as sign() does. */
-    function rotationSigner() {
+    /* The open identity, as a rotation signs an item with it: read at each signature, as sign() does. */
+    function rotationSigner(nodeId: string) {
         if (!identityKey) throw new CryptoError('Open your identity first.');
         return {
             userId: identityKey.userId,
             signingKey: identityKey.signingKey,
             keyVersion: identityKey.keyVersion,
             hybridKeys,
+            inVersion2: ownSignatures.changingKeys(recordSigner(), nodeId),
         };
     }
     /* What of an item failed its authentication, if that is what went wrong (`Unopened`). */
@@ -2992,6 +3042,63 @@ export function createCryptoSession() {
             }
         }
         return nodes;
+    }
+    async function checkSent({
+        workspaceId,
+        objectId,
+        node,
+        name,
+    }: CryptoRequests['driveSentCheck']): Promise<CryptoResults['driveSentCheck']['is']> {
+        const sent = addLinks.sentRecord(workspaceId, objectId);
+        if (!sent) return 'unknown';
+        const wipe: Uint8Array[] = [sent.contentKey];
+        try {
+            const { version } = node;
+            if (node.id !== sent.nodeId || version?.id !== sent.versionId) return 'unknown';
+            // A later version's: that it doesn't open here says nothing of it.
+            if (
+                node.envelopeSuite !== NODE_ENVELOPE_SUITE ||
+                !READABLE_CONTENT_SUITES.includes(version.contentSuite)
+            )
+                return 'unknown';
+            // A copy: let go of meanwhile, it would read as a file that doesn't open.
+            let parentKey: Uint8Array;
+            try {
+                parentKey = copyOf(
+                    ledger.parentKeyFor(workspaceId, node.parentId, node.parentKeyEpoch),
+                );
+            } catch (error) {
+                if (error instanceof CryptoError) return 'unknown';
+                throw error;
+            }
+            wipe.push(parentKey);
+            if (version.objectId !== objectId) return 'other';
+            if (node.metadataUnopened) return 'shut';
+            const at = { workspaceId, nodeId: node.id };
+            const key = await openNodeKey(decode(node.keyEnvelope, KEY_ENVELOPE_BYTES), parentKey, {
+                ...node,
+                ...at,
+            });
+            wipe.push(key);
+            const metadata = await openMetadata(decode(node.metadataEnvelope), key, {
+                ...at,
+                metadataVersion: node.metadataVersion,
+            });
+            const opened = await openVersionUnder(key, workspaceId, node.id, version);
+            wipe.push(opened.contentKey);
+            const same =
+                opened.suite === sent.suite &&
+                opened.plaintextSize === sent.plaintextSize &&
+                opened.thumbnailBytes === sent.thumbnailBytes &&
+                sameBytes(opened.contentKey, sent.contentKey) &&
+                (name === undefined || metadata.name === name);
+            return same ? 'same' : 'other';
+        } catch (error) {
+            if (error instanceof CryptoError) return 'shut';
+            throw error;
+        } finally {
+            for (const key of wipe) key.fill(0);
+        }
     }
     /* Items whose first kept key (`holdKept`) is the one judgeKept named to put back or seal a name with. */
     const keptRights = new Set<string>();
@@ -3131,6 +3238,7 @@ export function createCryptoSession() {
         node: RotateNodeInput,
         judge: RecordJudge,
         closer: Closer,
+        writers: Writers,
         keyed: { opened: boolean },
         carried?: ReadonlySet<string>,
         /* A holder's walk: a child is tried with its folder's present key as well (ledger.rotateKey). */
@@ -3157,6 +3265,7 @@ export function createCryptoSession() {
                         node,
                         judge,
                         closer,
+                        writers,
                         old,
                         others: [],
                         parts: null,
@@ -3180,6 +3289,7 @@ export function createCryptoSession() {
                     node,
                     judge,
                     closer,
+                    writers,
                     old,
                     goesBack: !!due?.key,
                     others,
@@ -3258,6 +3368,7 @@ export function createCryptoSession() {
         },
         earlierKeys: (...input) => groups.earlierKeys(...input),
         writers: (...input) => groups.writersOf(...input),
+        signs: () => (recordSigner().mlDsa ? 2 : 1),
     });
     const groups = createGroupSession({
         linksSeen: (workspaceId, read) => addLinks.linksSeen(workspaceId, read),
@@ -3295,6 +3406,18 @@ export function createCryptoSession() {
             // Made right here, unless a lock came between.
             if (now.tooOld) throw new CryptoError('Unlock your account first.');
             return { signature: now.signatures[0]!, halves: now.halves };
+        },
+        async rekeyedHalves(node) {
+            const signatures = halvesIn(node);
+            try {
+                if (!signatures.length) return null;
+                const halves = await ownSignatures.ofKeyChange(recordSigner(), signatures);
+                // Made right here, unless this account's keys were replaced or locked in between.
+                if (!halves) throw new CryptoError(KEYS_MOVED);
+                return halves;
+            } finally {
+                ownSignatures.keysChanged([node.id]);
+            }
         },
         asListed,
         granteeSecrets(keyVersion) {
@@ -4219,7 +4342,7 @@ export function createCryptoSession() {
                 requireWritable(workspaceId);
                 // Every record is checked before it is signed again: without the trust
                 // set the whole batch stops, rather than re-sealing everything in it.
-                const { trusted, read, listsOf } = await trustedReader(message.input);
+                const { trusted, read, listsOf, people } = await trustedReader(message.input);
                 // A group's area is always judged as its roster says (plan finding 6): never personally.
                 if (isArea(workspaceId) && !message.input.group)
                     throw new CryptoError(
@@ -4232,6 +4355,9 @@ export function createCryptoSession() {
                 const closer: Closer = group
                     ? familyCloser(workspaceId, group)
                     : personalCloser(trusted, listsOf);
+                const writers: Writers = group
+                    ? familyWriters(workspaceId, group)
+                    : async (userId) => people?.(userId) ?? null;
                 // A family folder's shares and links: carried only when the record verifies and
                 // the folder's list names it (docs/family-sharing-design.md 3); the rest are left
                 // out, and end when the node moves to its new key.
@@ -4323,6 +4449,7 @@ export function createCryptoSession() {
                                 sent,
                                 judge,
                                 closer,
+                                writers,
                                 keyed,
                                 carried,
                                 message.input.relabel === true,
@@ -4545,9 +4672,17 @@ export function createCryptoSession() {
                 };
                 return { ...seen, write: { applied, sealed, mark } };
             }
+            case 'driveRotateHalves':
+                return {
+                    halves: await ownSignatures.ofKeyChange(
+                        recordSigner(),
+                        message.input.signatures,
+                    ),
+                };
             case 'driveRotateCommit':
             case 'driveRotateDrop': {
                 const { workspaceId, nodeIds } = message.input;
+                ownSignatures.keysChanged(nodeIds);
                 return message.operation === 'driveRotateDrop'
                     ? { dropped: ledger.dropPending(workspaceId, nodeIds) }
                     : { committed: ledger.commitPending(workspaceId, nodeIds) };
@@ -5578,11 +5713,14 @@ export function createCryptoSession() {
                             envelope,
                             'saved',
                         ),
+                        keyId: encode(await historyKeyId(key)),
                     };
                 } finally {
                     key.fill(0);
                 }
             }
+            case 'driveSentCheck':
+                return { is: await checkSent(message.input) };
             case 'driveExportKeys': {
                 const { workspaceId, nodeId, version } = message.input;
                 const node = nodeKey(workspaceId, nodeId);

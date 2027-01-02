@@ -27,6 +27,8 @@ struct FileViewer: View {
     @State private var familyWho: FamilyWhoCanOpen.Answer?
     @State private var familyTries = 0
     @State private var url: URL?
+    /* The copies of what was shown, by their files: they stay for the way back, and go as the viewer closes. */
+    @State private var copies: [URL: CopyUse] = [:]
     /* The copy whose picture is on screen (drawnHere's key): until then what stood in for it stays. */
     @State private var pictured: String?
     /* The copy drawn as a table (drawnHere's key). */
@@ -75,6 +77,7 @@ struct FileViewer: View {
     @State private var sharedNow: (seen: Int, files: Set<NodeRef>)?
     @State private var shareEnded = false
     @State private var openedAt = ContinuousClock.now
+    @State private var left = false
     /*
      * The Photos page's, from its place among all of them: they are gone through by position, and only the one looked at is
      * opened. Else nil, and it is `items` that is gone through.
@@ -270,7 +273,10 @@ struct FileViewer: View {
             // Paged past before it came down: the next page's task is the one that counts. A newer version the vault learned
             // comes down instead, and the viewer shows that row.
             do {
-                let copy = try await store.fetch(current, version: version, renewed: onAsked, adopted: { current = $0 })
+                let use = try await store.fetch(current, version: version, renewed: onAsked, adopted: { current = $0 }), copy = use.file
+                // Closed, or paged past, as it came: it goes with this.
+                try Task.checkCancellation()
+                copies.updateValue(use, forKey: copy)?.letGo()
                 // What the app draws itself, decided before the copy is shown: an animated image stays with QuickLook.
                 var kind = ViewerDrawing.kind(name: current.name, mime: current.metadata.mime)
                 if kind == .image, await Task.detached(operation: { ViewerDrawing.animated(at: copy) }).value { kind = nil }
@@ -314,6 +320,10 @@ struct FileViewer: View {
         .onChange(of: received == nil ? nil : current.ref, initial: true) { _, shared in store.sharedOnScreen = shared }
         .onAppear {
             store.viewerOpen = true
+            // What the tap fetched is this viewer's from here on.
+            if let fetched = store.tapped.take(current.ref) { copies.updateValue(fetched, forKey: fetched.file)?.letGo() }
+            // Back though it seemed closed, its copies went: fetched again.
+            if left { (left, attempt) = (false, attempt + 1) }
             // Covered by a whole screen and back: its player ended with onDisappear.
             showVideo(videoPage)
             if timeline != nil { store.photos.pictures.cameToRow = { came += 1 } }
@@ -321,6 +331,13 @@ struct FileViewer: View {
         .onChange(of: current.pageKey) { leaveOlder() }
         .onDisappear {
             leaveOlder()
+            // Closed. An editor over it, or an earlier version opened from its sheets, covers it and gives it back.
+            if editing == nil, imageEditing == nil, action == nil {
+                for copy in copies.values { copy.letGo() }
+                (copies, left) = ([:], true)
+                // Nor what came down of one that failed here.
+                TemporaryCopies.brokeOff(nil)
+            }
             (store.sharedOnScreen, store.viewerOpen) = (nil, false)
             showVideo(.init(copy: url, video: false, shown: false))
             if timeline != nil {
@@ -980,44 +997,62 @@ struct QuickLookView: UIViewControllerRepresentable {
  */
 @MainActor
 enum Opener {
-    /* What it gives back ends once it opened, or didn't. */
-    @discardableResult static func open(_ tapped: Opened, store: DriveStore, show: @escaping (Opened) -> Void) -> Task<Void, Never>? {
-        // Taken at the tap: an answer that comes once that session ended opens nothing.
-        guard store.opening[tapped.ref] == nil, let session = store.beginSession() else { return nil }
+    /* What it gives back ends once it opened, or didn't. `wanted`: asked as it is about to be shown. */
+    @discardableResult static func open(_ tapped: Opened, store: DriveStore, wanted: @escaping () -> Bool = { true }, show: @escaping (Opened) -> Void) -> Task<Void, Never>? {
+        // Taken at the tap: an answer that comes once that session ended, or the app locked, opens nothing and says nothing.
+        guard let session = store.beginSession() else { return nil }
+        if store.opening[tapped.ref] != nil {
+            store.tapped.again(tapped.ref)
+            return nil
+        }
+        let tap = store.tapped.tap(tapped.ref)
         return Task {
+            defer { store.tapped.ended(tapped.ref, tap) }
             let item = await store.newest(tapped)
-            guard store.current(session) else { return }
+            guard store.stands(session) else { return }
             // Unsaved changes to its picture come first, whatever is in the file by now: the viewer has Edit, and brings the file down itself.
             let vault = store.vault
             let kept = await KeptFirst.opensAtOnce(item.ref, editTools: store.capabilities(of: item).editTools, waiting: store.resumeEditor) { await vault.holdsPicture(of: item) }
-            guard store.current(session) else { return }
+            guard store.stands(session) else { return }
             // A zip is never fetched whole: the viewer reads its list and the entries asked for by range.
             if ArchiveEntries.handles(name: item.name, mime: item.metadata.mime) {
                 // One kept and replaced since: whether the server answers says which copy there is to read.
                 if !kept, Offline.outdatedCopy(of: item, family: store.keptID(item).groupId) != nil {
                     let error = await store.unanswered(item)
-                    guard store.current(session) else { return }
-                    if let error, openOlder(item, after: error, in: session, store: store, show: show) { return }
+                    guard store.stands(session) else { return }
+                    if let error, openOlder(item, tap, after: error, in: session, store: store, wanted: wanted, show: show) { return }
                 }
-                return show(item)
+                return shown(item, nil, tap, in: session, store: store, wanted: wanted, show: show)
             }
             do {
-                if !kept { _ = try await store.fetch(item) }
-                guard store.current(session) else { return }
-                show(item)
+                let copy = try await kept ? nil : store.fetch(item)
+                shown(item, copy, tap, in: session, store: store, wanted: wanted, show: show)
             } catch {
-                // Signed out while it came down: its name isn't said to whoever is here now.
-                guard store.current(session) else { return }
+                // Signed out or locked while it came down: its name isn't said to whoever is here now.
+                guard store.stands(session) else { return }
                 // An answer is final: only a download nobody answered may open an older copy. And it can fail that way though
                 // the server answers (the file's store is another machine), so the server is asked about the file itself.
                 if Offline.olderCopy(of: item, family: store.keptID(item).groupId, after: error) != nil {
                     let silence = await store.unanswered(item)
-                    guard store.current(session) else { return }
-                    if let silence, openOlder(item, after: silence, in: session, store: store, show: show) { return }
+                    guard store.stands(session) else { return }
+                    if let silence, openOlder(item, tap, after: silence, in: session, store: store, wanted: wanted, show: show) { return }
                 }
                 if await store.endedWithShare(item, after: error) { return }
-                guard store.current(session) else { return }
+                guard store.stands(session) else { return }
                 refused(item, error, store: store)
+            }
+        }
+    }
+
+    /* Only of the last tap, and never behind the lock screen; the page that opens for it takes a use of its own of the copy. */
+    private static func shown(_ item: Opened, _ copy: CopyUse?, _ tap: Int, in session: DriveStore.Session, store: DriveStore, wanted: () -> Bool, show: (Opened) -> Void) {
+        guard store.stands(session), wanted(), store.tapped.opens(item.ref, copy, tap) else { return }
+        show(item)
+        // The list it was tapped in may be gone, and its page with it.
+        if copy != nil {
+            Task { [tapped = store.tapped] in
+                try? await Task.sleep(for: .seconds(10))
+                tapped.letGo(tap)
             }
         }
     }
@@ -1025,9 +1060,11 @@ enum Opener {
     /* From the page of a file that couldn't come down: its older copy, or `again` once the server answers. Nothing unless the page `stands`. */
     static func older(_ item: Opened, store: DriveStore, stands: () -> Bool, again: @escaping () -> Void) async {
         guard let session = store.beginSession() else { return }
+        let tap = store.tapped.tap(item.ref)
+        defer { store.tapped.ended(item.ref, tap) }
         let silence = await store.unanswered(item)
-        guard store.current(session), stands() else { return }
-        if let silence, openOlder(item, after: silence, in: session, store: store, show: { _ in again() }) { return }
+        guard store.stands(session), stands() else { return }
+        if let silence, openOlder(item, tap, after: silence, in: session, store: store, wanted: { true }, show: { _ in again() }) { return }
         again()
     }
 
@@ -1046,22 +1083,24 @@ enum Opener {
      * older version. Nothing is edited from it, so nothing made from it is saved over the version this phone hasn't got.
      * Back online that version takes its place.
      */
-    private static func openOlder(_ item: Opened, after error: Error, in session: DriveStore.Session, store: DriveStore, show: @escaping (Opened) -> Void) -> Bool {
+    private static func openOlder(_ item: Opened, _ tap: Int, after error: Error, in session: DriveStore.Session, store: DriveStore, wanted: @escaping () -> Bool, show: @escaping (Opened) -> Void) -> Bool {
         guard let entry = Offline.olderCopy(of: item, family: store.keptID(item).groupId, after: error) else { return false }
+        // Another was tapped since: that one opens, and nothing is said of this one.
+        guard store.tapped.isLast(tap) else { return true }
         return KeptOpener.open(entry, store: store, session: session) { close in
             let error = await store.unanswered(item)
-            guard store.current(session) else { return }
+            guard store.stands(session) else { return }
             if let error {
                 // Still not reached: the older copy stays, and so does its line. Any answer ends it.
                 if Offline.olderCopy(of: item, family: store.keptID(item).groupId, after: error) == nil { close { refused(item, error, store: store) } }
                 return
             }
             do {
-                if !ArchiveEntries.handles(name: item.name, mime: item.metadata.mime) { _ = try await store.fetch(item) }
-                guard store.current(session) else { return }
-                close { show(item) }
+                let copy = try await ArchiveEntries.handles(name: item.name, mime: item.metadata.mime) ? nil : store.fetch(item)
+                guard store.stands(session) else { return }
+                close { shown(item, copy, tap, in: session, store: store, wanted: wanted, show: show) }
             } catch {
-                guard store.current(session) else { return }
+                guard store.stands(session) else { return }
                 close { refused(item, error, store: store) }
             }
         }
@@ -1077,12 +1116,12 @@ enum KeptOpener {
     /*
      * `newest`: given for an older copy, and run once the phone is back online. `session`: the one the tap was in, when the
      * server was asked since. `older`: such a copy too, with nothing newer to be had. False when its copy isn't on this phone, or
-     * that session ended.
+     * that session ended or the app locked.
      */
     @discardableResult
     static func open(_ entry: Offline.Entry, store: DriveStore, session begun: DriveStore.Session? = nil, older: Bool = false, newest: (@MainActor (_ close: @escaping Close) async -> Void)? = nil) -> Bool {
         guard Offline.isHere(entry), let top = TextPrompt.topController(),
-              let session = begun ?? store.beginSession(), store.current(session) else { return false }
+              let session = begun ?? store.beginSession(), store.stands(session) else { return false }
         let host = UIHostingController(rootView: AnyView(EmptyView()))
         let close: Close = { [weak host] then in
             guard let host, host.presentingViewController != nil, !host.isBeingDismissed else { return }
@@ -1113,10 +1152,10 @@ private struct KeptCopyViewer: View {
     let older: Bool
     /* Set for a copy older than the file is now: tried when the phone is back online, to put the newer one here. */
     let newest: (@MainActor () async -> Void)?
-    /* The file Quick Look shows, once it is there. */
-    @State private var shown: URL?
-    /* The kept file on its way to another app (Send a copy), and whether its copy is being made. */
-    @State private var sending: URL?
+    /* The copy Quick Look shows, once it is there. */
+    @State private var shown: CopyUse?
+    /* The copy on its way to another app (Send a copy), and whether that is being made. */
+    @State private var sending: CopyUse?
     @State private var copying = false
     private var isArchive: Bool { ArchiveEntries.handles(name: entry.name, mime: entry.mime) }
 
@@ -1129,7 +1168,7 @@ private struct KeptCopyViewer: View {
                 if isArchive {
                     ArchiveScreen(kept: entry)
                 } else if let shown {
-                    QuickLookView(url: shown)
+                    QuickLookView(url: shown.file)
                 } else {
                     ProgressView().tint(Alpine.primary).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -1152,33 +1191,42 @@ private struct KeptCopyViewer: View {
                         .disabled(copying || !isArchive && shown == nil)
                 }
             }
-            .sheet(isPresented: Binding(get: { sending != nil }, set: { if !$0 { sending = nil } })) {
-                if let sending { ActivityView(url: sending) { self.sending = nil } }
+            .sheet(isPresented: Binding(get: { sending != nil }, set: { if !$0 { sent() } })) {
+                if let sending { ActivityView(sheet: HandedCopy.sheet(sending) { sent() }) }
             }
         }
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 if !Offline.isKept(entry.keptID) || !store.current(session) {
-                    sending = nil
+                    sent()
                     return dismiss()
                 }
             }
         }
         .task(id: store.offline) { if !store.offline, store.current(session) { await newest?() } }
+        .onDisappear {
+            shown?.letGo()
+            shown = nil
+        }
         .task {
             guard !isArchive, shown == nil else { return }
-            let (file, full) = await copy()
+            let (copy, full) = await self.copy()
             guard !Task.isCancelled, store.current(session) else { return }
-            if let file { return shown = file }
+            if let copy { return shown = copy }
             store.notify(notOpened(full))
             dismiss()
         }
     }
 
+    private func sent() {
+        sending?.letGo()
+        sending = nil
+    }
+
     private func notOpened(_ full: PhoneFull?) -> String { "Couldn’t open “\(entry.name)”. \(full?.errorDescription ?? "Try again.")" }
 
-    private func copy() async -> (URL?, PhoneFull?) {
+    private func copy() async -> (CopyUse?, PhoneFull?) {
         // Held to what stood as it was asked for: nothing let go of while the drive is waited for is copied out again.
         let vault = store.vault, gate = vault.copyGate(familyWorkspace: entry.groupId == nil ? nil : entry.workspaceId)
         var own = store.myWorkspace
@@ -1192,7 +1240,7 @@ private struct KeptCopyViewer: View {
         guard mayLeave() else { return }
         Task {
             let leaving = Leaving(entry, row: await store.vault.row(of: entry.keptID))
-            store.handOver(leaving, .send) { copyOut() }
+            store.handOver(leaving, .send, in: session) { copyOut() }
         }
     }
 
@@ -1202,11 +1250,11 @@ private struct KeptCopyViewer: View {
         copying = true
         Task {
             defer { copying = false }
-            let (file, full) = await copy()
-            guard store.current(session) else { return }
+            let (copy, full) = await self.copy()
+            guard store.stands(session) else { return }
             if full != nil { return store.notify(notOpened(full)) }
-            guard let file, ArchiveSessions.keptMayLeave(entry) else { return store.notify(FamilyWords.openAgain) }
-            sending = file
+            guard let copy, ArchiveSessions.keptMayLeave(entry) else { return store.notify(FamilyWords.openAgain) }
+            sending = copy
         }
     }
 

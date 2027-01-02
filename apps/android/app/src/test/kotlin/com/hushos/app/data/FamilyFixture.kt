@@ -699,6 +699,19 @@ class FamilyFixture(val server: FakeDrive) {
             mapOf("sharing" to com.hushos.core.sharingPolicyValue(policy))), groupSeed, creator.keys)
     }
 
+    /* Sam, on his own device, names `userId` the stand-in. */
+    fun samNamesStandIn(userId: String) {
+        val accepted = creatorChain()
+        chain = chain + rosterSign(rosterNext(accepted, accepted.roster().members, creator.id, null, null, null, mapOf("standIn" to userId.lowercase())), groupSeed, creator.keys)
+    }
+
+    /* Sam, on his own device, lets `userId` manage the family. */
+    fun samGivesManaging(userId: String) {
+        val accepted = creatorChain()
+        val members = accepted.roster().members.map { if (it.userId.equals(userId, ignoreCase = true)) it.copy(roles = listOf(GroupRole.MEMBERS)) else it }
+        chain = chain + rosterSign(rosterNext(accepted, members, creator.id, null, null, null), groupSeed, creator.keys)
+    }
+
     /* Sam, on his own device, gives `userId` billing: another manager's handover landing meanwhile. */
     fun samGivesBilling(userId: String) {
         val accepted = creatorChain()

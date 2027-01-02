@@ -372,14 +372,14 @@ actor TextBench: SaveRunWriter {
         return file(id)
     }
     func fresh(_ file: Opened, in folder: Opened) async throws -> Opened? { versions[file.id] == nil ? nil : self.file(file.id) }
-    func lookFolder(_ id: String, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> FolderCount? { nil }
+    func isThere(_ id: String, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> Bool { false }
     func listed(_ id: String, in folder: Opened) async throws -> Opened? { nil }
     func refreshFolder(_ folder: Opened) async throws -> Opened { folder }
     func keyChangePause(_ workspaceId: String, attempt: Int) async throws {}
     func abortUpload(_ uploadId: String, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async -> DriveAPI.AbortFate { .aborted }
     func trash(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool,
                told: @escaping @Sendable (String, String) -> Void) async throws -> [String: SaveItemFate] { [:] }
-    func purge(_ ids: [String], as made: [String: MadeAndTrashed]?, in workspaceId: String,
+    func purge(_ ids: [String], as made: [String: MadeAndTrashed], in workspaceId: String,
                while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] { [:] }
     func mayPurge(_ workspaceId: String) async -> Bool? { true }
 }

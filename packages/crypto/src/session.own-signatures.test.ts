@@ -2,11 +2,18 @@ import sodium from 'libsodium-wrappers';
 import { describe, expect, test } from 'vitest';
 import { createDeviceKey, rememberAccountKey } from './account/device';
 import { createIdentity, type IdentityEnvelopeV2 } from './account/identity';
-import { upgradeToV3, type AnyIdentityEnvelope } from './account/identity-v3';
+import {
+    openIdentityV3,
+    publicIdentityV3,
+    upgradeToV3,
+    type AnyIdentityEnvelope,
+} from './account/identity-v3';
+import { halfId } from './drive/half-id';
 import { createOwnSignatures, type RequestHalves } from './drive/own-signatures';
 import { createWorkspaceGrant } from './drive/workspace';
 import { decode, encode } from './primitives/keys';
-import type { SignatureForm } from './primitives/signatures';
+import { verifyBatch } from './primitives/signature-batch';
+import { signStatement, type SignatureForm } from './primitives/signatures';
 import { createCryptoSession, type CryptoRequests, type CryptoResults } from './session';
 
 /*
@@ -261,4 +268,64 @@ test('what was signed longest ago is let go first, and what failed isn’t for a
     own.keep(many.slice(-2));
     own.keep([many.at(-1)!]);
     expect([await here(one), await here(many.at(-1)!)]).toEqual([false, true]);
+});
+
+describe('what a key change signs in version 2', () => {
+    /* `many` lists of one item, as `by` signs them. */
+    async function changed(many: number) {
+        const root = crypto.getRandomValues(new Uint8Array(32));
+        const old = (await createIdentity(root, OWNER)) as IdentityEnvelopeV2;
+        const { identity } = await upgradeToV3(root, OWNER, old);
+        const opened = await openIdentityV3(root, OWNER, identity);
+        const by = {
+            userId: OWNER,
+            keyVersion: identity.keyVersion,
+            signingKey: opened.signingKey,
+            mlDsa: {
+                secretKey: opened.mlDsaSecretKey,
+                publicKey: publicIdentityV3(identity).mlDsaPublicKey,
+            },
+        };
+        const own = createOwnSignatures();
+        const signed = await Promise.all(
+            Array.from({ length: many }, async (_, at) => {
+                const message = new TextEncoder().encode(`What was locked again, ${at}`);
+                const keys = own.changingKeys(by, nodeId(at % 2))!;
+                const signature = await signStatement(message, by.signingKey);
+                return { message, signature: keys.kept(signature, message, { form: 'written' }) };
+            }),
+        );
+        return { own, by, signed, signatures: signed.map(({ signature }) => signature) };
+    }
+
+    test('goes with a batch for every 256 of a request, and each of them holds', async () => {
+        const { own, by, signed, signatures } = await changed(257);
+        const { batches, records } = (await own.ofKeyChange(by, signatures))!;
+        expect(batches.map(({ count }) => count)).toEqual([256, 1]);
+        const writer = { kind: 'account' as const, userId: OWNER, keyVersion: by.keyVersion };
+        for (const at of [0, 255, 256]) {
+            const { batch, index, path, id } = records[at]!;
+            expect(id).toBe(halfId(signatures[at]!));
+            const proof = {
+                count: batches[batch]!.count,
+                signature: decode(batches[batch]!.signature),
+                index,
+                path: path ? decode(path) : new Uint8Array(),
+            };
+            const key = decode(by.mlDsa.publicKey);
+            expect(await verifyBatch(signed[at]!.message, proof, writer, key)).toBe(true);
+        }
+    });
+
+    test('has no halves once its item is through, nor by keys that came since, nor where one isn’t of it', async () => {
+        const { own, by, signatures } = await changed(2);
+        expect(
+            await own.ofKeyChange({ ...by, keyVersion: by.keyVersion + 1 }, signatures),
+        ).toBeNull();
+        expect(await own.ofKeyChange({ ...by, mlDsa: null }, signatures)).toBeNull();
+        expect(await own.ofKeyChange(by, [...signatures, 'AAAA'])).toBeNull();
+        own.keysChanged([nodeId(1)]);
+        expect(await own.ofKeyChange(by, signatures)).toBeNull();
+        expect(await own.ofKeyChange(by, signatures.slice(0, 1))).not.toBeNull();
+    });
 });

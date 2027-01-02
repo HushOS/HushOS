@@ -165,6 +165,7 @@ fn word(verdict: &RecordVerdict) -> &'static str {
         GroupVerdict::BadSignature => "bad-signature",
         GroupVerdict::Unchecked => "unchecked",
         GroupVerdict::NewerApp => "newer-app",
+        GroupVerdict::Unasked => "unasked",
         other => panic!("{other:?}"),
     }
 }
@@ -202,6 +203,35 @@ fn a_row_is_judged_as_the_shared_answer() {
     }
 }
 
+/*
+ * As a list shows it: nobody asked for its half, nor for its writer's keys. And with the keys here, where the half alone
+ * wasn't asked for. What the server left out of an answer is another matter: that is `expected`'s.
+ */
+#[test]
+fn a_row_nobody_asked_a_half_for_is_told_from_one_that_cant_be_checked() {
+    let cases = cases();
+    for row in cases["rows"].as_array().unwrap() {
+        let Some(unasked) = row["unasked"].as_str() else {
+            assert!(row["id"].is_null(), "{} has no answer", row["name"]);
+            continue;
+        };
+        let with_keys = row["unaskedWithKeys"].as_str().unwrap_or(unasked);
+        let (people, record, _) = given(&cases, row);
+        let alone = people.iter().cloned().map(|person| DrivePerson {
+            ml_dsa_public_key: None,
+            links: vec![],
+            ..person
+        });
+        for (people, expected) in [(alone.collect(), unasked), (people, with_keys)] {
+            for halves in [None, Some(SignatureHalves::new())] {
+                let (people, records) = (Vec::clone(&people), vec![record.clone()]);
+                let found = drive_record_verdicts(reader(), people, records, halves);
+                assert_eq!(word(&found[0].verdict), expected, "{}", row["name"]);
+            }
+        }
+    }
+}
+
 /* What a person does with a record that can't be told is refused, and a key change signs it as nobody's. */
 #[test]
 fn a_row_that_cant_be_told_is_not_signed_again_as_somebodys() {
@@ -219,7 +249,7 @@ fn a_row_that_cant_be_told_is_not_signed_again_as_somebodys() {
         let (people, record, halves) = given(&cases, row);
         let again = record_prior(reader(), people.clone(), record.clone(), Some(Arc::clone(&halves)));
         assert_eq!(again.ok(), prior, "{}", row["name"]);
-        let change = key_change_priors(reader(), people, vec![record], Some(halves));
+        let change = key_change_priors(reader(), people.clone(), vec![record], Some(halves));
         assert_eq!(change, [prior.unwrap_or(Integrity::Resealed)], "{}", row["name"]);
         // Nor a stranger's, who reads as nobody this reader knows with a half or without. One that has no form of a
         // signature in version 2 is bad by itself: no half can be missing of it.
@@ -230,7 +260,12 @@ fn a_row_that_cant_be_told_is_not_signed_again_as_somebodys() {
             for halves in [None, Some(SignatureHalves::new())] {
                 let again = record_prior(reader(), vec![], record.clone(), halves.clone());
                 assert_eq!(again.ok(), expected, "{}", row["name"]);
-                let change = key_change_priors(reader(), vec![], vec![record.clone()], halves);
+                let change = key_change_priors(reader(), vec![], vec![record.clone()], halves.clone());
+                assert_eq!(change, [Integrity::Resealed], "{}", row["name"]);
+                // Nor somebody's this reader knows, while nobody asked for its half.
+                let again = record_prior(reader(), people.clone(), record.clone(), halves.clone());
+                assert_eq!(again.ok(), expected, "{}", row["name"]);
+                let change = key_change_priors(reader(), people.clone(), vec![record.clone()], halves);
                 assert_eq!(change, [Integrity::Resealed], "{}", row["name"]);
             }
         }

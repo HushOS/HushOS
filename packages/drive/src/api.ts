@@ -530,6 +530,8 @@ export type DocumentView = {
     updatedAt: string;
     /* As on nodes: 1 today, and anything else is refused. */
     envelopeSuite: number;
+    /* Read of a kind that only a family's folder has (FAMILY_DOCUMENT_KINDS): the folder's key version it is under. */
+    workspaceKeyVersion?: number;
 };
 /* A node the rotation still has to visit, with everything sealed under its key. */
 export type RotationWorkNode = NodeView & {
@@ -1294,7 +1296,8 @@ export type AddLinkView = {
 };
 /*
  * Every link of a drive whose entry in its document is still needed: the live ones, and those that ended
- * with files that wait or that nobody has read back yet. Any other may be left out of the document.
+ * with files that wait or that nobody has read back yet. Any other may be left out of the document, so this
+ * is always all of them, in one answer and from one look: never a page, and never cut off at a number.
  */
 export type DriveAddLinksView = { links: AddLinkView[]; ended: { id: string; nodeId: string }[] };
 
@@ -2140,6 +2143,8 @@ export interface DriveApi {
         workspaceId: string,
         nodeId: string,
         nodes: RotateNodeWire[],
+        /* Of what an account on version 3 keys signs: every signature of it in `nodes`. */
+        halves?: SignatureHalves,
     ): Promise<{ results: { id: string; status: RotateOutcome }[] }>;
     /* Sets aside items of the running change that nothing opens, each at its change number as it was looked at. */
     freezeNodes(
@@ -2166,6 +2171,17 @@ export interface DriveApi {
         input: AddLinkInput,
     ): Promise<{ link: AddLinkView }>;
     addLinks(workspaceId: string, nodeId: string): Promise<AddLinksView>;
+    /* Every one of a drive, for keeping its document. */
+    driveAddLinks(workspaceId: string): Promise<DriveAddLinksView>;
+    /*
+     * A manager's: this live link has no entry in the folder's document, read at `documentVersion`, and whoever
+     * made it is in the family no more. It takes nothing from then on. `stale` where either has changed.
+     */
+    loseAddLink(
+        workspaceId: string,
+        linkId: string,
+        documentVersion: number,
+    ): Promise<{ link: AddLinkView }>;
     /* Every one the caller made that is live, with its folder to name it. */
     myAddLinks(): Promise<{ links: (AddLinkView & { node: NodeView })[] }>;
     updateAddLink(
@@ -2181,7 +2197,7 @@ export interface DriveApi {
         waitingUntil: string | null,
     ): Promise<{ trashed: number; deleted: number }>;
     /* What waits for this account in every drive, and taking it in, up to MAX_UPLOAD_BATCH at once. */
-    waitingFiles(after?: string): Promise<WaitingFilesView>;
+    waitingFiles(after?: string, everyone?: boolean): Promise<WaitingFilesView>;
     /*
      * In every drive this account holds: the links with some on folders it may delete for good. `trash`: only what
      * emptying that drive's Trash takes, with the `upTo` the emptying is to have.
@@ -2190,11 +2206,18 @@ export interface DriveApi {
         workspaceId: string;
         upTo?: string;
     }): Promise<{ links: WaitingLinkView[] }>;
+    /*
+     * `readBack`: in a family's folder what was sent stays until this or another device says that the file opens.
+     * The files come last but for their halves: that is where `signing` looks for them.
+     */
     takeIn(
         workspaceId: string,
+        readBack: boolean,
         files: TakeInInput[],
         halves?: SignatureHalves,
     ): Promise<{ results: (TakenInView | Unanswered)[] }>;
+    /* They were read back and open, so what was sent goes. How many there still were. */
+    closeTaken(workspaceId: string, files: ClosedInput[]): Promise<{ closed: number }>;
     deleteWaiting(workspaceId: string, linkId: string, id: string): Promise<{ deleted: boolean }>;
     /* Everything the caller shares out, by account and by link, with the nodes to name them. */
     sharedByMe(): Promise<{

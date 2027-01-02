@@ -21,13 +21,14 @@ import {
     lapsedEndsWords,
     lapsedPlanShown,
 } from '@/lib/families/family-billing';
+import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import { GroupApiError, lapsedPlansIn } from '@/lib/groups/api';
 import { errorCopy } from '@/lib/groups/copy';
 import { leaveFamily } from '@/lib/groups/sync';
 import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { NO_LOSS, useWaitingLoss, waitingInFamily } from '@/lib/drive/waiting-loss';
 import { backsUp, backupRecord } from '@/lib/drive/backup-here';
-import { driveKeys, groupOfSpace } from '@/lib/drive/drive';
+import { driveKeys, groupOfSpace, myAddLinksQueryOptions } from '@/lib/drive/drive';
 import { cue } from '@/lib/platform/sounds';
 
 /* Leaving (route 20): asked once. This device then forgets the family; the settings pin stays a mark. */
@@ -75,6 +76,14 @@ export function LeaveDialog({
         if (open) setLast(false);
     }
     const ends = alone || last;
+    // Theirs stay: on, or off until a manager says where they were paused, which this page may not know.
+    const { data: capable } = useQuery(capabilitiesQueryOptions);
+    const { data: links } = useQuery({
+        ...myAddLinksQueryOptions,
+        enabled: open && !ends && capable?.addLinks === true,
+        select: (all) =>
+            all.filter(({ node }) => groupOfSpace(node.workspaceId) === groupId).length,
+    });
     const { loss, refused } = useWaitingLoss(open && ends, undefined, () =>
         waitingInFamily(groupId),
     );
@@ -180,6 +189,13 @@ export function LeaveDialog({
                         {ends ? 'You lose those photos too.' : 'Those photos stay with the family.'}
                     </p>
                 )}
+                {!ends && links ? (
+                    <p className="text-sm" data-leave-links>
+                        {links === 1
+                            ? 'Your link for adding files stays with the family.'
+                            : `Your ${links} links for adding files stay with the family.`}
+                    </p>
+                ) : null}
                 <WaitingLossLine loss={lost} families />
                 {ownLine && (
                     <p className="text-sm" data-leave-storage={over ? 'over' : 'fits'}>

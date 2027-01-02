@@ -112,7 +112,7 @@ export const EMPTY: LoadedSettings['settings'] = { version: 2, contacts: {} };
 
 let opened: { userId: string; promise: Promise<OwnIdentity> } | undefined;
 /* The one the worker holds: it goes by the last it opened, whoever asked for it. */
-let inUse: { userId: string; key: string } | undefined;
+let inUse: { userId: string; key: string; version: number } | undefined;
 let settingsKeyOpened: { userId: string; promise: Promise<void> } | undefined;
 let consentBackfilled: { userId: string; promise: Promise<{ stored: number }> } | undefined;
 /*
@@ -181,6 +181,7 @@ export function openIdentity(userId: string, refresh = false) {
                 inUse = {
                     userId,
                     key: `${own.keyVersion}/${own.signingPublicKey}/${own.kemPublicKey}`,
+                    version: own.identityVersion,
                 };
             return own;
         })().catch((error: unknown) => {
@@ -195,6 +196,8 @@ export function openIdentity(userId: string, refresh = false) {
 
 /* Which identity the worker seals and opens with now: another answer once it opened another. */
 export const identityInUse = (userId: string) => (inUse?.userId === userId ? inUse.key : undefined);
+/* Whether that one is on version 3 keys, which sign records in version 2. */
+export const signsVersion2 = (userId: string) => inUse?.userId === userId && inUse.version === 3;
 
 /*
  * The identity opened again where the server has another one by now: replaced or upgraded on another

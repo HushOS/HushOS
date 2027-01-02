@@ -303,6 +303,10 @@ export async function newLink(page: Page, password?: string) {
     await sheet.getByRole('button', { name: 'New link' }).click();
     const card = sheet.locator('[data-link]').nth(before);
     const copy = card.locator('button[data-url]');
+    // With links for adding files on, a folder's asks first which kind: one to view, unless told otherwise.
+    const make = sheet.getByRole('button', { name: 'Make link' });
+    await expect(copy.or(make)).toBeVisible({ timeout: 60_000 });
+    if (await make.isVisible()) await make.click();
     await expect(copy).toBeVisible({ timeout: 60_000 });
     const url = (await copy.getAttribute('data-url'))!;
     if (password) {

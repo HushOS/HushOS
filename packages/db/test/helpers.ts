@@ -586,10 +586,20 @@ export async function deleteTestAccount(userId: string) {
     await db.delete(users).where(eq(users.id, userId));
 }
 
+/* How many of this database's sessions wait for a lock. */
+export async function lockWaits() {
+    const { rows } = await db.execute<{ waiting: number }>(
+        sql`select count(*)::int as waiting from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'`,
+    );
+    return rows[0]!.waiting;
+}
+
 /*
  * `work` run while another connection holds the one row `lock` takes (`select … for update`), then
  * `between` once it waits there, then the row let go: what it asks after the wait is asked later
- * than `between`, and its transaction began before it.
+ * than `between`, and its transaction began before it. Other work that `between` starts may still get the
+ * row before `work` does: to have it come after, hold a row that `work` takes later, and wait for both.
  */
 export async function behindRow<T>(
     lock: { text: string; values: unknown[] },
@@ -604,11 +614,7 @@ export async function behindRow<T>(
         // Settled early, it never waited: said below rather than as an unhandled rejection.
         done.catch(() => {});
         for (let tries = 0; ; tries++) {
-            const { rows } = await db.execute<{ waiting: number }>(
-                sql`select count(*)::int as waiting from pg_stat_activity
-                    where datname = current_database() and wait_event_type = 'Lock'`,
-            );
-            if (rows[0]!.waiting > 0) break;
+            if ((await lockWaits()) > 0) break;
             if (tries > 500) throw new Error('the work never waited for the row');
             await new Promise((resolve) => setTimeout(resolve, 20));
         }

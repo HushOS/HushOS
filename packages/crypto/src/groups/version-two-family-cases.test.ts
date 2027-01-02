@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import type { ServedKeys } from '../account/identity';
 import type { MemberLink } from '../account/identity-v3';
-import { edHalf } from '../drive/row-verdict';
+import { edAlone, edHalf, leavesOpen } from '../drive/row-verdict';
 import type { SignedRecord } from '../drive/signed-records';
 import { decode, encode } from '../primitives/keys';
 import type { BatchProof } from '../primitives/signature-batch';
@@ -87,12 +87,14 @@ const cases = JSON.parse(
         expected: string;
         byFamily: boolean;
         toSign?: string;
+        unasked?: string;
     })[];
     keptCases: (Case & {
         record: string;
         rekeyer: string | null;
         without: ('writer' | 'change')[];
         expected: [string, string, boolean | null];
+        unasked?: [string, string, boolean | null];
     })[];
 };
 const named = <T extends { name: string }>(list: T[]) =>
@@ -138,7 +140,9 @@ async function chainOf(name: string) {
     return chain;
 }
 
-async function verdictsOf(at: Case, halves: Map<string, BatchProof | null>, signs = false) {
+type Halves = Map<string, BatchProof | null>;
+/* `halves`: null for what the Ed25519 halves say by themselves. */
+async function verdictsOf(at: Case, halves: Halves | null, signs = false) {
     const chain = at.chain === null ? null : await chainOf(at.chain);
     const me = cases.people[at.me]!;
     const personal = at.writers.flatMap(({ user, personal, noted }) =>
@@ -183,7 +187,7 @@ async function verdictsOf(at: Case, halves: Map<string, BatchProof | null>, sign
         own: { current: me.served, retired: [] },
         areas: { [AREA]: 1 },
         signs,
-        proofOf: (ed) => halves.get(encode(ed)) ?? null,
+        proofOf: halves ? (ed) => halves.get(encode(ed)) ?? null : edAlone,
     });
 }
 test.each(named(cases.cases))('a record, %s', async (_, at) => {
@@ -201,6 +205,16 @@ test.each(named(cases.cases))('a record, %s', async (_, at) => {
     const verdict = await verdictsOf(at, halves);
     const { integrity, via } = await verdict(statements, record.signer, signature, record.signed);
     expect([integrity, via !== null]).toEqual([at.expected, at.byFamily]);
+    if (at.unasked !== undefined) {
+        const say = async (given: Halves | null) => {
+            const judge = await verdictsOf(at, given);
+            const said = await judge(statements, record.signer, signature, record.signed);
+            return said.integrity;
+        };
+        const none = await say(new Map());
+        const open = await leavesOpen(none, [signature], () => say(null));
+        expect(open ? 'unasked' : none).toBe(at.unasked);
+    }
     if (at.copy === undefined) return;
     const signs = await verdictsOf(at, halves, true);
     const toSign = await signs(statements, record.signer, signature, record.signed);
@@ -237,6 +251,21 @@ test.each(named(cases.keptCases))('a record locked again, %s', async (_, at) => 
     const rekeyer = idOf(at.rekeyer);
     const said = await (await verdictsOf(at, halves)).rekeyed(record, nodeKey, rekeyer);
     expect([said.origin.integrity, said.rekeyer.integrity, said.bound]).toEqual(at.expected);
+    if (at.unasked !== undefined) {
+        const say = async (given: Halves | null) =>
+            (await verdictsOf(at, given)).rekeyed(record, nodeKey, rekeyer);
+        const none = await say(new Map());
+        const word = async (whose: 'origin' | 'rekeyer', ...signatures: string[]) => {
+            const { integrity } = none[whose];
+            const alone = async () => (await say(null))[whose].integrity;
+            return (await leavesOpen(integrity, signatures, alone)) ? 'unasked' : integrity;
+        };
+        const words = [
+            await word('origin', change.signature, origin.signature),
+            await word('rekeyer', change.signature),
+        ];
+        expect([...words, none.bound]).toEqual(at.unasked);
+    }
     if (at.copy === undefined) return;
     const copied = judgeWith(await verdictsOf(at, halves, true))({
         statements: () => metadataStatements(cases.statement, record.envelope),

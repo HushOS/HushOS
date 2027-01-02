@@ -419,6 +419,30 @@
                 }
             }
         },
+        "kim3 by maya3, a key change kept": {
+            "envelope": "WF_uULSl1sA6NMwL321GTLS8_roafRv5frrvG_UeSy8EIQiKSR-u1vh1AzvyLCgNy_DF0QTK0XyBxhU5o51npy_tBpnEw-kaZiUHbNx_6swG2VUUllsVcVvY9CUo5wrAAA_ZKfPIdjiFQnYxnNAaVPurK7Le4cLY4QmS1WCWtW1YOezylQbu9l5QC-XBhAN1hNS4tdrV5Yqgy82R3bcuLla4HFyv5cQ7Zcvsx9cP6lO6UoTKHhQtDrtDw1vdeQCjr3SpyR4UUSkP9N-LOsMdblVV29tEgF_xjkgI0588v2ve7sbQtzAdslQdWaeWd1-tBQxQqJOws_yeFYWxNxKZ3t-73_cMgvAu59kCceBqewgcA-FdC4rJ5-bP8VCINg8kH3SCp4J0D_o",
+            "origin": {
+                "envelope": "tdiUrvebvM3RLGxVxcCWP7XZN_k84DnqY4AyxPrpFHxVce0uuS-ogo1wQcd7QYgJf2baYNG-L4D6r22tqJlTH8al4lJ_-EOYrxLgbwY2ba9asbbnwM1QHnI3q8rGYhEi3hAnghruxVPA-CNYgjep_uAto2tWkZ0jZmT6HkbX_OwxgA9XOvQ0W0Or2AUGyVit2cd7r4IOh2quP6xuDMe5zjlXNAkxJJrx_gox3_Fhf2URPiZ82Fub2pVxptDsa5CM6kRb5FLL1zVf8Qhtzss0AM08kFB15Y_z4Qli2z9eFL4U7D7ppQx6jU_yS05Lo0HkpkTYbqIR2NtfwKXIAcU2e4pUnZ4dkJW6YoJJ_up86ztYNhpHipR9NP9Q9noqk9WgKB-9PzLyjcs",
+                "signerId": "00000003-abcd-4abc-8abc-abcdefabcdef",
+                "keyEnvelope": "xW-rSbkQlFzfNVanv8yTWn5VepMFIyKTjEzm8SlVrcFeuGZRKyMDi2Vd_YEwIw2CbmMK7u6HxfyrslGdJLCWkEBYYlvRg3YD",
+                "signature": "AgQBAAAAAAIAAAACfMydJdeAqljKe6gzRCEeWk60r3p1XPlO0VvTORcblanIgfvlX6igZosLwJpZL3PLDXtnAHgJi-d2pH8BXz_UAg",
+                "half": {
+                    "signature": 0,
+                    "index": 0,
+                    "count": 1,
+                    "path": ""
+                }
+            },
+            "change": {
+                "signature": "AgQBAQAAAAIAAAAC_9apQXP7JkxtLdm89Og-ewEjp5VPNFBcaojekXtPW7S2SfuMO6FtxjQZ6XnSlesdCHbTkQBDCnA9zb9gDFEkAg",
+                "half": {
+                    "signature": 1,
+                    "index": 0,
+                    "count": 1,
+                    "path": ""
+                }
+            }
+        },
         "kim3 by maya3, nobody named": {
             "envelope": "WF_uULSl1sA6NMwL321GTLS8_roafRv5frrvG_UeSy8EIQiKSR-u1vh1AzvyLCgNy_DF0QTK0XyBxhU5o51npy_tBpnEw-kaZiUHbNx_6swG2VUUllsVcVvY9CUo5wrAAA_ZKfPIdjiFQnYxnNAaVPurK7Le4cLY4QmS1WCWtW1YOezylQbu9l5QC-XBhAN1hNS4tdrV5Yqgy82R3bcuLla4HFyv5cQ7Zcvsx9cP6lO6UoTKHhQtDrtDw1vdeQCjr3SpyR4UUSkP9N-LOsMdblVV29tEgF_xjkgI0588v2ve7sbQtzAdslQdWaeWd1-tBQxQqJOws_yeFYWxNxKZ3t-73_cMgvAu59kCceBqewgcA-FdC4rJ5-bP8VCINg8kH3SCp4J0D_o",
             "origin": {
@@ -735,6 +759,30 @@
             "without": [],
             "expected": ["unchecked", "verified", true],
             "waits": [true, false],
+            "copy": null
+        },
+        {
+            "name": "a change of keys kept as what she wrote, by keys the reader hasn’t heard of",
+            "me": "sam",
+            "writers": [
+                {
+                    "user": "kim",
+                    "personal": "kim",
+                    "served": null,
+                    "links": []
+                },
+                {
+                    "user": "maya",
+                    "personal": "maya3",
+                    "served": "maya3",
+                    "links": []
+                }
+            ],
+            "record": "kim3 by maya3, a key change kept",
+            "rekeyer": "maya",
+            "without": [],
+            "expected": ["unchecked", "unchecked", null],
+            "waits": [false, false],
             "copy": null
         },
         {
