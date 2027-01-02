@@ -7856,11 +7856,10 @@ describe('a link that lets people add files, on a family folder', () => {
         ]);
         const hers = { userId: ALICE, links: [recordOf(f, link)], files: [file] };
         expect((await alice.call('driveSentOpen', hers)).files).toMatchObject([{ size: 5 }]);
-        // Without her settings key the folder's list opens it, and what only her record opens waits.
-        const keyless = { ...hers, userId: BOB };
-        const both = { ...keyless, families: [list] };
+        // Where her settings key isn't open the folder's list opens it, and what only her record opens waits.
+        const both = { ...hers, families: [list] };
         expect((await bob.call('driveSentOpen', both)).files).toMatchObject([{ size: 5 }]);
-        expect((await bob.call('driveSentOpen', keyless)).files).toEqual([{ error: 'wait' }]);
+        expect((await bob.call('driveSentOpen', hers)).files).toEqual([{ error: 'wait' }]);
         const [byBob, byAlice] = [
             await takenIn(f, bob.call, object as Uint8Array<ArrayBuffer>),
             await takenIn(f, alice.call, object as Uint8Array<ArrayBuffer>),
