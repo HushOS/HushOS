@@ -254,10 +254,11 @@ export async function succeedIdentity(queryClient: QueryClient, userId: string) 
         identity: next,
         signature,
         consent,
+        accountKeyVersion,
     } = await authClient.rpc('identitySucceed', { userId, identity });
     // The successor's consent goes with the link (docs/groups-server.md 5): group verdicts ask it
     // of links a member's entry walks, and without it this link needs the backfill pass later.
-    await authClient.succeedIdentity({ identity: next, signature, consent });
+    await authClient.succeedIdentity({ identity: next, signature, consent, accountKeyVersion });
     const opened = await openIdentity(userId, true);
     // The twelve words are over the keys: new keys, new words.
     void queryClient.invalidateQueries({ queryKey: contactKeys.own(userId) });
@@ -343,9 +344,11 @@ function settingsKeyReady(userId: string, served: SettingsKeyEnvelope | null, cr
             keyEnvelope = { userId, envelope: served };
             return;
         }
-        const { settingsKey } = await authClient.rpc('settingsKeyCreate', { userId });
+        const { settingsKey, accountKeyVersion } = await authClient.rpc('settingsKeyCreate', {
+            userId,
+        });
         try {
-            await authClient.saveSettingsKey(settingsKey);
+            await authClient.saveSettingsKey({ ...settingsKey, accountKeyVersion });
             keyEnvelope = { userId, envelope: settingsKey };
         } catch (error) {
             const stored = (await authClient.settings()).settingsKey;

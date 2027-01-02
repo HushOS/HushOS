@@ -2325,7 +2325,10 @@ extension OnFakeDrive {
         let drive = try await openable()
         let (own, user, family) = (drive.feed.drive.workspace, drive.feed.drive.session.userId, UUID().uuidString.lowercased())
         answers(drive, refusedBy: nil)
-        #expect(await (try launched(drive)).buildCatalogue())
+        let app = try await launched(drive)
+        #expect(await app.buildCatalogue())
+        // Its read of the workspace goes on behind the build, and keeps the document: first that, then it is taken away below.
+        await app.workspaceRead()
         let disk = try #require(Mirror(url: drive.file))
         let gate = TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch())
         let pictures = try #require(disk.thumbnails)
