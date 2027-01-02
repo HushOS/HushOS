@@ -1,0 +1,21 @@
+apps/web/src/lib/drive/drive-api.files.test.ts
+  s_4677cab5ae2f49::t_b8c9ef656ee050 1,107-122
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_5053c79bc7b93e 425-428
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "699257e99e0f5d20c7f52628dec5d838bb7b36de",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
