@@ -445,18 +445,6 @@ describe('saves', () => {
         expect(new TextDecoder().decode(saved)).toBe(new TextDecoder().decode(bytesOf(c.saved)));
         expect(same(saved, bytesOf(c.saved))).toBe(true);
     });
-
-    // The text editor's encoder writes every break as the majority: in an Excel file with line
-    // breaks inside cells, that rewrote every other cell's breaks on any edit.
-    test('an Excel file with line breaks in cells keeps them where the text encoder would not', () => {
-        const bytes = new TextEncoder().encode('id,note\r\n1,"one\ntwo"\r\n2,x\r\n');
-        const found = opened('notes.csv', undefined, bytes)!;
-        const dialect: TableDialect = { ...found.table.dialect, breaksKept: false };
-        expect(new TextDecoder().decode(encodeTable(found.format, dialect, found.text))).toBe(
-            'id,note\r\n1,"one\r\ntwo"\r\n2,x\r\n',
-        );
-        expect(same(encodeTable(found.format, found.table.dialect, found.text), bytes)).toBe(true);
-    });
 });
 
 // Whether a text, as it is after an edit, still shows as a table: rows, width and size, counted

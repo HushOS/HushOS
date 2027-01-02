@@ -28,6 +28,7 @@ export const queues = {
     driveAuditUsage: 'drive.audit-usage',
     driveAuditObjects: 'drive.audit-objects',
     driveAuditReplica: 'drive.audit-replica',
+    driveRepairObjects: 'drive.repair-objects',
     driveOrphanSweep: 'drive.orphan-sweep',
     driveTier: 'drive.tier',
     driveCleanHalves: 'drive.clean-halves',
@@ -70,6 +71,7 @@ export type JobPayloads = {
     [queues.driveAuditUsage]: Record<string, never>;
     [queues.driveAuditObjects]: Record<string, never>;
     [queues.driveAuditReplica]: Record<string, never>;
+    [queues.driveRepairObjects]: Record<string, never>;
     [queues.driveOrphanSweep]: Record<string, never>;
     [queues.driveTier]: Record<string, never>;
     [queues.driveCleanHalves]: Record<string, never>;
@@ -299,6 +301,8 @@ export async function ensureQueues(boss: PgBoss) {
         [queues.driveReplicate, 'singleton'],
         // Scheduled every minute: at most one waits behind the one that runs.
         [queues.driveReplicateLarge, 'stately'],
+        // And back from it, over what was damaged since: as large, and as long.
+        [queues.driveRepairObjects, 'singleton'],
     ] as const) {
         await boss.createQueue(queue, {
             policy,

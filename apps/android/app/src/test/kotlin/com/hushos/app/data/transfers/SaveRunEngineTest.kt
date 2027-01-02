@@ -32,7 +32,7 @@ import java.util.concurrent.Executors
  * abort of a finished upload says so in `data.upload`. Trash and purge are served per item (trash-batch here, purge-batch by FakeDrive).
  *
  * Each wait (the room check, a listing, the epoch allocation, a folder's creation, a begin, a part, a completion, an abort,
- * a trash, a purge, a journal write) is failed in turn at its first reach and at one more drawn with a fixed seed, with
+ * a trash, a purge, a journal write) a clean run comes to is failed in turn at its first reach and at one more drawn with a fixed seed, with
  * no network, a lost answer, a refusal, an outage, a cancel, a crash just after the server acted, or the process dying.
  * After each: everything the run published is named by a surviving row or said to remain, nothing a finished save made
  * is offered for deletion, a finished save's results are all there under names no other child of their folder has, and
@@ -264,7 +264,8 @@ class SaveRunEngineTest {
         }
         val found = ArrayList<String>()
         var started: SaveRun? = null
-        s.world.interrupt = { started?.let { run -> pool.submit { run.cancel() } } }
+        val cancels = java.util.Collections.synchronizedList(ArrayList<java.util.concurrent.Future<*>>())
+        s.world.interrupt = { started?.let { run -> cancels += pool.submit { run.cancel() } } }
         // As AccountStore.wipe does, on this journal's own session: runs abandoned, then the session ended and the journal gone
         // under its lock. From a thread of its own, as a sign-out is: one that comes during a write waits for it.
         val wipes = java.util.Collections.synchronizedList(ArrayList<Thread>())
@@ -286,7 +287,7 @@ class SaveRunEngineTest {
         } catch (_: Exception) {
             Outcome.NotStarted
         }
-        Thread.sleep(50)
+        for (cancel in cancels.toList()) cancel.get(10, java.util.concurrent.TimeUnit.SECONDS)
         for (wipe in wipes.toList()) wipe.join(5_000)
         for (late in s.world.late.toList()) late.get(10, java.util.concurrent.TimeUnit.SECONDS)
         found += judge(s, file, session, recorded, outcome)
@@ -387,9 +388,13 @@ class SaveRunEngineTest {
             for (point in Point.values()) {
                 val reached = maxOf(1, counts[point] ?: 0, if (point in listOf(Point.ABORT, Point.TRASH, Point.PURGE)) 3 else 0)
                 val ks = (listOf(1) + if (reached > 1) listOf(2 + random.nextInt(reached - 1)) else emptyList()).distinct()
-                for (k in ks) for (fault in faultsOf(point)) {
+                // A play fails one thing only, so up to its fault it is the clean run: a wait the clean run never comes to would be that run again.
+                for (k in ks.filter { it <= (counts[point] ?: 0) }) for (fault in faultsOf(point)) {
                     tried++
-                    for (found in play(name, Plan(point, k, fault)).second) failures += "$name: ${point.name.lowercase()} #$k ${fault.name.lowercase()}: $found"
+                    val (played, foundHere) = play(name, Plan(point, k, fault))
+                    val said = "$name: ${point.name.lowercase()} #$k ${fault.name.lowercase()}"
+                    if ((played.world.reached[point] ?: 0) < k) failures += "$said: the play never came to its fault"
+                    for (found in foundHere) failures += "$said: $found"
                 }
             }
         }

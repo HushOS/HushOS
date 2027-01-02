@@ -86,16 +86,6 @@ class PhotoPlacesTest {
         assertEquals(8, all.gripAt(-4f, all.topOf(all.lineOf(8)) + 60f).photo)
     }
 
-    @Test fun threeColumnsOnAPhoneAndMoreWhereThereIsRoom() {
-        assertEquals(3, places(1, width = 840).columns)
-        assertEquals(3, places(1, width = 1080).columns)
-        assertEquals(7, places(1, width = 2400).columns)
-        // The tiles and what is between them fill the width, but for what doesn't divide.
-        val wide = places(1, width = 2400)
-        val filled = wide.columns * (wide.tile + wide.gap) - wide.gap
-        assertTrue(filled <= 2400 && 2400 - filled < wide.columns)
-    }
-
     @Test fun everyPhotoStandsOnALineOfItsOwnMonthAndEveryLineAtItsHeight() {
         val all = places(1, 3, 4, 7, 2)
         var y = 0

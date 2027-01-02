@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import table from '../../../../../e2e/fixtures/archives/extract.json';
 import { FIXTURE_DIR, FIXTURES } from '../../../../../e2e/fixtures/archives/make';
 import { checkPassword, codeOf, extractFiles, openForExtraction } from './engine';
-import { planPaths } from './plan';
+import { EXTRACT_LIMITS, planPaths } from './plan';
 
 /*
  * Extracting every fixture of e2e/fixtures/archives as its extract.json says, the table the Rust
@@ -65,7 +65,12 @@ async function extract(
                 if (current?.file !== file) current = { file, size: 0, hash: createHash('sha256') };
                 current.size += out.length;
                 current.hash.update(out);
-                if (current.size < plan.files[file]!.size) return;
+                // Past what is held whole, every piece is the upload's chunk but the last.
+                expect(out.length).toBeLessThanOrEqual(EXTRACT_LIMITS.holdBytes);
+                if (current.size < plan.files[file]!.size) {
+                    if (!sizes) expect(out.length).toBe(EXTRACT_LIMITS.pieceBytes);
+                    return;
+                }
                 made.push({
                     path: paths.files[file]!,
                     size: current.size,

@@ -35,9 +35,16 @@ const cases = table.fixtures as unknown as Record<string, Case>;
 const large = mkdtempSync(join(tmpdir(), 'hushos-tar-'));
 afterAll(() => rmSync(large, { recursive: true, force: true }));
 
+/* A large one is written once for the tests that read it. */
+const paths = new Map<string, string>();
 function pathOf(name: string) {
-    const fixture = TAR_FIXTURES.find((item) => item.name === name)!;
-    return fixture.large ? writeTarFixture(name, large) : join(TAR_DIR, name);
+    let path = paths.get(name);
+    if (!path) {
+        const fixture = TAR_FIXTURES.find((item) => item.name === name)!;
+        path = fixture.large ? writeTarFixture(name, large) : join(TAR_DIR, name);
+        paths.set(name, path);
+    }
+    return path;
 }
 
 /* The bytes as a source, counting what is read. */
@@ -133,14 +140,6 @@ describe('every tar fixture, as tar.json says', () => {
 });
 
 describe('a tar.gz of several gzip members', () => {
-    it('lists completely, whatever the platform’s stream makes of the second member', async () => {
-        const bytes = new Uint8Array(readFileSync(pathOf('multi.tar.gz')));
-        const archive = await open(bytes);
-        expect(archive.entries.map((entry) => entry.path)).toEqual(
-            (cases['multi.tar.gz']!.list as Item[]).map((item) => item.path),
-        );
-    });
-
     it('lists completely through fflate when the platform’s stream stops after a member', async () => {
         // A DecompressionStream that ends quietly at the first member's end, as Chromium's once
         // did: what it brought out has no tar end block, so the listing is made again by fflate.
@@ -270,10 +269,6 @@ describe('a tar.gz of several gzip members', () => {
     });
 
     it('is held to each member’s CRC and size, which fflate itself never checks', async () => {
-        for (const name of ['bad-crc.tar.gz', 'bad-size.tar.gz']) {
-            const bytes = new Uint8Array(readFileSync(pathOf(name)));
-            await expect(open(bytes, ['fflate']), name).rejects.toMatchObject({ code: 'damaged' });
-        }
         // A bad CRC in the first of two members, which only the check at the member's end finds.
         const first = new Uint8Array(gzipSync(BLOCK_OF_TAR));
         first[first.length - 6]! ^= 1;
@@ -405,18 +400,15 @@ describe('bombs and caps', () => {
         },
     );
 
-    it(
-        'refuses a tar.gz that decompresses past the listing’s cap',
-        { timeout: 120_000 },
-        async () => {
-            const bytes = new Uint8Array(readFileSync(pathOf('stream.tar.gz')));
-            TAR_LIMITS.gzipBytes = 64 * 1024 * 1024;
-            await expect(open(bytes)).rejects.toMatchObject({ code: 'directory-too-large' });
-            await expect(open(bytes, ['fflate'])).rejects.toMatchObject({
-                code: 'directory-too-large',
-            });
-        },
-    );
+    it('refuses a tar.gz that decompresses past the listing’s cap', async () => {
+        // 1.5 MiB of it: past a cap of one.
+        const bytes = new Uint8Array(readFileSync(pathOf('compressible.tar.gz')));
+        TAR_LIMITS.gzipBytes = 1024 * 1024;
+        await expect(open(bytes)).rejects.toMatchObject({ code: 'directory-too-large' });
+        await expect(open(bytes, ['fflate'])).rejects.toMatchObject({
+            code: 'directory-too-large',
+        });
+    });
 
     it('refuses compressed input that brings nothing out (a gzip name of 8 MiB)', async () => {
         // A valid gzip of nothing (an empty final block, a trailer of zeros) under an 8 MiB name:

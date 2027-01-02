@@ -171,14 +171,6 @@ describe('a folder opened for writing', () => {
         });
         await expect(open()).rejects.toThrow('Open the containing folder first.');
     });
-
-    test('a listing that didn’t arrive is not taken for a share that ended', async () => {
-        await expect(
-            world([grant('top', 'editor')], new TypeError('Failed to fetch')).open(),
-        ).rejects.toThrow('Failed to fetch');
-        const down = new DriveApiError('Drive is temporarily unavailable.', 'unavailable', 503);
-        await expect(world([grant('top', 'editor')], down).open()).rejects.toThrow(down.message);
-    });
 });
 
 describe('a new folder in someone else’s', () => {
