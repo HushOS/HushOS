@@ -4343,13 +4343,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * Deleted forever: exactly this row, in its own workspace, and only from the Trash it was confirmed in (`gate`). A family
      * folder takes it only while this device may write there, asked again as it is sent (the final gate), and `gate.allowed`
-     * before each send, the one after a lost answer too.
+     * before each send, the one after a lost answer too. `waiting`: what the question said waits in it, sent through links; with
+     * more there by now the server refuses (`FilesWaiting`), as it does where nothing was said and something waits.
      */
-    fun purge(item: Opened, gate: TrashGate) = writing {
+    fun purge(item: Opened, gate: TrashGate, waiting: List<com.hushos.core.WaitingTold> = emptyList()) = writing {
         val ws = item.node.workspaceId
         requireIn(gate, ws)
         deletingForGood(ws, gate.allowed) { family, last ->
-            api.purge(item.id, ws, last)
+            api.purge(item.id, ws, waiting, last)
             if (!family) cataloguePurged.add(item.id)
             remove(ws, item.id)
         }

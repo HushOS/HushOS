@@ -5,6 +5,7 @@ import com.hushos.app.data.drive.GrantView
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.asJson
 import com.hushos.app.data.platform.AppLinks
 import com.hushos.app.data.vault.RotationWorkNode
 import com.hushos.core.GroupPublicKey
@@ -44,6 +45,8 @@ class GroupsApiError(
     val outdated: Boolean = false,
     /* No answer, but something came: a page of something in between (a Wi-Fi sign-in). */
     val page: Boolean = false,
+    /* All of what the server said beside its words (`FilesWaiting`). */
+    val data: JSONObject? = null,
 ) : Exception(message) {
     val isNotMember: Boolean get() = status == 404 && code == "not-member"
 
@@ -72,7 +75,7 @@ class GroupsApiError(
             }
             val code = body?.optString("code")?.takeIf { com.hushos.app.data.drive.ownRefusal(body) }
             return GroupsApiError(status, code, body?.optString("message")?.ifEmpty { null } ?: "Please try again.",
-                family, data?.optString("reason")?.ifEmpty { null }, data?.optBoolean("invitee") == true, FamilyLapsedPlan.listIn(data), outdated = status == 426 && read && code != null)
+                family, data?.optString("reason")?.ifEmpty { null }, data?.optBoolean("invitee") == true, FamilyLapsedPlan.listIn(data), outdated = status == 426 && read && code != null, data = data)
         }
     }
 }
@@ -515,10 +518,13 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
 
     /*
      * 20: leaving at once. `endsLapsed` names the lapsed plans this person pays for that they confirmed end (ids, as an
-     * `ends-lapsed` refusal named them). Whether the family ended with them (they were its last member).
+     * `ends-lapsed` refusal named them). `waiting`: what they were told waits in its folders, sent through links, where the family
+     * ends with them; with more there the server refuses. `endLinks`: turn those links off first, so that nothing more comes in;
+     * only once they were asked again. Whether the family ended with them (they were its last member).
      */
-    fun leave(groupId: String, endsLapsed: List<String> = emptyList()): Boolean =
-        call("/groups/${id(groupId)}/leave", "POST", JSONObject().put("endsLapsed", JSONArray(endsLapsed))).optBoolean("dissolved")
+    fun leave(groupId: String, endsLapsed: List<String> = emptyList(), waiting: List<com.hushos.core.WaitingTold> = emptyList(), endLinks: Boolean = false): Boolean =
+        call("/groups/${id(groupId)}/leave", "POST", JSONObject().put("endsLapsed", JSONArray(endsLapsed)).put("waiting", waiting.asJson())
+            .apply { if (endLinks) put("endLinks", true) }).optBoolean("dissolved")
 
     /* 8: the family's current group key, sealed to this account by a holder. */
     fun keySeal(groupId: String): com.hushos.core.ServedKeySeal = call("/groups/${id(groupId)}/key-seal").let {

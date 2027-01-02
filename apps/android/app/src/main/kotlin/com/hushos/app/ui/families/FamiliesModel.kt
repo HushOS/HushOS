@@ -254,7 +254,9 @@ sealed interface RemovalPhase {
 }
 
 /* Delete family folder's confirmation on screen: which folder, and the request under way or what it was refused with. */
-data class FolderAsk(val groupId: String, val workspaceId: String, val name: String, val busy: Boolean = false, val error: String? = null)
+data class FolderAsk(val groupId: String, val workspaceId: String, val name: String, val busy: Boolean = false, val error: String? = null,
+    /* Refused for what came in through links since: asked again, with what waits now. */
+    val again: com.hushos.app.ui.sharing.AskedAgain? = null)
 
 /* Rename on a family folder's row: its top folder, the name as it was and as typed, while it is saved, and its refusal. */
 data class FolderRenameAsk(val groupId: String, val workspaceId: String, val rootId: String, val was: String, val name: String = was, val busy: Boolean = false, val error: String? = null)
@@ -265,7 +267,9 @@ data class FamilyRenameAsk(val groupId: String, val was: String, val name: Strin
 /* New family folder on screen: the name as typed, while it is made, and its refusal. */
 data class NewFolderAsk(val groupId: String, val name: String = "", val busy: Boolean = false, val error: String? = null)
 
-data class LeaveAsk(val groupId: String, val busy: Boolean = false, val plans: List<com.hushos.app.data.families.FamilyLapsedPlan> = emptyList(), val error: String? = null)
+/* Leaving, asked. `again`: refused for what waits in its folders, sent through links: so they are its last one, whatever this phone knew. */
+data class LeaveAsk(val groupId: String, val busy: Boolean = false, val plans: List<com.hushos.app.data.families.FamilyLapsedPlan> = emptyList(), val error: String? = null,
+    val again: com.hushos.app.ui.sharing.AskedAgain? = null)
 
 /* A family folder's key change as its family's page shows it: how many items this phone re-keyed, and why it stopped. */
 /* `waiting`: no failure, but items with a share or link wait for the folder's list of shares, said as what comes next. */
@@ -914,15 +918,18 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     fun dismissDeleteFolder() { if (deletingFolder?.busy != true) deletingFolder = null }
 
-    /* The deletion, in the families' scope: said once it lands, its refusal kept on the dialog, kept here when no answer came. */
-    fun confirmDeleteFolder() {
+    /*
+     * The deletion, in the families' scope: said once it lands, its refusal kept on the dialog, kept here when no answer came.
+     * `waiting`: what the dialog said waits in it, sent through links.
+     */
+    fun confirmDeleteFolder(waiting: List<com.hushos.core.WaitingTold> = emptyList()) {
         val ask = deletingFolder ?: return
         if (ask.busy) return
         val summary = list?.firstOrNull { it.id == ask.groupId } ?: return
         val s = begin() ?: return
         deletingFolder = ask.copy(busy = true, error = null)
         model.familyScope.launch {
-            val result = gate.run(s) { s.owner.families.deleteFolder(summary, ask.workspaceId) } ?: return@launch
+            val result = gate.run(s) { s.owner.families.deleteFolder(summary, ask.workspaceId, waiting) } ?: return@launch
             offerContinue(summary.id, s)
             if (!gate.current(s)) return@launch
             sayCleared(s)
@@ -939,7 +946,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                     refreshFamily(summary, session = s)
                 }
                 is com.hushos.app.data.families.FolderEnd.Pending -> { deletingFolder = null; model.notice("Saved on this device. ${end.words}", untilRead = false) }
-                is com.hushos.app.data.families.FolderEnd.Refused -> deletingFolder = ask.copy(busy = false, error = end.words)
+                is com.hushos.app.data.families.FolderEnd.Refused -> deletingFolder = end.waiting?.let { ask.copy(busy = false, again = com.hushos.app.ui.sharing.AskedAgain(it, waiting)) }
+                    ?: ask.copy(busy = false, error = end.words)
                 com.hushos.app.data.families.FolderEnd.Wiped -> { deletingFolder = null; refreshFamilies(force = true, session = s) }
             }
         }
@@ -1236,14 +1244,16 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /*
      * The dialog's Leave family: one request at a time, false (nothing sent) while one is under way. Its answer lands in
      * the model, whatever happened to the screen meanwhile: the plans or the words stay on the dialog; a leave that landed
-     * closes it, says so, and tells the page to move on (leftFamily).
+     * closes it, says so, and tells the page to move on (leftFamily). `waiting`: what the dialog said waits in its folders, sent
+     * through links; null where it couldn't say. Asked again, those links are turned off first: nobody who goes on sending can
+     * keep them in the family.
      */
-    fun confirmLeave(family: String): Boolean {
+    fun confirmLeave(family: String, waiting: List<com.hushos.core.WaitingTold>? = emptyList()): Boolean {
         val ask = leaving ?: return false
         if (ask.busy) return false
         leaving = ask.copy(busy = true, error = null)
         model.familyScope.launch {
-            val result = leave(ask.groupId, ask.plans.map { it.id })
+            val result = leave(ask.groupId, ask.plans.map { it.id }, waiting.orEmpty(), endLinks = ask.again != null && waiting != null)
             if (leaving?.groupId != ask.groupId) return@launch
             val outcome = result?.getOrElse { failed ->
                 failed.rethrowIfCancelled()
@@ -1253,6 +1263,13 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             when (outcome) {
                 is FamilySync.Leaving.EndsLapsed -> leaving = ask.copy(busy = false, plans = outcome.plans)
                 is FamilySync.Leaving.Refused -> leaving = ask.copy(busy = false, error = outcome.words)
+                is FamilySync.Leaving.Waiting -> {
+                    val stopped = outcome.refusal.planStopped
+                    // The plans named are over by then, as the server's words say.
+                    leaving = ask.copy(busy = false, plans = if (stopped) emptyList() else ask.plans, error = if (stopped) outcome.refusal.says else null,
+                        again = com.hushos.app.ui.sharing.AskedAgain(outcome.refusal, waiting.orEmpty()))
+                    if (stopped) model.accountChanged()
+                }
                 is FamilySync.Leaving.Left -> {
                     leaving = null
                     // The leave landed either way; a wipe that failed is said, not hidden behind it.
@@ -1783,19 +1800,31 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /*
      * What was `shown` of My files' Trash deleted by the server in batches, until nothing is left or nothing moves; whether something is. Each
      * batch is asked for only while `session` is the one in use, and again as it goes. Cut short once some went, or may have without an
-     * answer, the list from before is over too: nobody picks a row that is gone.
+     * answer, the list from before is over too: nobody picks a row that is gone. Every batch carries what was shown, what waits from
+     * links with it: refused for more of those, it stops there.
      */
-    suspend fun drainOwnTrash(session: FamilySession, shown: com.hushos.app.data.drive.TrashShown, failed: (Throwable) -> Unit): Boolean {
+    suspend fun drainOwnTrash(session: FamilySession, shown: com.hushos.app.data.drive.TrashShown, failed: (Throwable) -> Unit): Drained {
         var went = false
-        val unsure = { error: Throwable -> if (com.hushos.app.data.drive.noAnswer(error) || error is Exception && com.hushos.app.data.families.unanswered(error)) went = true; failed(error) }
+        var gone = 0
+        var refused: com.hushos.app.data.drive.FilesWaiting? = null
+        val unsure = said@{ error: Throwable ->
+            refused = com.hushos.app.data.drive.FilesWaiting.of(error)
+            if (refused != null) return@said
+            if (com.hushos.app.data.drive.noAnswer(error) || error is Exception && com.hushos.app.data.families.unanswered(error)) went = true
+            failed(error)
+        }
         while (true) {
             val step = own(session, unsure) { it.emptyTrash(shown, com.hushos.app.data.vault.TrashGate(null) { gate.current(session) }) }
-            if (step != null && step.remaining <= 0) return false
+            gone += step?.purged ?: 0
+            if (step != null && step.remaining <= 0) return Drained(left = false, gone)
             if (step != null && step.purged > 0) { went = true; continue }
             if (went && gate.current(session)) ownTrashEmptied(null)
-            return true
+            return Drained(left = true, gone, refused)
         }
     }
+
+    /* What an emptying came to: whether something is left, how many items went, and what the server refused the rest for. */
+    data class Drained(val left: Boolean, val gone: Int, val refused: com.hushos.app.data.drive.FilesWaiting? = null)
 
     private val trashReads = java.util.concurrent.atomic.AtomicLong()
     private var trashShown = 0L
@@ -2345,9 +2374,11 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
      * and every folder of it says so, route 2 is read again, and the background walks stop when no family is left. Null
      * when the session ended meanwhile.
      */
-    suspend fun leave(groupId: String, endsLapsed: List<String>, session: FamilySession? = null): Result<FamilySync.Leaving>? {
+    suspend fun leave(
+        groupId: String, endsLapsed: List<String>, waiting: List<com.hushos.core.WaitingTold> = emptyList(), endLinks: Boolean = false, session: FamilySession? = null,
+    ): Result<FamilySync.Leaving>? {
         val s = session ?: begin() ?: return null
-        val result = gate.run(s) { s.owner.families.leave(groupId, endsLapsed) } ?: return null
+        val result = gate.run(s) { s.owner.families.leave(groupId, endsLapsed, waiting, endLinks) } ?: return null
         val left = result.getOrNull() as? FamilySync.Leaving.Left
         if (left != null && gate.current(s)) {
             val revised = left.removed

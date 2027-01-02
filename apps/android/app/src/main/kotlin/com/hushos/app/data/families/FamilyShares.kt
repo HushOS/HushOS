@@ -1284,15 +1284,14 @@ fun familyShareMark(verified: Boolean?): String? = if (verified == false) "Unver
 const val SHARE_TO_MEMBER = "They’re in your family, so they can already open this."
 const val SHARED_BY_OTHER = "Someone in your family already shared this with them. Only they or a family manager can change it."
 
-/* The server's caps on one item: 1,000 active shares and 1,000 active links (409 `too-many-shares`, `too-many-links`). */
+/* The server's caps: 1,000 active shares on one item (409 `too-many-shares`), and on links, of an item or a whole family (`too-many-links`): it says which. */
 const val TOO_MANY_SHARES = "It’s shared with as many people as it can be. Stop sharing with someone first."
-const val TOO_MANY_LINKS = "This has as many links as it can have. Turn one off first."
 
 fun familyShareRefusal(error: ApiError): Exception? = when {
     error.status != 409 -> null
     error.code == "member" -> com.hushos.app.data.drive.Refused("Nothing was shared", SHARE_TO_MEMBER)
     error.code == "shared-by-other" -> com.hushos.app.data.drive.Refused("Nothing was shared", SHARED_BY_OTHER)
     error.code == "too-many-shares" -> com.hushos.app.data.drive.Refused("Nothing was shared", TOO_MANY_SHARES)
-    error.code == "too-many-links" -> com.hushos.app.data.drive.Refused("No link was made", TOO_MANY_LINKS)
+    error.code == "too-many-links" -> com.hushos.app.data.drive.Refused("No link was made", error.message ?: "Turn a link off first.")
     else -> null
 }

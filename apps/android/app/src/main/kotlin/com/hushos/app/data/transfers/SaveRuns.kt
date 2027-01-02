@@ -5,6 +5,7 @@ import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.BatchRefusal
 import com.hushos.app.data.drive.BatchUnsupported
 import com.hushos.app.data.drive.Covered
+import com.hushos.app.data.drive.FilesWaiting
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
@@ -1982,6 +1983,8 @@ class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJourna
                     val fate = when {
                         error is BatchUnsupported -> SaveItemFate.UNCHECKED
                         error is ApiError && error.held -> SaveItemFate.HELD
+                        // Files sent through a link wait in it, more than this run made: in the Trash for good too, and not asked for again.
+                        error is ApiError && error.code == FilesWaiting.CODE -> SaveItemFate.CHANGED
                         error is NotFound || (error is ApiError && error.status == 403) -> SaveItemFate.DENIED
                         else -> throw error
                     }
@@ -2006,12 +2009,13 @@ class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJourna
     private fun purgeNow(ids: List<String>, workspaceId: String): Map<String, SaveItemFate> = ids.associateWith { id ->
         if (!stillOn()) return@associateWith SaveItemFate.REFUSED
         try {
-            vault.api.purge(id, workspaceId, sessionCheck)
+            vault.api.purge(id, workspaceId, waiting = null, sessionCheck)
             SaveItemFate.DONE
         } catch (error: NotFound) {
             SaveItemFate.GONE
         } catch (error: ApiError) {
             if (error.held) SaveItemFate.HELD
+            else if (error.code == FilesWaiting.CODE) SaveItemFate.CHANGED
             else if (error.status == 403) SaveItemFate.DENIED else if (error.status == 0 || error.status >= 500) throw error else SaveItemFate.REFUSED
         }
     }
