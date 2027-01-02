@@ -1,0 +1,37 @@
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_314e92bf414878 398,416,418-424
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_d6f76f7734de6a 516-517,565-569,1069,3724-3744,4004-4019
+apps/ios/App/Drive/VersionsSheet.swift
+  s_4677cab5ae2f49::t_e36513f7ba1ba5 1-574
+apps/ios/App/Drive/VersionsStore.swift
+  s_4677cab5ae2f49::t_4de94705d707df 1-134
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_f4bf68d57fe19d 125,316-325,676-677,1490-1493,1518,1530
+apps/ios/App/Sharing/Contacts.swift
+  s_4677cab5ae2f49::t_d918bd1f69f4ff 499
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/VersionTime.swift
+  s_4677cab5ae2f49::t_b7290e05daad18 96-99,108,144-146
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_b42b6276f6ba15 1003-1012
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Versions.swift
+  s_4677cab5ae2f49::t_360a6df3a5fcee 153,186-194,332-344,351-352,526,528,530,537
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/PastKeysTests.swift
+  s_4677cab5ae2f49::t_c1be6af310985d 145-167,674-688
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "93dd87609d03b8b8bb1d2247c313ff3e387d9d36",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
