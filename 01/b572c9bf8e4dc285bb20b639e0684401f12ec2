@@ -1,0 +1,61 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/AddLinkWords.kt
+  s_4677cab5ae2f49::t_0ebf28b00cc230 18,41
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_b160571301070e 12,14,16,383-388,390-395,405,414-415,712-744,746,749-750,752-768,770-771,773
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/VersionSays.kt
+  s_4677cab5ae2f49::t_f4e54995a6e703 1-67
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyLines.kt
+  s_4677cab5ae2f49::t_f580aef402bf91 113-114,324-338
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_343271f30fe0df 1262-1263,1269-1271
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/Integrity.kt
+  s_4677cab5ae2f49::t_4c09baae200d3b 6,472-477,485-488
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_e8d7cb469a9954 4508,4511-4512
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VersionPages.kt
+  s_4677cab5ae2f49::t_ea46fb6cface31 24-37
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Versions.kt
+  s_4677cab5ae2f49::t_1518de8907c550 10,36,38,40-43,46-54,65,72,127,129-141,144-169,180-181,190-195,200,207,215-266,270-273,275-292,295,313,320,342,358-378,382,385,391,417-418,421,424-425,427-442
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_6c15f7e50b4383 695,2226,4827,6750-6760,6762-6767,6770-6772,6784,6788,6807,6814-6815,6817,6819,6846-6850,6854-6859,6862-6863,6867-6868,6870-6871,7800
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/KeptVersions.kt
+  s_4677cab5ae2f49::t_61d4a617bed562 1-248
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/VersionsModel.kt
+  s_4677cab5ae2f49::t_a42d92b78e6441 1-254
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_c8e868e9dffd55 1935-1936,1939
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/Unverified.kt
+  s_4677cab5ae2f49::t_3f2c4f3e1b22a9 60-62,70,80-88,93
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_c3635dc0059ef0 1361-1362,1368-1369,1379-1384
+apps/android/app/src/test/kotlin/com/hushos/app/data/PastShelf.kt
+  s_4677cab5ae2f49::t_8c4860fe1ec4e5 37-38,141-142
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/VersionSaysTest.kt
+  s_4677cab5ae2f49::t_f954ce87059eff 1-52
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyLinesTest.kt
+  s_4677cab5ae2f49::t_8f3e1c97eb5def 65-84
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/PastKeysTest.kt
+  s_4677cab5ae2f49::t_19df644f0de8a5 41,495
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/VersionPagesTest.kt
+  s_4677cab5ae2f49::t_90a97598f42db8 1-275
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/VersionsModelTest.kt
+  s_4677cab5ae2f49::t_5b4455ac19053b 1-266
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamilyWorkScheduleTest.kt
+  s_4677cab5ae2f49::t_3690f92989476e 77
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "01b572c9bf8e4dc285bb20b639e0684401f12ec2",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
