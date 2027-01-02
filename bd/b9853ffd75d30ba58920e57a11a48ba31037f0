@@ -1,0 +1,101 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_4677cab5ae2f49::t_1ed176e81edd1a 600-601,737,743,764,769,861,1611
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyTakeover.kt
+  s_4677cab5ae2f49::t_25d3e66ad066ec 1-129
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_4677cab5ae2f49::t_a3f92950127838 609,615-617
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_4677cab5ae2f49::t_8c3c5b521b54a5 278,282,286-287,362,405-406,725,824
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_3e024a41ee619f 13,15-16,231,436-438,487-489,491-505,783,789,817-818,828-870,877,891,918
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/TakeOver.kt
+  s_4677cab5ae2f49::t_de42b6fe2fcacd 1-54
+apps/android/app/src/test/kotlin/com/hushos/app/data/FamilyFixture.kt
+  s_4677cab5ae2f49::t_f463c500a00afe 183-186,319,324,326,396-403,596-597
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyTakeoverTest.kt
+  s_4677cab5ae2f49::t_1f3fb173a6ba38 1-182
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/StandInTest.kt
+  s_4677cab5ae2f49::t_60ad33dd792a27 101,104,106-107
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/StandInMenuTest.kt
+  s_4677cab5ae2f49::t_7a63818bce6bb3 109-110
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/TakeOverTest.kt
+  s_4677cab5ae2f49::t_d466c0507f9c4b 1-152
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_eccfbff8b3fb8a 1490,1539,1541,1891-1899,2000-2005,2021
+apps/ios/App/Families/FamilyManaging.swift
+  s_4677cab5ae2f49::t_9cc88f38e518b0 95,158-162,164-179,257,277-278,313,338-339,1286,1295,1309,1319,1325
+apps/ios/App/Families/FamilyTakeOver.swift
+  s_4677cab5ae2f49::t_332646a3aa708c 1-104
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_4677cab5ae2f49::t_30743d2ad9dd7c 515-516,562-565,611,616,657,663
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyTakingOver.swift
+  s_4677cab5ae2f49::t_05b89f2c9656eb 1-155
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI+Manage.swift
+  s_4677cab5ae2f49::t_16177424c1e404 227-231,301-303
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageStub.swift
+  s_4677cab5ae2f49::t_e170249f00f4ee 50-56,302-314,426-446,673-674
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/TakingOverTests.swift
+  s_4677cab5ae2f49::t_d1bcf61f0fed5e 1-172
+apps/web/src/components/families/family-page.tsx
+  s_4677cab5ae2f49::t_053e9e4116f9e7 43,256-265
+apps/web/src/components/families/members.tsx
+  s_4677cab5ae2f49::t_ed0a764c59d888 49,881,1210-1233,1257
+apps/web/src/components/families/take-over.tsx
+  s_4677cab5ae2f49::t_d6c785adb47342 1-197
+apps/web/src/lib/families/db-testkit.ts
+  s_4677cab5ae2f49::t_9cba1844b1e54d 144-146
+apps/web/src/lib/families/families.ts
+  s_4677cab5ae2f49::t_1a2272ddd9580a 32,83-88
+apps/web/src/lib/families/taking-over.db.test.ts
+  s_4677cab5ae2f49::t_3dfa9d17a63c7e 1-264
+apps/web/src/lib/families/taking-over.ts
+  s_4677cab5ae2f49::t_2f1e25a79603ff 1-175
+apps/web/src/lib/groups/api.ts
+  s_4677cab5ae2f49::t_16e8059af0973e 5,232-236
+apps/web/src/lib/groups/context.ts
+  s_4677cab5ae2f49::t_5fb50d011855cd 15,63-64,256-257
+apps/web/src/lib/groups/copy.ts
+  s_4677cab5ae2f49::t_281d4272876cb5 2,243-267
+apps/web/src/lib/groups/outbox.ts
+  s_4677cab5ae2f49::t_859269259ae3c3 82-87,95,123-124,333-334,632,634-639,660-661,665-674
+crates/hushos-core/src/groups/roster_calls.rs
+  s_4677cab5ae2f49::t_3579e550f71521 154,179-180,454,484
+crates/hushos-core/src/groups/roster_calls/takeover.rs
+  s_4677cab5ae2f49::t_042c2c79521ce3 13-17,25-27,52,57-60,114-117,123-131
+crates/hushos-core/src/groups/roster_calls/tests/takeover.rs
+  s_4677cab5ae2f49::t_f70eb19b48816c 60,63-66,205-209,213-235
+crates/hushos-core/tests/common/roster_calls.rs
+  s_4677cab5ae2f49::t_e93ae4a61340cb 637
+crates/hushos-core/tests/common/takeovers.rs
+  s_4677cab5ae2f49::t_a1f70e264daa7a 64,76-77
+packages/crypto/fuzz/seeds.ts
+  s_4677cab5ae2f49::t_936b0b2503d45e 816-819
+packages/crypto/src/groups/outbox.ts
+  s_4677cab5ae2f49::t_361ea1ad8d849c 72-73,100
+crates/hushos-core/docs/families.md
+  s_a3ceab87b123b4::t_a6b6351abff648 856,861
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bdb9853ffd75d30ba58920e57a11a48ba31037f0",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_a3ceab87b123b4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-afd903a2faa2d9e07",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
