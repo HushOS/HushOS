@@ -532,7 +532,7 @@ class PhotoBackupTest {
         assertFalse(PhotoList.anyWaiting(app))
     }
 
-    /* Backup is off, so no hourly look comes. Fails if nobody asks again about what the server couldn't let go of, be it one whose begin got no answer or one that waited. */
+    /* Backup is off, so no hourly look comes. Fails if nobody asks again about what the server couldn't let go of, be it one whose begin got no answer, or one that waited and that no record could be made of. */
     @Test
     fun whatIsNotSettledBringsAnotherPassOnceTurnedOff() {
         val routes = server.extraRoutes!!
@@ -559,7 +559,10 @@ class PhotoBackupTest {
         assertEquals(1, server.uploadsHeld.size)
         assertTrue(Shared.writePhotoBackup(app, server.userId, null))
         down = "abort"
-        assertEquals(PhotoBackup.Outcome.RETRY, pass())
+        // The record of uploads that the next start asks about can't be written, either.
+        val rename = Reservations.rename
+        Reservations.rename = { _, _ -> false }
+        try { assertEquals(PhotoBackup.Outcome.RETRY, pass()) } finally { Reservations.rename = rename }
         down = ""
         assertEquals(PhotoBackup.Outcome.DONE, pass())
         assertEquals(emptySet<String>(), server.uploadsHeld)
