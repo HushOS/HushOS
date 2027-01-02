@@ -185,7 +185,7 @@ class FamilySharesStore(
 
     /* The same let go of with a call whose family ended. Throws while they are still there. */
     fun letGo(userId: String, outboxId: String) = synchronized(FamilyCopies.LOCK) {
-        val target = heldFile(userId, outboxId) ?: return
+        val target = heldFile(userId, outboxId)?.takeIf { lasts() } ?: return
         if (!target.delete() && target.exists()) throw java.io.IOException("not deleted")
     }
 

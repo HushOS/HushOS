@@ -5891,7 +5891,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const [before] = newestSeen(ws);
         // It may replace one the list still holds: a look at the two, kept as it goes out.
         const look = add ? [lookAt({ nodeId: node.id, grantee: contact.userId })] : [];
-        let sent: FamilyEnd[] = [];
+        let [sent, kept]: [FamilyEnd[], boolean] = [[], true];
         const { share, changeSeq: moved } = await atDispatch(
             ws,
             bound,
@@ -5900,11 +5900,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 bound.versionId
                     ? server.shareVersion(ws, node.id, bound.versionId, input)
                     : server.share(ws, node.id, input),
-            () => void (sent = sending(ws, look)),
+            () => void ({ sent, kept } = sending(ws, look)),
         ).catch((error: unknown) => {
-            // Kept once more: there may have been no room for it as it went out.
-            if (noAnswer(error)) owing(ws, sent, sent);
-            else lookRefused(ws, sent);
+            if (!noAnswer(error)) lookRefused(ws, sent);
+            // There was no room for it as it went out.
+            else if (!kept) pend(ws, (owed) => [...owed, ...sent]);
             throw error;
         });
         // Kept before anything else is asked.
@@ -6177,7 +6177,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         how: { commits?: boolean; waits?: boolean } = {},
     ) {
         let sent: FamilyEnd[] = [];
-        const check = () => void (sent = sending(ws, off.filter(isLook)));
+        const check = () => void ({ sent } = sending(ws, off.filter(isLook)));
         try {
             await sendAdmitted(ws, beforeSend, end, { ...how, check });
         } catch (error) {
@@ -6305,8 +6305,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /* These looks kept as the share or end they are for goes out, and let go of again once it is refused. */
     function sending(ws: string, looks: FamilyEnd[]) {
         const sent = looks.map((at) => ({ ...at, sent: Date.now() }));
-        if (sent.length > 0) pend(ws, (owed) => [...owed, ...sent]);
-        return sent;
+        const kept = sent.length === 0 || pend(ws, (owed) => [...owed, ...sent]);
+        return { sent, kept };
     }
     function lookRefused(ws: string, sent: FamilyEnd[]) {
         const names = new Set(sent.map(({ look }) => look));
