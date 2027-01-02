@@ -21,10 +21,10 @@ struct SharedView: View {
     @State private var mineLoaded = false
     @State private var mineError: String?
     @State private var pasting = false
-    /* The link open over the list. Set by `open` alone. */
-    @State private var link: OpenLink?
-    /* The folders open over the list. */
+    /* What is open over the list: folders, a link, the folders in it. The link is on it too: pushed beside it, it would lie over its own folders. */
     @State private var path = NavigationPath()
+    /* The link on `path`, and how much was on it with the link. Set by `open` alone. */
+    @State private var link: (page: OpenLink, depth: Int)?
     /* Shared has finished appearing: a link may push onto its stack. */
     @State private var onScreen = false
     @State private var showingPeople = false
@@ -78,7 +78,7 @@ struct SharedView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack(path: Binding { path } set: { went(to: $0) }) {
             List {
                 // The picker over the list's first card, at the list's own first-section margin, the same gap under the
                 // title as the other tabs' first card.
@@ -101,7 +101,7 @@ struct SharedView: View {
             .sheet(isPresented: $showingPeople) { PeopleView().environment(store) }
             .contactSheet($step, store: store) { Task { await store.refreshMounts() } }
             .navigationDestination(for: Opened.self) { folder in FolderView(folderId: folder.id, title: folder.name, opened: folder).environment(store) }
-            .navigationDestination(item: Binding { link } set: { open($0) }) { link in
+            .navigationDestination(for: OpenLink.self) { link in
                 LinkBrowserView(url: link.url, copy: link.copy).environment(store).environment(model)
             }
             .nodeActionSheets(action: $action, store: store)
@@ -139,8 +139,20 @@ struct SharedView: View {
 
     /* Whoever takes a link's page away ends the copy it shows. */
     private func open(_ next: OpenLink?) {
-        if link != next { link?.copy.end() }
-        link = next
+        var now = path
+        if let link {
+            link.page.copy.end()
+            now.removeLast(max(0, now.count - link.depth + 1))
+        }
+        if let next { now.append(next) }
+        link = next.map { ($0, now.count) }
+        path = now
+    }
+
+    /* A page was opened, or left by Back, on `path`. */
+    private func went(to now: NavigationPath) {
+        path = now
+        if let link, now.count < link.depth { open(nil) }
     }
 
     private var peopleButton: some View {
