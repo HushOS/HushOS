@@ -215,7 +215,11 @@ test('a record is signed as it was handed over, by the keys there were, whatever
     by.signingKey.fill(0);
     given.envelope.fill(0);
     given.statement.metadataVersion = 2;
-    expect(await signing).toBe(await own.sign(signer(), record()));
+    const signature = await signing;
+    // Made again by the next keys, which are the same pair here, it is over the same record still.
+    const again = await own.asNow({ ...signer(), keyVersion: 3 }, [signature]);
+    expect(again.signatures).toEqual([signature]);
+    expect(signature).toBe(await own.sign(signer(), record()));
 });
 
 test('what was signed longest ago is let go first', async () => {
