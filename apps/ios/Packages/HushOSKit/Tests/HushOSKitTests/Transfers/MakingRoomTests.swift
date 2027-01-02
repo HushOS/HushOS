@@ -167,7 +167,7 @@ extension OnFakeDrive {
 extension OnFakeDrive {
 /* A file on its way into another drive, which is readable on this phone for as long as it waits. */
 @Suite(.serialized) struct MakingRoomAcrossTests {
-    private static let full: (Int, [String: Any]) = (503, ["code": "unavailable", "message": "HushOS is making room.", "data": ["retryInSeconds": 60]])
+    private static var full: (Int, [String: Any]) { (503, ["code": "unavailable", "message": "HushOS is making room.", "data": ["retryInSeconds": 60]]) }
 
     /* The readable files of a copy or a move that are on the phone. */
     private static func readable() -> [String] {
