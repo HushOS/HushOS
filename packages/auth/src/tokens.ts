@@ -31,6 +31,7 @@ export type TokenKind = 'session' | 'enrollment';
  *   the check asks for one that can; nothing was spent;
  * - `setup-required`: the account has no recovery key yet, so the step cannot be turned on:
  *   finish account setup first;
+ * - `identity-version`: this server doesn't take version 3 keys: begin with version 2 ones;
  * - `limit`: the account has as many passkeys and security keys as it may;
  * - `exists`: that passkey or security key is already on the account;
  * - `key-refused`: a key's registration did not verify, and its one answer is used up;
@@ -65,6 +66,7 @@ export type AuthErrorCode =
     | 'step-limited'
     | 'step-unavailable'
     | 'setup-required'
+    | 'identity-version'
     | 'limit'
     | 'exists'
     | 'last-method'

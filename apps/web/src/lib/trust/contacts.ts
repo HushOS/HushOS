@@ -60,7 +60,8 @@ import {
 import { onStaleIdentity } from '@/lib/drive/drive-api';
 import { pinOf } from '@/lib/families/family-pin';
 import { familyChecked, withFamilyChecks } from '@/lib/groups/family-checks';
-import { openOwnIdentity, type OwnIdentity } from '@/lib/trust/own-identity';
+import { largerKeys } from '@/lib/trust/larger-keys';
+import { isOpened, openOwnIdentity, type OwnIdentity } from '@/lib/trust/own-identity';
 import { servedIdentities } from '@/lib/trust/served-identities';
 import {
     identitySeen,
@@ -113,6 +114,10 @@ export const EMPTY: LoadedSettings['settings'] = { version: 2, contacts: {} };
 let opened: { userId: string; promise: Promise<OwnIdentity> } | undefined;
 /* The one the worker holds: it goes by the last it opened, whoever asked for it. */
 let inUse: { userId: string; key: string; version: number } | undefined;
+/* The account whose upgrade to version 3 was seen to in this unlock: keys don't change in the middle of work. */
+let upgradeSeenTo: string | undefined;
+/* Counts the unlocks: what one began is never done in the next. */
+let unlocks = 0;
 let settingsKeyOpened: { userId: string; promise: Promise<void> } | undefined;
 let consentBackfilled: { userId: string; promise: Promise<{ stored: number }> } | undefined;
 /*
@@ -131,6 +136,8 @@ authClient.store.subscribe((state, previous) => {
     if (state.unlockedUserId !== previous.unlockedUserId) {
         opened = undefined;
         inUse = undefined;
+        upgradeSeenTo = undefined;
+        unlocks++;
         settingsKeyOpened = undefined;
         consentBackfilled = undefined;
         withoutRoom.clear();
@@ -149,40 +156,79 @@ authClient.store.subscribe((state, previous) => {
  * proven against the private keys. A version 1 identity is upgraded here
  * before anything is signed (docs/identity-pq-design.md 2): the worker adds an
  * ML-DSA key and the keys statement, the server stores it once, and a device
- * that lost that race opens the one another device stored.
+ * that lost that race opens the one another device stored. A version 2 one goes on
+ * to version 3 where the server takes it (docs/identity-v3-design.md 2), tried once an unlock.
  */
 export function openIdentity(userId: string, refresh = false) {
     if (opened?.userId !== userId || refresh) {
-        const promise: Promise<OwnIdentity> = (async () => {
+        // One at a time: the worker refuses an identity that was fetched before an upgrade and comes after it.
+        const underWay = opened?.userId === userId ? opened.promise : undefined;
+        const unlock = unlocks;
+        const stillUnlocked = () => {
             requireUnlocked(userId);
+            if (unlocks !== unlock) throw new Error('Unlock your account first.');
+        };
+        const promise: Promise<OwnIdentity> = (async () => {
+            stillUnlocked();
+            await underWay?.catch(() => {});
+            stillUnlocked();
             const own = await openOwnIdentity(
                 {
                     fetch: async () => {
                         const served = await servedIdentities(authClient);
-                        requireUnlocked(userId);
+                        stillUnlocked();
                         return served;
                     },
-                    open: (identity, history, refresh) =>
-                        authClient.rpc('identityOpen', { userId, identity, history, refresh }),
-                    upgrade: async (identity) =>
-                        (await authClient.rpc('identityUpgrade', { userId, identity })).identity,
-                    store: async (identity) =>
-                        (await authClient.upgradeIdentity(identity)).identity,
+                    open: async (identity, history, refresh) => {
+                        stillUnlocked();
+                        return authClient.rpc('identityOpen', {
+                            userId,
+                            identity,
+                            history,
+                            refresh,
+                        });
+                    },
+                    upgrade: async (identity) => {
+                        stillUnlocked();
+                        return (await authClient.rpc('identityUpgrade', { userId, identity }))
+                            .identity;
+                    },
+                    store: async (identity) => {
+                        stillUnlocked();
+                        return (await authClient.upgradeIdentity(identity)).identity;
+                    },
+                    larger: {
+                        wanted: async () => {
+                            stillUnlocked();
+                            if (upgradeSeenTo === userId) return false;
+                            upgradeSeenTo = userId;
+                            return largerKeys();
+                        },
+                        make: async (identity) => {
+                            stillUnlocked();
+                            return authClient.rpc('identityUpgradeV3', { userId, identity });
+                        },
+                        store: async (made) => {
+                            stillUnlocked();
+                            return authClient.upgradeIdentityToV3(made);
+                        },
+                    },
                     seen: async () => ({
                         keyVersion: await identitySeen(userId),
                         identityVersion: await identityVersionSeen(userId),
                     }),
-                    remember: (keyVersion, identityVersion) =>
-                        rememberIdentitySeen(userId, keyVersion, identityVersion),
+                    remember: async (keyVersion, identityVersion) => {
+                        stillUnlocked();
+                        await rememberIdentitySeen(userId, keyVersion, identityVersion);
+                    },
                 },
                 refresh,
             );
-            if (authClient.store.getState().unlockedUserId === userId)
-                inUse = {
-                    userId,
-                    key: `${own.keyVersion}/${own.signingPublicKey}/${own.kemPublicKey}`,
-                    version: own.identityVersion,
-                };
+            stillUnlocked();
+            const key = `${own.keyVersion}/${own.signingPublicKey}/${own.kemPublicKey}`;
+            const changed = inUse?.userId === userId && inUse.key !== key;
+            inUse = { userId, key, version: own.identityVersion };
+            if (changed) ownKeysChanged(userId);
             return own;
         })().catch((error: unknown) => {
             // Only this attempt's own entry: a later refresh may have replaced it meanwhile.
@@ -208,15 +254,7 @@ export async function renewIdentity(userId: string) {
     const own = await openIdentity(userId);
     const { identity: served } = await authClient.identity();
     requireUnlocked(userId);
-    if (
-        served.version === own.identityVersion &&
-        served.keyVersion === own.keyVersion &&
-        served.encryptionPublicKey === own.encryptionPublicKey &&
-        served.signingPublicKey === own.signingPublicKey &&
-        served.mlDsa.publicKey === own.mlDsaPublicKey &&
-        served.kem?.publicKey === own.kemPublicKey
-    )
-        return false;
+    if (isOpened(served, own)) return false;
     await openIdentity(userId, true);
     return true;
 }
@@ -882,13 +920,24 @@ guardChannel?.addEventListener('message', (event: MessageEvent) => {
     void boundQueryClient?.invalidateQueries({ queryKey: contactKeys.settings(data.userId) });
     void boundQueryClient?.invalidateQueries({ queryKey: ['contacts', 'standing'] });
     void boundQueryClient?.invalidateQueries({ queryKey: ['contacts', 'sharee'] });
-    // What Drive drew was judged over the guard as it was (lib/trust/integrity.ts afterTrustChanged):
-    // every listing, and the catalogue behind Home, search and tags.
+    drawnJudgedAgain();
+});
+/*
+ * What Drive drew was judged over the guard, or this account's own keys, as they were
+ * (lib/trust/integrity.ts afterTrustChanged): every listing, and the catalogue behind Home,
+ * search and tags.
+ */
+function drawnJudgedAgain() {
     void boundQueryClient?.invalidateQueries({
         predicate: (query) => query.queryKey[0] === 'drive' && query.queryKey[1] !== 'open',
     });
     for (const listener of movedElsewhere) listener();
-});
+}
+/* Another identity of this account opened than the one before it in this session: its words, and what it signed. */
+function ownKeysChanged(userId: string) {
+    void boundQueryClient?.invalidateQueries({ queryKey: contactKeys.own(userId) });
+    drawnJudgedAgain();
+}
 function guardMoved(moved: { userId: string; contactId: string } | null) {
     guardWrites++;
     forgetSettingsRead();

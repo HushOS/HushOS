@@ -34,6 +34,7 @@ vi.mock('@/lib/drive/drive', () => ({
 vi.mock('@/lib/platform/sounds', () => ({ cue: vi.fn() }));
 const { ContactFlowDialog } = await import('./contact-flow');
 
+const CHANGED = 'fedcba9876543210fedcba9876543210fedcba98';
 const MAYA = 'a0000000-0000-4000-8000-000000000002';
 const found: Lookup = {
     contact: {
@@ -84,10 +85,67 @@ describe('Check it’s Maya', () => {
         upgradeShares.mockClear();
     });
 
+    test('words that changed while they were compared are shown to compare again', async () => {
+        open();
+        const button = await screen.findByRole('button', { name: 'They don’t match' });
+        // Maya's own app updated her account in between: her words are others now.
+        lookup.mockResolvedValue({ ...found, fingerprint: CHANGED });
+        fireEvent.click(button);
+        expect(await screen.findByText(/^Maya’s words just changed/)).toBeVisible();
+        expect(document.querySelector(`[data-fingerprint="${CHANGED}"]`)).not.toBeNull();
+        expect(screen.queryByText(/These don’t match\./)).toBeNull();
+        // The words stand now, so they really don't match.
+        fireEvent.click(screen.getByRole('button', { name: 'They don’t match' }));
+        expect(await screen.findByText(/These don’t match\./)).toBeVisible();
+        expect(pinContact).not.toHaveBeenCalled();
+    });
+
+    test('another account at their address is no change of their words', async () => {
+        open();
+        const button = await screen.findByRole('button', { name: 'They don’t match' });
+        const contact = { ...found.contact, userId: 'a0000000-0000-4000-8000-000000000003' };
+        lookup.mockResolvedValue({ ...found, contact, fingerprint: CHANGED });
+        fireEvent.click(button);
+        expect(await screen.findByText(/These don’t match\./)).toBeVisible();
+        expect(screen.queryByText(/words just changed/)).toBeNull();
+    });
+
+    test('the words from before a change don’t come back where the newest can’t be read', async () => {
+        const { TrustMovedError } = await import('@/lib/trust/contacts');
+        open();
+        const button = await screen.findByRole('button', { name: 'They don’t match' });
+        lookup.mockResolvedValue({ ...found, fingerprint: CHANGED });
+        fireEvent.click(button);
+        await screen.findByText(/^Maya’s words just changed/);
+        pinContact.mockRejectedValueOnce(new TrustMovedError('Look again.'));
+        lookup.mockClear().mockRejectedValue(new Error('offline'));
+        fireEvent.click(screen.getByRole('button', { name: 'They match' }));
+        await vi.waitFor(() => expect(lookup).toHaveBeenCalled());
+        await screen.findByText('Look again.');
+        await vi.waitFor(() =>
+            expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled(),
+        );
+        expect(document.querySelector(`[data-fingerprint="${CHANGED}"]`)).not.toBeNull();
+        expect(document.querySelector(`[data-fingerprint="${found.fingerprint}"]`)).toBeNull();
+        // Others again by the time they can be read.
+        const latest = CHANGED.split('').reverse().join('');
+        lookup.mockResolvedValue({ ...found, fingerprint: latest });
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        // No other look is begun, or words agreed to, until this one is through.
+        expect(screen.getByRole('button', { name: 'They don’t match' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'They match' })).toBeDisabled();
+        await vi.waitFor(() =>
+            expect(document.querySelector(`[data-fingerprint="${latest}"]`)).not.toBeNull(),
+        );
+        expect(document.querySelector(`[data-fingerprint="${CHANGED}"]`)).toBeNull();
+    });
+
     test('They don’t match saves nothing, and Remove asks before it removes anything', async () => {
         open();
         fireEvent.click(await screen.findByRole('button', { name: 'They don’t match' }));
-        expect(screen.getByText(/These don’t match\. Check Maya’s email with them/)).toBeVisible();
+        expect(
+            await screen.findByText(/These don’t match\. Check Maya’s email with them/),
+        ).toBeVisible();
         expect(
             screen.getByText(/remove Maya for now, and stop sharing from Share on each item\.$/),
         ).toBeVisible();

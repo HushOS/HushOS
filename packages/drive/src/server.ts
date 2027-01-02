@@ -2489,7 +2489,8 @@ async function checkFor(before: UploadRow | undefined, found: () => Promise<Part
     if (check) return check;
     throw new DriveError('unavailable', 'This didn’t go through. Try again in a moment.', 503);
 }
-const updateToUpload = () => new DriveError('unsupported', 'Update HushOS to upload.', 409);
+const updateToUpload = (data?: unknown) =>
+    new DriveError('unsupported', 'Update HushOS to upload.', 409, data);
 
 /* What one begin asks of the repository, once everything that needs no database has been checked. */
 function uploadToBegin(workspaceId: string, input: UploadBeginInput, check?: PartCheck) {
@@ -2738,7 +2739,9 @@ async function reserveUpload(input: driveRepository.UploadBegin) {
             case 'expired':
                 throw uploadExpired();
             case 'unsupported':
-                throw updateToUpload();
+                // The form before version 3 keys, from an account that has them: an app that was open before
+                // it got them reads the identity again, as for `upgraded`.
+                throw updateToUpload({ identity: 'upgraded' });
             default:
                 throw partsRefused(result);
         }

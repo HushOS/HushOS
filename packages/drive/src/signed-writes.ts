@@ -1,7 +1,7 @@
 import type { CryptoResults } from '@hushos/crypto';
 import { halfId } from '@hushos/crypto/half-id';
 import { KEYS_MOVED } from '@hushos/crypto/protocol';
-import type { DriveApi, DriveApiError, SignatureHalves, Unanswered } from './api';
+import type { DriveApi, SignatureHalves, Unanswered } from './api';
 import { signaturesOf } from './rotation-parts';
 import { grantRefused, markUnsent, sendAsGiven, type Sending } from './write-gate';
 
@@ -140,6 +140,14 @@ export function signing(signer: () => OwnSignatures | null): Sending {
         try {
             answer = await sendSigned(first, given);
         } catch (error) {
+            // An upload in the form before version 3 keys: it isn't sealed for the new ones, so it has to
+            // be made again. What comes after it goes by them.
+            if (own && byEarlierKeys(error) && !isUpgraded(error))
+                try {
+                    await own.renew();
+                } catch {
+                    // The refusal says more.
+                }
             const next = own && isUpgraded(error) ? await again() : null;
             if (!next) throw error;
             return next.answer;
@@ -194,10 +202,11 @@ export const signatureTaken = (sent: string, served: string | null | undefined) 
 /* A refusal, or an item's, that says the account has moved to version 3 keys since this was signed. */
 export function isUpgraded(refused: unknown) {
     if (!refused || typeof refused !== 'object') return false;
-    const { code, data } = refused as Partial<Pick<DriveApiError, 'code' | 'data'>>;
-    const identity = (data as { identity?: unknown } | null | undefined)?.identity;
-    return code === 'bad-signature' && identity === 'upgraded';
+    return (refused as { code?: unknown }).code === 'bad-signature' && byEarlierKeys(refused);
 }
+/* Any refusal that says so, of a record or of a whole form of writing. */
+const byEarlierKeys = (refused: unknown) =>
+    (refused as { data?: { identity?: unknown } | null } | null)?.data?.identity === 'upgraded';
 const same = (old: readonly string[], now: ReadonlyMap<string, string>) =>
     old.every((signature) => now.get(signature) === signature);
 

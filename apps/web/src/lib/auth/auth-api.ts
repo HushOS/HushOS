@@ -4,9 +4,8 @@ import { apiClient, unwrap, unwrapUnread } from '@/lib/platform/api-client';
 
 const api = () => apiClient().auth;
 /*
- * The server can hold identities of version 3 and their links (docs/identity-v3-design.md 2). This app
- * follows a contact to them and holds only version 2 ones itself: an identity of its own passes through
- * here as it comes, and is refused where its keys are opened.
+ * The server can hold identities of version 3 and their links (docs/identity-v3-design.md 2). Each passes
+ * through here as it comes, and is checked where its keys are opened or followed.
  */
 /*
  * `unwrapUnread` where the auth client reads the reply itself, never taking a 200 on trust
@@ -115,6 +114,8 @@ export const authApi: AuthApi = {
     saveSettingsKey: (input) => unwrap(api()['settings-key'].put(input)),
     upgradeIdentity: (input) =>
         unwrap(api().identity.upgrade.post(input)) as Read<'upgradeIdentity'>,
+    upgradeIdentityToV3: (input) =>
+        unwrap(api().identity.upgrade.v3.post(input)) as Read<'upgradeIdentityToV3'>,
     lookupContact: (email) => unwrap(api().contacts.lookup.post({ email })),
     settings: () => unwrap(api().settings.get()),
     saveSettings: (input) => unwrap(api().settings.put(input)),

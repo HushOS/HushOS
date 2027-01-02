@@ -15,7 +15,14 @@ import {
     takeoverRoster,
     withoutLostStandIn,
 } from './policies';
-import { ascending, bytesOf, digestOf, integer, uuid } from '../primitives/canonical';
+import {
+    ascending,
+    bytesOf,
+    digestOf,
+    integer,
+    parseStatement,
+    uuid,
+} from '../primitives/canonical';
 import { CryptoError, refusedChain } from '../primitives/errors';
 import {
     digestBase64url,
@@ -50,12 +57,15 @@ import {
     type RosterArea,
     type RosterMember,
     type SignedGroupStatement,
+    SUCCESSION_DOMAIN,
+    TAKEOVER_DOMAIN,
 } from './groups';
 import { listSignerOf, type ListSigner } from '../drive/history';
 import { type PinnedKeys, type ServedKeys } from '../account/identity';
 import { linkEnds, verifyServedIdentity, type MemberLink } from '../account/identity-v3';
 import { copyOf, decode, encode } from '../primitives/keys';
-import { SPLIT_CHAIN } from '../protocol';
+import { SIZES } from '../primitives/sizes';
+import { LATER_KIND, SPLIT_CHAIN } from '../protocol';
 import {
     checkGroupPin,
     checkTime,
@@ -829,6 +839,64 @@ const NOT_A_TAKEOVER =
 const NOT_EXTENDING =
     'This member list does not continue the one this device holds: fetch it again from version 1.';
 
+/*
+ * A signature or a key longer than any this app knows is of a kind that came after it, and only an
+ * update reads it: what was to be checked by it is refused with LATER_KIND. A shorter one is broken.
+ * The server has a say in the length, so it is refused all the same, and the words say nothing of
+ * the family.
+ */
+const LONGEST = {
+    key: SIZES.mlDsa[87].publicKey,
+    family: SIZES.mlDsa[87].signature,
+    member: SIZES.identity[3].hybridSignature,
+};
+const laterKey = (key: unknown) => {
+    try {
+        return typeof key === 'string' && decode(key).length > LONGEST.key;
+    } catch {
+        return false;
+    }
+};
+/* Why no copy is signed by the family's `key`, or `otherwise`. */
+const notByGroup = (copies: SignedGroupStatement[], key: GroupPublicKey, otherwise: string) =>
+    new CryptoError(
+        laterKey(key.mlDsaPublicKey) ||
+            copies.some(({ signature }) => signature.mlDsa.length > LONGEST.family)
+            ? LATER_KIND
+            : otherwise,
+    );
+/* Why none of the copies the family signed is signed by the member it names. */
+function notByMember(
+    copies: SignedGroupStatement[],
+    authority: Roster,
+    signerUserId: string,
+    mlDsaKeys: Record<string, string>,
+) {
+    const entry = rosterEntry(authority, signerUserId);
+    return new CryptoError(
+        copies.some(({ signerSignature }) => signerSignature.length > LONGEST.member) ||
+            (entry && laterKey(mlDsaKeys[entry.mlDsaPublicKeyDigest]))
+            ? LATER_KIND
+            : NOT_MEMBER,
+    );
+}
+/* A change of the family's key as its statement says it. */
+function keyChangeOf(statement: Uint8Array) {
+    try {
+        return parseSuccessionOrTakeover(statement);
+    } catch (error) {
+        const [domain, version, ...parts] = parseStatement(statement, 'group key succession');
+        const known = version === 1 || version === 2;
+        // The next key, where the version places it. A version to come is of a later kind itself.
+        const later = known
+            ? laterKey(parts[version === 2 ? 8 : 6])
+            : typeof version === 'number' && version > 2;
+        if (later && (domain === SUCCESSION_DOMAIN || domain === TAKEOVER_DOMAIN))
+            throw new CryptoError(LATER_KIND);
+        throw error;
+    }
+}
+
 /* The cache as given, every part in its canonical form and consistent, or refused. */
 async function checkCache(groupId: string, value: unknown, server: boolean) {
     const bad = () => new CryptoError('Invalid member list cache.');
@@ -1032,7 +1100,7 @@ type State = {
      * Each candidate succession's signatures, checked once: its old key and the roster it is
      * tied to (so its signer's entry) are fixed by its statement, whenever it is looked at.
      */
-    signatures: Map<string, 'held' | 'not-member' | 'not-old-key'>;
+    signatures: Map<string, CryptoError | null>;
     /* What the held rosters listed of the areas (foldAreas): keys, roots, tombstones. */
     areas: AreaLedger;
 };
@@ -1125,21 +1193,13 @@ async function admissibleSuccession(
         return new CryptoError(OUT_OF_ORDER);
     if (!activeWith(rosterEntry(last.roster, succession.signerUserId), 'members'))
         return new CryptoError(NOT_HOLDER);
-    let verdict = state.signatures.get(served.digest);
-    if (verdict === undefined) {
-        verdict = 'not-old-key';
-        for (const copy of served.copies) {
-            if (!(await verifyGroup(served.statement, copy.signature, old))) continue;
-            verdict = 'not-member';
-            if (await signedByMember(last.roster, succession.signerUserId, copy, state.mlDsaKeys)) {
-                verdict = 'held';
-                break;
-            }
-        }
-        state.signatures.set(served.digest, verdict);
+    let refused = state.signatures.get(served.digest);
+    if (refused === undefined) {
+        const { signerUserId } = succession;
+        refused = await notSigned(state, served, old, last.roster, signerUserId, NOT_BY_OLD_KEY);
+        state.signatures.set(served.digest, refused);
     }
-    if (verdict === 'held') return succession;
-    return new CryptoError(verdict === 'not-member' ? NOT_MEMBER : NOT_BY_OLD_KEY);
+    return refused ?? succession;
 }
 
 /* A change of the group key that holds: what it says, the key it brings, and that key's digest. */
@@ -1194,7 +1254,7 @@ async function nextSuccession(state: State) {
     let reason: CryptoError | null = null;
     for (const served of state.candidates.get(oldVersion) ?? []) {
         const result = await admissibleSuccession(state, served, oldVersion);
-        if (result instanceof CryptoError) reason ??= result;
+        if (result instanceof CryptoError) reason = orLater(reason, result);
         else valid.push(await changeOf(served));
     }
     const chosen = choose(state, valid);
@@ -1211,6 +1271,10 @@ async function nextSuccession(state: State) {
     }
     return chosen;
 }
+
+/* Of several changes that don't hold, the first's reason, or that only an update reads one of them. */
+const orLater = (had: CryptoError | null, next: CryptoError) =>
+    had && next.message !== LATER_KIND ? had : next;
 
 /* Takes the succession from the current key, as nextSuccession chose it. */
 async function establishNext(state: State) {
@@ -1239,6 +1303,9 @@ async function takeOver(state: State, next: Served<Roster>, last: Held) {
         const takeover = served.value;
         const change = await changeOf(served);
         const { key } = change;
+        const unsigned = (signed: Served<unknown>) =>
+            notSigned(state, signed, key, last.roster, takeover.signerUserId, NOT_A_TAKEOVER);
+        let refused: CryptoError | null = null;
         if (
             takeover.groupId !== state.groupId ||
             !sameGroupKey(state.keys[oldVersion - 1]!, {
@@ -1250,8 +1317,7 @@ async function takeOver(state: State, next: Served<Roster>, last: Held) {
             takeover.lastRosterDigest !== last.digest ||
             standInOf(last.roster) !== takeover.signerUserId ||
             next.value.signerUserId !== takeover.signerUserId ||
-            !(await signedOnce(state, served, key, last.roster, takeover.signerUserId)) ||
-            !(await signedOnce(state, next, key, last.roster, takeover.signerUserId)) ||
+            (refused = (await unsigned(served)) ?? (await unsigned(next))) ||
             next.digest !==
                 (await rosterDigest(
                     rosterStatement(
@@ -1259,7 +1325,10 @@ async function takeOver(state: State, next: Served<Roster>, last: Held) {
                     ),
                 ))
         ) {
-            state.refused.set(oldVersion, new CryptoError(NOT_A_TAKEOVER));
+            const reason =
+                refused?.message === LATER_KIND ? refused : new CryptoError(NOT_A_TAKEOVER);
+            const had = state.refused.get(oldVersion);
+            state.refused.set(oldVersion, had?.message === LATER_KIND ? had : reason);
             continue;
         }
         valid.push(change);
@@ -1280,21 +1349,27 @@ async function takeOver(state: State, next: Served<Roster>, last: Held) {
     return false;
 }
 
-/* Whether one copy of `served` carries both `key`'s signature and that of `userId`, with the keys `roster` gives them. */
-async function signedOnce(
+/*
+ * Why no copy of a statement carries both the signature of the family's `key` and that of `userId`,
+ * with the keys `roster` gives them: `notByKey` where the first is missing. Null where one does.
+ */
+async function notSigned(
     state: State,
-    served: Served<unknown>,
+    { statement, copies }: { statement: Uint8Array; copies: SignedGroupStatement[] },
     key: GroupPublicKey,
     roster: Roster,
     userId: string,
+    notByKey: string,
 ) {
-    for (const copy of served.copies)
-        if (
-            (await verifyGroup(served.statement, copy.signature, key)) &&
-            (await signedByMember(roster, userId, copy, state.mlDsaKeys))
-        )
-            return true;
-    return false;
+    const byKey: SignedGroupStatement[] = [];
+    for (const copy of copies) {
+        if (!(await verifyGroup(statement, copy.signature, key))) continue;
+        if (await signedByMember(roster, userId, copy, state.mlDsaKeys)) return null;
+        byKey.push(copy);
+    }
+    return byKey.length
+        ? notByMember(byKey, roster, userId, state.mlDsaKeys)
+        : notByGroup(copies, key, notByKey);
 }
 
 /* The sides of a conflict, merged by digest and sorted by it. */
@@ -1382,18 +1457,15 @@ async function rosterRules(
     checkStandIn(roster);
     if (copies) {
         const key = state.keys[roster.groupKeyVersion - 1]!;
-        let groupSigned = false;
-        let signed = false;
-        for (const copy of copies) {
-            if (!(await verifyGroup(statement, copy.signature, key))) continue;
-            groupSigned = true;
-            if (await signedByMember(authority, roster.signerUserId, copy, state.mlDsaKeys)) {
-                signed = true;
-                break;
-            }
-        }
-        if (!groupSigned) throw new CryptoError(NOT_GROUP_SIGNED);
-        if (!signed) throw new CryptoError(NOT_MEMBER);
+        const refused = await notSigned(
+            state,
+            { statement, copies },
+            key,
+            authority,
+            roster.signerUserId,
+            NOT_GROUP_SIGNED,
+        );
+        if (refused) throw refused;
     }
     if (previous?.droppedHolder) {
         // The roster that took a holder away was the last under that key.
@@ -1452,9 +1524,11 @@ async function accept(input: Accepting) {
     try {
         return await acceptWith(input, judging);
     } catch (error) {
-        throw judging.served && error instanceof CryptoError ? refusedChain(error) : error;
+        if (!judging.served || !(error instanceof CryptoError)) throw error;
+        throw refusedChain(error);
     }
 }
+
 async function acceptWith(input: Accepting, judging: { served: boolean }) {
     const groupId = uuid(input.groupId, 'group id');
     const { firstKeys } = input;
@@ -1549,7 +1623,7 @@ async function acceptWith(input: Accepting, judging: { served: boolean }) {
     const rosters = await byDigest(input.rosters, parseRoster);
     for (const { value } of rosters.values())
         if (value.groupId !== groupId) throw new CryptoError('This roster is for another group.');
-    const successions = await byDigest(input.successions, parseSuccessionOrTakeover);
+    const successions = await byDigest(input.successions, keyChangeOf);
     // The served version 1 keys must be the ones the marks agree on, or, with no mark at all, the
     // ones the anchor vouches for. First use vouches only where nothing at all marks the family:
     // a family check is a mark too, though it fixes no first keys.
@@ -1559,7 +1633,16 @@ async function acceptWith(input: Accepting, judging: { served: boolean }) {
             firstKeys.ed25519PublicKey,
             await mlDsaDigest(firstKeys.mlDsaPublicKey),
         );
-        if (served !== firstMarks[0]!.digest) throw new CryptoError(NOT_CHECKED);
+        if (served !== firstMarks[0]!.digest) {
+            // The very keys that were checked, and of a later kind than this app reads.
+            const later =
+                laterKey(firstKeys.mlDsaPublicKey) &&
+                (await firstKeysMark(
+                    firstKeys.ed25519PublicKey,
+                    await digest(decode(firstKeys.mlDsaPublicKey)),
+                )) === firstMarks[0]!.digest;
+            throw new CryptoError(later ? LATER_KIND : NOT_CHECKED);
+        }
     } else if (vouching === null || (vouching === 'first-use' && !firstUse)) {
         // Nothing here to judge it by.
         judging.served = false;
@@ -1711,7 +1794,11 @@ async function acceptWith(input: Accepting, judging: { served: boolean }) {
             },
         ]);
     }
-    if ([...keyMarkSides.keys()].some((v) => v > state.keys.length)) throw new CryptoError(OLDER);
+    if ([...keyMarkSides.keys()].some((v) => v > state.keys.length)) {
+        // The change into that key may be there, and of a later kind than this app reads.
+        const refused = state.refused.get(state.keys.length);
+        throw refused?.message === LATER_KIND ? refused : new CryptoError(OLDER);
+    }
 
     // The keys each member's entries named and the reader's own entries, on the rosters this
     // acceptance added (the cache's last roster is already in its history). The reader's entry

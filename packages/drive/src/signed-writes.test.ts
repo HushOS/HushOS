@@ -101,6 +101,31 @@ describe('where the keys were upgraded meanwhile', () => {
         }
     });
 
+    test('an upload refused for its form isn’t sent again, and the next one is by the new keys', async () => {
+        const { own } = worker();
+        const refusal = new DriveApiError('Update HushOS to upload.', 'unsupported', 409, {
+            identity: 'upgraded',
+        });
+        const beginUpload = vi.fn<DriveApi['beginUpload']>().mockRejectedValue(refusal);
+        const begun = through({ beginUpload }, own).beginUpload('drive', {
+            versionSignature: old(1),
+        } as never);
+        await expect(begun).rejects.toBe(refusal);
+        expect(beginUpload).toHaveBeenCalledOnce();
+        expect(await own.asNow([old(1)])).toEqual({
+            signatures: [now(1)],
+            halves: halvesOf([now(1)]),
+        });
+        // Locked meanwhile: the refusal is still what is said.
+        const locked = () => {
+            throw new Error('Unlock your keys.');
+        };
+        const late = through({ beginUpload }, { ...own, renew: locked }).beginUpload('drive', {
+            versionSignature: old(1),
+        } as never);
+        await expect(late).rejects.toBe(refusal);
+    });
+
     test('each request of an act goes once more for itself', async () => {
         const { own } = worker();
         const rename = vi.fn<DriveApi['rename']>(async (_drive, _id, _input, halves) => {
