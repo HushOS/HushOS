@@ -145,7 +145,7 @@ function deps(queryClient: QueryClient): SaveRunDeps {
                 })
             ).children.map((child) => child.name),
         nextName,
-        makeFolder: async (parent, name, signAs, minted) => {
+        makeFolder: async (parent, name, signAs, minted, stillWanted) => {
             const writable = await untilWritable(queryClient, parent);
             // As its uploads do (transfers.ts `writable`): waited for before its id is minted.
             await placeTakesWrites(writable.workspaceId);
@@ -153,7 +153,7 @@ function deps(queryClient: QueryClient): SaveRunDeps {
                 writable,
                 [name],
                 // The run records the folder's id before its creation is sent.
-                { signAs, onMinted: ([id]) => minted(id!) },
+                { signAs, onMinted: ([id]) => minted(id!), stillWanted },
             );
             return made!;
         },
