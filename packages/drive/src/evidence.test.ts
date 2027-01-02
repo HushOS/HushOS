@@ -374,7 +374,6 @@ test('of a record whose keys were changed, who wrote it and who changed them eac
             halves: new Map(here.map((id) => [id, half])),
             leftOut: new Set(lacks('left out')),
             people: new Map(lacks('no answer').map((id) => [id, 'no answer'])),
-            made: true,
         };
         return (['writer', 'rekeyer'] as const).map((who) =>
             unanswered(kept, look, { record: 'metadata', who }),
@@ -391,23 +390,21 @@ test('of a record whose keys were changed, who wrote it and who changed them eac
     expect(wait({ [idOf(change)]: 'no answer' })).toEqual([true, true]);
 });
 
-test('there is more to ask about an item while a half or an answer about somebody isn’t here, or nothing could be checked', () => {
+test('there is more to ask about an item while a half or an answer about somebody isn’t here', () => {
     const [change, before] = [longer(), longer()];
     const kept = node('kept', longer(), {
         metadataRekey: { signature: change, origin: { signature: before, signerId: 'wrote' } },
     });
     const half = { count: 1, signature: '', index: 0, path: '' };
-    const lacks = (what?: string, made = true) =>
+    const lacks = (what?: string) =>
         !hasAllOf(kept, {
             halves: new Map(
                 [change, before].filter((one) => one !== what).map((one) => [idOf(one), half]),
             ),
             leftOut: new Set(),
             people: new Map([['wrote', what === 'wrote' ? 'no answer' : 'nothing']]),
-            made,
         });
     // Its own signature beside a key change's is for older apps, and that there are no keys of somebody is an answer.
     expect(lacks()).toBe(false);
     for (const what of [change, before, 'wrote']) expect(lacks(what)).toBe(true);
-    expect(lacks(undefined, false)).toBe(true);
 });

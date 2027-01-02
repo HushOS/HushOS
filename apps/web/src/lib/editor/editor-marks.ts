@@ -39,13 +39,13 @@ export function nextRead(
  * The row whose checks the marks show: the listing's row of the file being written only while it
  * lists the very version the editor holds (its checks are of that version), else the row read.
  */
-export function markedRow(
+export function markedRow<Row extends DriveNode = DriveNode>(
     listed: DriveNode | null,
     target: DriveNode,
     read: EditorRead,
     /* The row with what is found of it (lib/trust/looked-at.ts). */
-    judged: (row: DriveNode) => DriveNode = (row) => row,
-): DriveNode {
+    judged: (row: DriveNode) => Row = (row) => row as Row,
+): Row {
     const row = judged(checkedRow(listed, target, read));
     if (!read.contentUnknown) return row;
     // Text from another version than this row's: no verdict of this row's version speaks for it.
@@ -75,12 +75,12 @@ function checkedRow(listed: DriveNode | null, target: DriveNode, read: EditorRea
  * editor is open, the marked row while one is. A name taken from one row and a mark from another
  * would let a verified old name stand over an unverified new one.
  */
-export function headerRow(
+export function headerRow<Row extends DriveNode = DriveNode>(
     shown: DriveNode | null,
     listed: DriveNode | null,
     editing: { target: DriveNode; read: EditorRead } | null,
-    judged: (row: DriveNode) => DriveNode = (row) => row,
-): DriveNode | null {
-    if (!shown) return shown;
+    judged: (row: DriveNode) => Row = (row) => row as Row,
+): Row | null {
+    if (!shown) return null;
     return editing ? markedRow(listed, editing.target, editing.read, judged) : judged(shown);
 }

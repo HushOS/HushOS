@@ -1,8 +1,8 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { describe, expect, test } from 'vitest';
-import { shownIntegrity } from '@hushos/drive/trust';
+import { integrityIssues, shownIntegrity } from '@hushos/drive/trust';
 import { headerRow, markedRow, nextRead } from '@/lib/editor/editor-marks';
-import { withLook, type Look } from '@/lib/trust/looked-at';
+import { withLook, type Listed, type Look } from '@/lib/trust/looked-at';
 
 /*
  * While the editor is open the viewer's Unverified mark speaks for the text on screen. Fails if a
@@ -44,7 +44,8 @@ describe('the marks while editing', () => {
     });
 
     test('a draft from another version stays unchecked whatever is found of the version opened', () => {
-        const good = { metadata: 'verified', version: 'verified' } as const;
+        // Checked since others are trusted: later than anything a draft's row says.
+        const good = { metadata: 'verified', version: 'verified', trust: 3 } as const;
         const waits = { metadata: 'unasked', version: 'unasked' } as const;
         const read = {
             ...row('v2', 'verified'),
@@ -58,9 +59,12 @@ describe('the marks while editing', () => {
         });
         expect(headerRow(read, read, editing(false), judged)?.integrity).toEqual(good);
         const draft = headerRow(read, read, editing(true), judged)!;
-        expect(draft.integrity).toEqual({ ...good, version: 'unchecked' });
-        // Nor does the mark, which goes by the look as well, take that back.
-        expect(judged(draft).integrity).toEqual(draft.integrity);
+        expect(integrityIssues(draft)).toMatchObject([
+            { record: 'version', integrity: 'unchecked' },
+        ]);
+        // A mark that looks for itself would take that back, so it doesn't take such a row.
+        // @ts-expect-error The look is in it already.
+        draft satisfies Listed;
     });
 
     test('another device’s newer version never takes the warning off the text read', () => {

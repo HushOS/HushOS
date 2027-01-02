@@ -34,6 +34,8 @@ import {
     isLookedAt,
     versionIssues,
     withLook,
+    type Judged,
+    type Listed,
     type Look,
     type LookedAt,
     type VersionRow,
@@ -206,8 +208,9 @@ export function SeenBy({ seen }: { seen: NonNullable<ReturnType<typeof useSeenBy
  * name (`variant="icon"`), so it never takes the name's room; Info and the
  * viewer, which have room, show the word.
  */
+type Marked = LookedAt & Pick<DriveNode, 'metadataSigner'>;
 type MarkProps = {
-    node: LookedAt & Pick<DriveNode, 'metadataSigner'>;
+    node: Marked;
     /* One version of it, as its list has it, instead of the item. */
     version?: VersionRow;
     variant?: 'badge' | 'icon';
@@ -215,7 +218,7 @@ type MarkProps = {
 };
 const issuesOf = ({ node, version }: MarkProps, look?: Look) =>
     version ? versionIssues(version, look) : integrityIssues(withLook(node, look));
-export function UnverifiedMark(props: MarkProps) {
+export function UnverifiedMark(props: MarkProps & { node: Listed }) {
     const { node, version } = props;
     if (isLookedAt(node, version)) return <LookedAtMark {...props} />;
     // Nearly every row has nothing to say: it costs no queries or state until it does.
@@ -226,6 +229,12 @@ export function UnverifiedMark(props: MarkProps) {
 function LookedAtMark(props: MarkProps) {
     const issues = issuesOf(props, useLook(props.node, props.version));
     return issues.length ? <IssuesMark {...props} issues={issues} /> : null;
+}
+
+/* The same mark for an item whose look is in it already, by what it says and nothing found since. */
+export function JudgedMark({ node }: { node: Judged<Marked> }) {
+    const issues = integrityIssues(node);
+    return issues.length ? <IssuesMark node={node} issues={issues} /> : null;
 }
 
 function IssuesMark({

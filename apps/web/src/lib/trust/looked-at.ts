@@ -31,12 +31,12 @@ import {
 export type VersionRow = Awaited<ReturnType<DriveClient['versions']>>[number];
 export type LookedAt = SignedRow & Pick<DriveNode, 'workspaceId' | 'currentVersion' | 'integrity'>;
 /*
- * `asked`: since when whoever shows it waits for an answer, null once that is over. `answer`: the last check of it, and
- * whether nothing was missing for it.
+ * `asked`: since when whoever shows it waits for a check, null once that is over. `answer`: the last check of it, and
+ * whether nothing was missing for that very one.
  */
 export type Look = {
     asked: number | null;
-    answer: { checks: NodeIntegrity; whole: boolean } | null;
+    answer: Awaited<ReturnType<ReturnType<DriveClient['lookAt']>['judge']>> | null;
 };
 type Entry = {
     look: Look;
@@ -106,11 +106,16 @@ export function shownAs<T extends LookedAt['integrity']>(
     };
 }
 const trustOf = (checks: NodeIntegrity) => checks.trust ?? 0;
-/* The item with what is said of it now. */
-export const withLook = <T extends LookedAt>(node: T, look: Look | undefined): T => ({
-    ...node,
-    integrity: shownAs(node, look, Date.now()).checks,
-});
+/*
+ * An item with what is said of it now in the place of its row's check. That is the last word: what somebody made of it
+ * since (a draft of another text is unchecked, lib/editor/editor-marks.ts) no look may take back, so it goes to
+ * `JudgedMark`, and `UnverifiedMark`, which looks for itself, doesn't take it.
+ */
+declare const SAID: unique symbol;
+export type Judged<T> = T & { readonly [SAID]: true };
+export type Listed = { readonly [SAID]?: never };
+export const withLook = <T extends LookedAt>(node: T, look: Look | undefined) =>
+    ({ ...node, integrity: shownAs(node, look, Date.now()).checks }) as Judged<T>;
 /* The same check, with no answer to what it still waits for. */
 function unanswered(own: NodeIntegrity | Pending, hasVersion: boolean): NodeIntegrity {
     const none = (waits: unknown) => (waits ? 'unanswered' : null);
@@ -172,28 +177,30 @@ export function createLookedAt(lookAt: DriveClient['lookAt']) {
 
     function judge(entry: Entry) {
         const turn = ++entry.turn;
-        // As it is now: what comes while it is judged may not be in that check.
-        const whole = entry.evidence.whole();
         entry.evidence.judge().then(
-            (checks) => {
+            (answer) => {
                 if (turn !== entry.turn) return;
                 // Nothing more comes for it: whoever shows it waits no longer.
                 if (!entry.asking) clearTimeout(entry.timer);
                 const asked = entry.asking ? entry.look.asked : null;
-                become(entry, { asked, answer: { checks, whole } });
+                become(entry, { asked, answer });
             },
             () => {},
         );
     }
-    function ask(entry: Entry) {
+    /* Whoever shows it waits from now on. */
+    function begin(entry: Entry) {
         stop(entry);
-        const asking = new AbortController();
-        entry.asking = asking;
         entry.timer = setTimeout(() => {
             become(entry, { ...entry.look, asked: null });
             judge(entry);
         }, SHOWN_AFTER_MS);
         become(entry, { ...entry.look, asked: Date.now() });
+    }
+    function ask(entry: Entry) {
+        begin(entry);
+        const asking = new AbortController();
+        entry.asking = asking;
         void entry.evidence.ask(asking.signal).then(() => {
             if (entry.asking !== asking) return;
             entry.asking = null;
@@ -251,8 +258,11 @@ export function createLookedAt(lookAt: DriveClient['lookAt']) {
             const done = hold(key, entry);
             if (entry.shownBy > 1) return done;
             if (!entry.evidence.whole()) ask(entry);
-            // The last of it came as it was closed, after the last check began.
-            else if (!entry.look.answer?.whole) judge(entry);
+            else if (!entry.look.answer?.whole) {
+                // All is here, and its last check hadn't all of that or couldn't be made.
+                begin(entry);
+                judge(entry);
+            }
             return done;
         },
         /* Try again was pressed on what a look found, also on a row: once more, for as long as the viewer would wait. */

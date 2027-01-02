@@ -17,8 +17,8 @@ import type { WriterKeys } from './record-writers';
  * It belongs to the session it began in, and may take longer than that lasts. `begunIn`: whose session it was, by the
  * drive it is about, since a family's folder may be let go of alone (`stillIn`).
  *
- * `look`: for one item somebody looks at, what came for it. It outlives the wait. `signal`: nobody waits any more, and
- * what was asked for this alone is called off.
+ * `look`: for one item somebody looks at, what came for it. It outlives the wait. `made`: the check this is for could be
+ * made. `signal`: nobody waits any more, and what was asked for this alone is called off.
  */
 export const LONGEST_WAIT_MS = 10_000;
 /* For what is only looked at: whoever shows it goes on after ten seconds, and an answer after them still counts. */
@@ -28,14 +28,13 @@ export type Half = { count: number; signature: string; index: number; path: stri
 export type HalfBatch = { ids: readonly string[]; halves: ReadonlyMap<string, Half> | null };
 /*
  * What came for one item somebody looks at, by the ids of its halves and of the people it names: all that it is checked
- * with, for as long as this page keeps it, and nothing of whom this person trusts. `leftOut`: an answer came without
- * that half. `made`: the last check of it could be made at all.
+ * with, for as long as this page keeps it, and nothing of whom this person trusts, nor of how a check went. `leftOut`: an
+ * answer came without that half.
  */
 export type LookEvidence = {
     readonly halves: Map<string, Half>;
     readonly leftOut: Set<string>;
     readonly people: Map<string, WriterKeys | 'nothing' | 'no answer'>;
-    made: boolean;
 };
 export type ActWait = {
     left: number;
@@ -46,6 +45,7 @@ export type ActWait = {
     readonly inHand: HalfBatch[];
     readonly begunIn: Map<string, object>;
     readonly look?: LookEvidence;
+    made?: boolean;
     readonly signal?: AbortSignal;
 };
 export const newWait = (longest = LONGEST_WAIT_MS): ActWait => ({

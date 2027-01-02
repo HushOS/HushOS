@@ -6,9 +6,9 @@ import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'rea
 import { CopyValue } from '@/components/shared/copy-value';
 import { AccessCell, useAccessIndex } from '@/components/drive/sharing/access';
 import {
+    JudgedMark,
     SavedFromLinkLine,
     SeenBy,
-    UnverifiedMark,
     useSeenBy,
     useSignerNames,
 } from '@/components/drive/sharing/unverified-mark';
@@ -483,7 +483,7 @@ export function ItemDetails({
                         <span className="inline-flex flex-wrap items-center gap-2">
                             {/* The mark says it already where no answer came. */}
                             {!unverified[0]!.unanswered && <ChangedBy issue={unverified[0]!} />}
-                            <UnverifiedMark node={node} />
+                            <JudgedMark node={node} />
                         </span>
                     </Fact>
                 )}

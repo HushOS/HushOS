@@ -37,6 +37,7 @@ const file = (over: Partial<DriveNode> = {}) =>
     }) as DriveNode;
 const good: NodeIntegrity = { metadata: 'verified', version: 'verified' };
 const wrong: NodeIntegrity = { metadata: 'verified', version: 'bad-signature' };
+const failed: NodeIntegrity = { metadata: 'unchecked', version: 'unchecked' };
 const none: NodeIntegrity = { ...unasked, waits: { metadata: null, version: 'unanswered' } };
 const found = (checks: NodeIntegrity, whole = true): Look => ({
     asked: null,
@@ -58,6 +59,8 @@ function setUp() {
     const is = new Map<string, NodeIntegrity>();
     /* What holds a check up, once. */
     let held: Promise<void> | null = null;
+    /* While no check can be made. */
+    let failing = false;
     const at = createLookedAt(({ id }) => {
         let whole = false;
         return {
@@ -68,11 +71,11 @@ function setUp() {
                     asked.push({ arrives, came: () => (arrives(), done()), signal });
                 }),
             judge: async () => {
-                const now = whole ? (is.get(id) ?? good) : none;
-                const before = held;
+                const now = { checks: whole ? (is.get(id) ?? good) : none, whole };
+                const [before, fails] = [held, failing];
                 held = null;
                 await before;
-                return now;
+                return fails ? { checks: failed, whole: false } : now;
             },
             whole: () => whole,
         };
@@ -81,6 +84,7 @@ function setUp() {
         at,
         asked,
         is,
+        fail: (on: boolean) => void (failing = on),
         hold: (until: Promise<void>) => void (held = until),
         answer: async (which = asked.length - 1) => {
             asked[which]!.came();
@@ -270,6 +274,24 @@ describe('with others trusted than before', () => {
         at.show(file());
         await settle();
         expect([asked.length, waits(at), said(at)]).toEqual([1, false, []]);
+    });
+
+    test('a check that can’t be made is none: the next that can counts, and whoever opens it waits for one', async () => {
+        const { at, asked, answer, is, fail } = setUp();
+        const close = at.show(file());
+        await answer();
+        close();
+        fail(true);
+        at.judgeAgain();
+        await settle();
+        expect(at.look(file())?.answer?.whole).toBe(false);
+        fail(false);
+        is.set('file', wrong);
+        at.show(file());
+        // All of it is here: nothing is asked for, and it isn't shown as it was said to be before.
+        expect([asked.length, waits(at)]).toEqual([1, true]);
+        await settle();
+        expect([waits(at), at.look(file())]).toEqual([false, found(wrong)]);
     });
 
     test('a row listed before that says what is found since, and one listed after it speaks for itself', async () => {

@@ -104,9 +104,8 @@ export function unanswered(
     return !whys.includes('left out') && whys.includes('no answer');
 }
 
-/* Whether all there is to ask about this item came. It hangs on what came alone, never on what a check says. */
+/* Whether nothing that was asked about this item is missing. It hangs on what came alone, never on what a check says. */
 export const hasAllOf = (node: DriveSignedNode, look: LookEvidence) =>
-    look.made &&
     needed([node]).every((id) => look.halves.has(id)) &&
     ![...look.people.values()].includes('no answer');
 

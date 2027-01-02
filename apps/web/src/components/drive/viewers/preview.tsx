@@ -32,7 +32,11 @@ import {
 } from 'react';
 import { FileMark } from '@/components/drive/file-mark';
 import { SentLine } from '@/components/drive/sent-line';
-import { SavedFromLinkLine, UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
+import {
+    JudgedMark,
+    SavedFromLinkLine,
+    UnverifiedMark,
+} from '@/components/drive/sharing/unverified-mark';
 import {
     archiveView,
     jsonView,
@@ -577,7 +581,7 @@ export function Preview({
                                     </DialogTitle>
                                     {/* Asked about again, one that couldn't be checked says nothing until it was. */}
                                     {!version && marked && !(unjudged && unsure) && (
-                                        <UnverifiedMark node={marked} />
+                                        <JudgedMark node={marked} />
                                     )}
                                     {/* The versions list marks an earlier one; what was asked as it opened is said here. */}
                                     {version &&

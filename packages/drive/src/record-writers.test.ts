@@ -315,7 +315,7 @@ test('one that is called off ends at once, and asks no more; whoever waited with
 
 test('what came for an item somebody looked at stays with it, whatever becomes of it here', async () => {
     const page = [record('one', [GONE, OTHER])];
-    const item = { halves: new Map(), leftOut: new Set<string>(), people: new Map(), made: true };
+    const item = { halves: new Map(), leftOut: new Set<string>(), people: new Map() };
     has = [GONE];
     await look(page, { ...newWait(), look: item });
     // Too old for anything else by then, and asked about by somebody without an answer.
