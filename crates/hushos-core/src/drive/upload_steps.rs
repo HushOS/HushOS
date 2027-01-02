@@ -1298,9 +1298,9 @@ mod tests {
             let step = device.uploads(|index| seal_as(&whole, &upload, index)).0;
             return so(step, device, seed, round);
         }
-        let whole = &uploads[if round % 50 == 0 { 9 } else { round as usize % 9 }];
+        let whole = &uploads[if round.is_multiple_of(50) { 9 } else { round as usize % 9 }];
         let mut device = device(whole, kind, &mut luck);
-        if round % 2 == 0 {
+        if round.is_multiple_of(2) {
             goes_on(&mut device, whole);
         }
         let step = device.uploads(|_| unreachable!()).0;
