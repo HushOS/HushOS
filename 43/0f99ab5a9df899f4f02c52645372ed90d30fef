@@ -1,0 +1,31 @@
+packages/crypto/src/session.signed-uploads.test.ts
+  s_4677cab5ae2f49::t_89b4f152efc2c5 221-244
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_54b032cc1ea914 259,2534-2538,5673-5677,5726-5728,5753-5756
+packages/drive/src/late-cancels.ts
+  s_4677cab5ae2f49::t_699283a6b37dc9 23,28-29,66,71,88-95,99-102
+packages/drive/src/transfers.harness.ts
+  s_4677cab5ae2f49::t_766153dda82431 240-241,467,486,511-516,903
+packages/drive/src/transfers.photo.test.ts
+  s_4677cab5ae2f49::t_a2a91be0d7c290 651-679
+packages/drive/src/transfers.signed.test.ts
+  s_4677cab5ae2f49::t_585dc49fe3804b 407,410,417,419-421,424-429,485-519,862-879
+packages/drive/src/transfers.ts
+  s_4677cab5ae2f49::t_bd5fe1bb17b5c7 1245,1251,1264-1270,1849-1852,2105,2107,2109,3030-3032,3034-3037,3050-3053,3141,3150,3156,3280,3285-3294,4752-4756,4833-4834,4838,4846,4849,5220,5222,5224
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "430f99ab5a9df899f4f02c52645372ed90d30fef",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
