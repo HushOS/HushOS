@@ -269,8 +269,9 @@ test('locked, the draft is ciphertext only and nothing is offered; after the unl
     await expect(
         page.getByRole('heading', { level: 1, name: 'HushOS is locked here' }),
     ).toBeVisible({ timeout: 90_000 });
-    // While locked: no editor, no offer, and the canary nowhere in IndexedDB, as bytes.
+    // While locked: no editor, no offer, and the canary nowhere on the page or, as bytes, in IndexedDB.
     await expect(page.locator('.cm-editor')).toHaveCount(0);
+    await expect(page.getByText(canary)).toHaveCount(0);
     await expect(offer(page)).toHaveCount(0);
     expect(await draftCount(page)).toBe(1);
     expect(await canaryHits(page, canary)).toBe(0);

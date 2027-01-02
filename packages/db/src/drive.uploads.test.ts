@@ -1605,7 +1605,7 @@ describe('abort and expiry', () => {
         );
     });
 
-    test('the sweep finds uploads past their expiry and ones stuck completing', async () => {
+    test('the sweep finds uploads past their expiry', async () => {
         const fresh = await begin(1n * MiB);
         const old = await begin(1n * MiB);
         if (fresh.result.status !== 'ok' || old.result.status !== 'ok') throw new Error('begin');

@@ -546,7 +546,7 @@ The store can check each part for us. S3 refuses a part whose SHA-256 isn't the 
 
 So a wrong hash in the middle can't get in, and it doesn't rest on anyone checking a sample.
 
-**It was tried** against the Garage we run (v2.5.0), with the presigned addresses we use. The right hash is taken. A part that doesn't match is refused with 400, and so is an address used without its hash. One used with another hash gets 403. S3 documents the same. **R2 has not been tried.** Its page lists SHA-256 for parts in one table and doesn't name the header under `UploadPart`; it does name `Content-MD5` there. Trying it on a test bucket is the first thing to do. If only MD5 works, the address is made for the MD5 and the device takes both from one buffer: every row of the table still holds but the second, where the device's word is left.
+**It was tried** against the Garage we run (v2.5.0), with the presigned addresses we use. The right hash is taken. A part that doesn't match is refused with 400, and so is an address used without its hash. One used with another hash gets 403. S3 documents the same. **R2 was tried since:** it holds a part to the SHA-256 that is signed as its payload's (`x-amz-content-sha256`) and to its MD5. So the server tries the forms when it starts and uses the first that its store holds to ([Checking uploads at the store](self-hosting.md#checking-uploads-at-the-store)). Where only MD5 works, the address is made for the MD5 and the device takes both from one buffer: every row of the table still holds but the second, where the device's word is left.
 
 **What it costs**, for 8 MiB on this Mac, fastest of twelve:
 
@@ -566,7 +566,7 @@ So a wrong hash in the middle can't get in, and it doesn't rest on anyone checki
 ### Uploads
 
 - **The signature moves from the start to the last chunk.** Today the version is signed when the upload begins, before a byte is read. Now the root is known once the last chunk is sealed, which is before that chunk is sent. So the signature goes with the request for the last address, or with the first request for a file sealed before it starts. An upload without one is never published.
-- **After that the device isn't needed to publish.** Once the last part has landed, the server has all it checks, and can finish with the tab closed, HushOS locked or the phone asleep. Today's hourly job only finishes what a device has already asked it to, so it has to learn this. Step 6 waits for the next time the app is open. The iPhone saves the signature with the parts.
+- **After that the device isn't needed to publish.** Once the last part has landed, the server has all it checks, and can finish with the tab closed, HushOS locked or the phone asleep. The worker does that once the upload's time is over (`docs/drive-design.md`, Upload, 5), but for a move, or an upload whose device must first ask who can open the folder. Step 6 waits for the next time the app is open. The iPhone saves the signature with the parts.
 - **Resuming: the server's list may forbid, and never permits.** One key and nonce must never go with two different chunks: the server would get the two contents combined, and could forge under that chunk's key. So the device keeps the hash of every sealed chunk, 32 bytes each, 4 KB for a gigabyte, written before it asks for the address. A resumed chunk is sealed again and compared with that. If it differs, the file has changed, and the upload starts over with a new key and nonce. It does the same if the journal is gone, or if the server has a hash for a part and the journal has none or another: then the journal is an old copy, from a restored profile, say. A server that lies about this can only make the upload start over.
 - **An upload begun before the upgrade** finishes in suite 3, with version 1. The server takes it until it expires.
 - **A copy inside a drive stays what it is today:** a new row for the same object, with the content key wrapped again (`copyFile`). No bytes move. The copier's device checks the original's signature, not its bytes, and signs its own statement naming the same object and the same `bytes`. An old file's copy says `["unread"]`, as the original does.
@@ -764,7 +764,7 @@ So all of it goes in with reading suite 4, in one PR (section 13, 8), and a test
 
 **The change-over is one step for everyone.** There is no soft version of it that doesn't show false alarms. Somebody whose phone hasn't updated yet has to before going on, and a phone that can't update is out.
 
-Second: what checks an upload now rests on the store refusing a wrong part. Garage does. R2, which holds hushos.com's files, has not been tried, and if it doesn't, one row of the table in section 5 falls back on our own code being right.
+Second: what checks an upload now rests on the store refusing a wrong part. Garage and R2, which holds hushos.com's files, do, each in a form of its own. At a store that checks MD5 alone, one row of the table in section 5 falls back on our own code being right.
 
 Third: no phone has been measured and no real drive listed. Section 4 says what that can and can't change.
 

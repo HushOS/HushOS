@@ -139,6 +139,8 @@ public struct FamilyView: Sendable, Equatable {
     public var unknownPolicies = false
     /* Whether the setting lets this account share from the family's folders (`AcceptedRosters.mayShare`). */
     public var mayShare = false
+    /* Who may take the family over once nobody manages it, as the member list signs it. */
+    public var standIn: String?
 
     /*
      * What the managers' list of shares and links was read against; another value means it is read again. A share or link goes
@@ -427,6 +429,11 @@ public actor FamilySync: FamilyJudge {
     nonisolated let filesDomains: FamilyFilesDomains?
     /* Whether this session's families need the background check (FamilyWalkWork), as a join or route 2 finds. */
     public nonisolated let familyWork = FamilyWorkHook()
+    /* Told of each new list of families and each check that ended, whoever asked: what "I'm here" goes by (Here.swift). */
+    public nonisolated let looks = FamilyLooks()
+    /* The newest list of families, and how the last check of each ended (OwnKeys). */
+    var lists = NewestList()
+    var lastStates: [String: FamilyState] = [:]
 
     /*
      * The screens' listener for `releases`, handed this sync on each post. It never holds the sync
@@ -445,6 +452,7 @@ public actor FamilySync: FamilyJudge {
         releases.listen(nil)
         standing.listen(nil)
         familyWork.set(nil)
+        looks.listen(nil)
     }
 
     /*
@@ -505,11 +513,12 @@ public actor FamilySync: FamilyJudge {
     }
 
     var ledger: AreaLedger { vault.areaLedger }
-    var userId: String { vault.session.userId }
+    nonisolated var userId: String { vault.session.userId }
 
     /* Route 2: the families whose ids are ids (a server's other strings never reach a path or a file name). */
     public func list() async throws -> [GroupSummary] {
         let groups: [GroupSummary]
+        let ask = lists.asks(at: .now)
         do { groups = try await api.listGroups().filter { FamilyRecords.valid($0.id) } } catch {
             // Called off by whoever asked, a stopped pass of photo backup too: that says nothing of any family.
             if Task.isCancelled || BackupTurn.current.map({ (try? $0.mayWork()) == nil }) == true { throw error }
@@ -522,6 +531,7 @@ public actor FamilySync: FamilyJudge {
             families[group.id] = group.name
             summaries[group.id] = group
         }
+        if lists.came(groups, to: ask) { looks.told() }
         return groups
     }
 
@@ -734,6 +744,8 @@ public actor FamilySync: FamilyJudge {
         let state = await run(summary)
         var revised = Revised(state: state, revision: Self.revise(), filesGeneration: observed)
         revised.unanswered = state.unanswered && failedUnanswered.contains(summary.id)
+        lastStates[summary.id] = state
+        looks.told()
         return revised
     }
 
@@ -1877,7 +1889,8 @@ public actor FamilySync: FamilyJudge {
             },
             areas: areas, recordReset: reset, ownEntryWrong: !chain.ownEntryWrongAt().isEmpty, ownEntryBehind: !chain.ownEntryBehindAt().isEmpty,
             foreign: owners.map { ForeignNotice(owner: $0.key, count: $0.value) }.sorted { ($0.owner ?? "") < ($1.owner ?? "") },
-            sharing: chain.policies().sharing, unknownPolicies: chain.policies().unknownPolicies, mayShare: chain.mayShare(userId: userId.lowercased())
+            sharing: chain.policies().sharing, unknownPolicies: chain.policies().unknownPolicies, mayShare: chain.mayShare(userId: userId.lowercased()),
+            standIn: chain.policies().standIn
         )
     }
 

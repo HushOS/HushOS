@@ -1,26 +1,18 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
+import { RemoveVersions } from '@/components/account/remove-versions';
 import { Setting, SettingsGroup } from '@/components/account/settings';
-import {
-    AlertDialog,
-    AlertDialogCancel,
-    AlertDialogContent,
-    AlertDialogDescription,
-    AlertDialogFooter,
-    AlertDialogHeader,
-    AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
-import { Button, buttonVariants } from '@/components/ui/button';
-import { toast } from '@/components/ui/toast';
-import { driveError, formatBytes } from '@/lib/drive/drive';
-import { formatQuota, formatSpace, storageQueryOptions } from '@/lib/billing/queries';
-import { cue } from '@/lib/platform/sounds';
+import { buttonVariants } from '@/components/ui/button';
+import { formatBytes } from '@/lib/drive/drive';
+import { VersionTimeSetting } from '@/components/drive/version-time';
+import { filesIn, formatSpace, roomTaken, storageQueryOptions } from '@/lib/billing/queries';
 import {
     removableVersions,
-    removeEarlierVersions,
+    removeWords,
     storageBreakdownQueryOptions,
+    storageParts,
 } from '@/lib/billing/storage';
 
 /*
@@ -70,7 +62,7 @@ export function StorageMeter({
                 min={0}
                 max={quota}
                 value={used}
-                aria-label={`Storage used: ${formatSpace(used)} of ${formatQuota(quota)}`}
+                aria-label={`Storage used: ${formatSpace(used)} of ${formatSpace(quota)}`}
             />
             <span
                 aria-hidden="true"
@@ -98,8 +90,6 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
     const queryClient = useQueryClient();
     const storage = useQuery(storageQueryOptions);
     const breakdown = useQuery(storageBreakdownQueryOptions(queryClient, userId));
-    const [asking, setAsking] = useState(false);
-    const [removing, setRemoving] = useState(false);
     if (!storage.data)
         return (
             <SettingsGroup title={title}>
@@ -111,46 +101,21 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
                 />
             </SettingsGroup>
         );
-    const used = Number(storage.data.usedBytes);
+    // Then what is used is files and the Trash, without them.
+    const makeRoom = storage.data.versionsMakeRoom === true;
+    const used = Number(roomTaken(storage.data));
     const quota = Number(storage.data.quotaBytes);
     // While the person's files draw from their family's pool, the figures above are the pool's
     // (every member's files and the family folders, counted in whole GB); the breakdown is of
     // their own files, from their own exact bytes (docs/families-shared-pool.md 3.9).
     const pool = storage.data.pool;
-    const own = storage.data.own ? Number(storage.data.own.usedBytes) : used;
-    const trash = breakdown.data ? Number(breakdown.data.trashBytes) : null;
-    const versions = breakdown.data ? Number(breakdown.data.supersededBytes) : null;
+    const own = storage.data.own
+        ? Number(makeRoom ? filesIn(storage.data.own) : storage.data.own.usedBytes)
+        : used;
     // What Remove deletes: those of files in the Trash too, which the Trash's own figure has.
     const removable = removableVersions(breakdown.data);
-    const parts =
-        trash !== null && versions !== null
-            ? { files: Math.max(0, own - trash - versions), versions, trash }
-            : null;
+    const parts = breakdown.data && storageParts(breakdown.data, own, makeRoom);
     const full = pool !== null && BigInt(storage.data.availableBytes) <= 0n;
-
-    async function remove() {
-        setRemoving(true);
-        try {
-            const purged = await removeEarlierVersions(queryClient, userId);
-            // Signed out or locked meanwhile: nothing more is deleted, and nothing is said.
-            if (purged === null) return;
-            cue('close');
-            toast.add({
-                type: 'success',
-                title: purged === 1 ? 'Earlier version removed' : 'Earlier versions removed',
-            });
-            setAsking(false);
-        } catch (cause) {
-            cue('error');
-            toast.add({
-                type: 'error',
-                title: 'Couldn’t remove the earlier versions',
-                description: driveError(cause),
-            });
-        } finally {
-            setRemoving(false);
-        }
-    }
 
     return (
         <SettingsGroup title={title} outlined>
@@ -160,7 +125,7 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
                         {formatSpace(used)}
                     </span>
                     <span className="text-[15px] text-muted-foreground">
-                        of {formatQuota(quota)} used
+                        of {formatSpace(quota)} used
                     </span>
                 </p>
                 {pool && (
@@ -180,7 +145,7 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
                 <StorageMeter
                     used={used}
                     quota={quota}
-                    parts={pool ? null : parts}
+                    parts={pool || !parts ? null : makeRoom ? { ...parts, versions: 0 } : parts}
                     className="h-2.5"
                 />
             </div>
@@ -198,15 +163,19 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
                         </span>
                     </Setting>
                     <Setting
-                        label={<Part kind={pool ? null : 'versions'}>Earlier versions</Part>}
+                        label={
+                            <Part kind={pool || makeRoom ? null : 'versions'}>
+                                Earlier versions
+                            </Part>
+                        }
                         action={
                             removable.any && (
-                                <Button
-                                    variant="destructive-outline"
-                                    onClick={() => setAsking(true)}
+                                <RemoveVersions
+                                    userId={userId}
+                                    drives={[{ upTo: breakdown.data?.removableUpTo }]}
                                 >
-                                    Remove
-                                </Button>
+                                    {removeWords(removable, { shown: parts.versions })}
+                                </RemoveVersions>
                             )
                         }
                     >
@@ -235,36 +204,16 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
                     </Setting>
                 </>
             )}
-            <p className="py-3 text-[13px] text-muted-foreground">
-                {pool && 'The family’s figures are rounded up to whole GB. '}
-                Trash and earlier versions count too. Trash empties itself after 30 days.
-            </p>
-            <AlertDialog open={asking} onOpenChange={(open) => !removing && setAsking(open)}>
-                <AlertDialogContent>
-                    <AlertDialogHeader>
-                        <AlertDialogTitle>Remove earlier versions?</AlertDialogTitle>
-                        <AlertDialogDescription>
-                            This deletes{' '}
-                            {removable.bytes === 0n
-                                ? 'every earlier version'
-                                : `${removable.all ? '' : 'at least '}${formatBytes(removable.bytes)}`}
-                            {(!removable.all || removable.bytes > BigInt(parts?.versions ?? 0)) &&
-                                ', including from files in the Trash,'}{' '}
-                            and can’t be undone.
-                        </AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                        <AlertDialogCancel disabled={removing}>Cancel</AlertDialogCancel>
-                        <Button
-                            variant="destructive"
-                            disabled={removing}
-                            onClick={() => void remove()}
-                        >
-                            {removing ? 'Removing…' : 'Remove earlier versions'}
-                        </Button>
-                    </AlertDialogFooter>
-                </AlertDialogContent>
-            </AlertDialog>
+            {storage.data.filesBytes !== undefined && (
+                <VersionTimeSetting workspaceId={storage.data.workspaceId} />
+            )}
+            {(pool || !makeRoom) && (
+                <p className="py-3 text-[13px] text-muted-foreground">
+                    {pool && 'The family’s figures are rounded up to whole GB. '}
+                    {!makeRoom &&
+                        'Trash and earlier versions count too. Trash empties itself after 30 days.'}
+                </p>
+            )}
         </SettingsGroup>
     );
 }

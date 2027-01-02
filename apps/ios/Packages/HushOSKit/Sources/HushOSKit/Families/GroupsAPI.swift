@@ -79,6 +79,13 @@ public struct Invitation: Codable, Sendable, Equatable {
     public let expiresAt: String
 }
 
+/* The family's stand-in taking it over (docs/groups-design.md 3.7): who, and from when they can, as the server has it now. */
+public struct FamilyTakeover: Codable, Sendable, Equatable, Hashable {
+    public let userId: String
+    public let readyAt: String
+    public var ready: Date? { parseDate(readyAt) }
+}
+
 /* Route 2's row: one family this account accepted an invitation to or is in. */
 public struct GroupSummary: Codable, Sendable, Equatable, Identifiable, Hashable {
     public let id: String
@@ -89,6 +96,8 @@ public struct GroupSummary: Codable, Sendable, Equatable, Identifiable, Hashable
     public let state: String
     public let rosterVersion: Int
     public let groupKeyVersion: Int
+    /* While one runs; a server from before sends none. */
+    public var takeover: FamilyTakeover? = nil
 }
 
 /* Route 3: the family's members as the server names them (rosters carry no names), with seats. */
@@ -143,6 +152,7 @@ public struct GroupDetail: Codable, Sendable, Equatable {
     public let seats: Seats?
     public let due: Due?
     public let head: Head?
+    public var takeover: FamilyTakeover? = nil
 
     /* What is due, as a manager is told it; anything less is no answer. */
     func managersDue() throws -> Due { try Self.managersDue(due) }
@@ -209,6 +219,11 @@ public struct MemberIdentity: Decodable, Sendable {
     public let userId: String
     /* Nil once their account is gone, which only an explicit null says. */
     public let identity: Identity?
+    /*
+     * The ML-KEM key the member list still names, where it isn't `identity`'s: an earlier identity's. A take-over seals the
+     * family's new key to it; everything else goes on using `identity`'s.
+     */
+    let listedKemPublicKey: String?
     /* The links from their earlier ones, as the core reads them. */
     let links: [IdentityLink]
     /* What their own upgrade replaced and its link doesn't name. */
@@ -216,7 +231,7 @@ public struct MemberIdentity: Decodable, Sendable {
     /* Whether the server answered for them: their identity and its links, or that null. Anything else is no answer (`fetchIdentities`). */
     let answered: Bool
 
-    private enum CodingKeys: String, CodingKey { case userId, identity, links }
+    private enum CodingKeys: String, CodingKey { case userId, identity, listedKemPublicKey, links }
 
     /* One field of a link: which there are is the core's to say. */
     private enum Field: Codable {
@@ -243,6 +258,7 @@ public struct MemberIdentity: Decodable, Sendable {
     public init(from decoder: Decoder) throws {
         let row = try decoder.container(keyedBy: CodingKeys.self)
         userId = try row.decode(String.self, forKey: .userId)
+        listedKemPublicKey = try row.decodeIfPresent(String.self, forKey: .listedKemPublicKey)
         if row.contains(.identity), try row.decodeNil(forKey: .identity) {
             (identity, links, upgradedFrom, answered) = (nil, [], nil, true)
         } else if let identity = try? row.decode(Identity.self, forKey: .identity), let served = try? row.decode([[String: Field]].self, forKey: .links),

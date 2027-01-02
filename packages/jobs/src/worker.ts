@@ -24,9 +24,11 @@ import {
     driveAuditUsage,
     driveDeleteObjects,
     driveExpireUploads,
+    driveFinishUploads,
     driveOrphanSweep,
     driveMakeRoom,
     drivePurge,
+    driveRepairObjects,
     driveReplicate,
     driveReplicateLarge,
     driveTier,
@@ -41,6 +43,7 @@ import {
     reconcileBilling,
     reissueGroupCut,
 } from './jobs/reconcile-billing';
+import { readOrderRefunds } from './jobs/read-refunds';
 import { settleAffiliateCodes } from './jobs/settle-affiliates';
 
 /*
@@ -231,18 +234,30 @@ if (billingEnabled()) {
             if (job) await settleAffiliateCodes(job);
         },
     );
+    // Refunds and disputes no delivery told of, for the commissions on their orders.
+    await boss.schedule(queues.billingReadRefunds, '45 3 * * *', {}, { tz: 'UTC' });
+    await boss.send(queues.billingReadRefunds, {});
+    await boss.work<JobPayloads[typeof queues.billingReadRefunds]>(
+        queues.billingReadRefunds,
+        { batchSize: 1, pollingIntervalSeconds: 30 },
+        async ([job]) => {
+            if (job) await readOrderRefunds(job);
+        },
+    );
 } else {
     await boss.unschedule(queues.reconcileBilling);
     await boss.unschedule(queues.billingSettleAffiliates);
+    await boss.unschedule(queues.billingReadRefunds);
 }
 
 /*
- * Drive: uploads past their expiry hourly, the deletion outbox and replication
- * every five minutes (large objects beside the small, every minute), room for
- * uploads every minute, the purge sweep every fifteen, the accounting and object
- * audits and tiering nightly, the replica audit weekly, and the orphan sweep a
- * bounded page of the bucket every night. Each also runs once at start so a
- * backlog after downtime clears.
+ * Drive: uploads past their expiry hourly, those left unfinished every ten
+ * minutes, the deletion outbox and replication every five (large objects beside
+ * the small, every minute), room for uploads every minute, the purge sweep every
+ * fifteen, the accounting and object audits and tiering nightly, the replica
+ * audit weekly, the repair of damaged objects from the replica nightly, and the
+ * orphan sweep a bounded page of the bucket every night.
+ * Each also runs once at start so a backlog after downtime clears.
  */
 const replica = replicaConfigured();
 log.info({
@@ -255,6 +270,7 @@ log.info({
 const stop = new AbortController();
 const driveJobs: [string, string, (job: Job<unknown>, stop: AbortSignal) => Promise<unknown>][] = [
     [queues.driveExpireUploads, '7 * * * *', driveExpireUploads],
+    [queues.driveFinishUploads, '*/10 * * * *', driveFinishUploads],
     [queues.driveDeleteObjects, '*/5 * * * *', driveDeleteObjects],
     [queues.drivePurge, '*/15 * * * *', drivePurge],
     // An upload may be waiting for it.
@@ -287,10 +303,13 @@ if (replica) {
     driveJobs.push([queues.driveReplicate, '*/5 * * * *', driveReplicate]);
     driveJobs.push([queues.driveReplicateLarge, '* * * * *', driveReplicateLarge]);
     driveJobs.push([queues.driveAuditReplica, '40 4 * * 0', driveAuditReplica]);
+    // After the audit, which finds some of them.
+    driveJobs.push([queues.driveRepairObjects, '50 4 * * *', driveRepairObjects]);
 } else {
     await boss.unschedule(queues.driveReplicate);
     await boss.unschedule(queues.driveReplicateLarge);
     await boss.unschedule(queues.driveAuditReplica);
+    await boss.unschedule(queues.driveRepairObjects);
 }
 for (const [queue, cron, handler] of driveJobs) {
     await boss.schedule(queue, cron, {}, { tz: 'UTC' });

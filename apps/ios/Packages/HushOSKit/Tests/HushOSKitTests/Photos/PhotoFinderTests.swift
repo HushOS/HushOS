@@ -1047,7 +1047,8 @@ extension OnFakeDrive {
         #expect(try await here.finder().lost() == [.notBackedUp: 1])
         here.asked = []
         _ = try await here.finder().recheck()
-        #expect(here.asked.flatMap { $0["items"] as? [[String: String]] ?? [] }.map { $0["id"] } == [first.id], "still due")
+        let asked: [[String: String]] = here.asked.flatMap { $0["items"] as? [[String: String]] ?? [] }
+        #expect(asked.map { $0["id"] } == [first.id], "still due")
     }
 
     /*

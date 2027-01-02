@@ -1,9 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { billingRepository, groupsRepository, growthRepository } from '@hushos/db';
+import {
+    billingRepository,
+    groupsRepository,
+    growthRepository,
+    orderRefundsRepository,
+} from '@hushos/db';
 import { log } from '@hushos/logging';
 import type { models } from '@polar-sh/sdk/2026-10';
 import { billingEnabled, getCatalogue, polar, polarErrorName, statusOf } from './provider';
 import { livePlan } from './protocol';
+import { sayByHandRefunded } from './refunds';
 
 /*
  * Ending the personal plan of someone whose own files joined a family's pool
@@ -856,19 +862,13 @@ async function refundOrder(
     hold: Hold,
     earlier = false,
 ): Promise<RefundOutcome | 'disputed' | 'recount'> {
-    // Refunded whole (a payment on a plan HushOS revoked): it earns no commission. One recorded
-    // after the ending noted it (its delivery raced the cure, say) is taken back while unpaid;
-    // one already paid out is said once, for an operator. Asked every pass; a no-op once settled.
+    // Refunded whole (a payment on a plan HushOS revoked): it earns no commission, also one recorded
+    // after the ending noted it (its delivery raced the cure, say). Asked every pass; a no-op after
+    // the first.
     if (isLapsedEnding(ending) && target > 0)
-        if ((await growthRepository.withdrawEarning(state.order.id)) === 'paid')
-            log.error({
-                message: 'An affiliate was paid commission on an order HushOS refunds whole',
-                billing: {
-                    user: ending.userId,
-                    subscription: ending.subscriptionId,
-                    order: state.order.id,
-                },
-            });
+        await growthRepository.withdrawEarning(state.order.id, () =>
+            sayByHandRefunded(state.order.id),
+        );
     const key = row.refundKey;
     const listed = state.listed ?? [];
     // One HushOS counted as on its way has failed or been cancelled at Polar since: a failed
@@ -918,6 +918,7 @@ async function refundOrder(
     if (await billingRepository.planRefundUnsure(row.orderId)) return 'waiting';
     await hold.check();
     await billingRepository.markPlanRefundAttempt(row.orderId);
+    const read = await billingRepository.readingStamp();
     let refund: models.Refund;
     try {
         refund = await polar().refunds.create({
@@ -946,6 +947,9 @@ async function refundOrder(
                 message: 'A refund refused: the charge is disputed; its share is dropped',
                 billing: { user: ending.userId, order: row.orderId },
             });
+            // From here the dispute says whether its commissions stay: once won, the order was paid.
+            // First, as nothing asks about the order again once its refund is given up.
+            await orderRefundsRepository.noteRefundDisputed(row.orderId, read);
             await billingRepository.markPlanRefundDisputed(row.orderId);
             return 'disputed';
         }
@@ -1570,14 +1574,15 @@ export async function endUnwantedFamilyPlan(
         // Another run restarted or took the ending over while this one read Polar: it notes,
         // withdraws and revokes from its own, newer read.
         if (!written) return false;
-        // Refunded whole: they earn no commission. One a delivery already recorded is taken back
-        // while unpaid; one already paid out is said, for an operator.
-        for (const order of paid.filter(after))
-            if ((await growthRepository.withdrawEarning(order.id)) === 'paid')
-                log.error({
-                    message: 'An affiliate was paid commission on an order HushOS refunds whole',
-                    billing: { group: groupId, subscription: subscriptionId, order: order.id },
-                });
+        // Refunded whole: they earn no commission, also one a delivery already recorded. Not one
+        // whose refund Polar refused before, as disputed: it is given up, and the dispute decides.
+        const givenUp = new Set(
+            (await billingRepository.listPlanRefunds(subscriptionId))
+                .filter((refund) => refund.status === 'disputed')
+                .map((refund) => refund.orderId),
+        );
+        for (const order of paid.filter((one) => after(one) && !givenUp.has(one.id)))
+            await growthRepository.withdrawEarning(order.id, () => sayByHandRefunded(order.id));
         try {
             const revoked = await polar().subscriptions.revoke(subscriptionId);
             await billingRepository.recordPlanRevoked(subscriptionId, {

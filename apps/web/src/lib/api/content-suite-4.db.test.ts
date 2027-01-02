@@ -55,17 +55,13 @@ async function stored(list?: number) {
         version.id,
         owner.userId,
     );
-    const hashes = list ? randomBytes(list) : made.hashes;
-    if (list)
-        await edge.db.$client.query(
-            'update drive_object_hashes set hashes = $2 where object_id = $1',
-            [made.objectId, hashes],
-        );
+    const long = list ? await files.objectV4(made.objectId, undefined, list / 32) : null;
+    const { hashes } = long ?? made;
     const pieces = [
         {
             url: `https://store.test/ws/${owner.workspaceId}/${made.objectId}`,
             from: '0',
-            bytes: MB.toString(),
+            bytes: (long?.bytes ?? MB).toString(),
         },
     ];
     return { ...made, key, node, hashes: b64(hashes), pieces };
@@ -278,6 +274,20 @@ test('a list too long to come with others is had by asking for its file alone', 
     expect((await reader.many([long], true)).body.urls[0].hashes).toBe(hashes);
 });
 
+test('a list that isn’t the signed one any more is none: the reader makes it itself', async () => {
+    const [file, other] = [await stored(), await stored()];
+    await edge.db.$client.query('update drive_object_hashes set hashes = $2 where object_id = $1', [
+        file.objectId,
+        randomBytes(32),
+    ]);
+    const reader = inDrive(owner);
+    const { pieces } = file;
+    expect((await reader.one(file, true)).body).toMatchObject({ pieces, hashesLeftOut: 'none' });
+    const { urls } = (await reader.many([file, other], true)).body;
+    expect(urls).toContainEqual({ versionId: file.versionId, pieces, hashesLeftOut: 'none' });
+    expect(urls).toContainEqual(expect.objectContaining({ hashes: other.hashes }));
+});
+
 /* Files sent through a link into the folder that have arrived, in suite 4, each with a list this long. */
 async function waiting(lists: number[]) {
     const links = await import('../../../../../packages/db/src/add-links');
@@ -285,20 +295,23 @@ async function waiting(lists: number[]) {
     const { workspaceId, userId } = owner;
     const made = helpers.addLinkInput({ workspaceId, nodeId: folder.id, makerUserId: userId });
     expect((await links.createAddLink(made)).status).toBe('ok');
-    const all = [];
-    for (const length of lists) {
-        const input = helpers.sentFileInput(made);
+    const inputs = lists.map(() => helpers.sentFileInput(made));
+    for (const input of inputs) {
         expect(await sent.beginSentFile(input)).toEqual({ status: 'ok' });
-        const started = await sent.startReceiving(input.visit, input.id);
+        const started = await sent.startReceiving(
+            input.visit,
+            input.id,
+            input.object.id,
+            input.box,
+        );
         if (started.status !== 'ok') throw new Error(started.status);
         await sent.finishReceiving(started.row, MB);
-        const { root } = await files.objectV4(input.object.id);
-        const hashes = randomBytes(length);
-        await edge.db.$client.query(
-            'update drive_object_hashes set hashes = $2 where object_id = $1',
-            [input.object.id, hashes],
-        );
-        all.push({ id: input.id, linkId: made.id, objectId: input.object.id, root, hashes });
+    }
+    const all = [];
+    // Only once all have arrived: files with lists this long would take up everybody's space.
+    for (const [at, { id, object }] of inputs.entries()) {
+        const { root, hashes } = await files.objectV4(object.id, undefined, lists[at]! / 32);
+        all.push({ id, linkId: made.id, objectId: object.id, root, hashes });
     }
     return all;
 }

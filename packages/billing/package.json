@@ -8,7 +8,10 @@
         "./server": "./src/server.ts",
         "./protocol": "./src/protocol.ts",
         "./api": "./src/api.ts",
-        "./growth": "./src/growth.ts"
+        "./growth": "./src/growth.ts",
+        "./affiliate-own": "./src/affiliate-own.ts",
+        "./affiliate-invitations": "./src/affiliate-invitations.ts",
+        "./refunds": "./src/refunds.ts"
     },
     "scripts": {
         "typecheck": "tsc --noEmit",
@@ -16,6 +19,7 @@
         "test": "vitest run"
     },
     "dependencies": {
+        "@hushos/auth": "workspace:*",
         "@hushos/db": "workspace:*",
         "@hushos/emails": "workspace:*",
         "@hushos/env": "workspace:*",
@@ -23,7 +27,6 @@
         "@polar-sh/sdk": "1.3.3"
     },
     "devDependencies": {
-        "@hushos/auth": "workspace:*",
         "@hushos/config": "workspace:*",
         "@types/bun": "1.4.5",
         "typescript": "7.0.2",

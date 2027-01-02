@@ -6,7 +6,7 @@ name: Start again
 #     and marks the run failed, which says nothing about the code. Only when every job that didn't
 #     pass never began: a failed test, or a run stopped by a person or a newer push, is left as it
 #     is. No pause between tries, since a try is itself a quarter of an hour in the queue. It stops
-#     once a newer run asks for the same Mac, or the pull request closes. After 48 tries, twelve
+#     once a newer run asks for the same Mac, or the pull request closes or becomes a draft. After 48 tries, twelve
 #     hours, the commit gets a grey "not run" check and the run ends without its Mac jobs.
 #   - CI's, when `full-ci` was added after it read the labels (full-ci.yml). It tests the merge it
 #     tested before: push, or update the branch, to test against today's main.

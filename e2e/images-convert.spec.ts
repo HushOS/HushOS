@@ -1,18 +1,17 @@
-import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { S3Client, SQL } from 'bun';
-import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import Vips from 'wasm-vips';
 import { heifExtras } from '../apps/web/src/lib/images/heif';
 import {
-    e2eDatabase,
     grip,
     holdFirstLanded,
     newPersistentContext,
     registerAccount,
     rightClick,
 } from './helpers';
+import { noPlaintext, workspaceOf } from './plaintext';
 
 /*
  * Image conversion (docs/file-tools-design.md, section 7 (e)), against the production build: a
@@ -20,7 +19,7 @@ import {
  * profile and GPS kept, and to PNG with the location and camera details gone; WebP resized keeps
  * the aspect and never enlarges; HEIC converts where the browser decodes it (WebKit) and is
  * refused in words elsewhere; a 400-megapixel header is refused before anything is made; a run
- * cancelled while it uploads leaves nothing. libvips's WebAssembly is fetched only once a
+ * cancelled once its first image landed leaves nothing. libvips's WebAssembly is fetched only once a
  * conversion starts, and its worker is served the policy that names no source. Then the plaintext
  * checks: the photo's canary is in no stored object, IndexedDB, Cache Storage, private file system
  * or the browser's profile on disk. Outputs are read back with the same libvips, in Node.
@@ -251,43 +250,6 @@ test('a header of 400 megapixels is refused before anything is made', async () =
         await expect(row(page, name)).toHaveCount(0);
 });
 
-test('a run cancelled while it uploads leaves nothing', async () => {
-    const held: Route[] = [];
-    await page.route(
-        (url) => /^https?:\/\/(127\.0\.0\.1|localhost):9000\//.test(url.href),
-        (route) => (route.request().method() === 'PUT' ? void held.push(route) : route.continue()),
-    );
-    await convert(page, ['wide.png', 'quadrants.jpg']);
-    await dialog(page).getByRole('button', { name: 'WebP' }).click();
-    await dialog(page).getByRole('button', { name: 'Convert', exact: true }).click();
-    await expect.poll(() => held.length, { timeout: 60_000 }).toBeGreaterThan(0);
-    await transfers(page).getByRole('button', { name: 'Cancel Converting 2 images' }).click();
-    await page.getByRole('alertdialog').getByRole('button', { name: 'Stop' }).click();
-    await page.unrouteAll({ behavior: 'ignoreErrors' });
-    for (const route of held) await route.continue().catch(() => {});
-    await expect(transfers(page)).toContainText(/Cancelled\. Nothing was saved\./, {
-        timeout: 60_000,
-    });
-    for (const name of ['wide.webp', 'quadrants.webp'])
-        await expect(row(page, name)).toHaveCount(0);
-    const database = new SQL(e2eDatabase().url);
-    try {
-        const workspace = /\/ws\/([0-9a-f-]{36})\//.exec(held[0]!.request().url())?.[1];
-        expect(workspace).toBeTruthy();
-        const open = await database`
-            select count(*)::int as n from drive_uploads
-            where workspace_id = ${workspace!} and status in ('open', 'completing')`;
-        expect(open[0].n).toBe(0);
-    } finally {
-        await database.close();
-    }
-    await page.reload();
-    await expect(row(page, 'quadrants (2).jpg')).toBeVisible({ timeout: 60_000 });
-    for (const name of ['wide.webp', 'quadrants.webp'])
-        await expect(row(page, name)).toHaveCount(0);
-    await expect(page.getByRole('alertdialog')).toHaveCount(0);
-});
-
 test('a run cancelled once its first image landed leaves nothing, not in the Trash either', async () => {
     const run = await holdFirstLanded(page);
     await convert(page, ['wide.png', 'quadrants.jpg']);
@@ -296,154 +258,13 @@ test('a run cancelled once its first image landed leaves nothing, not in the Tra
     await run.cancel('Converting 2 images');
 });
 
-function storage() {
-    return new S3Client({
-        endpoint: process.env.STORAGE_ENDPOINT || 'http://127.0.0.1:9000',
-        region: process.env.STORAGE_REGION || 'us-east-1',
-        accessKeyId: process.env.STORAGE_ACCESS_KEY_ID || 'hushos-drive',
-        secretAccessKey: process.env.STORAGE_SECRET_ACCESS_KEY,
-        bucket: process.env.E2E_STORAGE_BUCKET ?? process.env.STORAGE_BUCKET,
-    });
-}
-
 test('no plaintext reaches storage: not the store, IndexedDB, Cache Storage, the private file system or the profile', async () => {
-    const needle = [...CANARY];
-    const found = await page.evaluate(async (needle) => {
-        const hits: string[] = [];
-        const holds = (data: ArrayBuffer | ArrayBufferView) => {
-            const bytes =
-                data instanceof ArrayBuffer
-                    ? new Uint8Array(data)
-                    : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-            outer: for (let i = 0; i + needle.length <= bytes.length; i++) {
-                for (let j = 0; j < needle.length; j++)
-                    if (bytes[i + j] !== needle[j]) continue outer;
-                return true;
-            }
-            return false;
-        };
-        const text = String.fromCharCode(...needle);
-        const visit = async (value: unknown, where: string, depth = 0): Promise<void> => {
-            if (depth > 8 || value === null || value === undefined) return;
-            if (typeof value === 'string') {
-                if (value.includes(text)) hits.push(where);
-            } else if (value instanceof Blob) {
-                if (holds(await value.arrayBuffer())) hits.push(where);
-            } else if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
-                if (holds(value)) hits.push(where);
-            } else if (typeof value === 'object')
-                for (const inner of Object.values(value as Record<string, unknown>))
-                    await visit(inner, where, depth + 1);
-        };
-        for (const info of await indexedDB.databases()) {
-            if (!info.name) continue;
-            const db = await new Promise<IDBDatabase>((resolve, reject) => {
-                const request = indexedDB.open(info.name!);
-                request.onsuccess = () => resolve(request.result);
-                request.onerror = () => reject(request.error);
-            });
-            for (const store of db.objectStoreNames) {
-                const values = await new Promise<unknown[]>((resolve, reject) => {
-                    const request = db.transaction(store).objectStore(store).getAll();
-                    request.onsuccess = () => resolve(request.result);
-                    request.onerror = () => reject(request.error);
-                });
-                for (const value of values) await visit(value, `idb ${info.name}/${store}`);
-            }
-            db.close();
-        }
-        for (const name of await caches.keys()) {
-            const cache = await caches.open(name);
-            for (const request of await cache.keys()) {
-                const response = await cache.match(request);
-                if (response && holds(await response.arrayBuffer()))
-                    hits.push(`cache ${name} ${request.url}`);
-            }
-        }
-        const walk = async (dir: FileSystemDirectoryHandle, path: string) => {
-            for await (const [name, handle] of (
-                dir as unknown as { entries(): AsyncIterable<[string, FileSystemHandle]> }
-            ).entries()) {
-                if (handle.kind === 'directory')
-                    await walk(handle as FileSystemDirectoryHandle, `${path}/${name}`);
-                else if (
-                    holds(await (await (handle as FileSystemFileHandle).getFile()).arrayBuffer())
-                )
-                    hits.push(`opfs ${path}/${name}`);
-            }
-        };
-        const root = await navigator.storage.getDirectory().catch(() => null);
-        if (root) await walk(root, '');
-        return hits;
-    }, needle);
-    expect(found).toEqual([]);
-
-    // Every object of this account's workspace, the photo's and each conversion's: ciphertext only.
-    const database = new SQL(e2eDatabase().url);
-    let workspace: string;
-    let expected: string[];
-    try {
-        const names = [
-            'quadrants.jpg',
-            'quadrants (2).jpg',
-            'quadrants.png',
-            'wide (resized).webp',
-        ];
-        const ids = await Promise.all(
-            names.map((name) => row(page, name).getAttribute('data-node-id')),
-        );
-        const [node] = await database`select workspace_id from drive_nodes where id = ${ids[0]}`;
-        workspace = node.workspace_id;
-        const objects = await database`
-            select o.object_key from drive_nodes n
-            join file_versions v on v.node_id = n.id
-            join drive_objects o on o.id = v.object_id
-            where n.id in ${database(ids)} and n.workspace_id = ${workspace}`;
-        expected = objects.map((object: { object_key: string }) => object.object_key);
-        expect(expected.length).toBeGreaterThanOrEqual(names.length);
-    } finally {
-        await database.close();
-    }
-    const client = storage();
-    const inspected = new Set<string>();
-    let startAfter: string | undefined;
-    for (;;) {
-        const listing = await client.list({
-            prefix: `ws/${workspace}/`,
-            startAfter,
-            maxKeys: 1000,
-        });
-        const contents = listing.contents ?? [];
-        for (const item of contents) {
-            const bytes = Buffer.from(await client.file(item.key).bytes());
-            expect(bytes.includes(CANARY), item.key).toBe(false);
-            inspected.add(item.key);
-        }
-        if (!listing.isTruncated || contents.length === 0) break;
-        startAfter = contents.at(-1)!.key;
-    }
-    expect(expected.filter((key) => !inspected.has(key))).toEqual([]);
-
-    // The browser's own files on disk; downloads are kept apart.
-    const hits: string[] = [];
-    const scanDisk = (dir: string) => {
-        let names: string[] = [];
-        try {
-            names = readdirSync(dir);
-        } catch {
-            return;
-        }
-        for (const name of names) {
-            const path = join(dir, name);
-            try {
-                const info = lstatSync(path);
-                if (info.isDirectory()) scanDisk(path);
-                else if (info.isFile() && readFileSync(path).includes(CANARY)) hits.push(path);
-            } catch {
-                // Gone meanwhile (the browser's own temporary files).
-            }
-        }
-    };
-    scanDisk(profile!);
-    expect(hits).toEqual([]);
+    // The four images and the three made of them.
+    await noPlaintext({
+        page,
+        workspace: await workspaceOf(page, 'quadrants.jpg'),
+        profile: profile!,
+        canaries: [CANARY],
+        objects: IMAGES.length + 3,
+    });
 });

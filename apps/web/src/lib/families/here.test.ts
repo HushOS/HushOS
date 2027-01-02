@@ -277,11 +277,23 @@ test('what is locked or goes to the back while its keys are looked at says nothi
     }
 });
 
-test('a list read just before HushOS was opened counts: what is asked later isn’t about it', async () => {
+test('a list read just before HushOS was opened doesn’t settle it: one asked for in between is ended', async () => {
+    sidebar();
+    await settled();
+    asks();
+    ends.push(watchHere(client, ME));
+    await checked();
+    expect(server.stops).toEqual([]);
+    await poll();
+    expect(server.stops).toEqual(['ended']);
+});
+
+test('a list read since does: what is asked for later isn’t about it', async () => {
     sidebar();
     await settled();
     ends.push(watchHere(client, ME));
     await checked();
+    await poll();
     asks();
     await pass(60_000);
     await poll();

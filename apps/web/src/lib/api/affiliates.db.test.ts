@@ -84,4 +84,14 @@ test('what the list says is ready is marked as paid once, and the record names w
         total: 1,
         changes: [{ what: 'paid', by: { role: 'operator', name: 'Olga Berg' } }],
     });
+    // Refunded since: it is on their page below zero, with the order it is from, and can't be paid.
+    await growthRepository.withdrawEarning('order_1');
+    const later = await ask('GET', '');
+    const [{ stats: owes, readyDigest }] = later.body.affiliates;
+    expect(owes).toMatchObject({ orders: 0, earnings: { usd: { ready: -2000, paid: 2000 } } });
+    expect((await ask('GET', `/${nia!.id}/orders`)).body).toMatchObject({
+        orders: [{ orderId: 'order_1', due: -2000, state: 'paid', refunded: 'whole' }],
+    });
+    const minus = { asOf: later.body.asOf, ready: {}, digest: readyDigest };
+    expect((await ask('POST', `/${nia!.id}/paid`, minus)).status).toBe(409);
 });

@@ -1,46 +1,46 @@
 import type { AffiliateView } from '@hushos/billing/api';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { ChevronRightIcon, RotateCcwIcon } from 'lucide-react';
+import { RotateCcwIcon } from 'lucide-react';
 import {
     AffiliateMenu,
     type AffiliateActions,
     MarkAsPaid,
 } from '@/components/admin/affiliate-actions';
-import { AffiliateCode } from '@/components/admin/affiliate-code';
-import { TreeLines } from '@/components/admin/affiliate-lines';
-import { OperatorTable, td, th } from '@/components/app/operator';
+import { AffiliateCode } from '@/components/affiliates/affiliate-code';
+import {
+    besideMarks,
+    cell,
+    depthOf,
+    lines,
+    NameCell,
+    number,
+    placesIn,
+    said,
+    treeRow,
+    wide,
+} from '@/components/affiliates/affiliate-rows';
+import { OperatorTable, th } from '@/components/app/operator';
 import { Spinner } from '@/components/shared/motion';
 import { Button } from '@/components/ui/button';
-import { setBranchOpen, useOpenBranches } from '@/lib/admin/affiliate-open';
 import {
     type AffiliateRow,
-    chainAbove,
     inSight,
     keeps,
     removedRows,
     stateWords,
-    treeRows,
 } from '@/lib/admin/affiliate-tree';
-import { describeCommission } from '@/lib/billing/growth';
-import { amountsOf, NOTHING, sumEarnings, waitingAmounts } from '@/lib/billing/earnings';
-
-/*
- * Affiliates as the tree they are: one table on a wide screen. On a narrower one the same cells lie
- * in lines under the name, with only the money that is there, so nothing scrolls sideways.
- */
-export const lines =
-    'max-xl:grid max-xl:grid-cols-[auto_minmax(0,1fr)_auto] max-xl:items-center max-xl:gap-x-3 max-xl:border-b max-xl:border-rule max-xl:px-2 max-xl:py-2';
-export const cell = cn(td, 'max-xl:h-auto max-xl:border-0 max-xl:p-0 xl:h-14 xl:py-2.5');
-export const wide = 'max-xl:hidden';
-const number = 'text-right whitespace-nowrap tabular-nums max-xl:text-left';
-/* What a column's heading says on a wide screen. */
-export const said = 'font-normal text-muted-foreground xl:hidden';
-
-// Where the marks, the names and the lines between them are; see TreeLines.
-const places =
-    '[--base:4px] [--mark:12px] [--slot:26px] [--step:20px] xl:[--step:28px] [--mid:26px] pointer-coarse:[--mid:30px] xl:[--mid:50%]';
-const flat = '[--base:8px] [--slot:0px]';
+import { useOpenBranches } from '@/lib/billing/affiliate-open';
+import { chainAbove, treeRows } from '@/lib/billing/affiliate-tree';
+import { describeCommission } from '@/lib/billing/percent';
+import {
+    amountsOf,
+    COMES_OFF,
+    comesOffAll,
+    NOTHING,
+    sumEarnings,
+    waitingAmounts,
+} from '@/lib/billing/earnings';
 
 /*
  * `people` as a tree, those removed who still need something after everybody who works, and what all of
@@ -86,12 +86,14 @@ export function AffiliateTable({
     all: AffiliateView[];
     actions: AffiliateActions;
 }) {
-    const sum = sumEarnings(of.map(({ stats }) => stats.earnings));
-    const tree = rows.some(({ below }) => below > 0);
+    const each = of.map(({ stats }) => stats.earnings);
+    const sum = sumEarnings(each);
+    const off = comesOffAll(each);
+    const places = placesIn(rows);
     return (
         <OperatorTable>
             <thead className={wide}>
-                <tr className={cn(places, !tree && flat)}>
+                <tr className={places}>
                     <th className={cn(th, 'ps-[calc(var(--base)+var(--slot))]')}>Affiliate</th>
                     <th className={th}>Code</th>
                     <th className={th}>Commission</th>
@@ -110,7 +112,7 @@ export function AffiliateTable({
                         key={row.affiliate.id}
                         row={row}
                         ends={!rows[index + 1]?.depth}
-                        className={cn(places, !tree && flat)}
+                        className={places}
                         all={all}
                         actions={actions}
                     />
@@ -123,7 +125,6 @@ export function AffiliateTable({
                             lines,
                             'font-semibold max-xl:border-b-0',
                             places,
-                            !tree && flat,
                             'max-xl:ps-[calc(var(--base)+var(--slot))]',
                         )}
                     >
@@ -133,7 +134,7 @@ export function AffiliateTable({
                             className={cn(
                                 cell,
                                 'border-0 text-left max-xl:col-span-3',
-                                'xl:ps-[calc(var(--base)+var(--slot))]',
+                                besideMarks,
                             )}
                         >
                             {total}
@@ -144,7 +145,13 @@ export function AffiliateTable({
                             label="Waiting"
                             className="border-0"
                         />
-                        <Amounts earnings={sum} side="ready" label="Ready" className="border-0" />
+                        <Amounts
+                            earnings={sum}
+                            side="ready"
+                            label="Ready"
+                            off={off === NOTHING ? undefined : `${off} comes off later payouts`}
+                            className="border-0"
+                        />
                         <Amounts earnings={sum} side="paid" label="Paid out" className="border-0" />
                     </tr>
                 </tfoot>
@@ -172,7 +179,7 @@ function Row({
     actions: AffiliateActions;
 }) {
     const navigate = useNavigate();
-    const { affiliate, depth, below, open } = row;
+    const { affiliate } = row;
     const state = stateWords(affiliate, all);
     const trouble = codeTrouble(affiliate);
     const above = chainAbove(affiliate, all)[0];
@@ -184,14 +191,8 @@ function Row({
     return (
         <tr
             data-affiliate={affiliate.slug}
-            style={{ '--depth': depth } as React.CSSProperties}
-            className={cn(
-                'cursor-pointer hover:bg-hover',
-                lines,
-                className,
-                'max-xl:relative max-xl:ps-[calc(var(--base)+var(--depth)*var(--step)+var(--slot))]',
-                !ends && 'max-xl:border-b-0 xl:[&>td]:border-b-0',
-            )}
+            style={depthOf(row)}
+            className={cn('cursor-pointer hover:bg-hover', treeRow(ends), className)}
             onClick={(event) => {
                 const { target, currentTarget } = event;
                 // Also not from a menu or a question, which are the row's in React alone.
@@ -200,50 +201,16 @@ function Row({
                 void navigate(to);
             }}
         >
-            <td
-                className={cn(
-                    cell,
-                    'max-xl:col-span-2 max-xl:row-start-1 xl:relative xl:max-w-[340px]',
-                    'xl:ps-[calc(var(--base)+var(--depth)*var(--step)+var(--slot))]',
-                )}
-            >
-                <TreeLines row={row} marked={below > 0} />
-                <span className="flex min-w-0 items-center gap-2 max-xl:min-h-9 max-xl:pointer-coarse:min-h-11">
-                    {below > 0 && (
-                        <button
-                            type="button"
-                            aria-expanded={open}
-                            aria-label={`Show those below ${affiliate.name}`}
-                            className="absolute start-[calc(var(--base)+var(--depth)*var(--step))] top-[calc(var(--mid)-12px)] flex size-6 items-center justify-center rounded-sm text-muted-foreground outline-none after:absolute after:-inset-1.5 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:after:-inset-y-2.5 pointer-coarse:after:-start-1 pointer-coarse:after:-end-4"
-                            onClick={() => setBranchOpen(affiliate.id, !open)}
-                        >
-                            <ChevronRightIcon
-                                aria-hidden="true"
-                                className={cn(
-                                    'size-4 transition-transform duration-150 motion-reduce:transition-none',
-                                    open && 'rotate-90',
-                                )}
-                            />
-                        </button>
-                    )}
-                    <Link
-                        {...to}
-                        className="shrink truncate font-semibold hover:underline max-xl:text-[15px]"
-                    >
-                        {affiliate.name}
-                    </Link>
-                    {depth > 0 && above && <span className="sr-only">below {above.name}</span>}
-                    {(state || (below > 0 && !open)) && (
-                        <span className="max-w-[60%] shrink-0 truncate text-xs text-muted-foreground">
-                            {[state, below > 0 && !open && `${below} below`]
-                                .filter(Boolean)
-                                .join(' · ')}
-                        </span>
-                    )}
-                </span>
-            </td>
+            <NameCell row={row} name={affiliate.name} above={above?.name} state={state}>
+                <Link
+                    {...to}
+                    className="shrink truncate font-semibold hover:underline max-xl:text-[15px]"
+                >
+                    {affiliate.name}
+                </Link>
+            </NameCell>
             <td className={cn(cell, 'max-xl:row-start-2')}>
-                <AffiliateCode affiliate={affiliate} />
+                <AffiliateCode affiliate={{ ...affiliate, whose: `${affiliate.name}’s` }} />
                 {trouble && <span className="block text-xs text-destructive">{trouble}</span>}
             </td>
             <td className={cn(cell, 'max-xl:col-span-2 max-xl:row-start-2 xl:max-w-[240px]')}>
@@ -333,11 +300,14 @@ function Amounts({
     earnings,
     side,
     label,
+    off,
     className,
 }: {
     earnings: Earnings;
     side: 'waiting' | 'ready' | 'paid';
     label: string;
+    /* In a sum of several: what comes off for some of them. */
+    off?: string;
     className?: string;
 }) {
     const amounts = amountsOf(earnings, side);
@@ -353,22 +323,28 @@ function Amounts({
                     ready: 'max-xl:row-start-3',
                     paid: 'max-xl:row-start-5',
                 }[side],
-                amounts.length === 0 && wide,
+                amounts.length === 0 && !off && wide,
                 className,
             )}
         >
             <span className={said}>{label} </span>
             {amounts.length === 0 && NOTHING}
             <span>
-                {amounts.map(({ currency, amount }) => (
+                {amounts.map(({ currency, amount, totals }) => (
                     <span
                         key={currency}
                         className="max-xl:not-first:before:content-['_·_'] xl:block"
                     >
                         {amount}
+                        {totals[side] < 0 && (
+                            <span className="text-xs font-normal text-muted-foreground max-xl:before:content-['_'] xl:block">
+                                {COMES_OFF}
+                            </span>
+                        )}
                     </span>
                 ))}
             </span>
+            {off && <span className="block text-xs font-normal text-muted-foreground">{off}</span>}
         </td>
     );
 }

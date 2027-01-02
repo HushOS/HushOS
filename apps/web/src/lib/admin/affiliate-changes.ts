@@ -1,5 +1,5 @@
 import type { AffiliateChange, AffiliateChangeValue } from '@hushos/billing/api';
-import { describeCommission } from '@/lib/billing/growth';
+import { describeCommission } from '@/lib/billing/percent';
 import { formatMoney } from '@/lib/platform/format';
 
 /* The record of changes in words: what was done to an affiliate, and who did it. */
@@ -7,6 +7,11 @@ import { formatMoney } from '@/lib/platform/format';
 const rate = (value: AffiliateChangeValue | null) => describeCommission(value?.bps ?? 0);
 const place = (value: AffiliateChangeValue | null) =>
     value?.parent ? `below ${value.parent.name ?? 'a deleted affiliate'}` : 'directly under HushOS';
+
+const amounts = (sums: Record<string, number> = {}) =>
+    Object.entries(sums)
+        .map(([currency, amount]) => formatMoney(amount, currency))
+        .join(' · ');
 
 export function changeWords({ what, before, after }: AffiliateChange) {
     switch (what) {
@@ -29,9 +34,9 @@ export function changeWords({ what, before, after }: AffiliateChange) {
         case 'removed':
             return 'Deleted';
         case 'paid':
-            return `Paid out ${Object.entries(after?.paid ?? {})
-                .map(([currency, amount]) => formatMoney(amount, currency))
-                .join(' · ')}`;
+            return after?.off
+                ? `Paid out ${amounts(after.paid)}, ${amounts(after.off)} off for refunded orders`
+                : `Paid out ${amounts(after?.paid)}`;
     }
 }
 

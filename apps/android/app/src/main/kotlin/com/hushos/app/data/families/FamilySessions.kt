@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.update
  * change and every check that must agree with it is made under FamilyCopies.LOCK.
  */
 class FamilySessionState internal constructor(val userId: String, before: FamilySessionState? = null) {
+    /* The newest list of families any of them read ("I'm here", Here.kt). */
+    internal val lists = NewestList()
     /* Each family folder route 25 named this session (or a device record kept from an earlier one), lowercase, to its family. */
     val areas = ConcurrentHashMap<String, String>()
     /* The write barrier's hold: each folder an accepted member list named, to every family that named it. */

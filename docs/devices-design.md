@@ -483,7 +483,7 @@ Milestone 3 and the notification parts of milestone 5 are built, on the web, iPh
 
 **Not yet: naming the shared item.** On every client a Shared with you notice names the sender (from the person's checked contacts) but not the item, which needs the share's keys, and on iOS needs them in the extension.
 
-**The core** (`crates/hushos-core/src/account/notifications.rs`) holds what both phones share: the tag, which relay an app may use (`push_relay_usable`: `push.hushos.com` only, or a relay on the developer's computer in a debug build, so a server never chooses where a phone's push token goes), reading `GET /api/notifications/:id` (refused unless it is the event the push named), and the words, the web's `noticeFor`. A sharer is named only from a pin this person verified by words, not one trusted through a family. The fetching stays in each app's own networking, as every other API call does.
+**The core** (`crates/hushos-core/src/account/notifications.rs`) holds what both phones share: the tag, which relay an app may use (`push_relay_usable`: `push.hushos.com` only, or a relay on the developer's computer in a debug build, so a server never chooses where a phone's push token goes), reading `GET /api/notifications/:id` (refused unless it is the event the push named), and the words, the web's `noticeFor`. A sharer is named only from a pin this person verified by words, not one trusted through a family. A stand-in's events need their family as it is now, so the phone also reads route 3 over the same session, never with keys (`docs/families-clients.md`, "The stand-in"). The fetching stays in each app's own networking, as every other API call does.
 
 **iOS.**
 
@@ -495,7 +495,7 @@ Milestone 3 and the notification parts of milestone 5 are built, on the web, iPh
 **Android.**
 
 - `data/PushTokens.kt` sets Firebase up from `BuildConfig.FIREBASE_*` (Gradle properties `hushos.firebase.projectId`, `appId`, `apiKey`, `senderId`; none means no notifications and no Firebase), with `FirebaseInitProvider` removed, FCM auto-init off until the switch, and the `cct` backend removed.
-- `PushService` posts within a 9-second deadline on channels Security (high), Shared with you, Families and Other activity (low, the fallback), `VISIBILITY_PRIVATE`, with a public version reading "New activity in HushOS". It runs in the app's process and reads the settings itself for names.
+- `PushService` posts within a 9-second deadline on channels Security (high), Shared with you, Families and Other activity (low, the fallback), `VISIBILITY_PRIVATE`, with a public version reading "New activity in HushOS". It runs in the app's process and reads the settings itself for names. Notices about one family's stand-in carry a tag, so taking notices down goes by tag and id.
 - The registration is in the encrypted preferences beside the session. `POST_NOTIFICATIONS` is asked from the switch, and once per account by the app itself after a sign-in (`data/platform/PushAsk.kt`).
 
 **Both phones.**

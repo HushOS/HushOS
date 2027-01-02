@@ -207,6 +207,19 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 - In My files, ending is `endMine`; a share made again since is `SharedAgain`.
 - Tests: `FamilySharingTest` (setting, managers' list and End, record and list, re-keys, the recipient's check), `FamilySharesListTest`.
 
+## The stand-in
+
+The rules are in `docs/families-clients.md`, "The stand-in".
+
+- `data/families/Here.kt` (`Here`, `HereFamilies`) holds one act at a time and says "I'm here". `data/families/NewestList.kt` holds the newest list, in the session's `FamilySessionState`, which all its vaults share: the app's, a transfer job's and the Files app's.
+- The acts all go through `DriveViewModel.personCame`: `MainActivity.onStart` when `Foreground.entered` says that the app was away (a rotation isn't), `unlock`, a sign-in by hand (`cameIn`), a tapped notice. The Files app's and the share sheet's unlocks don't come there.
+- Its clock is `elapsedRealtime`: `System.nanoTime` stands still while the phone sleeps, and an act would hold for longer than its ten minutes.
+- `FamiliesModel.readTakeoverAgain` reads the list and the family again after a stop or news. `stopKeys` is the menu's answer to who can stop one, asked only while the family shown has a take-over (`noteStopKeys`).
+- `cameBack` asks for the list anew where `refreshFamilies` reused one from before `Foreground.since`.
+- The session's newest list outlives the screens' model, so `letGo` ends listening to it when the model is cleared.
+- A notice about a stand-in is posted with a tag (`PushNotice.about`), so the next one about the family replaces it.
+- Known limit: on a phone without a screen lock, the screen coming on over HushOS counts as a person.
+
 ## Leaving a family
 
 [The rules](../../../docs/families-clients.md#leaving) are shared. Here:
@@ -675,14 +688,15 @@ Code: `files/ProviderFamilies.kt`.
 ### Loading the roots
 
 - Loads run off the binder thread (`familyLoads`).
-- A load is due when none was made, after 5 min (30 s after a failure), or when `FamilyRootsSignal` moved.
+- A load is due when none was made, after 5 min (30 s after a failure), or when `FamilyRootsSignal` or a shown folder's revocation count moved.
 - Any other vault's sync moves `FamilyRootsSignal`, and notifies the roots URI, when it accepts a family for the first time or publishes a removal (join, leave, removal, fork, refusal).
     - The provider's own sync never moves it, so there is no loop.
 - A load tells Files of changed roots, and of each family whose folders changed (`family:<group>` children).
 - Every family request first `require`s the root, loading again whenever the roots are due (the signal moved, or past their expiry).
     - So a family left in the app is refused before anything is read or written.
     - And a document Files reopens directly sees a read-only root turn writable once the family answers.
-    - A family the last load got no answer about is asked about again, unless the server has only just said nothing (`Silence`): that alone is no answer (`NobodyAnswered`), and never “not in the family”.
+    - A family let go of on this phone is asked about at the next request. Only a load that accepts it opens it: without an answer it stays refused (`Snapshot.letGo`), and nothing kept of it opens by that load's silence.
+    - A family the last load has no root of, because the list was refused or something got no answer, is asked about again, unless the server has only just said nothing (`Silence`): that alone is no answer (`NobodyAnswered`), and never “not in the family”.
 - Refreshing a family's own listing (`family:<group>`) loads the families again (`ProviderFamilies.reload`).
     - A family-root refresh loads in the background with a bounded wait.
 - The provider's own load runs `endFamily` when it confirms a removal, so no save's plaintext outlives the family.

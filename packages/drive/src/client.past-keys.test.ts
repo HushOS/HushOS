@@ -758,6 +758,30 @@ describe('versions of a file whose key has changed', () => {
         expect(await shown()).toEqual([10, 'unchecked']);
     });
 
+    test('are checked anew in a page of the list once the list they are on is another, though they are the same', async () => {
+        const file = await theirs.file(await now(shared.id));
+        const past = await older(theirs, file, editor.userId);
+        await changeKeys();
+        const { client, row } = await listed(file.id);
+        const read = async () => {
+            const page = await client.versionsPage(await row());
+            const version = page.versions.find(({ id }) => id === past.id)!;
+            const says = (await client.checkVersions(page)).get(past.id)!.integrity;
+            return { ...version, says };
+        };
+        const before = await read();
+        expect(before.says).toBe('verified');
+        expect((await read()).checkedOf).toBe(before.checkedOf);
+        await db.execute(
+            `update drive_history_keys set signature = decode(repeat('5a', 64), 'hex') where node_id = '${file.id}'`,
+        );
+        const after = await read();
+        expect(after.signature).toBe(before.signature);
+        expect(after.says).toBe('unchecked');
+        // What was said of it before isn't said of this.
+        expect(after.checkedOf).not.toBe(before.checkedOf);
+    });
+
     test('are on their list on every page, though it comes once, and again when it changed meanwhile', async () => {
         const file = await theirs.file(await now(shared.id));
         for (let i = 0; i < 52; i++) await older(theirs, file, editor.userId);

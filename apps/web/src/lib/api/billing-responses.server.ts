@@ -259,22 +259,6 @@ const affiliate = t.Object({
     stats: affiliateStats,
 });
 
-/* OwnAffiliateView: what the creator's own page shows. */
-const ownAffiliate = t.Object({
-    id: t.String(),
-    name: t.String(),
-    code: t.String(),
-    url: t.String(),
-    percentOff: t.Integer(),
-    duration,
-    durationMonths: t.Nullable(t.Integer()),
-    commissionBps: t.Integer(),
-    live: t.Boolean(),
-    ended: t.Boolean(),
-    hasDiscount: t.Boolean(),
-    stats: affiliateStats,
-});
-
 const rewards = t.Object({
     count: t.Integer(),
     bytes: t.String(),
@@ -282,15 +266,94 @@ const rewards = t.Object({
     capBytes: t.String(),
 });
 
-/* GET /billing/referrals (ReferralSummary): the person's invite, and every creator they run. */
+/* GET /billing/referrals (ReferralSummary): the person's invite. */
 export const referralsResponse = t.Object({
     code: t.String(),
     url: t.String(),
     joined: t.Integer(),
     signup: rewards,
     paid: rewards,
-    affiliates: t.Array(ownAffiliate),
+    affiliates: t.Array(t.Never()),
 });
+
+/* AffiliatePeriods: what came through somebody, and what the reader earned by it, by currency. */
+const figures = t.Object({
+    brought: t.Integer(),
+    orders: t.Integer(),
+    earned: t.Record(t.String(), t.Integer()),
+});
+const periods = t.Object({ week: figures, month: figures, all: figures });
+const affiliateState = t.Union([
+    t.Literal('working'),
+    t.Literal('paused'),
+    t.Literal('held'),
+    t.Literal('removed'),
+]);
+
+/*
+ * GET /billing/my-affiliate (AffiliatePage): an affiliate's own places and whoever is below them.
+ * Never what somebody else is paid or owed, an address, or anything about a customer.
+ */
+export const myAffiliateResponse = t.Object({
+    asOf: t.String(),
+    places: t.Array(
+        t.Object({
+            id: t.String(),
+            name: t.String(),
+            code: t.String(),
+            url: t.String(),
+            percentOff: t.Integer(),
+            duration,
+            durationMonths: t.Nullable(t.Integer()),
+            hasDiscount: t.Boolean(),
+            commissionBps: t.Integer(),
+            earns: t.Boolean(),
+            state: affiliateState,
+            mayBringIn: t.Boolean(),
+            canAdd: t.Boolean(),
+            addedBy: t.Nullable(t.String()),
+            earnings: affiliateStats.properties.earnings,
+            own: periods,
+            elsewhere: t.Nullable(periods),
+            total: periods,
+            people: t.Array(
+                t.Object({
+                    id: t.String(),
+                    parentId: t.String(),
+                    name: t.Nullable(t.String()),
+                    code: t.Nullable(t.String()),
+                    url: t.Nullable(t.String()),
+                    commissionBps: t.Integer(),
+                    earns: t.Boolean(),
+                    keepBps: t.Integer(),
+                    mayBringIn: t.Boolean(),
+                    state: affiliateState,
+                    canChange: t.Boolean(),
+                    canLetAdd: t.Boolean(),
+                    canPause: t.Boolean(),
+                    figures: periods,
+                }),
+            ),
+            invitations: t.Array(
+                t.Object({
+                    id: t.String(),
+                    email: t.String(),
+                    code: t.String(),
+                    commissionBps: t.Integer(),
+                    keepBps: t.Integer(),
+                    mayBringIn: t.Boolean(),
+                    expiresAt: t.String(),
+                }),
+            ),
+        }),
+    ),
+});
+
+/* GET /billing/my-affiliate/here. */
+export const isAffiliateResponse = t.Object({ affiliate: t.Boolean() });
+
+/* PATCH and DELETE /billing/my-affiliate/people/:id. */
+export const personChangedResponse = t.Object({ success: t.Literal(true) });
 
 /* GET /billing/affiliates (AffiliateList): newest first, removed ones too. */
 export const affiliatesResponse = t.Object({ asOf: t.String(), affiliates: t.Array(affiliate) });
@@ -321,11 +384,18 @@ export const affiliateOrdersResponse = t.Object({
             currency: t.String(),
             netAmount: t.Integer(),
             amount: t.Integer(),
-            state: t.Union([t.Literal('waiting'), t.Literal('ready'), t.Literal('paid')]),
+            state: t.Union([
+                t.Literal('waiting'),
+                t.Literal('ready'),
+                t.Literal('disputed'),
+                t.Literal('paid'),
+            ]),
+            due: t.Integer(),
+            refunded: t.Nullable(t.Union([t.Literal('whole'), t.Literal('part')])),
             orderPaidAt: t.String(),
             readyAt: t.String(),
             paidAt: t.Nullable(t.String()),
-            orderRefundedAt: t.Nullable(t.String()),
+            settledAt: t.Nullable(t.String()),
             parts: t.Array(
                 t.Object({
                     affiliateId: t.String(),
@@ -346,6 +416,7 @@ const changeValue = t.Nullable(
         parent: t.Optional(t.Nullable(t.Object({ id: t.String(), name: t.Nullable(t.String()) }))),
         on: t.Optional(t.Boolean()),
         paid: t.Optional(amounts),
+        off: t.Optional(amounts),
     }),
 );
 

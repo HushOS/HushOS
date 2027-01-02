@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
-import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import {
     closeDatabase,
     createTestAccount,
@@ -8,6 +8,7 @@ import {
     createTestIdentity,
     ownFeed,
     resetDatabase,
+    statements,
 } from '../test/helpers';
 import * as signed from '../test/signed';
 import { db } from './client';
@@ -133,6 +134,14 @@ const summary = (outcomes: (drive.TrashOutcome | drive.RestoreOutcome)[]) =>
                   : outcome.status,
         ]),
     );
+/*
+ * Until the test ends, no time passes for a batch, so BATCH_HOLD_MS can't end one on a slow machine:
+ * for tests that count what a batch asks of the database instead of timing it.
+ */
+function stopClock() {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
+    onTestFinished(() => clock.mockRestore());
+}
 
 beforeEach(async () => {
     await resetDatabase();
@@ -345,6 +354,10 @@ describe('a selection to the trash', () => {
 
     // The documented cap (protocol.ts MAX_TRASH_BATCH): what one request may hold the lock for.
     test('takes at most 200 items, each named once; a larger request moves nothing', async () => {
+        stopClock();
+        const lone = await folder(root);
+        const one = await statements(() => trashAll([lone.id]));
+        await restoreAll([lone.id]);
         const many = await folders(root, 200);
         const ids = many.map((node) => node.id);
         await expect(trashAll([...ids, randomUUID()])).rejects.toThrow(RangeError);
@@ -352,9 +365,10 @@ describe('a selection to the trash', () => {
         await expect(trashAll([])).rejects.toThrow(RangeError);
         expect(await trashedCount()).toBe(0);
         const before = await workspaceSeq();
-        const started = performance.now();
-        const outcomes = await trashAll(ids);
-        const took = performance.now() - started;
+        let outcomes: drive.TrashOutcome[] = [];
+        const sent = await statements(async () => (outcomes = await trashAll(ids)));
+        // A statement more for each further item, its walk: what keeps 200 inside the lock's time.
+        expect(sent).toBeLessThanOrEqual(one + ids.length - 1);
         expect(outcomes.every((outcome) => outcome.status === 'trashed')).toBe(true);
         expect(await trashedCount()).toBe(200);
         expect(await workspaceSeq()).toBe(before + 200);
@@ -363,8 +377,6 @@ describe('a selection to the trash', () => {
         const back = await restoreAll(ids);
         expect(back.every((outcome) => outcome.status === 'restored')).toBe(true);
         expect(await trashedCount()).toBe(0);
-        // For the record: how long the most one request may name hold the workspace's lock here.
-        console.info(`trashNodes: ${200} items in ${Math.round(took)} ms`);
     }, 60_000);
 
     test('an id from another workspace is not found, and its node is left alone', async () => {
@@ -621,13 +633,17 @@ describe('a family folder', () => {
 
 describe('Undo', () => {
     test('a deep chain comes back with one walk an item, not one a level', async () => {
-        const levels = 62;
+        stopClock();
+        const lone = await folder(root);
+        await trashOne(lone.id);
+        const one = await statements(() => restoreAll([lone.id]));
+        const levels = 12;
         const chain: Folder[] = [];
         for (let parent = root; chain.length < levels;) {
             parent = await folder(parent);
             chain.push(parent);
         }
-        const leaves = await folders(chain.at(-1)!, drive.MAX_NODE_BATCH - levels);
+        const leaves = await folders(chain.at(-1)!, 8);
         // Each in the trash on its own: what is at the bottom first, then every folder from the
         // deepest up, so each waits on every folder above it.
         expect(
@@ -638,9 +654,8 @@ describe('Undo', () => {
         for (const node of [...chain].reverse())
             expect((await trashOne(node.id)).status).toBe('ok');
         const asked = [...leaves, ...[...chain].reverse()].map((node) => node.id);
-        const started = performance.now();
-        const outcomes = await restoreAll(asked);
-        const took = performance.now() - started;
+        let outcomes: drive.RestoreOutcome[] = [];
+        const sent = await statements(async () => (outcomes = await restoreAll(asked)));
         expect(outcomes.every((outcome) => outcome.status === 'restored')).toBe(true);
         // Top down: each folder before the one inside it, the deepest before what is in it.
         const seqOf = new Map(
@@ -653,12 +668,10 @@ describe('Undo', () => {
             expect(seqOf.get(chain[level - 1]!.id)!).toBeLessThan(seqOf.get(chain[level]!.id)!);
         for (const leaf of leaves)
             expect(seqOf.get(chain.at(-1)!.id)!).toBeLessThan(seqOf.get(leaf.id)!);
-        // A walk a level for each waiting item is thousands of walks: seconds, not this.
-        expect(took).toBeLessThan(drive.BATCH_HOLD_MS);
-        console.info(
-            `restoreNodes: ${levels}-level chain and ${leaves.length} below it in ${Math.round(took)} ms`,
-        );
-    }, 120_000);
+        // A statement more for each further item, its walk. One a level for each that waits would be
+        // thousands for the most one request may name, and seconds under the lock.
+        expect(sent).toBeLessThanOrEqual(one + asked.length - 1);
+    });
 
     test('puts back what it can, says why not for the rest, and waits for a folder in the same request', async () => {
         const [a, notTrashed, removed, outer, first, lone] = await folders(root, 6);

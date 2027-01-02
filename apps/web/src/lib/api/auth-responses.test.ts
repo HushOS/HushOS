@@ -312,6 +312,7 @@ const cases: Record<string, Case> = {
                     quotaBytes: '10995116277760000',
                     usedBytes: '2147483648',
                     filesBytes: '1073741824',
+                    versionsMakeRoom: true,
                     reservedBytes: '0',
                     availableBytes: '10995114130276352',
                     pool: { groupId: userId, name: 'The Lovelaces' },

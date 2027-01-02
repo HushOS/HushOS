@@ -57,10 +57,11 @@ const server = vi.hoisted(() => ({
     versions: [] as { id: string; current: boolean; mayDelete: boolean }[],
     // Versions that refuse to go (the server answered an error for them).
     stuck: new Set<string>(),
+    /* How often another version became the file's. */
+    changes: 0,
     /* This account isn't told of every version any more. */
     untold: false,
     discarded: [] as string[],
-    whileCurrent: [] as (string | undefined)[],
     // A server from before held deletes: its 501 `unsupported` for a Drive route it doesn't
     // define, or an older one's bare 404 (not the route's own "no such version").
     fromBefore: null as { status: 404 | 501; code: string } | null,
@@ -84,23 +85,35 @@ vi.mock('@/lib/drive/drive', () => ({
         // Checked as they are saved, which is what the copy is signed by.
         checkNow: async (nodes: { id: string }[]) => new Map(nodes.map(({ id }) => [id, NOW])),
         versionsNow: async () => (server.untold ? null : server.versions),
+        historyNow: async () =>
+            server.untold
+                ? null
+                : {
+                      currentVersionId: server.versions.find((v) => v.current)?.id ?? null,
+                      versionChanges: server.changes,
+                      alone: server.versions.length === 1,
+                  },
         removeUnsharedCopy: async (...asked: unknown[]) => {
             server.removed.push(asked);
             return server.removal;
         },
-        discardVersion: async (_node: unknown, id: string, whileCurrent?: string) => {
-            server.discarded.push(id);
-            server.whileCurrent.push(whileCurrent);
+        discardHistory: async (
+            _node: unknown,
+            currentId: string,
+            seen: { versionChanges: number },
+        ) => {
+            server.discarded.push(currentId);
             if (server.fromBefore)
                 throw Object.assign(new Error('Please try again.'), server.fromBefore);
             server.onDiscard?.();
-            // As the server does: refused stale once `whileCurrent` isn't current (checked under the
-            // file's lock), the current version is never deleted, a stuck one refuses.
-            if (whileCurrent && server.versions.find((v) => v.current)?.id !== whileCurrent)
+            // As the server does: refused stale once `currentId` isn't current, all of them or none.
+            if (
+                server.versions.find((v) => v.current)?.id !== currentId ||
+                server.changes !== seen.versionChanges
+            )
                 throw Object.assign(new Error('stale'), { code: 'stale' });
-            if (server.stuck.has(id) || server.versions.find((v) => v.id === id)?.current)
-                throw new Error('refused');
-            server.versions = server.versions.filter((version) => version.id !== id);
+            if (server.versions.some((v) => server.stuck.has(v.id))) throw new Error('refused');
+            server.versions = server.versions.filter((version) => version.current);
         },
     }),
 }));
@@ -212,6 +225,7 @@ const job = (node: DriveNode, mode: 'copy' | 'replace', signal = new AbortContro
     node,
     mode,
     startedFrom: 'v-original',
+    counted: 0,
     signal,
     allowed,
 });
@@ -225,6 +239,7 @@ beforeEach(() => {
     // Publishing the cleaned version makes it the file's current one, in the listing and the list.
     run.version.mockImplementation(async () => {
         server.children = [photo('IMG.jpg', null, 'v-clean')];
+        server.changes += 1;
         server.versions = [
             { id: 'v-clean', current: true, mayDelete: true },
             ...server.versions.map((v) => ({ ...v, current: false })),
@@ -239,11 +254,11 @@ beforeEach(() => {
     gate.hold = false;
     server.children = [photo('IMG.jpg')];
     server.versions = versions('v-original');
+    server.changes = 0;
     server.stuck = new Set();
     server.discarded = [];
     server.onDiscard = null;
     server.untold = false;
-    server.whileCurrent = [];
     server.fromBefore = null;
     server.removed = [];
     server.removal = 'gone';
@@ -543,7 +558,7 @@ describe('replace and delete the original', () => {
             mime: 'image/jpeg',
             sources: [{ node: { ...source, integrity: NOW }, source: 'drive' }],
         });
-        expect(server.discarded.sort()).toEqual(['v-older', 'v-original']);
+        expect(server.discarded).toEqual(['v-clean']);
         expect(server.versions).toMatchObject([{ id: 'v-clean', current: true }]);
         expect(cleaned.node.id).toBe(source.id);
         expect(cleaned.versionId).toBe('v-clean');
@@ -587,6 +602,16 @@ describe('replace and delete the original', () => {
         expect(server.discarded).toEqual([]);
     });
 
+    test('a version saved and put back over while the question was up keeps them all, and nothing is shared', async () => {
+        server.versions = versions('v-original', 'v-theirs');
+        server.changes = 2;
+        await expect(
+            cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'replace')),
+        ).rejects.toThrow(PURGE_INCOMPLETE('IMG.jpg'));
+        expect(server.discarded).toEqual([]);
+        expect(server.versions).toHaveLength(3);
+    });
+
     test('an earlier version that won’t go stops it: nothing is shared', async () => {
         server.versions = versions('v-original');
         server.stuck.add('v-original');
@@ -601,7 +626,7 @@ describe('replace and delete the original', () => {
         await expect(
             cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'replace')),
         ).rejects.toThrow(PURGE_INCOMPLETE('IMG.jpg'));
-        expect(server.discarded).toEqual(['v-original']);
+        expect(server.discarded).toEqual(['v-clean']);
     });
 
     test('someone else’s version since: nothing replaced, nothing deleted', async () => {
@@ -613,33 +638,27 @@ describe('replace and delete the original', () => {
         expect(server.discarded).toEqual([]);
     });
 
-    test('deleting stops at the first version the server refuses as stale: someone saved since', async () => {
+    test('someone saved as it was asked: refused as stale, nothing deleted or shared', async () => {
         server.versions = versions('v-a', 'v-b', 'v-c');
-        let deletions = 0;
-        // Between the first deletion and the second, another device saves: theirs is current.
         server.onDiscard = () => {
-            if (++deletions === 2)
-                server.versions = [
-                    { id: 'v-theirs', current: true, mayDelete: true },
-                    ...server.versions.map((version) => ({ ...version, current: false })),
-                ];
+            server.versions = [
+                { id: 'v-theirs', current: true, mayDelete: true },
+                ...server.versions.map((version) => ({ ...version, current: false })),
+            ];
         };
         await expect(
             cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'replace')),
         ).rejects.toThrow(PURGE_INCOMPLETE('IMG.jpg'));
-        // Each delete named the cleaned version; the second was refused stale, and nothing after it
-        // was asked for.
-        expect(server.whileCurrent.every((id) => id === 'v-clean')).toBe(true);
-        expect(server.discarded).toHaveLength(2);
-        expect(server.versions.map((version) => version.id)).toContain(server.discarded[1]);
-        expect(server.versions).toHaveLength(4);
+        // It named the cleaned version, once.
+        expect(server.discarded).toEqual(['v-clean']);
+        expect(server.versions).toHaveLength(5);
     });
 
     test.each([
         { status: 501, code: 'unsupported' },
         { status: 404, code: 'unavailable' },
     ] as const)(
-        'a server from before held deletes ($status): nothing deleted or shared, and it says why',
+        'a server from before that delete ($status): nothing deleted or shared, and it says why',
         async (answer) => {
             server.versions = versions('v-a', 'v-b');
             server.fromBefore = answer;
@@ -651,7 +670,7 @@ describe('replace and delete the original', () => {
         },
     );
 
-    test('a sign-out while it deletes stops before the next deletion, and asks nothing after it', async () => {
+    test('a sign-out while it deletes: nothing is asked after it', async () => {
         server.versions = versions('v-original', 'v-older');
         server.onDiscard = () => (session.signedIn = false);
         const asked = vi.spyOn(QueryClient.prototype, 'fetchQuery');
@@ -663,7 +682,7 @@ describe('replace and delete the original', () => {
         expect(asked).toHaveBeenCalledTimes(1);
     });
 
-    test('a sheet closed while it deletes stops before the next deletion, and nothing is shared', async () => {
+    test('a sheet closed while it deletes: nothing is shared', async () => {
         const stop = new AbortController();
         server.versions = versions('v-original', 'v-older');
         server.onDiscard = () => stop.abort();

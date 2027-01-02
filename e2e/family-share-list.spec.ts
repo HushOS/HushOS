@@ -191,7 +191,6 @@ test.describe.serial('a family folder’s list of shares written while the manag
         });
         await waitForRotation(maya.page, before, 240_000);
         await expect(maya.page.locator('[data-key-change="stopped"]')).toHaveCount(0);
-        await maya.page.screenshot({ path: test.info().outputPath('01-maya-finished.png') });
         // Ana's share is sealed again under the new key; Sam's to Lee, which Maya's device never
         // saw listed while he was in the family, end with the old one.
         await expect

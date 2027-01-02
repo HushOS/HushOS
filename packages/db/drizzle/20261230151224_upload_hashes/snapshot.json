@@ -1,0 +1,230 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "b8b905ac-7d92-41d9-9306-2d42b929773e",
+    "prevIds": ["5c10f9f1-8095-42d9-9da0-3b9579995cd2"],
+    "footprints": [
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "drive_upload_hashes"],
+            "writes": [
+                "s|tbl|public.drive_upload_hashes",
+                "n|tbl|public.drive_upload_hashes",
+                "e|tbl|public.drive_upload_hashes",
+                "n|rel|public.drive_upload_hashes",
+                "n|type|public.drive_upload_hashes",
+                "n|rel|public.drive_upload_hashes_pkey"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_uploads", "part_check"],
+            "writes": [
+                "s|col|public.drive_uploads.part_check",
+                "n|col|public.drive_uploads.part_check",
+                "e|col|public.drive_uploads.part_check"
+            ],
+            "reads": ["n|tbl|public.drive_uploads", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_uploads", "hashed_parts"],
+            "writes": [
+                "s|col|public.drive_uploads.hashed_parts",
+                "n|col|public.drive_uploads.hashed_parts",
+                "e|col|public.drive_uploads.hashed_parts"
+            ],
+            "reads": ["n|tbl|public.drive_uploads", "n|sch|public"]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "drive_upload_hashes"],
+            "writes": [
+                "s|fk|public.drive_upload_hashes.drive_upload_hashes_upload_id_drive_uploads_id_fkey",
+                "n|fk|public.drive_upload_hashes.drive_upload_hashes_upload_id_drive_uploads_id_fkey",
+                "e|fk|public.drive_upload_hashes.drive_upload_hashes_upload_id_drive_uploads_id_fkey",
+                "n|con|public.drive_upload_hashes.drive_upload_hashes_upload_id_drive_uploads_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_upload_hashes",
+                "n|sch|public",
+                "n|tbl|public.drive_uploads",
+                "n|sch|public",
+                "n|col|public.drive_upload_hashes.upload_id",
+                "n|col|public.drive_uploads.id",
+                "e|uniqueness|public.drive_uploads.id"
+            ]
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "drive_uploads"],
+            "writes": [
+                "s|ck|public.drive_uploads.drive_uploads_part_check_valid",
+                "n|ck|public.drive_uploads.drive_uploads_part_check_valid",
+                "e|ck|public.drive_uploads.drive_uploads_part_check_valid",
+                "n|con|public.drive_uploads.drive_uploads_part_check_valid"
+            ],
+            "reads": [
+                "n|tbl|public.drive_uploads",
+                "n|sch|public",
+                "n|col|public.drive_uploads.part_check"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "drive_upload_hashes",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_upload_hashes",
+                "name": "upload_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_upload_hashes",
+                "name": "part",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_upload_hashes",
+                "name": "hash",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_upload_hashes",
+                "name": "md5",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "part_check",
+                "type": "text",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "hashed_parts",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "0",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_upload_hashes",
+                "name": "drive_upload_hashes_upload_id_drive_uploads_id_fkey",
+                "nameExplicit": false,
+                "columns": ["upload_id"],
+                "schemaTo": "public",
+                "tableTo": "drive_uploads",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_upload_hashes",
+                "name": "drive_upload_hashes_pkey",
+                "columns": ["upload_id", "part"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_upload_hashes",
+                "name": "drive_upload_hashes_valid",
+                "value": "\"part\" >= 1 and octet_length(\"hash\") = 32 and (\"md5\" is null or octet_length(\"md5\") = 16)",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "drive_uploads_part_check_valid",
+                "value": "\"part_check\" is null or \"part_check\" in ('sha256-checksum', 'sha256-payload', 'md5', 'off')",
+                "entityType": "checks"
+            }
+        }
+    ]
+}

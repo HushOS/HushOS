@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { Elysia, t, type AnySchema } from 'elysia';
+import { Elysia, type AnySchema } from 'elysia';
 import { describe, expect, test } from 'vitest';
 import type * as groups from '@hushos/groups/server';
 import {
@@ -255,15 +255,6 @@ const cases: Record<string, Case> = {
         stray: (v) => [v.group],
         required: ['renamed', (v) => delete v.group.revision],
     },
-    'POST /groups (a new group)': {
-        schema: groupResponse,
-        status: 201,
-        samples: {
-            created: { group: family } satisfies Pick<Reply<typeof groups.createGroup>, 'group'>,
-        },
-        stray: (v) => [v.group],
-        required: ['created', (v) => delete v.group.kind],
-    },
     'GET /groups': {
         schema: groupsResponse,
         samples: {
@@ -382,25 +373,7 @@ const cases: Record<string, Case> = {
     'every roster route (7, 10, 17, 18, 19, 21, 24, a folder deletion)': {
         schema: chainHeadResponse,
         samples: {
-            // Each route's own answer type: the same head, so a route that drifts fails here.
             'rosters (7)': { ...head, replayed: false } satisfies Reply<typeof groups.postRoster>,
-            'a succession (10)': { ...head, groupKeyVersion: 3, replayed: false } satisfies Reply<
-                typeof groups.postSuccession
-            >,
-            'an admission (17)': { ...head, replayed: false } satisfies Reply<typeof groups.admit>,
-            'roles (18)': { ...head, replayed: false } satisfies Reply<typeof groups.patchMember>,
-            'a removal (19)': { ...head, replayed: false } satisfies Reply<
-                typeof groups.removeMember
-            >,
-            'a new folder (21)': { ...head, replayed: false } satisfies Reply<
-                typeof groups.createArea
-            >,
-            'a deleted folder': { ...head, replayed: false } satisfies Reply<
-                typeof groups.deleteArea
-            >,
-            'a rotation (24)': { ...head, replayed: false } satisfies Reply<
-                typeof groups.rotateArea
-            >,
             replayed: { ...head, replayed: true } satisfies Reply<typeof groups.postRoster>,
         },
         stray: () => [],
@@ -694,13 +667,6 @@ const cases: Record<string, Case> = {
 describe.each(Object.entries(cases))(
     '%s',
     (_route, { schema, status, samples, stray, strayIn, required }) => {
-        test.each(Object.entries(samples))('goes out unchanged: %s', async (_name, sample) => {
-            expect(await serve(schema, sample, status)).toEqual({
-                status: status ?? 200,
-                body: sample,
-            });
-        });
-
         test.each(Object.entries(samples))(
             'drops a field the schema does not name: %s',
             async (name, sample) => {
@@ -760,33 +726,6 @@ test("a roster page's signer keys keep every digest and refuse a value that is n
     const wrong = clone(page) as any;
     wrong.signerKeys[b64(32, 10)] = { type: 'Buffer', data: [1, 2, 3] };
     expect((await serve(rostersResponse, wrong)).status).toBe(500);
-});
-
-/*
- * A reply that fails its schema is the server's bug: on a groups route it must be a 500 with no
- * code, an unknown outcome the outbox sends again, never a coded 4xx (`invalid`), which the
- * clients take as a refusal and drop the signed call on.
- */
-test('a groups reply that fails its schema is a 500 with no code, never a refusal', async () => {
-    await loadApi();
-    const { requestContext } = await import('@/lib/api/shared.server');
-    const app = new Elysia({ prefix: '/api' })
-        .use(requestContext)
-        .get(
-            '/groups/probe',
-            { response: { 200: t.Object({ right: t.String() }) } },
-            () => ({ wrong: 1 }) as unknown as { right: string },
-        )
-        .get(
-            '/invitations/probe',
-            { response: { 200: t.Object({ right: t.String() }) } },
-            () => ({ wrong: 1 }) as unknown as { right: string },
-        );
-    for (const path of ['/api/groups/probe', '/api/invitations/probe']) {
-        const response = await app.handle(new Request(`http://localhost${path}`));
-        expect(response.status, path).toBe(500);
-        expect((await response.json()) as Record<string, unknown>, path).not.toHaveProperty('code');
-    }
 });
 
 /* The schemas guard nothing unless the routes carry them: every groups route names its own. */

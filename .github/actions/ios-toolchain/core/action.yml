@@ -1,0 +1,52 @@
+name: The built core for an Apple platform
+description: >-
+    The Rust core and its Swift (apps/ios/scripts/build-core.sh) for one slice, built without the release
+    build's slow last step: from the cache, as most changes leave the crates alone, or else built here.
+    Run after ios-toolchain.
+
+inputs:
+    slice:
+        description: What build-core.sh calls it, ios-sim or macos.
+        required: true
+    keep:
+        description: true to save what was built, in one job for each slice. The crates it depends on are saved on a push to main alone.
+        default: 'false'
+
+runs:
+    using: composite
+    steps:
+        - name: What the core is built with
+          id: with
+          shell: bash
+          run: echo "tools=rust-$(rustc --version | cut -d' ' -f2)-xcode-$(xcodebuild -version | awk '/Build/ { print $3 }')" >> "$GITHUB_OUTPUT"
+        # Some 12 MB. The key names all that goes into it; a changed profile (`env` below) needs a new name here.
+        - name: Restore the built core
+          id: core
+          uses: actions/cache/restore@v6
+          with:
+              path: |
+                  apps/ios/Packages/HushOSCore/Sources
+                  apps/ios/Packages/HushOSCore/HushOSNative.xcframework
+              key: apple-core-no-lto-${{ inputs.slice }}-${{ steps.with.outputs.tools }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**', 'crates/**', '!crates/hushos-push/**', '!crates/hushos-core/fuzz/**', 'apps/ios/scripts/build-core.sh') }}
+        # Shared, where the action's own key would name the job.
+        - uses: Swatinem/rust-cache@v2
+          if: steps.core.outputs.cache-hit != 'true'
+          with:
+              shared-key: apple-core-${{ inputs.slice }}
+              save-if: ${{ inputs.keep == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        - name: Build the Rust crates
+          if: steps.core.outputs.cache-hit != 'true'
+          shell: bash
+          env:
+              CARGO_PROFILE_RELEASE_LTO: 'off'
+              CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+              SLICE: ${{ inputs.slice }}
+          run: apps/ios/scripts/build-core.sh "$SLICE"
+        - name: Save the built core
+          if: steps.core.outputs.cache-hit != 'true' && inputs.keep == 'true'
+          uses: actions/cache/save@v6
+          with:
+              path: |
+                  apps/ios/Packages/HushOSCore/Sources
+                  apps/ios/Packages/HushOSCore/HushOSNative.xcframework
+              key: ${{ steps.core.outputs.cache-primary-key }}
