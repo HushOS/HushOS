@@ -225,9 +225,20 @@ data class TransferItem(
     val size: Long? = null,
     /* An upload into somebody else's drive (FailedTransfer.intoShare): sent again only when the person presses it. */
     val intoShare: Boolean = false,
+    /* What of a paste didn't fit, and where it was for (`DriveViewModel.pasteAgain`). */
+    val unpasted: Unpasted? = null,
 ) {
     /* Refused for want of room: the sheet offers Make room, not Retry. */
     val noRoom: Boolean get() = failed && com.hushos.app.data.TransferQueue.isNoRoom(message)
+}
+
+/* One item of a paste that didn't fit: as what, where, in which session, and what of it was made by then. */
+class Unpasted(val item: Opened, val folder: String, val cut: Boolean, val from: Vault?) {
+    val begun = com.hushos.app.data.vault.PasteBegun()
+    /* What it is called there, once that was decided. */
+    @Volatile var name: String? = null
+    /* Into somebody else's drive, as an upload's `intoShare`. */
+    @Volatile var intoShare = false
 }
 
 /* A family folder's tag list as this phone has it: being read, read, or not opened (its words). */
@@ -242,7 +253,7 @@ sealed interface FamilyTags {
  * is this phone's only; nothing can be opened, picked or changed through it. It goes when the real row is drawn, or when
  * the write fails (the alert says why, or the transfer panel's failed row).
  */
-data class PendingRow(val key: String, val parent: String, val name: String, val folder: Boolean, val node: String? = null)
+data class PendingRow(val key: String, val parent: String, val name: String, val folder: Boolean, val node: String? = null, val makingRoom: Boolean = false)
 
 /*
  * The drawn folders a batch of landed jobs changed beyond what the feed's pull redraws. A job's own folder (`into`): a new
@@ -1194,7 +1205,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 val newlyLanded = infos.filter { it.state == androidx.work.WorkInfo.State.SUCCEEDED && landed.add(it.id) }
                 _state.update { it.copy(queued = items) }
                 if (owner != null && vault === owner) {
-                    retired(pendingUploads.follow(mine, nameOf))
+                    retired(pendingUploads.follow(mine, nameOf, rooms))
                     // A failed or cancelled job's span ends here at the latest (another device's removal from a family cancels it too).
                     for (info in mine) if (info.state == androidx.work.WorkInfo.State.FAILED || info.state == androidx.work.WorkInfo.State.CANCELLED) {
                         WriteMarks.ended(WriteMarks.UPLOAD, if (info.state == androidx.work.WorkInfo.State.FAILED) "failed" else "cancelled", info.id.toString())
@@ -2102,7 +2113,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         s.copy(transfers = s.transfers.map { if (it.id == id) it.copy(fraction = fraction, name = name ?: it.name) else it })
     }
 
-    private fun finish(id: String, failed: Boolean = false, message: String? = null, retry: (() -> Unit)? = null) {
+    private fun finish(id: String, failed: Boolean = false, message: String? = null, unpasted: Unpasted? = null, retry: (() -> Unit)? = null) {
+        // Of a paste only what didn't fit goes again: after any other failure, no answer above all, it may have been made.
+        val left = unpasted?.takeIf { failed && com.hushos.app.data.TransferQueue.isNoRoom(message) }
         _state.update { s ->
             s.copy(transfers = s.transfers.map {
                 if (it.id != id) it
@@ -2110,7 +2123,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     done = true, failed = failed, fraction = if (failed) it.fraction else 1f,
                     message = if (failed) message ?: "The transfer failed." else null,
                     dismiss = if (failed) ({ drop(id) }) else null,
-                    retry = if (failed) retry else null,
+                    retry = if (failed) retry ?: left?.let { { pasteAgain(setOf(id)) } } else null,
+                    unpasted = left, intoShare = left?.intoShare ?: it.intoShare,
                 )
             })
         }
@@ -4806,10 +4820,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private val afterMs = 10_000L
 
     /* What didn't fit as room was asked for, and still waits, goes again. Never by itself into somebody else's drive. */
-    private fun roomMade(waiting: Set<String>) = noRoom(waiting).filter { !it.intoShare }.forEach { it.retry?.invoke() }
+    private fun roomMade(waiting: Set<String>) = goAgain(noRoom(waiting).filter { !it.intoShare })
 
     /* The same, pressed: nothing is deleted for it, and all of them go. */
-    fun sendAgain(waiting: Set<String>) = noRoom(waiting).forEach { it.retry?.invoke() }
+    fun sendAgain(waiting: Set<String>) = goAgain(noRoom(waiting))
+
+    /* What was left of a paste goes one after the other, as it was pasted: one Cancel ends it. */
+    private fun goAgain(rows: List<TransferItem>) {
+        val (pasted, others) = rows.partition { it.unpasted != null }
+        others.forEach { it.retry?.invoke() }
+        pasteAgain(pasted.mapTo(HashSet()) { it.id })
+    }
 
     private fun noRoom(ids: Set<String>) = state.value.let { it.queued + it.transfers }.filter { it.noRoom && it.id in ids }
 
@@ -4944,14 +4965,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * at any moment. What was copied by then stays. It holds up nothing else meanwhile, unlike `write`: it may wait for hours. Whether
      * the paste goes on.
      */
-    private suspend fun copyHere(name: String, folder: String, room: com.hushos.app.data.transfers.RoomWait, block: (Vault) -> Unit): Boolean {
-        val ticket = begin("copy", name, cancel = room::end)
+    private suspend fun copyHere(what: Unpasted, room: com.hushos.app.data.transfers.RoomWait, name: (Vault) -> Unit): Boolean {
+        val folder = what.folder
+        val ticket = begin("copy", what.item.name, cancel = room::end)
         room.making = { now -> _state.update { s -> s.copy(transfers = s.transfers.map { if (it.id == ticket) it.copy(makingRoom = now) else it }) } }
         var reason: String? = null
         var stopped = false
         val from = vault
-        val ok = writing(folder, { reason = it }) { vault -> try { block(vault) } catch (ended: com.hushos.app.data.transfers.RoomWaitEnded) { stopped = true; throw ended } }
-        if (!stopped) { finish(ticket, failed = !ok, message = reason); return true }
+        val ok = writing(folder, { reason = it }) { vault ->
+            name(vault)
+            try { vault.copy(what.item.id, folder, what.name, room = room, begun = what.begun) } catch (ended: com.hushos.app.data.transfers.RoomWaitEnded) { stopped = true; throw ended }
+        }
+        if (!stopped) { finish(ticket, failed = !ok, message = reason, unpasted = what); return true }
         // Said at once; what was copied by then is listed after, as a write's is, and only where it was copied.
         drop(ticket)
         tidyFinished()
@@ -4967,41 +4992,74 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         _state.update { it.copy(clipboard = null) }
         // What is already here stays as it is; only the rest comes over.
         val items = all.filter { it.node.parentId != folder }
-        val targetWorkspace = io { it.item(folder)?.node?.workspaceId } ?: items.first().node.workspaceId
-        // Named together, by what is there before the first lands: a photo and its video keep one name.
-        var names: List<String>? = null
-        fun nameOf(index: Int, vault: Vault) = (names ?: vault.copyNames(items.map { it.name }, folder).also { names = it })[index]
         val from = vault
+        pasting { room -> pasteInto(folder, items.map { Unpasted(it, folder, cut, from) }, room) }
+    }
+
+    /*
+     * What didn't fit of a paste goes on, into the folder it was for. Its rows go as it begins, so that pressed twice it goes once, and
+     * what still doesn't fit has a row again.
+     */
+    private fun pasteAgain(ids: Set<String>) {
+        val rows = state.value.transfers.filter { it.id in ids && it.failed }.mapNotNull { row -> row.unpasted?.let { row.id to it } }
+        if (rows.isEmpty()) return
+        val gone = rows.mapTo(HashSet()) { it.first }
+        removeTransfers { it.id in gone }
+        viewModelScope.launch {
+            pasting { room -> for ((folder, left) in rows.map { it.second }.groupBy { it.folder }) if (!pasteInto(folder, left, room)) break }
+        }
+    }
+
+    /* This model going ends a paste's wait too. */
+    private suspend fun pasting(block: suspend (com.hushos.app.data.transfers.RoomWait) -> Unit) {
         val room = com.hushos.app.data.transfers.RoomWait()
-        // This model going ends a wait too.
         val leaves = viewModelScope.launch { try { kotlinx.coroutines.awaitCancellation() } finally { room.end() } }
-        try {
-            for ((index, item) in items.withIndex()) {
-                // Locked or signed out during a wait: the rest isn't the next session's to paste.
-                if (vault !== from) return@launch
-                val sameDrive = item.node.workspaceId == targetWorkspace
-                if (cut && sameDrive) { move(item, folder).join(); continue }
-                // A cut into or out of someone's share is refused before anything is read: Copy is the route there.
-                if (cut && io({}) { it.mayMove(item.id, folder, item.node.workspaceId) } == false) { notify(com.hushos.app.data.vault.SHARE_MOVE_REFUSED); continue }
-                if (sameDrive) {
-                    if (copyHere(item.name, folder, room) { it.copy(item.id, folder, nameOf(index, it), room = room) }) continue
-                    return@launch
-                }
-                val ticket = begin("copy", item.name)
-                var reason: String? = null
-                if (cut) {
-                    // Between one's own files and a family folder: one server step per file (`moveOf`), never a copy then a trash.
-                    val ok = write(folder, { reason = it }) { vault -> vault.moveAcross(item.id, folder, item.node.workspaceId) { fraction -> progress(ticket, fraction) } }
-                    finish(ticket, failed = !ok, message = reason)
-                    if (ok) _state.update { s -> s.copy(recents = s.recents.filter { it.id != item.id }, latest = s.latest.filter { it.id != item.id }) }
-                    item.node.parentId?.let { refresh(it) }
-                } else {
-                    // Across drives (into a shared folder) the object is fetched and uploaded again.
-                    val ok = write(folder, { reason = it }) { vault -> vault.copyAcross(item.id, folder, nameOf(index, vault)) { fraction -> progress(ticket, fraction) } }
-                    finish(ticket, failed = !ok, message = reason)
-                }
+        try { block(room) } finally { leaves.cancel() }
+    }
+
+    /* `items`, all for one folder, one after the other. Whether whatever comes after them goes on. */
+    private suspend fun pasteInto(folder: String, items: List<Unpasted>, room: com.hushos.app.data.transfers.RoomWait): Boolean {
+        if (items.isEmpty() || vault !== items.first().from) return false
+        val targetWorkspace = io { it.item(folder)?.node?.workspaceId } ?: items.first().item.node.workspaceId
+        val share = vault?.ownPlace(targetWorkspace) == false
+        items.forEach { it.intoShare = share }
+        // Named together, by what is there before the first lands: a photo and its video keep one name. One that goes again keeps its name.
+        var named = false
+        fun name(vault: Vault) {
+            if (named) return
+            vault.copyNames(items.map { it.name ?: it.item.name }, folder).forEachIndexed { at, name -> items[at].name = name }
+            named = true
+        }
+        for (left in items) {
+            // Locked or signed out during a wait: the rest isn't the next session's to paste.
+            if (vault !== left.from) return false
+            val (item, cut) = left.item to left.cut
+            val sameDrive = item.node.workspaceId == targetWorkspace
+            if (cut && sameDrive) { move(item, folder).join(); continue }
+            // A cut into or out of someone's share is refused before anything is read: Copy is the route there.
+            if (cut && io({}) { it.mayMove(item.id, folder, item.node.workspaceId) } == false) { notify(com.hushos.app.data.vault.SHARE_MOVE_REFUSED); continue }
+            if (sameDrive) {
+                if (copyHere(left, room, ::name)) continue
+                return false
             }
-        } finally { leaves.cancel() }
+            val ticket = begin("copy", item.name)
+            var reason: String? = null
+            if (cut) {
+                // Between one's own files and a family folder: one server step per file (`moveOf`), never a copy then a trash.
+                val ok = write(folder, { reason = it }) { vault -> vault.moveAcross(item.id, folder, item.node.workspaceId, left.begun) { fraction -> progress(ticket, fraction) } }
+                finish(ticket, failed = !ok, message = reason, unpasted = left)
+                if (ok) _state.update { s -> s.copy(recents = s.recents.filter { it.id != item.id }, latest = s.latest.filter { it.id != item.id }) }
+                item.node.parentId?.let { refresh(it) }
+            } else {
+                // Across drives (into a shared folder) the object is fetched and uploaded again.
+                val ok = write(folder, { reason = it }) { vault ->
+                    name(vault)
+                    vault.copyAcross(item.id, folder, left.name, begun = left.begun) { fraction -> progress(ticket, fraction) }
+                }
+                finish(ticket, failed = !ok, message = reason, unpasted = left)
+            }
+        }
+        return true
     }
 
     fun trashAll(items: List<Opened>) = viewModelScope.launch { trashBatch(items) }

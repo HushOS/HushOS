@@ -2031,8 +2031,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * is re-sealed. Without the trust set nothing is copied. What in a folder doesn't open here is left out and said
      * (CopiedInPart), the rest copied.
      */
-    fun copyAcross(id: String, parentId: String, name: String? = null, trust: Trust? = null, progress: (Float) -> Unit = {}): Opened =
-        leavingOut { left -> acrossInside(id, parentId, name, trust, left, progress) }
+    fun copyAcross(id: String, parentId: String, name: String? = null, trust: Trust? = null, begun: PasteBegun = PasteBegun(), progress: (Float) -> Unit = {}): Opened =
+        leavingOut { left -> acrossInside(id, parentId, name, trust, left, begun, progress) }
 
     /* A copy that counts what in its folders didn't open here; any says so once the rest is copied. */
     private fun leavingOut(copy: (left: () -> Unit) -> Opened): Opened {
@@ -2046,7 +2046,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private fun contentOpens(item: Opened): Boolean = item.isFolder || item.node.currentVersion == null ||
         try { openVersion(item); true } catch (_: com.hushos.core.CoreException) { false }
 
-    private fun acrossInside(id: String, parentId: String, name: String?, trust: Trust?, left: () -> Unit, progress: (Float) -> Unit): Opened {
+    private fun acrossInside(id: String, parentId: String, name: String?, trust: Trust?, left: () -> Unit, begun: PasteBegun, progress: (Float) -> Unit): Opened {
         val source = resolve(id)
         // Out of a family folder or into one: a change family folders don't take on Android yet.
         refuseFamilyWrite(source.node.workspaceId)
@@ -2054,10 +2054,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val checked = trust ?: trustForWrite()
         val prior = Prior.of(inFull(source).node, checked)
         if (source.isFolder) {
-            val made = createFolder(parentId, name ?: source.name, prior, source.metadata.attributes)
+            val made = standing(begun, parentId) ?: createFolder(parentId, name ?: source.name, prior, source.metadata.attributes).also { begun.made = it.id }
             val listed = list(source.id)
             repeat(listed.unread.size) { left() }
-            for (child in listed.rows) if (contentOpens(child)) acrossInside(child.id, made.id, null, checked, left, progress) else left()
+            for (child in listed.rows) {
+                val of = begun.of(child.id)
+                if (!child.isFolder && of.made != null) continue
+                if (contentOpens(child)) acrossInside(child.id, made.id, null, checked, left, of, progress) else left()
+            }
             return made
         }
         val directory = File(context.cacheDir, "copy-" + UUID.randomUUID())
@@ -2066,14 +2070,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
             download(source.id, file) { progress(it / 2f) }
             val thumb = runCatching { thumbnail(source.id) }.getOrNull()
             return upload(file, name ?: source.name, source.metadata.mime, parentId, null, thumb, prior, source.metadata.attributes,
-                copied = ownPhoto(source)) { progress(0.5f + it / 2f) }
+                copied = ownPhoto(source)) { progress(0.5f + it / 2f) }.also { begun.made = it.id }
         } finally {
             directory.deleteRecursively()
         }
     }
 
     /* This person's own files, or a family folder of theirs: the places a move may cross between. Never a share. */
-    private fun ownPlace(workspaceId: String): Boolean = isFamilyWorkspace(workspaceId) || workspaceId.equals(this.workspaceId, ignoreCase = true)
+    internal fun ownPlace(workspaceId: String): Boolean = isFamilyWorkspace(workspaceId) || workspaceId.equals(this.workspaceId, ignoreCase = true)
 
     /*
      * Whether Move may take `id` under `parentId`: within one drive always; across drives only between this person's own
@@ -2096,7 +2100,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * behind and are deleted with the source (docs/families-shared-pool.md 3.8). Null for a file that landed but whose row
      * doesn't open here.
      */
-    fun moveAcross(id: String, parentId: String, workspaceId: String? = null, progress: (Float) -> Unit = {}): Opened? = writing {
+    fun moveAcross(id: String, parentId: String, workspaceId: String? = null, begun: PasteBegun = PasteBegun(), progress: (Float) -> Unit = {}): Opened? = writing {
         val held = workspaceId?.let { item(it, id) } ?: resolve(id)
         val parent = resolve(parentId)
         if (held.node.workspaceId.equals(parent.node.workspaceId, ignoreCase = true)) throw ApiError(400, "Move it within one drive.")
@@ -2106,7 +2110,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val source = servedNow(held)
         // Under a name free where it lands (the web's nextName): two "Trips" side by side can't be told apart.
         val taken = listedNow(parent.id, parent.node.workspaceId).rows.map { it.name }.toSet()
-        moveTree(source, parent.id, UploadNames.freeName(source.name, taken), HashSet(), progress)
+        moveTree(source, parent.id, UploadNames.freeName(source.name, taken), HashSet(), begun, progress)
     }
 
     /*
@@ -2136,10 +2140,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* `taken`: the source folders made at the destination so far, so the last look knows each one it finds (`onlyFolders`). */
-    private fun moveTree(source: Opened, parentId: String, name: String, taken: MutableSet<String>, progress: (Float) -> Unit): Opened? {
+    private fun moveTree(source: Opened, parentId: String, name: String, taken: MutableSet<String>, begun: PasteBegun, progress: (Float) -> Unit): Opened? {
         val prior = movePrior(source)
         if (source.isFolder) {
-            val made = createFolder(parentId, name, prior, source.metadata.attributes, moving = true)
+            val made = standing(begun, parentId) ?: createFolder(parentId, name, prior, source.metadata.attributes, moving = true).also { begun.made = it.id }
             taken.add(source.id)
             // Every item is tried, as the web does: one that fails stays, with the folder, and the rest still move. Only no
             // answer or a signed-out session stops the walk: every other item would fail the same way.
@@ -2149,7 +2153,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             repeat(listed.unread.size) { failures.add(Refused(MOVE_REFUSED_TITLE, folderStayed(source.name, 1))) }
             for (child in listed.rows) {
                 try {
-                    moveTree(child, made.id, child.name, taken, progress)
+                    moveTree(child, made.id, child.name, taken, begun.of(child.id), progress)
                 } catch (error: Exception) {
                     if (error is Unreachable || error is NotAuthenticated || error is java.io.IOException || error is SessionEnded) throw error
                     error.rethrowIfCancelled()
@@ -4089,9 +4093,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * statement where its source verified, the saved one where it was saved from a link, re-sealed otherwise. Without
      * a trust set nothing is copied. What in a folder doesn't open here is left out and said (CopiedInPart), the rest copied.
      * `room`: who waits with it where the server has no room yet, for as long as that takes (MakingRoom). Without, it is refused.
+     * `begun`: what an earlier try made of it, which this one goes on from and adds to.
      */
-    fun copy(id: String, parentId: String, name: String? = null, trust: Trust? = null, room: com.hushos.app.data.transfers.RoomWait? = null): Opened =
-        writing { leavingOut { left -> copyInside(id, parentId, name, Copying(trust, room, left))!! } }
+    fun copy(id: String, parentId: String, name: String? = null, trust: Trust? = null, room: com.hushos.app.data.transfers.RoomWait? = null, begun: PasteBegun = PasteBegun()): Opened =
+        writing { leavingOut { left -> copyInside(id, parentId, name, Copying(trust, room, left), begun)!! } }
+
+    /* The folder `begun` made, if it is still where it was made as the server has it now. Null once it isn't: it begins anew. */
+    private fun standing(begun: PasteBegun, parentId: String): Opened? {
+        val made = begun.made ?: return null
+        listedNow(parentId, workspaceOf(parentId)).rows.firstOrNull { it.id == made && it.isFolder }?.let { return it }
+        begun.anew()
+        return null
+    }
 
     /* A copy under way. `waits`: how often it has waited for room. What was looked up before a wait is looked up again after it. */
     private class Copying(var trust: Trust?, val room: com.hushos.app.data.transfers.RoomWait?, val left: () -> Unit) { var waits = 0 }
@@ -4103,13 +4116,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * One item, and what is in it. A file the server has no room for is waited with, and goes on as the same file. Null only for one
      * in a folder that is copied (`within`), which isn't in that folder any more after the wait.
      */
-    private fun copyInside(id: String, parentId: String, name: String?, copying: Copying, within: Boolean = false): Opened? {
+    private fun copyInside(id: String, parentId: String, name: String?, copying: Copying, begun: PasteBegun, within: Boolean = false): Opened? {
         var waited = false
         val asked = AskedVersion()
         try {
             while (true) {
                 try {
-                    return copyOnce(id, parentId, name, copying, asked).also { if (!it.isFolder) copying.room?.made() }
+                    return copyOnce(id, parentId, name, copying, asked, begun).also { if (!it.isFolder) copying.room?.made() }
                 } catch (full: com.hushos.app.data.transfers.MakingRoom) {
                     val room = copying.room ?: throw full
                     if (!waited) room.making(true)
@@ -4161,7 +4174,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return there
     }
 
-    private fun copyOnce(id: String, parentId: String, name: String?, copying: Copying, asked: AskedVersion): Opened {
+    private fun copyOnce(id: String, parentId: String, name: String?, copying: Copying, asked: AskedVersion, begun: PasteBegun): Opened {
         val unused = unusedNumbers.take("copy:$id:$parentId")
         val source = resolve(id)
         val parent = resolve(parentId)
@@ -4181,17 +4194,20 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val full = if (source.isFolder && checked == null) source else inFull(source)
         val prior = if (checked != null) Prior.of(full.node, checked) else movePrior(full)
         if (source.isFolder) {
-            val made = createFolder(parent.id, newName, prior, source.metadata.attributes, copyWithin = family, last = { copying.room?.going() })
+            val made = standing(begun, parent.id)
+                ?: createFolder(parent.id, newName, prior, source.metadata.attributes, copyWithin = family, last = { copying.room?.going() }).also { begun.made = it.id }
             val listed = list(source.id, source.node.workspaceId.takeIf { family })
             repeat(listed.unread.size) { copying.left() }
             var waits = copying.waits
             var since: Map<String, Opened>? = null
             for (child in listed.rows) {
+                val of = begun.of(child.id)
+                if (!child.isFolder && of.made != null) continue
                 // One before it waited: what is still to come, as it is listed now. One that is gone from here since is left out.
                 if (copying.waits != waits) since = list(source.id, source.node.workspaceId, fresh = true).rows.associateBy { it.id }
                 waits = copying.waits
                 val now = if (since == null) child else since[child.id]
-                if (now == null || !contentOpens(now) || copyInside(now.id, made.id, null, copying, within = true) == null) copying.left()
+                if (now == null || !contentOpens(now) || copyInside(now.id, made.id, null, copying, of, within = true) == null) copying.left()
             }
             return made
         }
@@ -4226,6 +4242,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // Cancelled while it was made ready, which may have asked the server for much: nothing between this look and the request.
             copying.room?.going()
             val node = api.copy(source.id, ws, request)
+            begun.made = newId
             return adoptWritten(node, key, metadata, ws, newId).also { foldersChanged(listOf(parent.id)) }
         } catch (error: Exception) {
             // The server didn't take it: the key the ledger made for it goes (the web's forgetNodeKey).

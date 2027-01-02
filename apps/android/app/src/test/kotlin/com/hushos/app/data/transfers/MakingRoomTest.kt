@@ -23,6 +23,7 @@ import com.hushos.app.data.trust.Prior
 import com.hushos.app.data.trust.Trust
 import com.hushos.app.data.vault.CopiedInPart
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.PasteBegun
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.forgetWorkspaces
@@ -595,5 +596,70 @@ class MakingRoomTest {
         kept.keep("a", number())
         kept.clear()
         assertNull(kept.take("a"))
+    }
+
+    private fun full() = 402 to JSONObject().put("code", "quota-exceeded").put("message", "Not enough storage. Free some up or upgrade your plan.")
+
+    /* A folder of four files, two of them in a folder of its own, in `parent`. */
+    private fun tree(parent: String, name: String): String = server.folder(parent, name).also { top ->
+        val sub = server.folder(top, "Sub")
+        for ((at, file) in listOf(top to "A.txt", top to "B.txt", sub to "C.txt", sub to "D.txt")) server.file(at, file, file.toByteArray())
+    }
+
+    /* The one folder called `name` in `parent` has all of it, each once. */
+    private fun whole(parent: String, name: String) {
+        val made = server.children(parent).single { it.trashedAt == null && server.record(it.id).name == name }.id
+        assertEquals(name, listOf("A.txt", "B.txt", "Sub"), names(made))
+        assertEquals(name, listOf("C.txt", "D.txt"), names(server.child(made, "Sub").id))
+    }
+
+    /*
+     * The drive is full in the middle of a pasted folder: of a copy in it, of one out of a share, and of a move into a family's folder.
+     * Each goes on once there is room, a second time in the middle of the folder inside. Fails if a second folder is made, or if a file
+     * is sent twice or left out.
+     */
+    @Test
+    fun aFolderThatDidntFitGoesOnWhereItStopped() {
+        server.pinGrace()
+        val (own, moves) = listOf("Own", "Moves").map { tree(server.root, it) }
+        val theirs = tree(server.graceRoot, "Theirs")
+        server.shareWithMe(theirs)
+        val family = inFamily()
+        vault.listChildren(server.root)
+        vault.mountShares()
+        val ways = listOf<Triple<String, String, (PasteBegun) -> Unit>>(
+            Triple("Copied", server.root) { vault.copy(own, server.root, "Copied", room = RoomWait(), begun = it) },
+            Triple("Across", server.root) { vault.copyAcross(theirs, server.root, "Across", begun = it) },
+            Triple("Moves", family.rootId) { vault.moveAcross(moves, family.rootId, begun = it) },
+        )
+        for ((name, parent, go) in ways) {
+            // A move tries the rest of a folder too, so there only the last file is left over.
+            val asked = if (name == "Moves") answers(null, null, null, full(), full()) else answers(null, full(), null, full(), null, full())
+            val begun = PasteBegun()
+            var refused = 0
+            while (true) {
+                try { go(begun); break } catch (error: ApiError) { assertEquals(name, 402, error.status); assertTrue(name, ++refused < 5) }
+            }
+            assertEquals(name, if (name == "Moves") 2 else 3, refused)
+            assertEquals("$name: each file once", 4, asked.size - refused)
+            whole(parent, name)
+        }
+        assertTrue("the emptied folder", server.node(moves).trashedAt != null)
+    }
+
+    /* The folder that was begun is trashed, or moved, before the rest goes. Fails if the rest lands there, or if the new one lacks what was in it. */
+    @Test
+    fun aFolderThatWasBegunAndIsGoneIsMadeAnew() {
+        val own = tree(server.root, "Own")
+        val other = server.folder(server.root, "Other")
+        vault.list(server.root, fresh = true)
+        for ((name, goes) in listOf<Pair<String, (String) -> Unit>>("Trashed" to { server.trash(it) }, "Moved" to { server.moveAs(it, other) })) {
+            val begun = PasteBegun()
+            answers(null, null, full())
+            assertEquals(402, assertThrows(ApiError::class.java) { vault.copy(own, server.root, name, begun = begun) }.status)
+            goes(server.child(server.root, name).id)
+            vault.copy(own, server.root, name, begun = begun)
+            whole(server.root, name)
+        }
     }
 }

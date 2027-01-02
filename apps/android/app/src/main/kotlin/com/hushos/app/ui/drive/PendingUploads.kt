@@ -60,9 +60,9 @@ internal class PendingUploads(private val queuedHere: (UUID) -> Boolean = Transf
 
     /*
      * This account's queue as it is now (`infos`, its own jobs only). Returns the rows it retired: a job that failed or was
-     * cancelled, or one gone from the queue without being seen to land (pruned, swept), which can land no more here.
+     * cancelled, or one gone from the queue without being seen to land (pruned, swept), which can land no more here. `rooms`: those that wait for room.
      */
-    fun follow(infos: List<WorkInfo>, name: (WorkInfo) -> String): List<PendingRow> {
+    fun follow(infos: List<WorkInfo>, name: (WorkInfo) -> String, rooms: Set<UUID> = emptySet()): List<PendingRow> {
         val gone = ArrayList<PendingRow>()
         val seen = HashSet<UUID>()
         for (info in infos) {
@@ -81,6 +81,9 @@ internal class PendingUploads(private val queuedHere: (UUID) -> Boolean = Transf
             val node = info.outputData.getString(UploadOutput.NODE) ?: begun[info.id] ?: info.progress.getString(UploadOutput.NODE)
             val held = entries.getOrPut(info.id) { Entry(PendingRow("upload:${info.id}", into, name(info), folder = false, node = node)) }
             if (node != null && node != held.row.node) held.row = held.row.copy(node = node)
+            // As its transfer says it: none of it is under way.
+            val making = info.id in rooms && (info.state == WorkInfo.State.ENQUEUED || info.progress.getFloat("fraction", 0f) <= 0f)
+            if (making != held.row.makingRoom) held.row = held.row.copy(makingRoom = making)
             if (info.state == WorkInfo.State.SUCCEEDED && held.landedAt == null) held.landedAt = DriveState.stamp()
         }
         for ((job, entry) in entries.toList()) if (job !in seen && entry.landedAt == null) retire(job)?.let(gone::add)

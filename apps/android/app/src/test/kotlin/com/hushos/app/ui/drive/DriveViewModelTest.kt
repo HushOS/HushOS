@@ -598,7 +598,7 @@ class DriveViewModelTest {
             com.hushos.app.ui.HushOSTheme { com.hushos.app.ui.StorageFull(model, state, listOf(waiting)) {} }
         }
         val page = Page(activity)
-        page.press("Empty trash")
+        page.press("Empty Trash")
         assertTrue("asked", page.named("Empty the Trash?") != null)
         page.press("Cancel")
         eventually("the plan is read") { model.state.value.allowance != null }
@@ -615,13 +615,13 @@ class DriveViewModelTest {
         page.press("Remove")
         eventually("it went") { sent.isNotEmpty() && !model.state.value.removingVersions }
         assertEquals(listOf(shown), sent.toList())
-        page.press("Empty trash")
+        page.press("Empty Trash")
         page.press("Empty Trash")
         eventually("emptied") { "trash" in sent }
         // Another device emptied it since. There may be room now, whatever else could go.
         assertEquals("with something in the Trash", null, page.named("Try again"))
         trashed.set(0)
-        page.press("Empty trash")
+        page.press("Empty Trash")
         eventually("nothing in it") { page.named("The Trash is empty.") != null }
         page.press("Cancel")
         eventually("what is free now") { model.state.value.allowance?.free == 4096L }
@@ -681,54 +681,55 @@ class DriveViewModelTest {
         }
         var page = Page(phone.setup().get())
         fun rows() = model.state.value.trashes[TrashPlace.Mine]?.takeIf { it.loaded }?.rows?.map { it.item.name }
-        for ((at, opens) in listOf("Empty Trash", "Empty trash").withIndex()) {
+        val opens = "Empty Trash"
+        for ((at, where) in listOf("the Trash", "Not enough room").withIndex()) {
             val old = server.file(server.root, "Old $at.txt", "old".toByteArray()).also(server::trash)
             figures.set(1 to "4711")
             model.refreshTrash(pulled = true)
-            eventually("$opens: listed") { rows()?.contains("Old $at.txt") == true }
+            eventually("$where: listed") { rows()?.contains("Old $at.txt") == true }
             sheet.value = at == 1
             model.refreshStorage()
-            eventually("$opens: the page is up") { page.named(opens) != null }
+            eventually("$where: the page is up") { page.named(opens) != null }
             settle()
             // On another device, while the page is up: the list here doesn't have it.
             val upTo = "472$at"
             figures.set(12 to upTo)
             waits.set(3)
             page.press(opens)
-            eventually("$opens: as the Trash is now") { page.named(all(12)) != null && page.named(left(3)) != null }
+            eventually("$where: as the Trash is now") { page.named(all(12)) != null && page.named(left(3)) != null }
             page.press("Cancel")
             waits.set(null)
             page.press(opens)
-            eventually("$opens: what waits isn't known") { page.named("Couldn’t check for files sent through links to what’s in the Trash.") != null }
-            assertEquals("$opens: it can't be answered", true, page.named("Empty Trash")?.config?.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled))
+            eventually("$where: what waits isn't known") { page.named("Couldn’t check for files sent through links to what’s in the Trash.") != null }
+            assertEquals("$where: it can't be answered", true, page.named("Empty Trash")?.config?.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled))
             waits.set(2)
             page.press("Try again")
-            eventually("$opens: asked anew") { page.named(left(2)) != null && page.named(all(12)) != null }
+            eventually("$where: asked anew") { page.named(left(2)) != null && page.named(all(12)) != null }
             assertEquals("nothing went yet", emptyList<String>(), sent.toList())
             // Trashed since the question: the figures move on, also those of the page.
             server.trash(server.file(server.root, "New $at.txt", "new".toByteArray()))
             figures.set(13 to "4780")
             model.refreshStorage()
-            eventually("$opens: the page's figures") { model.state.value.storage?.trashItems == 13 }
+            eventually("$where: the page's figures") { model.state.value.storage?.trashItems == 13 }
             waits.set(5)
             phone.recreate()
             page = Page(phone.get())
-            eventually("$opens: turned") { page.named(all(12)) != null && page.named(left(2)) != null }
+            eventually("$where: turned") { page.named(all(12)) != null && page.named(left(2)) != null }
             settle()
-            assertEquals("$opens: as it was read", listOf(true, true), listOf(all(12), left(2)).map { page.named(it) != null })
+            assertEquals("$where: as it was read", listOf(true, true), listOf(all(12), left(2)).map { page.named(it) != null })
             waits.set(2)
             going.set(old)
             page.press("Empty Trash")
-            eventually("$opens: over") { sent.size == 2 && model.state.value.trashes[TrashPlace.Mine]?.emptying == null && rows() != null }
-            assertEquals("$opens: each batch", listOf(upTo, upTo), sent.toList())
-            eventually("$opens: what came since is told of") { model.state.value.notice?.text == "Trash emptied, except for what changed meanwhile" }
-            assertEquals("$opens: what came since", listOf(true, false), listOf("New $at.txt", "Old $at.txt").map { it in rows()!! })
+            eventually("$where: over") { sent.size == 2 && model.state.value.trashes[TrashPlace.Mine]?.emptying == null && rows() != null }
+            assertEquals("$where: each batch", listOf(upTo, upTo), sent.toList())
+            eventually("$where: what came since is told of") { model.state.value.notice?.text == "Trash emptied, except for what changed meanwhile" }
+            assertEquals("$where: what came since", listOf(true, false), listOf("New $at.txt", "Old $at.txt").map { it in rows()!! })
             sent.clear()
         }
         // No figures, or a server from before the mark: no number, and everything.
         for (from in listOf("no answer", "an earlier server")) {
             if (from == "no answer") figures.set(null) else { figures.set(4 to null); told.set(false) }
-            page.press("Empty trash")
+            page.press("Empty Trash")
             eventually("$from: no number") { page.named(left(2)) != null && page.named(every) != null }
             page.press("Empty Trash")
             eventually("$from: over") { sent.size == 2 && model.state.value.trashes[TrashPlace.Mine]?.emptying == null }
@@ -744,7 +745,7 @@ class DriveViewModelTest {
         eventually("listed") { rows()?.contains("Last.txt") == true }
         server.bury(last)
         figures.set(0 to null)
-        page.press("Empty trash")
+        page.press("Empty Trash")
         eventually("nothing in it") { page.named("The Trash is empty.") != null && rows()?.contains("Last.txt") == false }
         assertEquals("one by one", emptyList<String>(), server.requests.filter { it.startsWith("DELETE") })
         Wordless.turned = null
@@ -3302,6 +3303,78 @@ class DriveViewModelTest {
         pasteThatWaits(server.folder(server.root, "Into"))
         model.viewModelScope.cancel()
         eventually("it ended") { !waitingForRoom() }
+        assertEquals(2, copies)
+    }
+
+    /* Trip.txt and Second.txt are copied into `into`, and while `full` holds, neither fits. Their failed rows, in the order they were pasted. */
+    private fun pasteThatDoesntFit(into: String, full: (String) -> Boolean): Set<String> {
+        val second = server.file(trips, "Second.txt", "second".toByteArray())
+        for (folder in listOf(server.root, trips)) model.refresh(folder)
+        eventually("both are listed") { model.state.value.folders[trips]?.size == 2 && model.item(into) != null }
+        val before = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "POST" && segments.lastOrNull() == "copy" && full(server.record(segments[2]).name)) 402 to org.json.JSONObject().put("code", "quota-exceeded")
+                .put("message", "Not enough storage. Free some up or upgrade your plan.")
+            else before?.invoke(method, segments, query, body)
+        }
+        model.copy(model.state.value.folders[trips]!!.sortedBy { it.id == second })
+        model.paste(into)
+        eventually("neither fits") { model.state.value.transfers.count { it.noRoom } == 2 }
+        assertEquals(2, copies)
+        return model.state.value.transfers.mapTo(HashSet()) { it.id }
+    }
+
+    /*
+     * Two pasted files didn't fit. Try again sends both, once though it is pressed twice, and one still doesn't fit; an emptied Trash
+     * sends that one. Fails if nothing goes, if one lands twice or elsewhere, or if the one left has no row that says why.
+     */
+    @Test
+    fun whatDidntFitOfAPasteGoesOnOnceThereIsRoom() {
+        val into = server.folder(server.root, "Into")
+        val full = java.util.concurrent.CopyOnWriteArraySet(listOf("Trip.txt", "Second.txt"))
+        val rows = pasteThatDoesntFit(into) { it in full }
+        full.remove("Trip.txt")
+        model.sendAgain(rows)
+        assertTrue("the sheet closes", model.state.value.transfers.none { it.noRoom })
+        model.sendAgain(rows)
+        eventually("one is left") { copies == 4 && model.state.value.transfers.singleOrNull { it.failed }?.noRoom == true }
+        assertEquals("Second.txt", model.state.value.transfers.single { it.failed }.name)
+        full.clear()
+        val emptying = model.emptyOwnTrash(TrashShown.EVERYTHING, model.state.value.transfers.filter { it.noRoom }.mapTo(HashSet()) { it.id })
+        eventually("both are there") { emptying.isCompleted && model.state.value.folders[into]?.map { it.name }?.toSet() == setOf("Trip.txt", "Second.txt") }
+        eventually("no row stays") { model.state.value.transfers.isEmpty() }
+        assertEquals(listOf("Second.txt", "Trip.txt"), server.children(into).map { server.record(it.id).name }.sorted())
+        assertEquals(5, copies)
+    }
+
+    /* The two are for a folder in somebody else's drive. Fails if emptying this person's own Trash sends them, or if Try again doesn't. */
+    @Test
+    fun whatDidntFitSomebodyElsesDriveGoesOnlyWhenItIsPressed() {
+        server.pinGrace()
+        val shared = server.folder(server.graceRoot, "Shared")
+        val (from, into) = listOf("From", "Into").map { server.folder(shared, it) }
+        val photo = server.file(from, "Photo.jpg", "photo".toByteArray())
+        server.shareWithMe(shared)
+        var full = true
+        val before = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (full && method == "POST" && segments.lastOrNull() == "copy") 402 to org.json.JSONObject().put("code", "quota-exceeded").put("message", "Not enough storage.")
+            else before?.invoke(method, segments, query, body)
+        }
+        model.refreshShares()
+        eventually("the share is mounted") { model.state.value.shares?.isNotEmpty() == true }
+        for (folder in listOf(shared, from)) { model.refresh(folder); eventually("listed") { model.state.value.folders[folder]?.isNotEmpty() == true } }
+        model.copy(model.state.value.folders[from]!!.filter { it.id == photo })
+        model.paste(into)
+        eventually("it doesn't fit") { model.state.value.transfers.singleOrNull()?.noRoom == true }
+        full = false
+        val row = setOf(model.state.value.transfers.single().id)
+        val emptying = model.emptyOwnTrash(TrashShown.EVERYTHING, row)
+        eventually("emptied") { emptying.isCompleted }
+        settle()
+        assertEquals(1, copies)
+        model.sendAgain(row)
+        eventually("it landed") { server.children(into).size == 1 }
         assertEquals(2, copies)
     }
 }
