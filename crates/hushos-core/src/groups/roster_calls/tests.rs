@@ -2154,6 +2154,7 @@ fn a_deletion_carries_exactly_one_tombstone_and_nothing_else() {
         GROUP.into(),
         7,
         AREA.into(),
+        None,
         f.kems(),
     ))
     .unwrap();
@@ -2174,11 +2175,46 @@ fn a_deletion_carries_exactly_one_tombstone_and_nothing_else() {
             GROUP.into(),
             7,
             workspace_id.into(),
+            None,
             f.kems(),
         ))
     };
     assert_eq!(delete(SECOND), NOT_ON_LIST);
     assert_eq!(delete("f0f0f0f0-0000-4000-8000-00000000000f"), NOT_ON_LIST);
+}
+
+/* The server deletes nothing where more waits than the body says, and a deletion kept offline is sent from its entry. */
+#[test]
+fn a_deletion_says_what_waited_there_and_says_it_again_from_its_entry() {
+    let f = family();
+    let ledger = f.ledger(true, true);
+    let delete = |waiting: Vec<WaitingTold>| {
+        let (me, identity) = (f.me(), f.p[0].envelope.clone());
+        let call =
+            ledger.area_delete_body(me, identity, GROUP.into(), 7, AREA.into(), Some(waiting), f.kems());
+        staged(call).unwrap()
+    };
+    let link = |link_id: &str, files: u32, until: &str| WaitingTold {
+        link_id: link_id.into(),
+        files,
+        until: until.into(),
+    };
+    let call = delete(vec![
+        link("0c0c0c0c-0000-4000-8000-000000000001", 3, "2027-01-02T09:00:00.123450Z"),
+        link("0c0c0c0c-0000-4000-8000-000000000002", 1, "2026-12-30T23:59:59.000000Z"),
+    ]);
+    // As the web's client sends it on the same route, and as the server's schema takes it.
+    assert_eq!(
+        body_of(&call)["waiting"],
+        json!([
+            { "linkId": "0c0c0c0c-0000-4000-8000-000000000001", "files": 3, "until": "2027-01-02T09:00:00.123450Z" },
+            { "linkId": "0c0c0c0c-0000-4000-8000-000000000002", "files": 1, "until": "2026-12-30T23:59:59.000000Z" },
+        ])
+    );
+    let OutboxCall::Send { body, .. } = f.open(&ledger, &call).unwrap() else { panic!("not sent again") };
+    assert_eq!(body, call.body);
+    // Asked, and nothing waits: said as well. Left out, the server takes the app for one that can't ask.
+    assert_eq!(body_of(&delete(vec![]))["waiting"], json!([]));
 }
 
 /*

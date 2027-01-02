@@ -228,6 +228,17 @@ pub struct MemberKeys {
     pub links: Vec<IdentityLink>,
 }
 
+/// What a person was told waits behind one link that takes files, in a folder they delete (the web's `WaitingTold`):
+/// how many files, and when the last of them came. `until` is the server's own text, to the microsecond: never made
+/// into a date and back, which the server refuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct WaitingTold {
+    pub link_id: String,
+    pub files: u32,
+    pub until: String,
+}
+
 /// What a removal's own list takes beside the removal ([`AreaLedger::removal_body`]):
 /// `left`, whoever left and isn't marked so yet (route 3's `due.markLeft`), and
 /// everyone else's new keys, as [`AreaLedger::new_keys_body`] takes them.
@@ -714,6 +725,7 @@ enum Change {
     },
     Retire {
         workspace_id: String,
+        waiting: Option<Vec<WaitingTold>>,
     },
     /* A new family folder named `name` (checked); `account_key_version` names its self-grant. */
     Create {
@@ -941,6 +953,7 @@ impl AreaLedger {
         let mut rotations: Vec<AreaRotation> = vec![];
         let mut rotate_one: Option<String> = None;
         let mut retire: Option<String> = None;
+        let mut waiting: Option<Vec<WaitingTold>> = None;
         // A new family folder (route 21): its id from a fresh seed in the family, and its name.
         let mut new_area: Option<(NewId, String)> = None;
         // The account key's version a rotation's self-grant names (the worker's unlocked().keyVersion):
@@ -1083,11 +1096,12 @@ impl AreaLedger {
                 self_grant_version = Some(account_key_version);
                 (ChainRoute::Rotation { workspace_id }, None)
             }
-            Change::Retire { workspace_id } => {
+            Change::Retire { workspace_id, waiting: told } => {
                 if area_write_version_of(&chain, &workspace_id).is_none() {
                     return Err(input(NOT_ON_LIST));
                 }
                 retire = Some(workspace_id.clone());
+                waiting = told;
                 (ChainRoute::Delete { workspace_id }, None)
             }
             Change::Policies { policies: asked } => {
@@ -1486,6 +1500,12 @@ impl AreaLedger {
             if !ends_lapsed.is_empty() {
                 call.insert("endsLapsed".into(), json!(ends_lapsed));
             }
+        }
+        // Beside the signed roster, never in it. An empty list says that nothing waited; none, that nobody was asked.
+        if let Some(waiting) = waiting {
+            let told =
+                |at: &WaitingTold| json!({ "linkId": at.link_id, "files": at.files, "until": at.until });
+            call.insert("waiting".into(), waiting.iter().map(told).collect());
         }
         // The grants of a new key are cut to fit as they are chosen (`carried`); any others (an admission's, in a family
         // with more folders than fit) are cut the same way: this account's own first, then the rest as built.

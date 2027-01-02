@@ -92,7 +92,7 @@ extension FamilySync {
         for _ in 0 ..< 3 {
             let staged = try await stageCall(summary) { _, revision, kems in
                 try self.ledger.areaDeleteBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(),
-                                               groupId: summary.id, expectedRevision: revision, workspaceId: workspaceId, kems: kems)
+                                               groupId: summary.id, expectedRevision: revision, workspaceId: workspaceId, waiting: nil, kems: kems)
             }
             switch staged {
             case .refused(let words): return .refused(words)
