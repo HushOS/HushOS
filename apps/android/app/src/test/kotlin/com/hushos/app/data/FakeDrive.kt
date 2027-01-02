@@ -1557,7 +1557,7 @@ class FakeDrive : AutoCloseable {
             post && at("drive", "uploads", "*", "complete") -> {
                 if (segments[2] in batched) return 409 to JSONObject().put("code", "invalid").put("message", "This upload can’t be finished this way.")
                 // A repeated complete is answered with the finished node, as the server does.
-                completedUploads[segments[2]]?.let { return ok(JSONObject().put("node", node(it).json())) }
+                completedUploads[segments[2]]?.let { return ok(JSONObject().put("status", "completed").put("published", false).put("node", node(it).json())) }
                 val upload = uploads.remove(segments[2]) ?: return 404 to JSONObject().put("code", "not-found").put("message", "This upload no longer exists.")
                 val b = upload.body
                 val n = b.getJSONObject("node")
@@ -1621,7 +1621,7 @@ class FakeDrive : AutoCloseable {
                 move?.let { nodes.remove(it.getString("nodeId")) }
                 uploads.remove(segments[2])
                 completedUploads[segments[2]] = node.id
-                ok(JSONObject().put("node", node.json()))
+                ok(JSONObject().put("status", "completed").put("published", true).put("node", node.json()))
             }
             post && at("drive", "nodes", "*", "rotation") -> {
                 // A rotation still running is resumed, as the server keeps its target and what it applied.

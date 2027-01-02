@@ -715,7 +715,8 @@ object TransferQueue {
      */
     enum class Retry { SENT, UNDER_WAY, GONE, NOT_KEPT }
 
-    fun retry(context: Context, failed: FailedTransfer): Boolean = retryOutcome(context, failed).let { it == Retry.SENT || it == Retry.UNDER_WAY }
+    /* The notification's, which speaks of several at once: one that may have uploaded already is for its own row (`pressed`). */
+    fun retry(context: Context, failed: FailedTransfer): Boolean = retryOutcome(context, failed, pressed = false).let { it == Retry.SENT || it == Retry.UNDER_WAY }
 
     /*
      * `job`: the id an upload's new job goes under. `generation`: the account it's pressed in; what it keeps and queues is that
@@ -1015,6 +1016,9 @@ object TransferQueue {
                            now: () -> Long = System::currentTimeMillis, onBegun: (String) -> Unit = {}, drive: String? = null, moot: () -> Boolean = { false },
                            keeping: (() -> Unit) -> Boolean = { write -> write(); true }): Opened {
         Reservations.settleAll(context, vault::settleUpload)
+        // Before its file is looked at: a new version that landed unheard is this job's own, and no change of somebody else's.
+        if (Reservations.maybeThere(context, job) && Reservations.settleJob(context, job, vault::lookFor) { uploadId, workspaceId -> vault.api.abortUpload(uploadId, workspaceId) } == Reservations.Settle.PENDING)
+            throw com.hushos.app.data.drive.Unreachable()
         if (Reservations.landed(context, job)) throw Reservations.Landed()
         fun keep(write: () -> Unit) { if (!keeping(write)) throw JobStopped() }
         // Once, before any look: a video's can take half a minute. Asked after it: whether the job was stopped, or its account left.
@@ -1516,7 +1520,7 @@ object TransferQueue {
      */
     private fun letGoSigned(context: Context, job: WorkInfo, generation: Long) {
         val ledger = job.tags.firstOrNull { it.startsWith("ledger:") }?.removePrefix("ledger:") ?: job.id.toString()
-        if (Reservations.all(context).none { it.job == ledger && !it.landed && it.file?.mayBeThere == true }) return
+        if (!Reservations.maybeThere(context, ledger)) return
         val api = com.hushos.app.data.drive.DriveApi(Shared.session(context) ?: return)
         if (Reservations.settleJob(context, ledger) { uploadId, workspaceId -> api.abortUpload(uploadId, workspaceId) } != Reservations.Settle.LANDED) return
         Reservations.whileAccount(generation) {

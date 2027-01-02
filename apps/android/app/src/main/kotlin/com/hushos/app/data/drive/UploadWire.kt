@@ -61,7 +61,9 @@ internal fun DriveApi.uploadStands(uploadId: String, workspaceId: String): Uploa
 
 internal fun DriveApi.completeSigned(uploadId: String, workspaceId: String): UploadHeard = hear {
     val said = write(workspaceId, "/uploads/$uploadId/complete", JSONObject().put("workspaceId", workspaceId))
-    UploadHeard(UploadAnswer.Completed, node = said.optJSONObject("node")?.let(NodeView::from))
+    // Anything else says nothing of the file, so it is asked again. `node` is null where the file was deleted for good since.
+    if (said.opt("status") != "completed" || !said.has("node")) throw JSONException("A completion without its words.")
+    UploadHeard(UploadAnswer.Completed, node = if (said.isNull("node")) null else NodeView.from(said.getJSONObject("node")))
 }
 
 /* Past the final gate, as `abortUpload`: what was begun may be let go of whatever became of its folder. */

@@ -112,8 +112,9 @@ internal fun Vault.sendSigned(upload: UploadSealer, plain: Plain, fingerprint: S
     val size = plain.size
     val beganAt = Reservations.now()
     val notes = object : UploadNotes {
-        override fun begun(uploadId: String, expiresAt: Long?, mayBeThere: Boolean) {
+        override fun begun(uploadId: String, expiresAt: Long?, mayBeThere: Boolean, noted: () -> Unit) {
             noting { Reservations.reserved(context, uploadId, ws, job, beganAt, expiresAt, ledgerGeneration, Reservations.SignedFile(nodeId, versionId.id, mayBeThere)) }
+            noted()
             onBegun(Vault.BegunIds(ws, uploadId, nodeId, versionId.id))
             if (mayBeThere) onCompleting(uploadId)
         }
@@ -175,8 +176,8 @@ internal fun Vault.signedName(statement: MetadataStatement, envelope: ByteArray,
 
 /* What the phone keeps of an upload while it is on its way, in the ledger of reservations. */
 internal interface UploadNotes {
-    /* The server has it. `mayBeThere`: its begin had the signature, so it may become a file once its bytes are sent. */
-    fun begun(uploadId: String, expiresAt: Long?, mayBeThere: Boolean)
+    /* The server has it. `mayBeThere`: its begin had the signature, so it may become a file once its bytes are sent. `noted`: told once it is. */
+    fun begun(uploadId: String, expiresAt: Long?, mayBeThere: Boolean, noted: () -> Unit)
     /* Before the signature leaves. What can't be noted isn't signed. */
     fun mayBeThere(uploadId: String)
     fun heldUntil(uploadId: String, expiresAt: Long)
@@ -214,6 +215,8 @@ internal class SignedUpload(
     private var held = 0L
     /* A signature went out, or is about to. */
     private var marked = false
+    /* The phone's ledger has it. */
+    private var noted = false
 
     /* The file it became, as its completion answered it. Whatever stops it, it is let go of, and that may find that it is there. */
     fun run(): NodeView? = try {
@@ -227,13 +230,17 @@ internal class SignedUpload(
     } catch (later: Later) {
         throw later.why
     } catch (error: Exception) {
-        // Why it stopped is what counts, whatever letting go of it met.
-        if (letGo() == true) last?.node else throw error
+        // Why it stopped is what counts, whatever letting go of it met. Only one that the phone couldn't note is asked about again first.
+        val there = letGo()
+        if (there == true) last?.node else throw if (there == null && uploadId != null && !noted) Unreachable() else error
     } finally {
         sealed.clear()
     }
 
     private class Later(val why: Exception) : Exception()
+
+    /* It stays as it is, for the next run. One that was stopped has none: it throws here, and is let go of. */
+    private fun later(why: Exception): Later { sent(stored); return Later(why) }
 
     private fun next(): UploadStep = progress.next(keys != null, MOST)
 
@@ -254,12 +261,12 @@ internal class SignedUpload(
             // Not given up: the answer may be that it starts over, or that it is a file.
             is UploadStep.Cancel -> cancel(vault.api)
             is UploadStep.StartOver -> { uploadId?.let(notes::over); throw UploadStartsOver() }
-            is UploadStep.LookForFile -> if (landed() == null) throw Later(Unreachable()) else throw Reservations.Landed()
+            is UploadStep.LookForFile -> throw if (landed() == null) later(Unreachable()) else Reservations.Landed()
             is UploadStep.Kept -> if (waitsOut()) state() else throw last?.refusal ?: Unreachable()
             // Keys changed while it was on its way, or it was refused: let go of, and the refusal is the answer.
             is UploadStep.Conflicted, is UploadStep.Ended -> throw last?.refusal ?: Unreachable()
             is UploadStep.Refused -> { TakenSuites.refused(vault.api); throw last?.refusal ?: Unreachable() }
-            is UploadStep.Later -> if (waitsOut()) state() else throw Later(last?.refusal ?: Unreachable())
+            is UploadStep.Later -> if (waitsOut()) state() else throw later(last?.refusal ?: Unreachable())
             // Parts go one after another here: none is ever on its way while the next step is asked for.
             is UploadStep.Wait -> throw IllegalStateException("An upload waits for a part nobody sends.")
         }
@@ -291,7 +298,7 @@ internal class SignedUpload(
         if (uploadId != null) return
         uploadId = said.uploadId
         marked = signed
-        notes.begun(said.uploadId!!, said.expiresAt, signed)
+        notes.begun(said.uploadId!!, said.expiresAt, signed) { noted = true }
     }
 
     private fun hear(request: UploadRequest, send: () -> UploadHeard): UploadStep {
@@ -309,6 +316,8 @@ internal class SignedUpload(
     private fun complete(api: DriveApi): UploadStep = hear(UploadRequest.COMPLETE) { api.completeSigned(uploadId!!, ws) }
 
     private fun send(part: AddressedPart) {
+        // One that was stopped throws here: with its last part the server may make a file of it.
+        sent(stored)
         val index = part.partNumber - 1uL
         val bytes = sealed[index] ?: return progress.bytesLost(index).also { progress.notStored(index) }
         if (bytes.size.toULong() != part.length || !vault.api.putAddressed(part, bytes)) return progress.notStored(index)

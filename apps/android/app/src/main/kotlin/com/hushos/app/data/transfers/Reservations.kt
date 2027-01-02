@@ -274,6 +274,9 @@ object Reservations {
     /* The same by one that can't look for a file: a signed one that the server has no more stays as it is. */
     fun settleJob(context: Context, job: String, abort: (uploadId: String, workspaceId: String) -> Abort): Settle = settleJob(context, job, { _, _ -> Look.UNKNOWN }, abort)
 
+    /* Whether an upload of `job` may have become a file that nobody has heard of. */
+    fun maybeThere(context: Context, job: String): Boolean = job.isNotEmpty() && all(context).any { it.job == job && !it.landed && it.file?.mayBeThere == true }
+
     /* Read before any `begin`, whatever the job: a ledger that can't be read reserves nothing (LedgerUnreadable). */
     fun requireReadable(context: Context) { all(context) }
 

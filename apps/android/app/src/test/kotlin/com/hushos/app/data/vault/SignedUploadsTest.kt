@@ -11,6 +11,7 @@ import com.hushos.core.CoreException
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -113,8 +114,12 @@ class SignedUploadsTest {
         val row = com.hushos.app.data.transfers.FailedTransfer(java.util.UUID.randomUUID().toString(), TransferQueue.UPLOAD, "Notes.bin", "Not sent.", 1L,
             file = copy.path, folder = server.root, ledger = job.toString())
         androidx.work.WorkManager.getInstance(app).cancelWorkById(job).result.get()
-        TransferQueue.retryOutcome(app, row, pressed = false).let { androidx.work.WorkManager.getInstance(app).cancelAllWork().result.get() }
-        assertThrows(Reservations.Unsure::class.java) { send(copy, job = job.toString()) }
+        // What goes again by itself, and the notification's, which says nothing of it.
+        for (again in listOf({ TransferQueue.retryOutcome(app, row, pressed = false) }, { TransferQueue.retry(app, row) })) {
+            again()
+            androidx.work.WorkManager.getInstance(app).cancelAllWork().result.get()
+            assertThrows(Reservations.Unsure::class.java) { send(copy, job = job.toString()) }
+        }
         assertEquals(TransferQueue.Retry.SENT, TransferQueue.retryOutcome(app, row))
         send(copy, job = job.toString())
         assertEquals(2, begins())
@@ -201,6 +206,55 @@ class SignedUploadsTest {
         assertTrue(before > 0)
         assertEquals(before, puts.get())
         assertEquals(emptyList<Reservations.Record>(), Reservations.all(app))
+    }
+
+    /* Stopped while its begin was on its way: the part, with which the server could finish it, never leaves. */
+    @Test
+    fun oneStoppedAsItBeginsIsNeverSent() {
+        val puts = java.util.concurrent.atomic.AtomicInteger()
+        server.storeStatus = { method, _ -> if (method == "PUT") puts.incrementAndGet(); null }
+        assertThrows(com.hushos.app.data.transfers.JobStopped::class.java) { send(file(5)) { if (begins() > 0) throw com.hushos.app.data.transfers.JobStopped() } }
+        assertEquals(0, puts.get())
+        assertEquals(emptyList<Reservations.Record>(), Reservations.all(app))
+    }
+
+    /* An answer to its end that doesn't say that it is a file counts for nothing: it stays noted, and its copy is kept. */
+    @Test
+    fun anEndThatSaysNothingIsNone() {
+        server.extraRoutes = { _, segments, _, _ -> if (segments.last() == "complete") 200 to JSONObject() else null }
+        assertThrows(Exception::class.java) { send(file(5)) }
+        assertFalse(Reservations.landed(app, "a-job"))
+        assertEquals(0, files().size)
+    }
+
+    /* A new version that landed unheard is this job's own: its next run finds that, and doesn't take it for somebody else's. */
+    @Test
+    fun aNewVersionThatLandedUnheardIsItsOwn() {
+        val (folder, id) = written
+        val copy = File(app.filesDir, "queue/a-job/content").apply { parentFile!!.mkdirs(); writeBytes(ByteArray(9)) }
+        fun run() = TransferQueue.runUpload(app, Vault.fromShared(app)!!, "a-job", copy, "Notes.bin", null, folder, id, null,
+            com.hushos.app.data.transfers.SaveRecord.beside(copy), pause = {}, waiting = {}, progress = {})
+        server.extraRoutes = { _, segments, _, _ -> if (segments.last() == "complete") 503 to JSONObject().put("code", "unavailable").put("message", "Away.") else null }
+        assertThrows(Exception::class.java) { run() }
+        server.extraRoutes = null
+        assertEquals(1, server.finishSigned())
+        server.forgetUploads()
+        assertThrows(Reservations.Landed::class.java) { run() }
+        assertEquals(1, begins())
+    }
+
+    /* The phone couldn't note it, and nobody answered that it is let go of: the job comes again, and lets go of it then. */
+    @Test
+    fun oneThatCouldntBeNotedIsLetGoOfLater() {
+        server.dropReply = { _, path ->
+            if (path.endsWith("/uploads")) Reservations.rename = { _, _ -> false }
+            path.endsWith("/abort")
+        }
+        assertThrows(Unreachable::class.java) { send(file(5)) }
+        server.dropReply = null
+        assertThrows(com.hushos.app.data.drive.PhoneFull::class.java) { send(file(5)) }
+        assertEquals(0, server.finishSigned())
+        assertEquals(0, files().size)
     }
 
     /* A family manager's pause at its end is waited out: the file's bytes go once. */
