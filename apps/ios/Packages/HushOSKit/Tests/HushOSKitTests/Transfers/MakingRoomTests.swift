@@ -105,7 +105,7 @@ extension OnFakeDrive {
         let server = try FakeDrive(), vault = try await looks.launched(server), told = HookLog<Bool>()
         _ = try await vault.listChildren(of: server.b)
         let asked = full(server, 1, at: "copy")
-        nonisolated(unsafe) let drive = server
+        let drive = server
         let copying = Task { [self] in
             try await vault.copy(server.f, to: server.b, room: RoomWait(rest: { _ in try happen(meanwhile, drive, vault) }, making: { told.add($0) }))
         }
@@ -130,7 +130,7 @@ extension OnFakeDrive {
             if method == "POST", parts.last == "copy", server.trashed.contains(parts[parts.count - 2]) { return (409, ["code": "trashed", "message": "This item is in the trash."]) }
             return try refuse?(method, parts, body)
         }
-        nonisolated(unsafe) let drive = server
+        let drive = server
         await #expect(throws: ItemsLeftOut(of: "A", count: 1)) {
             _ = try await vault.copy(server.a, to: server.b, name: "A copy", room: RoomWait(rest: { _ in
                 let waiting = asked.all[0][asked.all[0].count - 2]

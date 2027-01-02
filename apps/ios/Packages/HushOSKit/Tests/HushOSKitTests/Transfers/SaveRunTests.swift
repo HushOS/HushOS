@@ -1890,8 +1890,10 @@ let own = SaveSources.ownWriting
         await writer.refreshAnswer { throw DriveAPIError.transport("The network connection was lost.") }
         let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: journal())
         let landed = try await run.file(Data([1]), name: "a", mime: nil, sources: own)
-        #expect(await writer.live == [landed.id] && writer.folderEpochs == [1, 2, 3])
-        #expect(await writer.rested == 15 && writer.waits == ["a true", "a false", "a true", "a false", "a true", "a false"])
+        #expect(await writer.live == [landed.id])
+        #expect(await writer.folderEpochs == [1, 2, 3])
+        #expect(await writer.rested == 15)
+        #expect(await writer.waits == ["a true", "a false", "a true", "a false", "a true", "a false"])
     }
 
     /* Fails if Cancel, or a sign-out, is only heard once there is room, or if the file goes all the same. */
@@ -1901,7 +1903,10 @@ let own = SaveSources.ownWriting
         let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: journal(session))
         await writer.set(resting: { if signedOut { session.end() } else { _ = await run.cancel() } })
         await #expect(throws: SaveRunStopped.self) { _ = try await run.file(Data([1]), name: "a", mime: nil, sources: own) }
-        #expect(await writer.live.isEmpty && writer.uploads.count == 1 && writer.rested <= 2 && writer.waits == ["a true", "a false"])
+        #expect(await writer.live.isEmpty)
+        #expect(await writer.uploads.count == 1)
+        #expect(await writer.rested <= 2)
+        #expect(await writer.waits == ["a true", "a false"])
     }
 
     /* A key change's pause cut short (the task cancelled) stops the run and removes what it made, as any failure does. */
