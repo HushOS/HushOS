@@ -1279,6 +1279,7 @@ const cases: Record<string, Case> = {
     'POST /drive/workspaces/:id/move-out/check': {
         schema: moveOutCheckedResponse,
         samples: { stays: { stays: [fileId] } satisfies Reply<typeof drive.checkMoveOut> },
+        stray: () => [],
         required: ['stays', (v) => delete v.stays],
     },
     'POST /drive/workspaces/:id/kept/confirm': {

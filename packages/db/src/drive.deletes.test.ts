@@ -324,8 +324,9 @@ describe('a family folder’s Trash', () => {
                     status: 'ok',
                 });
 
+                const mayas = await into(maya);
                 for (const file of [hers, savedOver, unknown]) {
-                    await (await move(file, await into(maya), maya)).finish();
+                    await (await move(file, mayas, maya)).finish();
                     expect(await gone(file)).toBe(true);
                 }
             },

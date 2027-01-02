@@ -556,16 +556,17 @@ test('a move the store refused to finish, a part of it replaced: the worker does
  * answer: with a word in `data.move` they show the sentence, try no more and keep the folder the file is in.
  */
 test('a file that isn’t the mover’s alone stays in the family’s folder: told beforehand, at begin and at the end', async () => {
+    const friend = await member();
     const { areaIds, groupId } = await createTestFamily({
         organizerId: owner.userId,
-        members: [{ userId: guest.userId }],
+        members: [{ userId: guest.userId }, { userId: friend.userId }],
     });
     const area = areaIds[0]!;
     const inArea = (person: Account) => ({ ...person, workspaceId: area });
     await holdOwnWorkspace(guest);
-    for (const person of [owner, guest]) await holdOwnWorkspace(inArea(person));
+    for (const person of [owner, guest, friend]) await holdOwnWorkspace(inArea(person));
     const top = await root(inArea(owner));
-    const hers = await file(inArea(owner), top);
+    const hers = await file(inArea(friend), top);
     const his = await file(inArea(guest), top);
 
     const asked = [hers.id, his.id];
