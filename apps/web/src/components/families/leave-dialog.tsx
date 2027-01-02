@@ -37,6 +37,7 @@ export function LeaveDialog({
     groupId,
     family,
     alone,
+    paused = false,
     open,
     onOpenChange,
 }: {
@@ -44,6 +45,8 @@ export function LeaveDialog({
     groupId: string;
     family: string;
     alone: boolean;
+    /* By another manager, as far as this page was told: what becomes of their links is then a manager's to say. */
+    paused?: boolean;
     open: boolean;
     onOpenChange: (open: boolean) => void;
 }) {
@@ -76,11 +79,11 @@ export function LeaveDialog({
         if (open) setLast(false);
     }
     const ends = alone || last;
-    // Theirs go on, whoever takes in what they bring.
+    // Theirs go on, whoever takes in what they bring, but for somebody paused.
     const { data: capable } = useQuery(capabilitiesQueryOptions);
     const { data: links } = useQuery({
         ...myAddLinksQueryOptions,
-        enabled: open && !ends && capable?.addLinks === true,
+        enabled: open && !ends && !paused && capable?.addLinks === true,
         select: (all) =>
             all.filter(({ node }) => groupOfSpace(node.workspaceId) === groupId).length,
     });
@@ -189,7 +192,7 @@ export function LeaveDialog({
                         {ends ? 'You lose those photos too.' : 'Those photos stay with the family.'}
                     </p>
                 )}
-                {!ends && links ? (
+                {!ends && !paused && links ? (
                     <p className="text-sm" data-leave-links>
                         {links === 1
                             ? 'Your link for adding files goes on.'
