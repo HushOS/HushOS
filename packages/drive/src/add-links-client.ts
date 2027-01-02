@@ -19,6 +19,7 @@ import {
 } from './api';
 import type { DriveNode, Rpc } from './client';
 import { CONTENT_SUITE } from './protocol';
+import { SignedTooLongAgo } from './signed-writes';
 import { holdFolder } from './walk-holds';
 import { grantRefused } from './write-gate';
 
@@ -67,6 +68,9 @@ function requestOf(sealed: Sealed, objectId: string) {
     if (request === undefined) throw new Error('This changed meanwhile. Try again.');
     return request;
 }
+
+const isOf = ({ node, versionSignature }: TakeInInput, { signatures }: SignedTooLongAgo) =>
+    [node.metadataSignature, versionSignature].some((signature) => signatures.includes(signature));
 
 const makers = (workspaceId: string, link: AddLinkView) => {
     if (!link.maker) throw new Error('Only whoever made this link can change it.');
@@ -299,6 +303,7 @@ export function createMakersLinks(drive: {
         audience: AudienceDigest,
         /* Throws to send nothing: asked again where the request leaves. */
         beforeSend?: () => void,
+        anew = false,
     ): Promise<TakenIn[]> {
         const { workspaceId } = folder;
         // A lock begins another one: what comes of these then is nobody's any more.
@@ -364,6 +369,12 @@ export function createMakersLinks(drive: {
                 };
                 answers = (await drive.send(workspaceId, send, beforeSend)).results;
             } catch (error) {
+                // What is too old to go as it was is sealed anew, and the others with it go as they were. That one of
+                // them landed long ago is no matter: its ids are the same again, and the server says that it is there.
+                if (!anew && error instanceof SignedTooLongAgo) {
+                    forget(coming.filter(({ file }) => isOf(requests.get(file.objectId)!, error)));
+                    return takeIn(folder, files, audience, beforeSend, true);
+                }
                 if (!left || grantRefused(error))
                     // Nothing came of these, but of one sent before it may have.
                     forget(

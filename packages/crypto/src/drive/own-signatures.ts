@@ -1,4 +1,3 @@
-import { RefusedError } from '../primitives/errors';
 import { copyOf, decode, encode } from '../primitives/keys';
 import { BATCH_MAX, sameWriter, signBatch, type Writer } from '../primitives/signature-batch';
 import {
@@ -35,6 +34,9 @@ export type RequestHalves = {
     batches: { count: number; signature: string }[];
     records: { id: string; batch: number; index: number; path: string }[];
 };
+export type SignedNow =
+    | { signatures: string[]; halves: RequestHalves | null; tooOld?: undefined }
+    | { tooOld: string[] };
 type Made = {
     record: SignedRecord;
     form: SignatureForm;
@@ -50,7 +52,6 @@ const FORMS = { ordinary: 'written', saved: 'saved', resealed: 'resealed' } as c
  * nothing that lands takes their place.
  */
 const MOST = { made: 2_048, failed: 8_192 };
-const TOO_OLD = 'This is too old to send. Start it again.';
 
 export type OwnSignatures = ReturnType<typeof createOwnSignatures>;
 /* `held`: a half made here is as good as one that was checked, so what this account just wrote reads so at once. */
@@ -107,21 +108,26 @@ export function createOwnSignatures(held?: HeldHalves, most = MOST) {
     /*
      * The signatures of one request as `by` signs now, in their order, and the lattice halves that go with them: a
      * batch for every 256. A signature that isn't of `by`'s present keys is made again. `halves` null on version 2 keys.
-     * Asked again for the same request it answers with the same signatures: an answer may have been lost.
+     * Asked again for the same request it answers with the same signatures: an answer may have been lost. `tooOld`:
+     * those it has nothing of any more, and then there is no answer for the others either.
      */
-    async function asNow(
-        by: OwnSigner,
-        given: readonly string[],
-    ): Promise<{ signatures: string[]; halves: RequestHalves | null }> {
+    async function asNow(by: OwnSigner, given: readonly string[]): Promise<SignedNow> {
         const [own, asked] = [signerCopy(by), [...given]];
         const writer = writerOf(own);
         try {
+            const here = new Map<string, Made>();
+            const tooOld: string[] = [];
+            for (const signature of asked) {
+                const kept = made.get(signature) ?? failed.get(signature);
+                if (kept?.writer.kind === 'account' && kept.writer.userId === own.userId)
+                    here.set(signature, kept);
+                else tooOld.push(signature);
+            }
+            if (tooOld.length) return { tooOld };
             const signatures: string[] = [];
             const statements = new Map<string, Uint8Array>();
             for (const signature of asked) {
-                const kept = made.get(signature) ?? failed.get(signature);
-                if (!kept || kept.writer.kind !== 'account' || kept.writer.userId !== own.userId)
-                    throw new RefusedError(TOO_OLD);
+                const kept = here.get(signature)!;
                 const same =
                     sameWriter(kept.writer, writer) &&
                     (kept.statement !== null) === (own.mlDsa !== null);

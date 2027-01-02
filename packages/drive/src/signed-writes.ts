@@ -15,13 +15,24 @@ import { grantRefused, markUnsent, sendAsGiven, type Sending } from './write-gat
  * more (`check`), the refusal stands. Any other refusal is the caller's.
  */
 export type OwnSignatures = {
-    /* Signatures this session made, in their order, as the account signs now, with what goes along (`driveSignatures`). */
+    /*
+     * Signatures this session made, in their order, as the account signs now, with what goes along (`driveSignatures`).
+     * Or which of them it can't send any more.
+     */
     asNow(signatures: string[]): Promise<CryptoResults['driveSignatures']>;
     /* This account's identity read again, and opened if it is another one by now. */
     renew(): Promise<unknown>;
     /* These didn't land, and whoever sent them may send the same again much later (`driveSignaturesKeep`). */
     keep(signatures: string[]): Promise<unknown>;
 };
+
+/* These records were signed too long ago to be sent as they are: nothing left. They have to be made again. */
+export class SignedTooLongAgo extends Error {
+    constructor(readonly signatures: readonly string[]) {
+        super('This is too old to send. Start it again.');
+        this.name = 'SignedTooLongAgo';
+    }
+}
 
 /* Whether what is sent has a record's signature anywhere in it. */
 type Signs<T> = T extends AbortSignal
@@ -134,16 +145,19 @@ export function signing(signer: () => OwnSignatures | null): Sending {
 type Signed = { args: unknown[]; halves: SignatureHalves | null };
 async function signedAnew(args: unknown[], own: OwnSignatures) {
     const old = signaturesIn(args);
-    const { signatures, halves } = await own.asNow(old);
+    const signed = await own.asNow(old);
+    if (signed.tooOld) throw new SignedTooLongAgo(signed.tooOld);
+    const { signatures, halves } = signed;
     const now = new Map(old.map((signature, at) => [signature, signatures[at]!]));
     return { args: withSignatures(args, now) as unknown[], halves, moved: !same(old, now) };
 }
 /*
- * The signature a new item has now, of the one it was handed over with and the one the server says it took: another
- * only where it was signed again in version 2 on its way. Whether that one holds is the reader's to check.
+ * The signature a new item has now, of the one it was handed over with and the one the server says it took. It may have
+ * been signed again on its way, by version 3 keys or by later ones, and is in version 2 then: whether that one holds is
+ * the reader's to check.
  */
 export const signatureTaken = (sent: string, served: string | null | undefined) =>
-    served && halfId(sent) === null && halfId(served) !== null ? served : sent;
+    served && halfId(served) !== null ? served : sent;
 
 /* A refusal, or an item's, that says the account has moved to version 3 keys since this was signed. */
 function isUpgraded(refused: unknown) {

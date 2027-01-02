@@ -476,15 +476,17 @@ export async function driveInVersionTwo(
     });
     const trust: DriveSigners = { [friend.userId]: await pinned(friend) };
     const own = {
-        asNow: (signatures: string[]) => call('driveSignatures', { signatures }),
+        asNow: (signatures: string[]) => rpc('driveSignatures', { signatures }),
         renew: async () => {},
         keep: (signatures: string[]) => call('driveSignaturesKeep', { signatures }),
     };
-    const gated = createWriteGate().wrap(
+    const writeGate = createWriteGate();
+    const gated = writeGate.wrap(
         logged,
         signing(() => own),
     );
     const client = createDriveClient(rpc, gated, {
+        writeGate,
         signers: async () => ({ ...trust }),
         ledger: {
             read: async () => ({ shares: {}, links: {} }),

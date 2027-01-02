@@ -227,7 +227,7 @@ import {
 } from './drive/drive';
 import { historyKeyId, listSignerOf, type ListSigner } from './drive/history';
 import { createHeldHalves } from './drive/held-halves';
-import { createOwnSignatures, type OwnSigner, type RequestHalves } from './drive/own-signatures';
+import { createOwnSignatures, type OwnSigner, type SignedNow } from './drive/own-signatures';
 import { pastUntold, underPastKey, type Listed, type PastKey } from './drive/past-versions';
 import {
     edAlone,
@@ -1451,7 +1451,7 @@ type BaseResults = {
     driveVerify: { nodes: DriveVerifiedNode[] };
     driveVerifyAs: { nodes: DriveVerifiedNode[] };
     driveOwnSigner: DriveOwnSigner;
-    driveSignatures: { signatures: string[]; halves: RequestHalves | null };
+    driveSignatures: SignedNow;
     driveSignaturesKeep: void;
     driveRewrapNode: { keyEnvelope: string; seen: boolean };
     driveUploadPrepare: {
@@ -3117,8 +3117,10 @@ export function createCryptoSession() {
         hybridKeys,
         async signRecord(record) {
             const signed = await ownSignatures.sign(recordSigner(), record);
-            const { signatures, halves } = await ownSignatures.asNow(recordSigner(), [signed]);
-            return { signature: signatures[0]!, halves };
+            const now = await ownSignatures.asNow(recordSigner(), [signed]);
+            // Made right here, unless a lock came between.
+            if (now.tooOld) throw new CryptoError('Unlock your account first.');
+            return { signature: now.signatures[0]!, halves: now.halves };
         },
         asListed,
         granteeSecrets(keyVersion) {

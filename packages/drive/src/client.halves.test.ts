@@ -9,6 +9,7 @@ import { newWait } from './act-wait';
 import type { DriveNode } from './client';
 import { createMemoryMirror } from './mirror';
 import { integrityIssues, PENDING, RECORD_UNSURE } from './trust';
+import { isUnsent } from './write-gate';
 
 /*
  * What a person does with records signed in version 2, whose lattice halves the server keeps apart: it waits for them
@@ -86,6 +87,37 @@ describe('records signed in version 1', () => {
         await client.rotate(await drive.listed(file.id));
         expect(drive.sent).toHaveLength(1);
         expect(askedFor(drive)).toEqual(NOTHING);
+    });
+});
+
+/*
+ * Signed as it leaves, a request takes a moment that it didn't before: what ended meanwhile is asked about after that.
+ * Fails where a copy goes out that was cancelled, or is of a session that is over.
+ */
+describe('a copy that ends while it is signed', () => {
+    test.each([
+        ['a file’s, cancelled', 'file', 'cancel'],
+        ['a folder’s, cancelled', 'folder', 'cancel'],
+        ['a file’s, at a lock', 'file', 'lock'],
+        ['a folder’s, at a lock', 'folder', 'lock'],
+    ] as const)('%s, isn’t sent', async (_, kind, how) => {
+        const drive = await driveInVersionTwo();
+        const { client, server, call } = drive;
+        const item = await drive.put(kind, 'Trip', drive.top, drive.owner, 2);
+        const [row, into] = [await drive.listed(item.id), await rootOf(drive)];
+        const cancelled = new AbortController();
+        server.worker.driveSignatures = async (input) => {
+            const signed = await call('driveSignatures', input);
+            if (how === 'cancel') cancelled.abort();
+            else client.close();
+            return signed;
+        };
+        const wait = { making: () => {}, signal: cancelled.signal };
+        const error = await client
+            .copyTree(row, into, 'Trip 2', undefined, undefined, wait)
+            .catch((reason: unknown) => reason);
+        expect(isUnsent(error)).toBe(true);
+        expect([...drive.asked('createFolders'), ...drive.asked('copy')]).toEqual([]);
     });
 });
 
