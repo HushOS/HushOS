@@ -11,6 +11,7 @@ import {
     signHistoryList,
     type HistoryList,
 } from './history';
+import { packRecordSignature } from './record-signature';
 import { judgePast, type PastInput, type ServedPast } from './replaced-history';
 import {
     digestOf,
@@ -622,6 +623,26 @@ test('a list of version 1 is signed again in version 2 for the records that are 
     expect(await signed([listed], [swapped])).toBe('list');
     // On nobody's list, and not under this key.
     expect(await signed([listed, other])).toBe('list');
+    // Of a link's, found under this key: a list of version 1 has no words for it, and only one of version 2 is signed.
+    const ofLink = {
+        ...(await version(5, of.first.key)),
+        signer: null,
+        signature: encode(
+            packRecordSignature({
+                form: 'written',
+                writer: 'link',
+                version: 1,
+                linkId: ids(900),
+                originVersion: null,
+                held: false,
+                signature: random(64),
+            }),
+        ),
+    };
+    of.past.versions = [{ ...ofLink, keyId: of.first.id }];
+    expect(await signed([listed])).toEqual(await inVersion2(listed, ofLink));
+    expect((await judge(of, { here: () => false })).wait).toBe('list');
+    of.past.versions = [];
     // By whatever bytes the server says it has: nobody's list said so.
     const stored = { ...listed, contentSuite: 4, contentRoot: encode(random(32)) };
     const closedOver = await closed(of.first.id, [stored], MEMBER);

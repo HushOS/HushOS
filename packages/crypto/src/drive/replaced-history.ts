@@ -2,6 +2,7 @@ import { sameBytes } from '../primitives/canonical';
 import { CryptoError } from '../primitives/errors';
 import { decode, encode } from '../primitives/keys';
 import { SIGNED_CONTENT_SUITE } from './drive';
+import { isByLink } from './record-signature';
 import {
     historyKeyId,
     isListed,
@@ -84,6 +85,10 @@ export type PastInput = {
     signs?: 1 | 2;
     /* The records of every earlier version the file has now: what the lines in an entry's `rest` are of. */
     records?: readonly UnnamedVersion[];
+};
+const signedByLink = ({ signature, rekey }: UnnamedVersion) => {
+    const on = rekey?.signature ?? signature;
+    return !!on && isByLink(decode(on));
 };
 /* A file's past keys as they opened here, until `close`. */
 export type OpenedPast = {
@@ -257,8 +262,13 @@ export async function judgePast(input: PastInput, from?: OpenedPast): Promise<Pa
          * says nothing of a version because the server has a line of it: each is made of the record whose line that is,
          * and the record is on the list somebody signed, or opens under this key as one named since has to.
          */
-        const linesAgain = async (key: Uint8Array, has: Uint8Array, listed: Uint8Array | null) => {
-            const again: Uint8Array[] = [];
+        const linesAgain = async (
+            key: Uint8Array,
+            has: Uint8Array,
+            listed: Uint8Array | null,
+            ofLinks: readonly Uint8Array[],
+        ) => {
+            const again = [...ofLinks];
             for (let from = 0; from < has.length; from += LISTED_BYTES) {
                 const line = has.subarray(from, from + LISTED_BYTES);
                 const record = (await (byLine ??= recordsByLine())).get(encode(line));
@@ -309,26 +319,30 @@ export async function judgePast(input: PastInput, from?: OpenedPast): Promise<Pa
                 continue;
             }
             const found: Uint8Array[] = [];
+            // Of a link's, which a list of version 1 has no words for: it is signed again with them.
+            const ofLinks: Uint8Array[] = [];
             for (const version of under.get(keyId) ?? []) {
-                const line = await lineOn(version, listVersion);
-                if (line) found.push(line);
+                const byLink = listVersion === 1 && signedByLink(version);
+                const line = await lineOn(version, byLink ? 2 : listVersion);
+                if (line) (byLink ? ofLinks : found).push(line);
             }
             const right = listOf(listedBytes(entry.rest ?? ''), found);
             const listed = listedBytes(entry.listed);
-            let whole = list !== null;
+            let whole = list !== null && !ofLinks.length;
             for (let line = 0; whole && line < right.length; line += LISTED_BYTES)
                 whole = isListed(listed, right.subarray(line, line + LISTED_BYTES));
             if (whole && own && equal(own.list, list) && own.upgrade === null) continue;
             whole &&= input.here(entry.signerId);
             // Nothing is left under it that a list could say: the server drops it once the file is confirmed.
-            if (!whole && !right.length && own) continue;
-            if (!whole && right.length) {
+            const some = right.length + ofLinks.length > 0;
+            if (!whole && !some && own) continue;
+            if (!whole && some) {
                 // What was closed by both halves is never closed again by one: that waits for somebody on version 3 keys.
                 const lines =
-                    signs === listVersion
+                    signs === listVersion && !ofLinks.length
                         ? right
                         : signs === 2
-                          ? await linesAgain(key, right, list && listed)
+                          ? await linesAgain(key, right, list && listed, ofLinks)
                           : null;
                 if (!lines) {
                     wait ??= 'list';

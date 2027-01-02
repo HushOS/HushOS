@@ -115,6 +115,32 @@ describe('a record in version 2', () => {
     });
 });
 
+test('a link is named by its own signature, and by nothing where that isn’t one', async () => {
+    const linkId = 'e5e5e5e5-0000-4000-8000-000000000005';
+    const signature = packRecordSignature({
+        form: 'written',
+        writer: 'link',
+        version: 2,
+        linkId,
+        originVersion: null,
+        held: false,
+        signature: new Uint8Array(64).fill(5),
+    });
+    const nobody = async () => {
+        throw new Error('No account is asked about.');
+    };
+    const named = (by: Uint8Array) =>
+        keptWriter(record(), { signerId: null, signature: by }, nobody);
+    // Its keys aren't known here, so nobody is told that it is good.
+    expect(await named(signature)).toEqual({
+        writer: { kind: 'link', linkId, generation: 2 },
+        version: 2,
+        held: false,
+    });
+    expect(await named(await inVersion1(present))).toBeNull();
+    expect(await named(await inVersion2(present, 4))).toBeNull();
+});
+
 test('it is told of the record as it was handed over', async () => {
     const [given, signature] = [record(), await inVersion2(present, 4)];
     const telling = keptWriter(given, { signerId: WRITER, signature }, async () => known());

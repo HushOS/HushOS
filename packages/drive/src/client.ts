@@ -249,12 +249,12 @@ export function versionsOfWork(node: Pick<RotationWorkNode, 'versions' | 'histor
             : {}),
     };
 }
-/* The signatures of the lists a key change may seal a past key with that was closed by a device without it. */
 /* What became of each item of a batch whose answer is a refusal. */
 const resultsIn = (error: unknown) => {
     const { data } = error as { data?: { results?: { id: string; status: string }[] } };
     return data?.results ?? [];
 };
+/* The signatures of the lists a key change may seal a past key with that was closed by a device without it. */
 const listsOfWork = (work: readonly Pick<RotationWorkNode, 'history'>[]) =>
     work.flatMap(({ history }) =>
         [...(history?.entries ?? []), ...(history?.before?.entries ?? [])].flatMap(({ closed }) =>
@@ -7168,10 +7168,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 });
         }
     }
-    /*
-     * What a page of a walk is checked with, its kept names included. Nothing where that can't be had, which is never
-     * said of a session that is over: the rest would be signed as re-sealed for good.
-     */
+    /* The records of a page of a walk, its kept names included. */
     const signedOfWork = (work: RotationWorkNode[]) =>
         work.flatMap((n) => {
             const { versions } = versionsOfWork(n);
@@ -7180,6 +7177,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 ? [own, { ...signedNodeOf({ ...n, ...n.nameBefore }, []), versions: [] }]
                 : [own];
         });
+    /*
+     * What those are checked with. Nothing where that can't be had, which is never said of a session that is over: the
+     * rest would be signed as re-sealed for good.
+     */
     async function evidenceOfWork(ws: string, work: RotationWorkNode[], wait: ActWait) {
         try {
             return await evidenceOf(ws, signedOfWork(work), wait, listsOfWork(work));
