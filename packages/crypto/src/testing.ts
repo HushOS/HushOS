@@ -163,9 +163,13 @@ export async function sessionOfFiles() {
             { id: ++id, operation, input } as Parameters<typeof session.handle>[0],
             hooks,
         ) as Promise<CryptoResults[K]>;
-    await call('restore', { deviceKey, bundle });
-    await call('driveOpenWorkspace', { userId: USER, workspaceId: WS, grant });
-    await call('identityOpen', { userId: USER, identity: await createIdentity(root, USER) });
+    const identity = await createIdentity(root, USER);
+    const unlock = async () => {
+        await call('restore', { deviceKey, bundle });
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: WS, grant });
+        await call('identityOpen', { userId: USER, identity });
+    };
+    await unlock();
     const node = (which: string, kind: 'folder' | 'file', parentId: string) => ({
         id: which,
         kind,
@@ -211,5 +215,15 @@ export async function sessionOfFiles() {
     });
     /* The file as its row names it, for a key change. */
     const row = { id: FILE, parentId: FOLDER, parentKeyEpoch: 1, keyEpoch: 1, metadataVersion: 1 };
-    return { call, session, make, at, row: { ...row, ...nodes[1]! }, userId: USER };
+    /* The session ended, and the same device and folder opened again in it. */
+    const again = async () => {
+        session.reset();
+        await unlock();
+        const folder = { ...row, ...nodes[0]!, id: FOLDER, parentId: WS };
+        await call('driveOpenNodes', {
+            workspaceId: WS,
+            nodes: [folder, { ...row, ...nodes[1]! }],
+        });
+    };
+    return { call, again, make, at, row: { ...row, ...nodes[1]! }, userId: USER };
 }

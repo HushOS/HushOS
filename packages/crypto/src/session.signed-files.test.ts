@@ -199,7 +199,7 @@ describe('without the list', () => {
     });
 
     test('made once, it serves whoever opens the file again, and no other file, until the session ends', async () => {
-        const { make, put, open, chunk, session } = await opened();
+        const { make, put, open, chunk, again } = await opened();
         const [file, other] = [await make(CHUNK_SIZE + 5000), await make(CHUNK_SIZE + 5000)];
         await open(file);
         const address = put(file);
@@ -209,11 +209,9 @@ describe('without the list', () => {
         expect(await open(other)).toMatchObject({ listed: false });
         // Another file under this one's root is no more this file than before.
         expect(await open({ ...other, root: file.root })).toMatchObject({ listed: false });
-        session.reset();
-        const again = await opened();
-        expect(await again.open(await again.make(CHUNK_SIZE + 5000))).toMatchObject({
-            listed: false,
-        });
+        await again();
+        expect(await open(file)).toMatchObject({ listed: false });
+        expect(await open(file, file.hashes)).toMatchObject({ listed: true });
     });
 
     test('a file of one chunk is hashed from what was fetched, once', async () => {

@@ -65,6 +65,13 @@ test('isn’t made of pieces that don’t come to the file, or of one that came 
         saved.urls = [{ versionId: 'v', pieces: wrong }];
         await expect(saveSealedCopy(node)).rejects.toThrow('this app can’t read');
     }
+    // A row whose own sizes don't go together: three chunks can't be in so few bytes.
+    const few = { ...pieces[0], bytes: '5000' };
+    saved.urls = [{ versionId: 'v', pieces: [few] }];
+    const version = { ...node.currentVersion!, ciphertextSize: '5000' };
+    await expect(saveSealedCopy({ ...node, currentVersion: version })).rejects.toThrow(
+        'this app can’t read',
+    );
     saved.urls = [{ versionId: 'v', pieces }];
     for (const length of [SEALED - 1, SEALED + 1]) {
         vi.stubGlobal(

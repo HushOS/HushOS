@@ -7,6 +7,7 @@ import {
     ciphertextSize,
     contentLength,
     thumbnailRange,
+    validObjectSize,
 } from './drive';
 
 /*
@@ -83,6 +84,8 @@ export function bytesAt(pieces: readonly StoredPiece[], start: number, end: numb
 
 /* Throws unless the pieces are the whole of an object of so many bytes and chunks, in order, and no chunk is in two. */
 export function wholeObject(chunks: number, objectBytes: number, pieces: readonly StoredPiece[]) {
+    // Sizes a row gives may not go together either.
+    if (!validObjectSize(objectBytes, chunks)) throw unreadable();
     const found = laidOut(pieces);
     const last = found.at(-1)!;
     // The thumbnail belongs to the last chunk: no piece begins behind that one.

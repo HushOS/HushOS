@@ -166,11 +166,9 @@ export async function openChunk(
     const { workspaceId, objectId, suite, plaintextSize, thumbnailBytes } = file;
     const chunkCount = chunksOf(file);
     const at = { workspaceId, objectId, suite, plaintextSize, thumbnailBytes, index, chunkCount };
-    const [key, nonce, stored] = [
-        copyOf(file.contentKey),
-        copyOf(file.contentNonce),
-        movedFrom(part),
-    ];
+    // First of all: where it can't be moved, no copy of the key is left behind.
+    const stored = movedFrom(part);
+    const [key, nonce] = [copyOf(file.contentKey), copyOf(file.contentNonce)];
     try {
         if (suite !== SIGNED_CONTENT_SUITE) return await decryptChunk(stored, key, nonce, at);
         if (!hashes) throw new CryptoError(NO_HASHES);
