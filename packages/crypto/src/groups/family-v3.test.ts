@@ -19,7 +19,7 @@ import {
 } from '../primitives/signatures';
 import { packRecordSignature, readRecordSignature } from '../drive/record-signature';
 import { createHeldHalves, type HeldHalves } from '../drive/held-halves';
-import { edHalf } from '../drive/row-verdict';
+import { edAlone, edHalf } from '../drive/row-verdict';
 import {
     recordStatement,
     type KeptOrigin,
@@ -509,10 +509,12 @@ describe('a version 2 record in a family folder', () => {
         chain: AcceptedRosters | null;
         me?: Person;
         signer?: Person | null;
+        /* By the Ed25519 half alone. */
+        alone?: true;
     };
-    /* What is said of `row`, which names Kim, to a reader who was served what `now` has. */
-    const read = async (row: Row, now: Person, reader: Reader) => {
-        const { chain, me = maya, signer = kim, ...writer } = reader;
+    /* What a reader who was served what `now` has of Kim judges by, with `row`'s half. */
+    const verdictsTo = (row: Row, now: Person, reader: Reader) => {
+        const { chain, me = maya, signer: _whose, alone, ...writer } = reader;
         const trusted = new Map<string, TrustedSigner>();
         const keysOf = (who: Person, retired: Person[] = []) => ({
             current: decode(who.served.signingPublicKey),
@@ -520,7 +522,7 @@ describe('a version 2 record in a family folder', () => {
         });
         if (writer.personal) trusted.set(kim.userId, keysOf(now));
         trusted.set(me.userId, keysOf(me));
-        const verdict = recordVerdicts({
+        return recordVerdicts({
             groupId: GROUP,
             workspaceId: AREA,
             reading: chain ? { status: 'accepted', chain } : { status: 'unavailable' },
@@ -538,12 +540,90 @@ describe('a version 2 record in a family folder', () => {
             me: me.userId,
             own: { current: me.served, retired: [] },
             areas: { [AREA]: 1 },
-            proofOf: (ed) => (encode(ed) === encode(edHalf(row.row)) ? row.proof : null),
+            proofOf: alone
+                ? edAlone
+                : (ed) => (encode(ed) === encode(edHalf(row.row)) ? row.proof : null),
         });
+    };
+    /* What is said of `row`, which names Kim. */
+    const read = async (row: Row, now: Person, reader: Reader) => {
+        const { signer = kim } = reader;
+        const verdict = verdictsTo(row, now, reader);
         const id = signer?.userId ?? null;
         const { integrity, via } = await verdict(statements, id, encode(row.row), () => NAME);
         return via ? `${integrity} by the family` : integrity;
     };
+
+    test('the list of a past key is checked by both halves too, and by whose keys the family has', async () => {
+        /* A list of no versions, closed by `by`. */
+        const closedBy = async (by: Person) => {
+            const signer = { userId: by.userId, keyVersion: by.keyVersion };
+            const list = {
+                version: 2,
+                workspaceId: AREA,
+                nodeId: NODE,
+                closes: { key: new Uint8Array(16).fill(9) },
+                signer,
+            };
+            const sum = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(0)));
+            const made = await signHistoryList(list, 0, sum, by.signer.signingKey);
+            const writer = { kind: 'account' as const, ...signer };
+            const { signature, places } = await signBatch(
+                [made.statement],
+                writer,
+                by.signer.mlDsaSecretKey,
+            );
+            const row = packRecordSignature({
+                form: 'written',
+                writer: 'account',
+                version: by.keyVersion,
+                linkId: null,
+                originVersion: null,
+                held: false,
+                signature: made.signature,
+            });
+            const proof = { ...places[0]!, signature } as BatchProof;
+            return { list, row, proof, digest: made.statementDigest };
+        };
+        type Closed = Awaited<ReturnType<typeof closedBy>>;
+        const said = async ({ list, ...row }: Closed, now: Person, reader: Reader) => {
+            const signer = await verdictsTo(row, now, reader).listSigner(kim.userId);
+            const held = await historyListBy(list, new Uint8Array(0), row.row, signer);
+            return held && held !== 'unchecked' ? encode(held) === encode(row.digest) : held;
+        };
+        const [chain, left, nobody] = [
+            await listOf(kim3.entry([])),
+            await listOf(kim3.entry([]), kim3.entry([], 2, 'left')),
+            await listOf(sam.entry([])),
+        ];
+        const closed = await closedBy(kim3);
+        // Closed while they were a member, it stands after they left.
+        expect(await said(closed, kim3, { chain })).toBe(true);
+        expect(await said(closed, kim3, { chain: left })).toBe(true);
+        expect(await said({ ...closed, proof: null as never }, kim3, { chain })).toBe('unchecked');
+        // Keys of theirs the family hasn't heard of may be theirs; another's under their name are not.
+        expect(await said(await closedBy(replaced), kim3, { chain })).toBe('unchecked');
+        const forged = await closedBy({ ...maya3, userId: kim.userId });
+        expect(await said(forged, kim3, { chain })).toBeNull();
+        // Their larger key didn't come: the list waits for it, as the Ed25519 half tells. Another's doesn't, nor does any
+        // while the family's own list isn't here.
+        const without = { chain, served: null };
+        expect(await said(closed, kim3, without)).toBe('unchecked');
+        expect(await said(closed, kim3, { ...without, alone: true })).toBe(true);
+        expect(await said(forged, kim3, { ...without, alone: true })).not.toBe(true);
+        expect(await said(closed, kim3, { chain: null, alone: true })).toBe('unchecked');
+        // Nobody who was never on it closes a key here, whoever this person trusts.
+        const known = {
+            current: kim3.served.signingPublicKey,
+            retired: [],
+            pin: await pinOf(kim3),
+        };
+        expect(await said(closed, kim3, { chain: nobody, personal: known })).toBeNull();
+        expect(await said(closed, kim3, { chain: null })).toBe('unchecked');
+        // This person's own, by their own keys.
+        const mine = await closedBy(kim3);
+        expect(await said(mine, kim3, { chain, me: kim3 })).toBe(true);
+    });
 
     test('is its member’s once both halves hold, and a former member’s after they left', async () => {
         const [chain, left] = [

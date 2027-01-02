@@ -1,7 +1,12 @@
 import { CryptoError } from '../primitives/errors';
 import { decode, encode } from '../primitives/keys';
 import type { DriveVersionEnvelope } from '../session';
-import { contentKeyContext, openEnvelopeBytes, versionEnvelopeBytes } from './drive';
+import {
+    contentKeyContext,
+    openEnvelopeBytes,
+    SIGNED_CONTENT_SUITE,
+    versionEnvelopeBytes,
+} from './drive';
 import {
     historyKeyId,
     historyListBy,
@@ -27,7 +32,8 @@ import type { PastRepair } from './replaced-history';
  * A key this device can't open the entry of goes along as it is: said to be missing, never left out.
  */
 
-const LIST_VERSION = 1;
+/* The one that is signed here. */
+export const LIST_VERSION = 1;
 /* As many past keys, and versions named at once, as the server takes with a file. */
 export const MOST_WITH_A_FILE = 1000;
 
@@ -313,9 +319,15 @@ export async function opensUnder(
     opened?.fill(0);
     return opened !== null;
 }
+/*
+ * Whether a version's line can't be made here: on a list of version 2 it says what the stored bytes of one in suite 4
+ * are, and no row brings that yet. Nothing may be said of that list, or of the version, for it.
+ */
+export const lineUntold = ({ contentSuite }: DriveVersionEnvelope, listVersion: 1 | 2) =>
+    listVersion === 2 && contentSuite === SIGNED_CONTENT_SUITE;
 /* A version's line on a list, as the server has the version. Null: signed by nobody who can be named, and on no list. */
-export async function lineOf(version: UnnamedVersion) {
-    return listedVersion(LIST_VERSION, {
+export async function lineOn(version: UnnamedVersion, listVersion: 1 | 2) {
+    return listedVersion(listVersion, {
         versionId: version.id,
         objectId: version.objectId,
         contentSuite: version.contentSuite,
@@ -334,3 +346,5 @@ const ignoreCryptoError = (error: unknown) => {
 };
 /* A list as served: `decode` refuses no bytes at all, which a list may be. */
 export const listedBytes = (listed: string) => (listed ? decode(listed) : new Uint8Array(0));
+/* The same on a list that is made here. */
+export const lineOf = (version: UnnamedVersion) => lineOn(version, LIST_VERSION);
