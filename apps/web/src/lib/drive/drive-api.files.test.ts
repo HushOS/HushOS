@@ -1,3 +1,4 @@
+import { addressOf } from '@hushos/drive/file-address';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { driveApi, setActiveLink, setActiveReport, setEvidenceUrls } from '@/lib/drive/drive-api';
 
@@ -102,4 +103,20 @@ test('the copy kept for a report is read as the one object it is, held to the fi
         url: 'https://evidence/v',
         urlExpiresAt,
     });
+});
+
+test('a file that waits is listed whatever its address looks like, one of an unknown form with nothing to read', async () => {
+    const waiting = [
+        { id: 'one', url: 'https://store/whole' },
+        { id: 'cut', pieces },
+        { id: 'later', somewhere: 'else' },
+    ];
+    answer = { links: [], files: waiting, after: null };
+    const { files } = await driveApi.waitingFiles();
+    expect(files.map(({ id }) => id)).toEqual(['one', 'cut', 'later']);
+    expect(files.map((file) => addressOf(file))).toEqual([
+        { url: 'https://store/whole' },
+        { pieces },
+        { pieces: [] },
+    ]);
 });

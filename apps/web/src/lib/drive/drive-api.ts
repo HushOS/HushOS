@@ -422,7 +422,10 @@ const serverApi: DriveApi = {
         const page = await unwrapDrive(
             api()['add-links'].waiting.get({ query: after ? { after } : {} }),
         );
-        return { ...page, files: page.files.filter((each) => known(each)) };
+        // None is left out: what waits is shown, and one whose address this app doesn't know is read from nowhere,
+        // so it can't be proven and goes on waiting.
+        const files = page.files.map((each) => (known(each) ? each : { ...each, pieces: [] }));
+        return { ...page, files };
     },
     waitingCounts: (trash) =>
         unwrapDrive(
