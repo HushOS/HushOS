@@ -3782,10 +3782,15 @@ test.describe.serial('creating a family from Plans: where it stops', () => {
             });
         await nora.page.route('**/api/auth/storage', storage);
         // The page reads the figures again once the account's set-up has answered (app/route.tsx).
-        // That answer has to be the old one too, so it is waited for before the figure changes.
+        // That answer has to be the old one too, so it is waited for before the figure changes:
+        // the first read after set-up was asked for, watched from the start, as it follows at once.
+        let settingUp = false;
         const readAgain = nora.page
-            .waitForResponse((response) => new URL(response.url()).pathname === '/api/auth/setup')
-            .then(() => nora.page.waitForRequest('**/api/auth/storage'))
+            .waitForRequest((request) => {
+                const { pathname } = new URL(request.url());
+                if (pathname === '/api/auth/setup') settingUp = true;
+                return settingUp && pathname === '/api/auth/storage';
+            })
             .then((request) => request.response());
         await nora.page.goto('/app/billing');
         await readAgain;
@@ -3922,6 +3927,27 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
             window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })),
         );
 
+    /*
+     * Presses Create a family on Plans once the account menu offers Lock: the page knows by then
+     * that the account is unlocked, and opens the dialog over itself. Pressed before that, it goes
+     * to the family's page to unlock there.
+     */
+    async function createFromPlans(page: Page, tier: string) {
+        const account = page.getByRole('button', { name: /account menu$/i });
+        await hydrated(account);
+        await account.click();
+        // Exact: "Unlock on this browser" holds these words too.
+        await expect(
+            page.getByRole('menuitem', { name: 'Lock on this browser', exact: true }),
+        ).toBeVisible({ timeout: 60_000 });
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('menu')).toHaveCount(0);
+        await page
+            .locator('[data-family-plans]')
+            .getByRole('button', { name: `Create a family with ${tier}` })
+            .click({ timeout: 60_000 });
+    }
+
     /* Someone new names a family with Family Plus from `from` and presses Create and pay. */
     async function createAndPay(
         browser: Browser,
@@ -3939,11 +3965,7 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
                 ? '/app/settings/storage'
                 : `/app/family?create=${plus.id}&currency=usd`;
         await page.goto(path);
-        if (from === 'Plans')
-            await page
-                .locator('[data-family-plans]')
-                .getByRole('button', { name: `Create a family with ${tier}` })
-                .click({ timeout: 60_000 });
+        if (from === 'Plans') await createFromPlans(page, tier);
         const dialog = page.getByRole('dialog', { name: 'Create a family' });
         await dialog.getByLabel('Name').fill(who.family, { timeout: 60_000 });
         const made = page.waitForResponse(
@@ -4045,10 +4067,7 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         await hydrated(plansLink);
         await plansLink.click();
         await expect(page).toHaveURL(/\/app\/settings\/storage$/);
-        await page
-            .locator('[data-family-plans]')
-            .getByRole('button', { name: `Create a family with ${tier}` })
-            .click({ timeout: 60_000 });
+        await createFromPlans(page, tier);
         const dialog = page.getByRole('dialog', { name: 'Create a family' });
         await dialog.getByLabel('Name').fill(family, { timeout: 60_000 });
         const asked = page.waitForRequest(checkoutPath);

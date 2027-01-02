@@ -238,7 +238,16 @@ export async function noPlaintext({
         });
         const contents = listing.contents ?? [];
         for (const item of contents) {
-            const bytes = Buffer.from(await client.file(item.key).bytes());
+            const object = client.file(item.key);
+            let bytes: Buffer;
+            try {
+                bytes = Buffer.from(await object.bytes());
+            } catch (error) {
+                // A cancelled upload's object, deleted by the server since it was listed, holds
+                // nothing any more. A version's own, gone, is missing from `inspected` below.
+                if (await object.exists()) throw error;
+                continue;
+            }
             for (const canary of canaries) expect(bytes.includes(canary), item.key).toBe(false);
             inspected.add(item.key);
         }
