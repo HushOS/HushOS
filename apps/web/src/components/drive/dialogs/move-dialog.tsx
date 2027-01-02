@@ -49,6 +49,7 @@ import {
     useGroupsEnabled,
 } from '@/lib/families/families-shell';
 import { folderCapabilities } from '@/lib/drive/folder-capabilities';
+import { staying, staysWords, withTheirs } from '@/lib/drive/move-out';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { sharedRoles } from '@/lib/drive/shared-folder';
 import { sessionNow } from '@/lib/account/device-session';
@@ -262,7 +263,24 @@ function MovePicker({
         gcTime: 0,
         retry: false,
     });
-    const reading = backup.isLoading || seers.isLoading;
+    const outOfFamily =
+        across && reachable?.find((place) => place.workspaceId === sourceWorkspace)?.family != null;
+    // Out of a family folder, by somebody who doesn't manage the family: what may not go stands here before the
+    // button can be pressed. Without an answer the move goes on, and the server decides file by file.
+    const items = withTheirs(nodes, picked);
+    const behind = useQuery({
+        queryKey: ['move-out', opening],
+        queryFn: ({ signal }) => staying(queryClient, items, signal),
+        enabled: outOfFamily && !clientHere(sourceWorkspace)?.manages(),
+        staleTime: Infinity,
+        gcTime: 0,
+        retry: false,
+    });
+    const stays = outOfFamily ? items.filter(([item]) => behind.data?.has(item!.id)) : [];
+    const going = items.filter((item) => !stays.includes(item)).flat();
+    // None of it may go: a copy is what it offers instead.
+    const copies = mode === 'copy' || (stays.length > 0 && !going.length);
+    const reading = backup.isLoading || seers.isLoading || (outOfFamily && behind.isLoading);
 
     const room = useRoomWait();
     async function submit() {
@@ -284,6 +302,10 @@ function MovePicker({
                 const refused = refuseWrite(destination);
                 if (refused) throw new Error(refused);
                 await pick.onPick(destination);
+            } else if (mode === 'move' && copies) {
+                const { copyAcross } = await import('@/lib/drive/move-across');
+                await copyAcross(queryClient, nodes, destination, { onProgress: setProgress });
+                await invalidateFolders(queryClient, destination.id);
             } else if (mode === 'copy')
                 // Out of someone else's drive a copy is encrypted again under this account's keys.
                 await (fromShare && destination.workspaceId !== sourceWorkspace
@@ -351,7 +373,7 @@ function MovePicker({
                 }
                 if (across) {
                     const { moveAcross } = await import('@/lib/drive/move-across');
-                    await moveAcross(queryClient, nodes, destination, {
+                    await moveAcross(queryClient, going, destination, {
                         onProgress: setProgress,
                         // Long after this is closed, maybe: each folder once it is through. The phone goes
                         // on backing up to one that isn't.
@@ -407,11 +429,12 @@ function MovePicker({
     // 3.8): earlier versions, shares and links on what moves, and a family folder's writers.
     const revoked = (() => {
         if (!across || !sharing.data) return null;
+        const sent = new Set(going.map(({ id }) => id));
         const inside = (nodeId: string) =>
-            moving.has(nodeId) ||
+            sent.has(nodeId) ||
             // A family folder forgotten here meanwhile lists nothing; the move itself says so.
             (clientHere(sourceWorkspace)?.ancestorsOf(nodeId) ?? []).some((node) =>
-                moving.has(node.id),
+                sent.has(node.id),
             );
         const shares = sharing.data.shares.filter((share) => inside(share.node.id)).length;
         const links = sharing.data.links.filter((link) => inside(link.node.id)).length;
@@ -422,8 +445,10 @@ function MovePicker({
         ];
         return `Moving revokes ${parts.join(' and ')}.`;
     })();
-    const outOfFamily =
-        across && reachable?.find((place) => place.workspaceId === sourceWorkspace)?.family != null;
+    const stayWords = staysWords(
+        stays.map(([item]) => item!),
+        items.length,
+    );
 
     return (
         <>
@@ -556,13 +581,16 @@ function MovePicker({
                         });
                     })()}
             </div>
-            {backup.data?.said && seers.data?.length ? (
+            {stayWords && (
+                <output className="text-[13px] text-foreground wrap-anywhere">{stayWords}</output>
+            )}
+            {!copies && backup.data?.said && seers.data?.length ? (
                 <p className="text-[13px] text-foreground wrap-anywhere">
                     {backsUp(backup.data.said.folders)} {seen(seers.data, firstName)} will see{' '}
                     {backup.data.said.folders.length === 1 ? 'its' : 'their'} photos, and new ones.
                 </p>
             ) : null}
-            {across && (
+            {across && !copies && (
                 <div
                     data-move-across
                     className="flex flex-col gap-1.5 text-[13px] text-muted-foreground"
@@ -595,14 +623,14 @@ function MovePicker({
                 <Button onClick={() => void submit()} disabled={pending || disabled || reading}>
                     <PendingLabel
                         pending={pending}
-                        idle={already && !pick ? 'Already here' : `${verb} here`}
+                        idle={already && !pick ? 'Already here' : `${copies ? 'Copy' : verb} here`}
                         busy={
                             room.making
                                 ? MAKING_ROOM
-                                : mode === 'copy' || across
+                                : copies || across
                                   ? progress > 0
-                                      ? `${mode === 'copy' ? 'Copying' : 'Moving'}… ${progress}`
-                                      : `${mode === 'copy' ? 'Copying' : 'Moving'}…`
+                                      ? `${copies ? 'Copying' : 'Moving'}… ${progress}`
+                                      : `${copies ? 'Copying' : 'Moving'}…`
                                   : pick
                                     ? 'Adding…'
                                     : 'Moving…'

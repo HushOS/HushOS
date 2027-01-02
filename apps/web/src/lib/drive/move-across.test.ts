@@ -104,6 +104,7 @@ vi.mock('@/lib/drive/drive', () => ({
     invalidateFolders: async () => {},
     trashedNow: () => false,
     moveRefusal: () => world.refusal,
+    refuseWrite: () => world.refusal,
     nextName: (name: string) => name,
 }));
 vi.mock('@/lib/auth/auth-client', () => ({
@@ -145,7 +146,7 @@ vi.mock('@/lib/families/families-shell', () => ({
 }));
 vi.mock('@/lib/families/spaces', () => ({ openArea: async () => ({}) }));
 
-const { moveAcross } = await import('./move-across');
+const { copyAcross, moveAcross } = await import('./move-across');
 const { SHARE_STAYS } = await import('./shared-folder');
 const queryClient = { fetchQuery: async () => ({ children: [] }) } as unknown as QueryClient;
 const destination = { id: 'family-root', name: 'Family', workspaceId: 'family' } as DriveNode;
@@ -356,6 +357,23 @@ describe('a move across spaces', () => {
             await settled();
             expect(onMoved).not.toHaveBeenCalled();
         });
+    });
+
+    test('a copy across names no source and leaves the folder, once all of it has landed too', async () => {
+        world.made.length = 0;
+        world.queued.length = 0;
+        world.left = false;
+        world.trash.mockClear();
+        await copyAcross(queryClient, [folder], destination);
+        expect(world.made.map(({ name }) => name)).toEqual(['Plans']);
+        expect(world.queued).toHaveLength(1);
+        expect(world.queued[0]).toMatchObject({ name: 'payroll.xlsx', attributes: fileAttributes });
+        expect(world.queued[0]!.move).toBeUndefined();
+        world.left = true;
+        for (const hear of world.said) hear({ type: 'done', item: { id: 'upload-1' } });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(world.trash).not.toHaveBeenCalled();
+        world.left = false;
     });
 
     test('a folder made read-only after the move began sends nothing more into it', async () => {

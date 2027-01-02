@@ -2099,6 +2099,11 @@ export interface DriveApi {
         workspaceId: string,
         input: { within?: string; items: { id: string; versionId: string }[] },
     ): Promise<{ results: CopyCheck[] }>;
+    /*
+     * Which of these files this person may not move out of the drive, at most MAX_MOVE_OUT_CHECK. Only a hint,
+     * asked before any is read: no answer, or an older server (404), is a yes, and begin decides.
+     */
+    checkMoveOut(workspaceId: string, nodeIds: string[]): Promise<{ stays: string[] }>;
     confirmKept(
         workspaceId: string,
         items: KeptConfirmation[],
