@@ -166,6 +166,12 @@ fun FakeDrive.renamedBy(who: String, id: String, name: String?, under: ByteArray
     node
 }
 
+/* `id`'s records signed by the owner in version 2, as a newer app's: longer than version 1, and of no use without their other halves. */
+fun FakeDrive.inVersionTwo(id: String) = write {
+    val signature = base64urlEncode(randomBytes(76u))
+    node(id).also { it.signer = userId; it.signature = signature; it.version?.signer = userId; it.version?.signature = signature }
+}
+
 /* A file put into `folder` by a device that holds `key` for it, at the folder's epoch: as one that saw a swapped key does. */
 fun FakeDrive.addedBy(who: String, folder: String, key: ByteArray, name: String, id: String = java.util.UUID.randomUUID().toString()): String {
     val parent = node(folder)

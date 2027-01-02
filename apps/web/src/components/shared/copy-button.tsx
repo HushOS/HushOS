@@ -2,7 +2,7 @@ import { cn } from 'cn';
 import { CheckIcon } from 'lucide-react';
 import { m } from 'motion/react';
 import { type ComponentProps, useEffect, useState } from 'react';
-import { IconSwap } from '@/components/shared/motion';
+import { IconSwap, useStill } from '@/components/shared/motion';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { cue } from '@/lib/platform/sounds';
@@ -11,8 +11,11 @@ const spring = { type: 'spring', duration: 0.35, bounce: 0 } as const;
 
 /* The copy glyph folds away while the check draws itself: one gesture, not two icons. */
 export function CopyCheckIcon({ done, className = '' }: { done: boolean; className?: string }) {
+    const still = useStill();
     return (
         <svg
+            // Without the animation engine each of the two is drawn anew, as it ends.
+            key={still ? String(done) : undefined}
             className={className}
             viewBox="0 0 24 24"
             fill="none"
@@ -29,12 +32,14 @@ export function CopyCheckIcon({ done, className = '' }: { done: boolean; classNa
                 height="13"
                 rx="2"
                 style={{ transformOrigin: '15.5px 15.5px' }}
+                initial={still ? false : undefined}
                 animate={done ? { opacity: 0, scale: 0.4 } : { opacity: 1, scale: 1 }}
                 transition={spring}
             />
             <m.path
                 d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"
                 style={{ transformOrigin: '8px 8px' }}
+                initial={still ? false : undefined}
                 animate={done ? { opacity: 0, scale: 0.4 } : { opacity: 1, scale: 1 }}
                 transition={spring}
             />

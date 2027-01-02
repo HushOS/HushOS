@@ -1185,19 +1185,56 @@ extension OnFakeDrive {
 
     /*
      * The server emptied the Trash, and the feed hasn't said so yet. Fails if what went is listed again from the catalogue, to
-     * be restored or counted; or if the catalogue never answers again once a pull has brought it.
+     * be restored or counted; if the catalogue never answers again once a pull has brought it; or if the mark its question was
+     * asked with isn't sent as the server wrote it, or something is sent in its place where there was none.
      */
     @Test func whatTheServerEmptiedIsNotListedFromTheCatalogue() async throws {
         let feed = try FeedServer()
         let server = feed.drive
         feed.trash(server.g, at: 7)
-        server.intercept = { method, parts, _ in method == "POST" && parts.suffix(2) == ["trash", "empty"] ? (200, ["purged": 1, "remaining": 0]) : nil }
+        let sent = HookLog<String>()
+        server.intercept = { method, parts, body in
+            guard method == "POST", parts.suffix(2) == ["trash", "empty"] else { return nil }
+            sent.add(body.filter { $0.key == "upTo" }.map { "\($0.value)" }.first ?? "everything")
+            return (200, ["purged": 1, "remaining": 0])
+        }
         let vault = try await vault(feed, at: Self.newMirror())
         #expect(await vault.buildCatalogue())
         #expect(await vault.catalogueTrash()?.map(\.item.id) == [server.g])
-        #expect(try await vault.emptyTrash(allowed: { true }).remaining == 0)
+        let mark = "0004711"
+        let figures = try JSONDecoder().decode(StorageBreakdown.self, from: Data(
+            #"{"trashBytes":"9","trashItems":1,"supersededBytes":"0","supersededVersions":0,"trashUpTo":"\#(mark)"}"#.utf8))
+        for shown in [TrashShown.of(figures), .of(nil)] { #expect(try await vault.emptyTrash(shown, allowed: { true }).remaining == 0) }
+        #expect(sent.all == [mark, "everything"])
         #expect(await vault.catalogueTrash() == nil)
         feed.bury(server.g, at: 8)
+        _ = try await vault.sync()
+        #expect(await vault.catalogueTrash()?.isEmpty == true)
+    }
+
+    /*
+     * A page from something between the app and the server answers a batch. Fails if that is taken for HushOS's no, after which every row
+     * is taken to be there still; or if HushOS's own no isn't.
+     */
+    @Test @MainActor func aPageInBetweenIsNoAnswerToAnEmptying() async throws {
+        let feed = try FeedServer(), vault = try await vault(feed, at: Self.newMirror())
+        for (status, body, touched) in [(403, ["error": "blocked"], true), (404, ["message": "Not found"], true), (409, ["code": "frozen", "message": "Not now."], false)] as [(Int, [String: String], Bool)] {
+            feed.drive.intercept = { method, parts, _ in method == "POST" && parts.suffix(2) == ["trash", "empty"] ? (status, body) : nil }
+            let run = await TrashRuns.drain { try await vault.emptyTrash(.of(nil), allowed: { true }) }
+            #expect(!run.empty && run.why != nil && run.touched == touched, "\(status)")
+        }
+    }
+
+    /* Another device emptied the Trash, which only the figures said so far. Fails if what went is listed again from the catalogue. */
+    @Test func aTrashFoundEmptyIsReadFromTheServer() async throws {
+        let feed = try FeedServer()
+        feed.trash(feed.drive.g, at: 7)
+        let vault = try await vault(feed, at: Self.newMirror())
+        #expect(await vault.buildCatalogue())
+        #expect(await vault.catalogueTrash()?.count == 1)
+        await vault.trashFoundEmpty()
+        #expect(await vault.catalogueTrash() == nil)
+        feed.bury(feed.drive.g, at: 8)
         _ = try await vault.sync()
         #expect(await vault.catalogueTrash()?.isEmpty == true)
     }
@@ -2288,7 +2325,10 @@ extension OnFakeDrive {
         let drive = try await openable()
         let (own, user, family) = (drive.feed.drive.workspace, drive.feed.drive.session.userId, UUID().uuidString.lowercased())
         answers(drive, refusedBy: nil)
-        #expect(await (try launched(drive)).buildCatalogue())
+        let app = try await launched(drive)
+        #expect(await app.buildCatalogue())
+        // Its read of the workspace goes on behind the build, and keeps the document: first that, then it is taken away below.
+        await app.workspaceRead()
         let disk = try #require(Mirror(url: drive.file))
         let gate = TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch())
         let pictures = try #require(disk.thumbnails)

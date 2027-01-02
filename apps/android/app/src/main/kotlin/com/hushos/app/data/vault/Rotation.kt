@@ -23,6 +23,7 @@ import com.hushos.app.data.trust.SharingRefused
 import com.hushos.app.data.trust.TrustUnavailable
 import com.hushos.app.data.trust.metadataVerdict
 import com.hushos.app.data.trust.trustGrantee
+import com.hushos.app.data.trust.unjudgedPrior
 import com.hushos.app.data.trust.versionVerdict
 import com.hushos.core.CarriedParts
 import com.hushos.core.CoreException
@@ -603,7 +604,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                             .put("metadataSignature", signMetadata(ws, node.id, if (node.isFolder) NodeKind.FOLDER else NodeKind.FILE, version, sealed, prior))
                     }
                     when (val name = records.name) {
-                        is OpenedName.Read -> seal(name.words, node.metadataVersion, metadataVerdict(node, trust))
+                        is OpenedName.Read -> seal(name.words, node.metadataVersion, unjudgedPrior(node) ?: metadataVerdict(node, trust))
                         is OpenedName.Back -> {
                             seal(name.words, node.metadataVersion + 1uL, name.kept.prior)
                             rotated.put("metadataFromKept", name.kept.metadataVersion.toLong())
@@ -619,8 +620,9 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                         val ctx = VersionContext(ws, node.id, version.getString("id"), version.getString("objectId"))
                         val suite = version.getInt("contentSuite").toUInt()
                         val envelope = version.getString("contentKeyEnvelope")
-                        val prior = versionVerdict(ws, node.id, ctx.versionId, ctx.objectId, suite, envelope,
-                            version.optJSONObject("signer")?.optString("id")?.ifEmpty { null }, version.optString("signature").takeIf { !version.isNull("signature") && it.isNotEmpty() }, trust)
+                        val signature = version.optString("signature").takeIf { !version.isNull("signature") && it.isNotEmpty() }
+                        val prior = unjudgedPrior(signature) ?: versionVerdict(ws, node.id, ctx.versionId, ctx.objectId, suite, envelope,
+                            version.optJSONObject("signer")?.optString("id")?.ifEmpty { null }, signature, trust)
                         versions.put(JSONObject().put("id", version.getString("id")).put("contentKeyEnvelope", base64urlEncode(resealed))
                             .put("signature", signVersion(ws, node.id, ctx.versionId, ctx.objectId, suite, resealed, prior)))
                     }

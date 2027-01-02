@@ -21,6 +21,7 @@ use sha2::{Digest as _, Sha256};
 
 /// Who signs a record: an account by its key version, or a link by its generation. The kinds are a closed list.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RecordWriter {
     Account { user_id: String, key_version: u64 },
     Link { link_id: String, generation: u64 },
@@ -123,6 +124,13 @@ fn tree(messages: &[Vec<u8>]) -> CoreResult<(Hash, Vec<BatchPlace>)> {
     let places =
         paths.into_iter().enumerate().map(|(index, path)| BatchPlace { count, index: index as u32, path });
     Ok((row[0], places.collect()))
+}
+
+impl BatchPlace {
+    /* Whether a batch can have such a place, with a path of the length that place has. */
+    pub(crate) fn is_one(&self) -> bool {
+        self.count as usize <= BATCH_MAX && root_of(&[], self).is_some()
+    }
 }
 
 /* The root a record's place leads to; None for a place no batch has, or a path of another length. */

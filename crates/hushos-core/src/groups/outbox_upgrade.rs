@@ -43,6 +43,7 @@ pub(crate) fn commitment_before_upgrade(
         ml_dsa_public_key_hash: digest_hex(admitted.ml_dsa_public_key_digest.clone()).ok(),
         kem_public_key_hash: digest_hex(admitted.kem_public_key_digest.clone()).ok(),
         fingerprint: String::new(),
+        only_version2: vec![],
     });
     let old_ml_dsa = decode("mlDsaPublicKey", &link.old_ml_dsa_public_key, None).ok()?;
     if commitment.as_deref() != Some(staged)
@@ -60,6 +61,7 @@ pub(crate) fn commitment_before_upgrade(
         ml_dsa_public_key_hash: hash(&link.new_ml_dsa_public_key),
         kem_public_key_hash: hash(&link.new_kem_public_key),
         fingerprint: String::new(),
+        only_version2: vec![],
     })?;
     let old = SuccessionSigner {
         signing_public_key: link.signing_public_key.clone(),

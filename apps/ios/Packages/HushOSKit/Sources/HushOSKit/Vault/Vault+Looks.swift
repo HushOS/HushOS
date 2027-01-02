@@ -144,7 +144,7 @@ extension Vault {
             for name in step.names {
                 guard let item = rows.items.first(where: { $0.node.id == name.id }),
                       let kept = item.names.first(where: { $0.metadataVersion == name.version && $0.keyEpoch == item.node.keyEpoch }) else { continue }
-                look.walk.checked(id: name.id, prior: try await priorMetadata(of: item.node.named(kept), family: isFamilyWorkspace(ws)))
+                look.walk.checked(id: name.id, prior: try await priorOfKept(item.node.named(kept), family: isFamilyWorkspace(ws)))
             }
             if !step.again.isEmpty { try await giveAgain(step.again, &look) }
             if !step.freeze.isEmpty {

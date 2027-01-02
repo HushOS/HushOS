@@ -1,9 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { DriveSignedNode } from '@hushos/crypto';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { newWait, type LookEvidence } from './act-wait';
 import type { SignatureHalves } from './api';
 import { createEvidence, halfIdsIn, hasAllOf, unanswered } from './evidence';
+import { signatureFormFor, type RecordIntegrity } from './trust';
 
 /* What is asked of the server for records signed in version 2, how often, and what of its answers is handed on. */
 const WS = 'drive';
@@ -49,11 +51,17 @@ beforeEach(() => {
 afterEach(() => void vi.useRealTimers());
 const gather = (nodes: DriveSignedNode[], wait = newWait()) => evidence.gather(WS, nodes, ME, wait);
 
-test('every signature of version 2 a record carries has its half asked for: its own, the key change’s and the one before it', () => {
-    const [name, change, before, version, versionChange, versionBefore] = Array.from(
-        { length: 6 },
-        longer,
-    ) as [string, string, string, string, string, string];
+test('every signature of version 2 a record carries has its half asked for: its own, the key change’s, the one before it and its list’s', () => {
+    const all = Array.from({ length: 7 }, longer) as [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+    ];
+    const [name, change, before, version, versionChange, versionBefore, list] = all;
     const rekey = (signature: string, origin: string) => ({
         signature,
         origin: { signature: origin, signerId: ME },
@@ -62,14 +70,14 @@ test('every signature of version 2 a record carries has its half asked for: its 
         metadataRekey: rekey(change, before),
         versions: [
             { id: 'v', signer: ME, signature: version, rekey: rekey(versionChange, versionBefore) },
-            // The list that closed its past key says nothing by a half yet.
-            { id: 'old', signer: ME, signature: older(), pastKey: { signature: longer() } },
+            { id: 'old', signer: ME, signature: older(), pastKey: { signature: list } },
+            { id: 'older', signer: ME, signature: older(), pastKey: { signature: older() } },
         ],
     });
     expect(new Set(halfIdsIn([both, both, node('one', older()), node('none', null)]))).toEqual(
-        new Set([name, change, before, version, versionChange, versionBefore].map(idOf)),
+        new Set(all.map(idOf)),
     );
-    expect(halfIdsIn([both, both])).toHaveLength(6);
+    expect(halfIdsIn([both, both])).toHaveLength(7);
 });
 
 test('records in version 1 ask for nothing', async () => {
@@ -390,6 +398,37 @@ test('of a record whose keys were changed, who wrote it and who changed them eac
     expect(wait({ [idOf(change)]: 'no answer' })).toEqual([true, true]);
 });
 
+test('an earlier version waits for its list’s half as well, and for an answer about whoever closed its key', () => {
+    const [own, list] = [longer(), longer()];
+    const half = { count: 1, signature: '', index: 0, path: '' };
+    const old = node('file', null, {
+        versions: [
+            {
+                id: 'v',
+                signer: 'wrote',
+                signature: own,
+                pastKey: { signature: list, signerId: 'Closed' },
+            },
+        ],
+    });
+    const waits = (look: Partial<LookEvidence>) =>
+        unanswered(
+            old,
+            {
+                halves: new Map([[idOf(own), half]]),
+                leftOut: new Set(),
+                people: new Map(),
+                ...look,
+            },
+            { record: 'version', who: 'writer' },
+        );
+    expect(waits({})).toBe(true);
+    expect(waits({ leftOut: new Set([idOf(list)]) })).toBe(false);
+    const both = new Map([own, list].map((one) => [idOf(one), half]));
+    expect(waits({ halves: both })).toBe(false);
+    expect(waits({ halves: both, people: new Map([['closed', 'no answer']]) })).toBe(true);
+});
+
 test('there is more to ask about an item while a half or an answer about somebody isn’t here', () => {
     const [change, before] = [longer(), longer()];
     const kept = node('kept', longer(), {
@@ -408,3 +447,54 @@ test('there is more to ask about an item while a half or an answer about somebod
     expect(lacks()).toBe(false);
     for (const what of [change, before, 'wrote']) expect(lacks(what)).toBe(true);
 });
+
+/*
+ * What a name that goes back in a key change is signed as (`putBackForm`, client.ts), as both languages are held to it
+ * (packages/crypto/scripts/version-two-family-cases.ts states every answer). A device that signed it stronger than
+ * another would vouch for a record nobody could check.
+ */
+const shared = JSON.parse(
+    readFileSync(
+        new URL(
+            '../../../crates/hushos-core/fixtures/version-two-family-cases.json',
+            import.meta.url,
+        ),
+        'utf8',
+    ),
+) as {
+    locked: Record<
+        string,
+        {
+            origin: { signature: string; signerId: string | null };
+            change: { signature: string };
+        }
+    >;
+    keptCases: {
+        name: string;
+        record: string;
+        without: ('writer' | 'change')[];
+        expected: [RecordIntegrity, string, boolean | null];
+        putBack?: string;
+    }[];
+};
+const putBack = shared.keptCases.filter((at) => at.putBack);
+test('the shared cases say what is put back with every half, and without either', () => {
+    expect(new Set(putBack.map(({ without }) => without.join()))).toEqual(
+        new Set(['', 'writer', 'change']),
+    );
+});
+test.each(putBack.map((at) => [at.name, at] as const))(
+    'a name put back in a key change is signed as the shared answer: %s',
+    async (_, { record, without, expected, putBack }) => {
+        const { origin, change } = shared.locked[record]!;
+        const whose = { writer: origin.signature, change: change.signature };
+        const out = without.map((who) => idOf(whose[who]));
+        signatureHalves.mockImplementation(async (_ws, ids) =>
+            answerFor(ids.filter((id) => !out.includes(id))),
+        );
+        const { short } = await gather([
+            node('name', null, { metadataRekey: { signature: change.signature, origin } }),
+        ]);
+        expect(short ? 'resealed' : signatureFormFor(expected[0])).toBe(putBack);
+    },
+);

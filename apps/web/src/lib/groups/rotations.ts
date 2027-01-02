@@ -4,6 +4,7 @@ import type {
     GroupWriter,
     RotatedDocumentWire,
 } from '@hushos/crypto';
+import type { LinksSeen } from '@hushos/drive/add-links-client';
 import { servedDocument, type DriveApi, type RekeyView } from '@hushos/drive/api';
 import { DOCUMENT_KINDS } from '@hushos/drive/protocol';
 import type { GroupsApi } from './api';
@@ -37,6 +38,8 @@ export type RotationDeps = {
     areaRoot: GroupsApi['areaRoot'];
     allocateEpochs: DriveApi['allocateEpochs'];
     document: DriveApi['document'];
+    /* The highest version of each folder's list of its links read on this device, kept there. */
+    linksSeen?: LinksSeen;
     /* Who wrote what the rotations re-sign, as group verdicts take them. */
     writers(groupId: string): Promise<GroupWriter[]>;
     /* Walks a running Drive rotation in a family folder to its end, with the family's trust. */
@@ -149,6 +152,7 @@ export function createRotationSource(deps: RotationDeps): RotationSource {
             targetEpoch: from,
             root,
             documents,
+            linksSeen: deps.linksSeen?.read(workspaceId) ?? 0,
             ...(shared && deps.familyShares
                 ? {
                       familyShares: {
@@ -166,6 +170,7 @@ export function createRotationSource(deps: RotationDeps): RotationSource {
                 out.push(await readOne(groupId, area.workspaceId, area.kinds));
             return out;
         },
+        linksRead: (workspaceId, version) => deps.linksSeen?.raise(workspaceId, version),
         writers: (groupId) => deps.writers(groupId),
         // A member list change can't land before the walk is over: what the folder's list of
         // shares can't vouch for ends, rather than wait for it.

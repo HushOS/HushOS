@@ -1,6 +1,7 @@
 package com.hushos.app.data.drive
 
 import com.hushos.app.data.transfers.MadeAndTrashed
+import com.hushos.app.data.transfers.MakingRoom
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.SaveAbortFate
 import com.hushos.app.data.trust.OwnedShare
@@ -402,19 +403,23 @@ data class StorageBreakdown(
     val removableBytes: Long? = null,
     /* When the last of those was replaced, as these figures count them. */
     val removableUpTo: UpTo = UpTo.Unsaid,
+    /* What the Trash was counted at, of the same reading: the server's text, which says nothing here and is only sent back. */
+    val trashUpTo: UpTo = UpTo.Unsaid,
 ) {
     sealed interface UpTo {
         /* A server from before it. */
         data object Unsaid : UpTo
         /* There are none. */
         data object None : UpTo
-        data class Time(val at: String) : UpTo
+        data class Said(val text: String) : UpTo
     }
 
     companion object {
         fun from(json: JSONObject) = StorageBreakdown(json.getString("trashBytes").toLong(), json.getInt("trashItems"), json.getString("supersededBytes").toLong(), json.getInt("supersededVersions"),
             json.nullableString("removableBytes")?.toLong(),
-            if (!json.has("removableUpTo")) UpTo.Unsaid else json.nullableString("removableUpTo")?.let { UpTo.Time(it) } ?: UpTo.None)
+            json.upTo("removableUpTo"), json.upTo("trashUpTo"))
+
+        private fun JSONObject.upTo(name: String): UpTo = if (!has(name)) UpTo.Unsaid else nullableString(name)?.let { UpTo.Said(it) } ?: UpTo.None
     }
 }
 data class GrantedTo(val nodeId: String, val granteeId: String, val name: String)
@@ -1220,7 +1225,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             .getJSONObject("node"))
 
     fun copy(sourceNodeId: String, workspaceId: String, body: JSONObject): NodeView =
-        NodeView.from(write(workspaceId, "/nodes/$sourceNodeId/copy", body.put("workspaceId", workspaceId)).getJSONObject("node"))
+        NodeView.from(MakingRoom.asked { write(workspaceId, "/nodes/$sourceNodeId/copy", body.put("workspaceId", workspaceId)) }.getJSONObject("node"))
 
     /* One request of a selection to the trash, or back in place (Undo): up to MAX_TRASH_BATCH ids of one workspace. */
     /* `before` runs before each send, the one more after a lost answer too (the save path's session check: a throw sends nothing). */
@@ -1310,9 +1315,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
         }
     }
 
-    /* One batch of the trash, as the server takes it; `remaining` says whether to ask again. */
-    fun emptyTrash(workspaceId: String, onSend: () -> Unit): EmptyTrashResult =
-        write(workspaceId, "/workspaces/$workspaceId/trash/empty", JSONObject(), onSend = onSend).let { EmptyTrashResult(it.getInt("purged"), it.getInt("remaining")) }
+    /* One batch of the trash, as the server takes it, of what was `shown`; `remaining` says whether to ask again. */
+    fun emptyTrash(workspaceId: String, shown: TrashShown, onSend: () -> Unit): EmptyTrashResult =
+        write(workspaceId, "/workspaces/$workspaceId/trash/empty", JSONObject().apply { if (shown.upTo != null) put("upTo", shown.upTo) }, onSend = onSend).let { EmptyTrashResult(it.getInt("purged"), it.getInt("remaining")) }
 
     /* Every file's earlier versions deleted now, a batch at a time, as the trash is emptied: only those that were `shown`. */
     fun discardSuperseded(workspaceId: String, shown: RemovalShown, onSend: () -> Unit): EmptyTrashResult =
@@ -1337,7 +1342,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
         }
     }
 
-    fun beginUpload(workspaceId: String, body: JSONObject): UploadBegun = UploadBegun.from(write(workspaceId, "/uploads", body.put("workspaceId", workspaceId)))
+    fun beginUpload(workspaceId: String, body: JSONObject): UploadBegun =
+        UploadBegun.from(MakingRoom.asked { write(workspaceId, "/uploads", body.put("workspaceId", workspaceId)) })
 
     fun partUrls(uploadId: String, workspaceId: String, from: Int): List<PartUrl> =
         get("/uploads/$uploadId/parts" + q("workspaceId" to workspaceId, "from" to from.toString(), "count" to "64"))

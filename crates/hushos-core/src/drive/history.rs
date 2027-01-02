@@ -13,7 +13,7 @@ use crate::primitives::canonical::{encode_statement, integer, uuid, MAX_STATEMEN
 use crate::primitives::envelope::{open, seal};
 use crate::primitives::error::{input, CoreError, CoreResult};
 use crate::primitives::signature_batch::{batch_verify, RecordWriter};
-use crate::primitives::signatures::{digest, sign, verify};
+use crate::primitives::signatures::{digest, sign, verify, TrustedKeys};
 use crate::primitives::sizes::{HISTORY_ENTRY, RECORD_SIGNATURE_2};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
@@ -295,6 +295,17 @@ pub enum ListSigner {
     Unchecked,
     /// They may not sign one.
     Nobody,
+}
+
+impl ListSigner {
+    /*
+     * Somebody who may, by the keys known of them, but for those that never signed version 1: only a list of that
+     * version is held to these (list_by).
+     */
+    pub(crate) fn of(known: &TrustedKeys, links_loaded: bool) -> ListSigner {
+        let (current, retired) = known.in_version_one();
+        ListSigner::Known { keys: current.into_iter().chain(retired).cloned().collect(), links_loaded }
+    }
 }
 
 /// What a list says, by whoever may sign it.

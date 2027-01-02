@@ -321,7 +321,10 @@ test('stopping the share, from the Shared page’s “by me” view, cuts the gu
     // Back to where it was: nothing it held is drawn again from what was listed then.
     await guest.goBack();
     await expect(guest).toHaveURL(url);
-    await expect(guest.getByText('This item no longer exists.')).toBeVisible({ timeout: 60_000 });
+    // By which of the server's two answers comes first.
+    await expect(
+        guest.getByText(/^This item no longer exists\.$|isn’t shared with you any more\.$/),
+    ).toBeVisible({ timeout: 60_000 });
     await expect(rows(guest)).toHaveCount(0);
 
     await guest.goto('/app/shared');

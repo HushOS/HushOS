@@ -108,7 +108,8 @@ extension View {
     /* A grouped list or form on the ground colour; rows sit on the surface. */
     func alpineGrouped() -> some View {
         self.scrollContentBackground(.hidden)
-            .background(Alpine.ground)
+            // Under the keyboard too, whose rounded corners show what is behind it.
+            .background { Alpine.ground.ignoresSafeArea() }
             .listRowBackground(Alpine.surface)
             .listRowSeparatorTint(Theme.divider)
     }

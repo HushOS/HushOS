@@ -886,8 +886,8 @@ class FakeDrive : AutoCloseable {
             } else send(exchange, reply.first, reply.second)
         } catch (error: Throwable) {
             // Not an I/O error: the connection went while this answered. A test can end once the app has read the status, and
-            // stop the server before the body is written.
-            if (error !is java.io.IOException) unknown.add("$method $path threw $error")
+            // stop the server before the body is written. Nor an interrupt: the server was stopped while a test held the answer back.
+            if (error !is java.io.IOException && error !is InterruptedException) unknown.add("$method $path threw $error")
             failed(error)
             send(exchange, 500, JSONObject().put("message", error.toString()))
         }
@@ -1788,7 +1788,10 @@ class ServedRows : AbstractMutableList<JSONObject>() {
     }
 }
 
-/* The folders the app's FileProvider serves, which it reads from a resource these tests run without. */
+/*
+ * The folders the app's FileProvider serves, under the names they have in its own shared_paths.xml, a resource these tests run
+ * without: a copy that is closed is looked for by the address it was given (DecryptedCopies.use).
+ */
 fun servesFiles() {
     val app = org.robolectric.RuntimeEnvironment.getApplication()
     val provider = androidx.core.content.FileProvider::class.java
@@ -1796,8 +1799,11 @@ fun servesFiles() {
     val strategy = provider.declaredClasses.single { it.simpleName == "SimplePathStrategy" }
     val served = strategy.getDeclaredConstructor(String::class.java).apply { isAccessible = true }.newInstance(authority)
     val addRoot = strategy.getDeclaredMethod("addRoot", String::class.java, java.io.File::class.java).apply { isAccessible = true }
-    addRoot.invoke(served, "files", app.filesDir)
-    addRoot.invoke(served, "cache", app.cacheDir)
+    val paths = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(java.io.File("src/main/res/xml/shared_paths.xml")).documentElement.childNodes
+    for (path in (0 until paths.length).mapNotNull { paths.item(it) as? org.w3c.dom.Element }) {
+        val root = when (path.tagName) { "cache-path" -> app.cacheDir; "files-path" -> app.filesDir; else -> error(path.tagName) }
+        addRoot.invoke(served, path.getAttribute("name"), java.io.File(root, path.getAttribute("path")))
+    }
     @Suppress("UNCHECKED_CAST")
     (provider.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<String, Any>)[authority] = served
 }
@@ -1808,4 +1814,4 @@ internal fun shownChanges(number: Int): com.hushos.app.data.vault.ChangesShown =
 
 /* Earlier versions as shown by a server that tells no time (null), or that the last was replaced at `upTo`. */
 internal fun shownRemoval(upTo: String? = null): com.hushos.app.data.drive.RemovalShown = com.hushos.app.data.drive.RemovalShown.of(
-    com.hushos.app.data.drive.StorageBreakdown(0, 0, 0, 0, null, upTo?.let { com.hushos.app.data.drive.StorageBreakdown.UpTo.Time(it) } ?: com.hushos.app.data.drive.StorageBreakdown.UpTo.Unsaid), 0, false)!!
+    com.hushos.app.data.drive.StorageBreakdown(0, 0, 0, 0, null, upTo?.let { com.hushos.app.data.drive.StorageBreakdown.UpTo.Said(it) } ?: com.hushos.app.data.drive.StorageBreakdown.UpTo.Unsaid), 0, false)!!

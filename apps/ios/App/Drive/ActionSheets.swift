@@ -304,7 +304,6 @@ struct SendCopySheet: View {
     var version: VersionListView? = nil
     /* The versions list it is sent from is told what was read again for it. */
     var onAsked: DriveStore.VersionsAsked? = nil
-    @State private var url: URL?
     @State private var failed = false
     @State private var attempt = 0
 
@@ -349,12 +348,13 @@ struct SendCopySheet: View {
         .presentationDetents([.height(300)])
         .task(id: attempt) {
             guard !asks else { return }
+            let session = store.beginSession()
             do {
                 // The row the copy is of, which may be another by now: it is asked about as it goes.
                 var item = item
                 let ready = try await store.fetch(item, version: version, renewed: onAsked, adopted: { item = $0 })
-                let going = Leaving(item, version: version?.id, file: ready)
-                url = ready
+                guard !Task.isCancelled else { return }
+                let going = Leaving(item, version: version?.id, file: ready.file)
                 // The system share sheet on its own, once this one has gone, rather than a sheet inside a sheet.
                 dismiss()
                 Task { @MainActor in
@@ -363,12 +363,14 @@ struct SendCopySheet: View {
                         try? await Task.sleep(for: .milliseconds(100))
                         if let top = TextPrompt.topController(), !top.isBeingDismissed, !top.isBeingPresented, !(top.presentingViewController != nil && top.view.window == nil) { break }
                     }
-                    store.sendCopy(ready, as: going)
+                    store.sendCopy(ready, as: going, in: session)
                 }
             } catch {
                 failed = true
             }
         }
+        // Not tried again: what came down of it goes.
+        .onDisappear { if failed { TemporaryCopies.brokeOff(nil) } }
     }
 }
 

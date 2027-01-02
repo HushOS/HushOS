@@ -312,13 +312,13 @@ public struct VersionListView: Codable, Sendable, Identifiable, Hashable {
 public struct VersionsResponse: Codable, Sendable { public let versions: [VersionListView] }
 
 public struct StorageBreakdown: Decodable, Sendable {
-    /* When the last of the versions that Remove deletes was replaced, as these figures count them. */
+    /* How far a deletion goes, as these figures count: the server's text, only ever sent back as it is. */
     public enum UpTo: Sendable, Equatable {
         /* A server from before it. */
         case unsaid
         /* There are none. */
         case nothing
-        case time(String)
+        case said(String)
     }
 
     public let trashBytes: String
@@ -327,9 +327,12 @@ public struct StorageBreakdown: Decodable, Sendable {
     public let supersededVersions: Int
     /* Every version Remove deletes, those of files in the Trash too; nil from a server from before it (`removable`). */
     public let removableBytes: String?
+    /* When the last of those was replaced. */
     public let removableUpTo: UpTo
+    /* What these figures of the Trash were read at: nothing for an app to read, compare or show. */
+    public let trashUpTo: UpTo
 
-    enum CodingKeys: CodingKey { case trashBytes, trashItems, supersededBytes, supersededVersions, removableBytes, removableUpTo }
+    enum CodingKeys: CodingKey { case trashBytes, trashItems, supersededBytes, supersededVersions, removableBytes, removableUpTo, trashUpTo }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -338,7 +341,9 @@ public struct StorageBreakdown: Decodable, Sendable {
         supersededBytes = try values.decode(String.self, forKey: .supersededBytes)
         supersededVersions = try values.decode(Int.self, forKey: .supersededVersions)
         removableBytes = try values.decodeIfPresent(String.self, forKey: .removableBytes)
-        removableUpTo = !values.contains(.removableUpTo) ? .unsaid : try values.decodeIfPresent(String.self, forKey: .removableUpTo).map(UpTo.time) ?? .nothing
+        func upTo(_ key: CodingKeys) throws -> UpTo { !values.contains(key) ? .unsaid : try values.decodeIfPresent(String.self, forKey: key).map(UpTo.said) ?? .nothing }
+        removableUpTo = try upTo(.removableUpTo)
+        trashUpTo = try upTo(.trashUpTo)
     }
 }
 

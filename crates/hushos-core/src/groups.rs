@@ -17,6 +17,7 @@ pub(crate) mod group_verdicts;
 pub(crate) mod groups;
 pub(crate) mod invitation;
 pub(crate) mod join;
+pub(crate) mod kept_records;
 pub(crate) mod ledger_settings;
 pub(crate) mod outbox_upgrade;
 pub(crate) mod policies;
@@ -27,3 +28,5 @@ pub(crate) mod rotation_records;
 mod stand_in_cases_tests;
 pub(crate) mod stored_family;
 pub(crate) mod succession_path;
+#[cfg(test)]
+mod version_two_family_cases_tests;

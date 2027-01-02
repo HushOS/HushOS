@@ -1653,7 +1653,7 @@ public actor FamilySync: FamilyJudge {
         let name = judge(Self.metadataRecord(of: node), .metadata, groupId: groupId, reader: reader, writers: writers)
         return versions.map { version in
             let row = version.toRead(of: node)
-            let read = try? ledger.versionRead(groupId: groupId, reader: reader, writers: writers, version: row, keyEpoch: node.keyEpoch, cache: nil)
+            let read = try? ledger.versionRead(groupId: groupId, reader: reader, writers: writers, version: row, keyEpoch: node.keyEpoch, cache: nil, halves: nil)
             let verdict = read.flatMap { version.unsure != true && $0.confirmed && $0.content != nil ? $0.verdict : nil }
             var judged = [name, Self.judged(verdict, .version, signer: row.version.signer, origin: row.version.rekey?.origin.signerId)]
             if !checked { judged = judged.map { Self.asFirstUse($0, groupId: groupId) } }
@@ -1695,7 +1695,12 @@ public actor FamilySync: FamilyJudge {
 
     public func prior(of record: ServedRecord, in workspaceId: String) async throws -> Integrity {
         guard let (groupId, writers) = try await judgingWriters(in: workspaceId) else { throw FamilyFailure(message: Provenance.couldNotCheck) }
-        return try ledger.copyForm(groupId: groupId, reader: try await reader(), writers: writers, record: record, cache: nil)
+        return try ledger.copyForm(groupId: groupId, reader: try await reader(), writers: writers, record: record, cache: nil, halves: nil)
+    }
+
+    public func keyChangePrior(of record: ServedRecord, in workspaceId: String) async throws -> Integrity {
+        guard let (groupId, writers) = try await judgingWriters(in: workspaceId) else { throw FamilyFailure(message: Provenance.couldNotCheck) }
+        return try ledger.keyChangePrior(groupId: groupId, reader: try await reader(), writers: writers, record: record, cache: nil, halves: nil)
     }
 
     /* The family of a folder, and who may have written what it holds; nil while its members aren't known. */
@@ -1756,7 +1761,7 @@ public actor FamilySync: FamilyJudge {
     }
 
     private func judge(_ record: ServedRecord, _ kind: FamilyRecordKind, groupId: String, reader: RecordReader, writers: [GroupWriter]) -> FamilyJudged {
-        let verdict = try? ledger.recordVerdict(groupId: groupId, reader: reader, writers: writers, record: record, cache: nil)
+        let verdict = try? ledger.recordVerdict(groupId: groupId, reader: reader, writers: writers, record: record, cache: nil, halves: nil)
         return Self.judged(verdict, kind, signer: record.signer, origin: record.rekey?.origin.signerId)
     }
 

@@ -1290,15 +1290,29 @@ internal const val MANAGERS_ONLY = "Only someone who manages the family can chan
  * is. Only a manager: refused here before anything is staged, and by the core too. A list carrying a policy this app
  * doesn't know is never changed here. Another manager's change first (`stale`) is built over, three times at most.
  */
-fun FamilySync.setSharing(summary: GroupSummary, to: SharingPolicy): PolicyEnd = exclusive(summary.id) {
+fun FamilySync.setSharing(summary: GroupSummary, to: SharingPolicy): PolicyEnd =
+    changePolicies(summary) { if (it.sharing == to) null else mapOf("sharing" to sharingPolicyValue(to)) }
+
+/* Nothing to sign: the list says so already, by another manager or by this change, whose answer was lost. */
+private class AlreadySet : Exception()
+
+/*
+ * A settings change: `changes` says what, asked of the very list it is signed over, each time it is made; null where that is
+ * so already. `StageRefused` refuses it in its words.
+ */
+internal fun FamilySync.changePolicies(summary: GroupSummary, changes: (FamilyView) -> Map<String, String>?): PolicyEnd = exclusive(summary.id) {
     notMemberLetsGo(summary.id, { PolicyEnd.Wiped }) {
         repeat(3) {
-            val staged = stageCall(summary) { view, revision, _ ->
-                val me = view.members.firstOrNull { it.userId.equals(userId, ignoreCase = true) }
-                if (me == null || "members" !in me.roles) throw StageRefused(MANAGERS_ONLY)
-                if (view.unknownPolicies) throw StageRefused(UPDATE_TO_CHANGE)
-                ledger.policiesBody(vault.ownIdentities(), com.hushos.app.data.account.Auth.identity(vault.context, vault.api.session), summary.id,
-                    revision, mapOf("sharing" to sharingPolicyValue(to)))
+            val staged = try {
+                stageCall(summary) { view, revision, _ ->
+                    val me = view.members.firstOrNull { it.userId.equals(userId, ignoreCase = true) }
+                    if (me == null || "members" !in me.roles) throw StageRefused(MANAGERS_ONLY)
+                    if (view.unknownPolicies) throw StageRefused(UPDATE_TO_CHANGE)
+                    ledger.policiesBody(vault.ownIdentities(), com.hushos.app.data.account.Auth.identity(vault.context, vault.api.session), summary.id,
+                        revision, changes(view) ?: throw AlreadySet())
+                }
+            } catch (_: AlreadySet) {
+                return@notMemberLetsGo PolicyEnd.Landed
             }
             val sent = when (staged) {
                 is Staged.Call -> try {

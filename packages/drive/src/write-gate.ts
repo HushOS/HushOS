@@ -73,7 +73,7 @@ export function markUnsent<E>(error: E) {
 /*
  * Writes the gate brings no news in for before they resolve: none changes an item (an upload begun
  * changes nothing until it completes; documents, a rotation started, an earlier version discarded, a
- * share or link ended, a link for adding files made, changed or stopped, what waits deleted, a report), or the caller does it once its own work settles (a rotation's batch
+ * share or link ended, a link for adding files made, changed, shut or stopped, what waits deleted, a report), or the caller does it once its own work settles (a rotation's batch
  * its keys, a new share or link its ledger entry: DriveClient `fileOwn`).
  */
 const UNFILED: ReadonlySet<string> = new Set<keyof DriveApi>([
@@ -92,6 +92,7 @@ const UNFILED: ReadonlySet<string> = new Set<keyof DriveApi>([
     'createAddLink',
     'updateAddLink',
     'stopAddLink',
+    'loseAddLink',
     'deleteWaiting',
     'report',
 ]);
@@ -181,6 +182,7 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     nodeShares: read,
     nodeLinks: read,
     addLinks: read,
+    driveAddLinks: read,
     myAddLinks: read,
     waitingFiles: read,
     waitingCounts: read,
@@ -245,8 +247,10 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     createAddLink: whole,
     updateAddLink: whole,
     stopAddLink: whole,
+    loseAddLink: whole,
     undoAddLink: whole,
     takeIn: whole,
+    closeTaken: whole,
     deleteWaiting: whole,
     putDocument: whole,
     startRotation: whole,
@@ -313,6 +317,23 @@ export type WriteGateSource = {
     fileOwn?(workspaceId: string, named: boolean): Promise<unknown>;
 };
 
+/*
+ * How an admitted write leaves. `run` is what the caller does first, if anything; `check` refuses it, and is asked
+ * right before each time it is sent, with no wait in between.
+ */
+export type Leaving = { run?: () => Promise<void>; check: () => void };
+export type Sending = (
+    method: keyof DriveApi,
+    args: unknown[],
+    send: (...args: unknown[]) => Promise<unknown>,
+    leaving: Leaving,
+) => Promise<unknown>;
+export const sendAsGiven: Sending = async (_method, args, send, { run, check }) => {
+    if (run) await run();
+    check();
+    return send(...args);
+};
+
 export type WriteGate = ReturnType<typeof createWriteGate>;
 
 export function createWriteGate() {
@@ -363,6 +384,8 @@ export function createWriteGate() {
             (reply.status !== 'completed' || reply.published === true);
         if (seqs.length)
             for (const source of still(asked)) source.noteChanged?.(workspaceId, seqs, mine);
+        // It isn't all that it changed where nobody heard of one of them.
+        if (listed(reply.results).some((each) => each?.status === 'unanswered')) return false;
         // Nothing changed is said too (`changeSeq` null: a link's end date).
         return mine && (seqs.length > 0 || reply.changeSeq === null);
     }
@@ -419,8 +442,8 @@ export function createWriteGate() {
         commits: boolean;
     } | null = null;
     const wrapped = new WeakSet<object>();
-    /* `api` with every write asked of the gate first: refused, nothing is sent. */
-    function wrap(api: DriveApi): DriveApi {
+    /* `api` with every write asked of the gate first: refused, nothing is sent. `sending` signs what leaves. */
+    function wrap(api: DriveApi, sending: Sending = sendAsGiven): DriveApi {
         const gated = {} as Record<string, unknown>;
         for (const method of Object.keys(DRIVE_ROUTES) as (keyof DriveApi)[]) {
             const route = DRIVE_ROUTES[method] as Route<keyof DriveApi>;
@@ -448,23 +471,33 @@ export function createWriteGate() {
                     if (refused) throw new WriteRefused(refused);
                 };
                 refuse();
-                if (beforeSend) {
-                    // The caller's local side effects, only now it is admitted; then its final throwing
-                    // checks (a cancel, a generation, a session, a family's write state) with the head
-                    // check and the send, synchronously: nothing changes between them and the request
-                    // leaving. What either throws leaves it unsent.
-                    try {
-                        await beforeSend.run?.();
-                        beforeSend.check?.();
-                    } catch (error) {
-                        throw markUnsent(error);
-                    }
-                    // Behind again meanwhile, it is refused unsent and the caller undoes what `run` did.
-                    // Unless that commits the caller to sending (a stop's ledger entry taken out): then
-                    // the request goes, as the person asked.
-                    if (!beforeSend.commits) refuse();
-                }
-                const result = await send(...args);
+                // The caller's local side effects, only now it is admitted, and signed if it is to be;
+                // then its final throwing checks (a cancel, a generation, a session, a family's write
+                // state) with the head check and the send, synchronously: nothing changes between them
+                // and the request leaving. What either throws leaves it unsent.
+                const run = beforeSend?.run;
+                const result = await sending(method, args, send, {
+                    run:
+                        run &&
+                        (async () => {
+                            try {
+                                await run();
+                            } catch (error) {
+                                throw markUnsent(error);
+                            }
+                        }),
+                    check: () => {
+                        try {
+                            beforeSend?.check?.();
+                        } catch (error) {
+                            throw markUnsent(error);
+                        }
+                        // Behind again meanwhile, it is refused unsent and the caller undoes what `run` did.
+                        // Unless that commits the caller to sending (a stop's ledger entry taken out): then
+                        // the request goes, as the person asked.
+                        if (!beforeSend?.commits) refuse();
+                    },
+                });
                 learn(asked, method, args, result);
                 const named = heardReply(asked, method, args[0] as string, result);
                 if (!UNFILED.has(method))

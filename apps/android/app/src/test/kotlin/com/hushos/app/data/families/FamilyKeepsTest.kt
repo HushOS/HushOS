@@ -742,7 +742,7 @@ class FamilyKeepsTest {
         assertFalse(mine in disk.getString("entries", null)!!)
     }
 
-    private fun copy(vault: Vault, entry: Offline.Entry) = runBlocking { vault.openedCopy(entry) }
+    private fun copy(vault: Vault, entry: Offline.Entry) = runBlocking { vault.openedCopy(entry)?.file }
 
     /*
      * A sealed file is handed on twice at once: the second waits for the first one's copy, and both get all of it. Two copies to
@@ -764,17 +764,18 @@ class FamilyKeepsTest {
                 Thread {
                     start.await()
                     if (it == 1) Thread.sleep(5)
-                    val whole = runCatching { if (turns) copy(phone, entry) != null else phone.copyKept(phone.keptCopy(phone.resolve(id)), out, entry.workspaceId) }.getOrElse { it }
-                    made += whole to java.nio.file.Files.readAttributes(out.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java).fileKey()
+                    val whole = runCatching { if (turns) copy(phone, entry) else out.takeIf { phone.copyKept(phone.keptCopy(phone.resolve(id)), it, entry.workspaceId) } }.getOrElse { it }
+                    made += whole to (whole as? File)?.let { java.nio.file.Files.readAttributes(it.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java).fileKey() }
                 }.apply { start() }
             }
             start.countDown()
             both.forEach { it.join() }
             val answers = made.map { it as Pair<*, *> }
-            assertEquals("turns: $turns", listOf<Any?>(true, true), answers.map { it.first })
+            val whole = answers.first().first as File
+            assertEquals("turns: $turns", listOf<Any?>(whole, whole), answers.map { it.first })
             if (turns) assertEquals("made once", 1, answers.map { it.second }.toSet().size)
-            assertTrue(long.contentEquals(out.readBytes()))
-            assertEquals(listOf("Long.bin"), out.parentFile!!.list()!!.toList())
+            assertTrue(long.contentEquals(whole.readBytes()))
+            assertEquals(listOf("Long.bin"), whole.parentFile!!.list()!!.toList())
         }
     }
 
@@ -803,10 +804,11 @@ class FamilyKeepsTest {
         assertTrue(Offline.forget(app, notes.key))
         assertNull(copy(phone, notes))
 
-        // An own file's never lies with a share's, though nothing here has asked for the own drive yet; one cut short is made again.
+        // An own file's never lies with a share's, though nothing here has asked for the own drive yet; one that went is made again.
         val bill = Offline.entries(app).first { it.name == "Bill.txt" }
-        val again = File(app.cacheDir, copies["Bill.txt"]!!).apply { writeText("al") }
-        assertEquals(again, copy(vault(), bill))
+        assertTrue(File(app.cacheDir, copies["Bill.txt"]!!).delete())
+        val again = copy(vault(), bill)!!
+        assertTrue(again.path, again.startsWith(File(app.cacheDir, "opened/${bill.id}")))
         assertEquals("also mine", again.readText())
     }
 

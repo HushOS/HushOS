@@ -44,6 +44,7 @@ import {
 import {
     type AddLinkUndo,
     describeAddLink,
+    takesNothing,
     endedOf,
     tellApart,
     type TitledAddLink,
@@ -2010,7 +2011,10 @@ function LinksSection({
     );
 }
 
-/* One that lets people add files. In a family folder another member's is only named, and a manager may turn it off. */
+/*
+ * One that lets people add files. In a family folder another member's is only named, and a manager may hand out
+ * its address and turn it off.
+ */
 function AddLinkCard({
     node,
     entry,
@@ -2051,9 +2055,9 @@ function AddLinkCard({
             does="add files to"
             optionsLabel="Change link"
             turningOff={turningOff}
-            onOptions={onOptions}
+            onOptions={link.maker ? onOptions : null}
             onTurnOff={link.maker || manager ? onTurnOff : null}
-            own={link.maker !== null}
+            shown={(link.maker !== null || Boolean(manager)) && !takesNothing(link)}
         />
     );
 }
@@ -2071,7 +2075,7 @@ function LinkCard({
     turningOff,
     onOptions,
     onTurnOff,
-    own = true,
+    shown = true,
 }: {
     node: DriveNode;
     link: { id: string; expiresAt: string | null; hasPassword: boolean };
@@ -2088,8 +2092,8 @@ function LinkCard({
     /* Each null where this person may not. */
     onOptions: (() => void) | null;
     onTurnOff: (() => void) | null;
-    /* Its address can be shown and it can be changed: by its maker alone, where the kind says so. */
-    own?: boolean;
+    /* Its address can be shown. */
+    shown?: boolean;
 }) {
     const [working, setWorking] = useState(false);
     const busy = working || turningOff;
@@ -2198,7 +2202,7 @@ function LinkCard({
                         {detail}
                     </span>
                 </span>
-                {own && (
+                {shown && (
                     <Button
                         variant="outline"
                         size="sm"
@@ -2211,7 +2215,7 @@ function LinkCard({
                         <span className="max-sm:sr-only">{copied ? 'Copied' : 'Copy link'}</span>
                     </Button>
                 )}
-                {(own || onTurnOff) && (
+                {(shown || onOptions || onTurnOff) && (
                     <DropdownMenu>
                         <DropdownMenuTrigger
                             render={
@@ -2227,21 +2231,19 @@ function LinkCard({
                             <EllipsisIcon />
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="w-auto min-w-52">
-                            {own && (
-                                <>
-                                    {onOptions && (
-                                        <DropdownMenuItem onClick={onOptions}>
-                                            <KeyRoundIcon aria-hidden="true" />
-                                            {optionsLabel}
-                                        </DropdownMenuItem>
-                                    )}
-                                    <DropdownMenuItem onClick={() => void toggleQr()}>
-                                        <QrCodeIcon aria-hidden="true" />
-                                        {qr ? 'Hide QR code' : 'Show as QR code'}
-                                    </DropdownMenuItem>
-                                    {onTurnOff && <DropdownMenuSeparator />}
-                                </>
+                            {onOptions && (
+                                <DropdownMenuItem onClick={onOptions}>
+                                    <KeyRoundIcon aria-hidden="true" />
+                                    {optionsLabel}
+                                </DropdownMenuItem>
                             )}
+                            {shown && (
+                                <DropdownMenuItem onClick={() => void toggleQr()}>
+                                    <QrCodeIcon aria-hidden="true" />
+                                    {qr ? 'Hide QR code' : 'Show as QR code'}
+                                </DropdownMenuItem>
+                            )}
+                            {(shown || onOptions) && onTurnOff && <DropdownMenuSeparator />}
                             {onTurnOff && (
                                 <DropdownMenuItem variant="destructive" onClick={onTurnOff}>
                                     <Link2OffIcon aria-hidden="true" />
