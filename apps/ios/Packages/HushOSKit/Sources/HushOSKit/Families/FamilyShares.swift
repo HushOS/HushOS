@@ -904,11 +904,12 @@ struct FamilySharesPending: Sendable {
     /*
      * These folders' family ended for this account: nothing is owed their lists any more, and no answer that comes late owes
      * anything again until the family is accepted here (`stands`). Their marks stay: they refuse an older list should it come
-     * back. False while what was owed couldn't be let go of.
+     * back. False while what was owed couldn't be let go of, also where the file can't be read now; one that is damaged owes
+     * nothing.
      */
     func end(_ workspaces: [String], of groupId: String) -> Bool {
         _ = session?.whileOpen { for id in workspaces { session?.account.listsEnded[id.lowercased()] = groupId.lowercased() } }
-        do { try change { _ in } } catch GuardError.unsaved { return session?.stands != true } catch {}
+        do { try change { _ in } } catch GuardError.unsaved { return session?.stands != true } catch { return file.flatMap { try? Data(contentsOf: $0) } != nil }
         return true
     }
     func stands(_ groupId: String) {

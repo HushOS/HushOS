@@ -1152,6 +1152,11 @@ class FamilySharingTest {
         assertTrue(inTheWay.mkdir())
         assertFalse(phone.sync.sync(family.summary) == FamilyState.Wiped)
         assertTrue(inTheWay.delete())
+        // Nor is one that can't be read now taken for one that owes nothing.
+        val (kept, aside) = listOf("shares", "aside").map { java.io.File(inTheWay.parentFile, "${user.lowercase()}_${ws.lowercase()}.$it") }
+        assertTrue(kept.renameTo(aside) && kept.mkdir())
+        assertFalse(phone.sync.sync(family.summary) == FamilyState.Wiped)
+        assertTrue(kept.delete() && aside.renameTo(kept))
         assertEquals(FamilyState.Wiped, phone.sync.sync(family.summary))
         val left = FamilySharesStore.Kept(more.mark!!)
         assertEquals(left, store.read(user, ws))

@@ -183,6 +183,12 @@ class FamilySharesStore(
         if (!next.renameTo(target)) throw java.io.IOException("not moved")
     }
 
+    /* The same let go of with a call whose family ended. Throws while they are still there. */
+    fun letGo(userId: String, outboxId: String) = synchronized(FamilyCopies.LOCK) {
+        val target = heldFile(userId, outboxId) ?: return
+        if (!target.delete() && target.exists()) throw java.io.IOException("not deleted")
+    }
+
     fun take(userId: String, outboxId: String): Map<String, FamilySharesMark> = synchronized(FamilyCopies.LOCK) {
         val target = heldFile(userId, outboxId)?.takeIf { lasts() && it.exists() } ?: return@synchronized emptyMap()
         val json = runCatching { JSONObject(target.readText()) }.getOrNull()
@@ -256,10 +262,11 @@ class FamilySharesStore(
 
     /*
      * The folder's family ended for this account (`ended`): nothing is owed its list any more, nor to be resumed or told. The
-     * mark stays: it refuses an older list should the family come back. Throws while it couldn't be let go of.
+     * mark stays: it refuses an older list should the family come back. Throws while it couldn't be let go of, also where the
+     * file can't be read now; one that is damaged owes nothing.
      */
     fun end(userId: String, workspaceId: String) = synchronized(FamilyCopies.LOCK) {
-        val kept = whole(userId, workspaceId) ?: return
+        val kept = whole(userId, workspaceId) ?: run { file(userId, workspaceId)?.readText(); return }
         if (kept != Kept(kept.mark)) write(userId, workspaceId, kept)
     }
 

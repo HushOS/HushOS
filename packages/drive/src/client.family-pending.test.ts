@@ -132,6 +132,8 @@ function harness(start: Entry[]) {
     let refuse: DriveApiError | null = null;
     // The next share or End stays under way: nothing of it is done until `land`, and no answer comes.
     let wayUnder: 'next' | (() => void) | null = null;
+    // Run as a share's request reaches the server.
+    let whileOut = () => {};
     const underWay = (lands: () => void) => {
         if (wayUnder !== 'next') return false;
         wayUnder = lands;
@@ -277,6 +279,7 @@ function harness(start: Entry[]) {
         // A live share to the same person is replaced: same row, the new record.
         share: async (_ws: string, _node: string, body: { record: Rec['record'] }) => {
             if (refuse) throw refuse;
+            whileOut();
             if (underWay(() => (row = { id: 's1', record: body.record })))
                 return new Promise<never>(() => {});
             row = { id: 's1', record: body.record };
@@ -421,6 +424,7 @@ function harness(start: Entry[]) {
         loseNextAnswer: (instead: Error = new TypeError('Failed to fetch')) =>
             void (loseAnswer = instead),
         refuse: (error: DriveApiError) => void (refuse = error),
+        whileOut: (act: () => void) => void (whileOut = act),
         /* The next share or End never answers; what this gives back has it land. */
         leaveNextUnderWay: () => {
             wayUnder = 'next';
@@ -1397,6 +1401,18 @@ describe('a share and an end that cross', () => {
         requestsOver();
         expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
         expect(h.stored()).toEqual([]);
+    });
+
+    test('a new role with no answer is looked at where there was no room to keep that as it went', async () => {
+        const [viewer, editor] = [await recordOf('viewer'), await recordOf('editor')];
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(viewer);
+        h.fillStorage();
+        h.whileOut(() => h.fillStorage(false));
+        h.loseNextAnswer();
+        await expect(h.share(editor)).rejects.toThrow('Failed to fetch');
+        expect(h.looks()).toHaveLength(1);
     });
 
     test('a share the server refused owes the list nothing', async () => {

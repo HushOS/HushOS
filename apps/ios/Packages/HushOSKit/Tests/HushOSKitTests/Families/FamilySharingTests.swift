@@ -2003,6 +2003,11 @@ extension OnFakeDrive {
             let stopped = await m.phone.sync.sync(m.summary)
             try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file)
             #expect(stopped != .wiped)
+            // Nor is one that can't be read now taken for one that owes nothing.
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file)
+            let unread = await m.phone.sync.sync(m.summary)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
+            #expect(unread != .wiped)
             #expect(await m.phone.sync.sync(m.summary) == .wiped)
             #expect(pending.all().isEmpty)
             owe()

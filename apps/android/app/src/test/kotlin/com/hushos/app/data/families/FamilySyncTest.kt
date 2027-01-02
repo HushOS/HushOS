@@ -222,6 +222,11 @@ class FamilySyncTest {
         File(kept, "outbox").listFiles()!!.single { it.name.endsWith("_$broken.call") }.writeText("{")
         assertEquals(3, marks().size)
         family.notMember = true
+        // Marks that won't go keep their call, by which the next check finds them.
+        val stuck = File(kept, "${user.lowercase()}_$reads.marks")
+        assertTrue(stuck.delete() && File(stuck, "x").mkdirs())
+        assertFalse(phone.sync.sync(family.summary) == FamilyState.Wiped)
+        assertTrue(File(stuck, "x").delete())
         assertEquals(FamilyState.Wiped, phone.sync.sync(family.summary))
         assertEquals(listOf("${user.lowercase()}_$theirs.marks"), marks())
     }

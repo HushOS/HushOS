@@ -5902,7 +5902,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     : server.share(ws, node.id, input),
             () => void (sent = sending(ws, look)),
         ).catch((error: unknown) => {
-            if (!noAnswer(error)) lookRefused(ws, sent);
+            // Kept once more: there may have been no room for it as it went out.
+            if (noAnswer(error)) owing(ws, sent, sent);
+            else lookRefused(ws, sent);
             throw error;
         });
         // Kept before anything else is asked.
