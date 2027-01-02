@@ -440,7 +440,7 @@ struct PlansView: View {
 }
 
 /*
- * Not enough room, when an upload doesn't fit: Empty trash, or Remove earlier versions where those take room, each asked first,
+ * Not enough room, when an upload doesn't fit: Empty Trash, or Remove earlier versions where those take room, each asked first,
  * which free space here and send the failed uploads again. Unlike the web there is no
  * way to a bigger plan (App Review 3.1.3(f)).
  */
@@ -488,7 +488,7 @@ struct StorageFullSheet: View {
                 }
                 Section {
                     if trash > 0 {
-                        Button { askToEmpty() } label: { option("trash", "Empty trash", busy == "trash" ? "Emptying…" : "Frees \(formatSpace(trash))") }
+                        Button { askToEmpty() } label: { option("trash", "Empty Trash", busy == "trash" ? "Emptying…" : "Frees \(formatSpace(trash))") }
                             .disabled(busy != nil || loss == nil || loss == .failed)
                             .confirmationDialog(TrashShown.asks, isPresented: $emptying.shown, titleVisibility: .visible, presenting: emptying.what) { asked in
                                 Button("Empty Trash", role: .destructive) { free(.trash(asked.shown)) }
