@@ -174,7 +174,8 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
     val folderId = current?.id ?: state.rootId
     val isTop = current == null
     val floor = if (start != null) 1 else 0
-    val folderName = current?.name ?: "Files"
+    // The top folder too, where it was opened as a row (Shared's By me, On this phone).
+    val folderName = current?.takeIf { it.id != state.rootId }?.name ?: "Files"
     // A family folder (FamiliesModel) shows its family's words and checks its family again while browsing; what it offers is
     // its capabilities' (`can`), as for any folder. A folder of a family this account was removed from has nothing to search.
     val family = folderId != null && model.families.isFamilyFolder(folderId)

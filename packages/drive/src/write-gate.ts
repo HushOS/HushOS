@@ -93,6 +93,7 @@ const UNFILED: ReadonlySet<string> = new Set<keyof DriveApi>([
     'createAddLink',
     'updateAddLink',
     'stopAddLink',
+    'keepAddLink',
     'loseAddLink',
     'deleteWaiting',
     'report',
@@ -204,6 +205,8 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     // Sent by POST for the length of its list.
     checkCopies: read,
     // Sent by POST for the length of its list.
+    checkMoveOut: read,
+    // Sent by POST for the length of its list.
     rotationItems: read,
     downloadUrl: read,
     // Sent by POST for the length of its list; signs URLs and stores nothing.
@@ -248,6 +251,7 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     createAddLink: whole,
     updateAddLink: whole,
     stopAddLink: whole,
+    keepAddLink: whole,
     loseAddLink: whole,
     undoAddLink: whole,
     takeIn: whole,

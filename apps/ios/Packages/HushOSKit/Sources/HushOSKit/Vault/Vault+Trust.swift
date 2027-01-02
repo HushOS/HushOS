@@ -118,10 +118,11 @@ extension ContactPin {
                   fingerprint: keys.fingerprint, pinnedAt: pinnedAt, kemPublicKeyHash: keys.kemPublicKeyHash)
         mlDsaPublicKeyHash = keys.mlDsaPublicKeyHash
         keyVersion = keys.keyVersion
+        onlyVersion2 = keys.onlyVersion2.isEmpty ? nil : keys.onlyVersion2
         self.firstSeen = firstSeen
     }
 
-    /* This pin over other keys: every other field kept. */
+    /* This pin over other keys: every other field kept, and what it notes of their keys joined with what `keys` does. */
     func replacing(_ keys: PinKeys, pinnedAt: String? = nil, name: String? = nil, email: String? = nil) -> ContactPin {
         var next = ContactPin(userId: userId, email: email ?? self.email, name: name ?? self.name, keys: keys, pinnedAt: pinnedAt ?? self.pinnedAt,
                               firstSeen: firstSeen)
@@ -129,13 +130,31 @@ extension ContactPin {
         next.keysReplacedAt = keysReplacedAt
         next.keysUpgradedAt = keysUpgradedAt
         next.replacedKeys = replacedKeys
+        next.note(onlyVersion2 ?? [])
         next.resealShares = resealShares
         next.trustedVia = trustedVia
         return next
     }
 
+    /* Notes these keys of theirs as never having signed in version 1, beside those it has. */
+    mutating func note(_ keys: [String]) {
+        let noted = onlyVersion2With(held: onlyVersion2 ?? [], more: keys)
+        onlyVersion2 = noted.isEmpty ? nil : noted
+    }
+
+    func noting(_ keys: [String]?) -> ContactPin {
+        var noted = self
+        noted.note(keys ?? [])
+        return noted
+    }
+
     /* Verified or first-seen: a pin the guard remembers and a share may be sealed to. */
     var held: Bool { trust == .verified || trust == .seen }
+}
+
+/* Whether any of these keys isn't noted yet beside `held`, and there is room to (the web's `notesLeft`). */
+private func notesLeft(_ held: [String]?, _ more: [String]?) -> Bool {
+    onlyVersion2With(held: held ?? [], more: more ?? []).count > onlyVersion2With(held: held ?? [], more: []).count
 }
 
 /* A verdict on whether the settings pin agrees with the guard: the core's `guard_agrees`, without a chain. */
@@ -210,6 +229,8 @@ extension Vault {
             try contactGuard.commit(contactId, entry, over: revision, keep: keep)
         } catch GuardError.raced {
             throw GuardError.raced
+        } catch GuardError.unreadable {
+            throw GuardError.unreadable
         } catch {
             try refuseEndedSession()
             throw GuardError.unsaved
@@ -232,11 +253,12 @@ extension Vault {
         guard let pending else { return (entry, nil) }
         let revision = entry?.revision ?? 0
         if pending.revision == revision {
-            if let pin, pin.commitment == pending.target, let next = try? guardEntryNext(previous: entry, pin: pin.keys) {
+            if let pin = pin?.noting(pending.onlyVersion2), pin.commitment == pending.target, let next = try? guardEntryNext(previous: entry, pin: pin.keys) {
                 // An act whose save landed but whose app stopped before it went on (a Continue, They match over new keys):
                 // what was shared with them still holds the old keys. Queued before the commit that drops the pending
                 // record, so no stop between the two loses it; queued twice is only a re-seal done again.
-                if pin.resealShares == true { ResealTo.add(contactId) }
+                // Not for an act that moved to no other keys: the pin may say so still from a change long done.
+                if pin.resealShares == true, pending.reseals != false { ResealTo.add(contactId) }
                 return (try commitGuard(contactId, next, over: revision), nil)
             }
             if let base = pending.base, at <= base { return (entry, pending) }
@@ -255,13 +277,19 @@ extension Vault {
         try commitGuard(contactId, try guardEntryNext(previous: entry, pin: pin.keys), over: entry?.revision ?? 0, keep: keep)
     }
 
+    /* The same for an entry of these keys that only learns a note (`onlyVersion2`). Nobody waits for one: with no room on this phone it is missing, and the next look tries again. */
+    private func rememberNotes(_ contactId: String, _ entry: GuardEntry, _ pin: ContactPin, keep: PendingAct?) throws -> GuardEntry {
+        do { return try rememberKeys(contactId, entry, pin, keep: keep) } catch GuardError.unsaved { return entry }
+    }
+
     /*
      * One act that changes whom this phone trusts (2.8, "Committing an act"): a pending record
      * naming the exact keys it moves to (written again before every attempt, with the sequence that
      * attempt lands over), the settings saved, then the guard entry at the next revision with the
      * pending record deleted. Only then is the act done; a lost answer, a crash or a failed write
      * between leaves the pending record for the next read to settle. `change` must write a pin of
-     * `target`'s keys, or the act stops (`moved`).
+     * `target`'s keys, or the act stops (`moved`). What `target` notes of them the guard takes also where
+     * the settings had no room for it.
      */
     func commitTrust(_ contactId: String, entry: GuardEntry?, target: ContactPin, change: (inout Settings) throws -> Void) async throws
         -> (pin: ContactPin, entry: GuardEntry) {
@@ -274,13 +302,14 @@ extension Vault {
         let saved = try await updateSettings(change) { base in
             do {
                 // The store as of now: the save just made (or opened) the settings key the guard is sealed under.
-                try self.contactGuard.putPending(contactId, PendingAct(target: keys, revision: revision, at: ISO8601DateFormatter().string(from: Date()), base: base))
+                try self.contactGuard.putPending(contactId, PendingAct(target: keys, revision: revision, at: ISO8601DateFormatter().string(from: Date()), base: base,
+                                                                            reseals: target.resealShares == true, onlyVersion2: target.onlyVersion2))
             } catch {
                 try self.refuseEndedSession()
                 throw GuardError.unsaved
             }
         }
-        guard let pin = saved.pin(of: contactId), pin.commitment == keys else { throw ContactError.moved }
+        guard let pin = saved.pin(of: contactId)?.noting(target.onlyVersion2), pin.commitment == keys else { throw ContactError.moved }
         return (pin, try commitGuard(contactId, try guardEntryNext(previous: entry, pin: pin.keys), over: revision))
     }
 
@@ -290,7 +319,7 @@ extension Vault {
      * looks a succession up, only on the person's act, so the server cannot learn whom this phone
      * pins by watching it look people up. In the guard's turn.
      */
-    func stand(_ contact: Contact, act: Bool, follow: Bool, pass: MountPass? = nil, sealUnsaved: Bool = false, chain: Chain = Chain()) async throws -> Standing {
+    func stand(_ contact: Contact, act: Bool, follow: Bool, pass: MountPass? = nil, sealUnsaved: Bool = false, chain: Chain = Chain(), notes: Bool = true) async throws -> Standing {
         // A mounting pass reads the settings once for all its shares, and again only after something saved them.
         let settings: Settings
         if let read = pass?.settings { settings = read } else {
@@ -341,12 +370,35 @@ extension Vault {
             // from the guard's keys to the served ones, which must be the pin's.
             guard let held = entry, contact.commitment == current.commitment else { return changed() }
             let keys = current.keys
-            guard await along(contact, follow: follow, chain, { followed(id, held, keys, contact, $0) }) != nil else { return changed() }
-            if act { entry = try rememberKeys(id, held, current, keep: kept) }
+            guard let links = await along(contact, follow: follow, chain, { followed(id, held, keys, contact, $0) != nil ? $0 : nil }) else { return changed() }
+            // The keys alone don't say what the chain shows of them, and the entry it led from goes.
+            var noted = current
+            noted.note(onlyVersion2Along(pin: held.keys, links: links))
+            if act { entry = try rememberKeys(id, held, noted, keep: kept) }
         }
         switch current.compare(contact.served) {
         case .same:
-            if act, entry == nil || (trust == .verified && entry?.verified != true) { entry = try rememberKeys(id, entry, current, keep: kept) }
+            // Never over an act whose save may still land (`kept`): the next look notes it.
+            if act, notes, kept == nil {
+                do {
+                    (current, entry) = try await withNotes(contact, current, entry, at: settings.version, pass: pass)
+                } catch ContactError.moved {
+                    // The pin may be gone, or of other keys: decided again over the settings as they are, without a note this time.
+                    pass?.settings = nil
+                    return try await stand(contact, act: act, follow: follow, pass: pass, sealUnsaved: sealUnsaved, chain: chain, notes: false)
+                }
+            }
+            if act {
+                if let held = entry, trust != .verified || held.verified {
+                    if notesLeft(held.onlyVersion2, current.onlyVersion2) {
+                        entry = try rememberNotes(id, held, current, keep: kept)
+                        // What was judged without the note is judged again, also where this phone couldn't keep it.
+                        forgetSigners()
+                    }
+                } else {
+                    entry = try rememberKeys(id, entry, current, keep: kept)
+                }
+            }
             return .ok(pin: current, entry: entry, followed: false)
         case .succession:
             break
@@ -365,7 +417,7 @@ extension Vault {
             (current, entry) = try await commitTrust(id, entry: entry, target: next) { settings in
                 let stored = settings.pin(of: id)
                 // Another device followed it first: its pin is kept as it is, a check included.
-                if ContactPin.sameKeys(stored, next) { settings.forgetRemoval(id); return }
+                if let stored, ContactPin.sameKeys(stored, next) { return try settings.keep(stored, noting: next) }
                 // Only from the keys the chain was checked from, and carrying that pin's standing as it is now.
                 guard let stored, ContactPin.sameKeys(stored, from), case .followed(let again, _) = stored.follow(contact.served, links: links) else {
                     throw ContactError.moved
@@ -380,6 +432,48 @@ extension Vault {
         }
         pass?.settings = nil
         return .ok(pin: current, entry: entry, followed: true)
+    }
+
+    /*
+     * A pin of the served keys that doesn't say yet that they never signed in version 1, with that noted: one an app from
+     * before the field made. And with what this phone's entry for the same keys notes, for the other devices. Only once
+     * their keys statement holds: a pin's digests don't cover the key version, and a server could call an upgraded key
+     * somebody's first. Nobody waits for a note that can't be saved: it is missing, which reads as before, and the next
+     * look tries again. In full settings it is tried once until they change, and this phone's guard alone keeps it.
+     * Settings that moved meanwhile are another matter (`moved`): decided again. The web's `withNotes`.
+     */
+    private func withNotes(_ contact: Contact, _ pin: ContactPin, _ entry: GuardEntry?, at version: UInt64, pass: MountPass?) async throws -> (ContactPin, GuardEntry?) {
+        let id = contact.userId
+        guard contact.upgraded, let full = contact.served.full else { return (pin, entry) }
+        let shown = (try? pinOfServed(served: full, verified: false))?.onlyVersion2 ?? []
+        let keys = onlyVersion2With(held: onlyVersion2With(held: pin.onlyVersion2 ?? [], more: entry?.onlyVersion2 ?? []), more: shown)
+        guard notesLeft(pin.onlyVersion2, keys), upgradesWithoutRoom[id.lowercased()] != version else { return (pin, entry) }
+        var noted = pin
+        noted.note(keys)
+        // The same keys: nothing shared with them waits to be sealed again for it.
+        var target = pin
+        target.resealShares = nil
+        do {
+            let saved = try await commitTrust(id, entry: entry, target: target) { settings in
+                guard let stored = settings.pin(of: id), ContactPin.sameKeys(stored, pin) else { throw ContactError.moved }
+                // Over the pin as it is now, a check another device made meanwhile included; refused when there is no room for the note.
+                var next = stored
+                next.note(keys)
+                try settings.setPinOnce(next)
+                guard !notesLeft(settings.pin(of: id)?.onlyVersion2, keys) else { throw ContactError.message(Settings.contactsFull) }
+            }
+            pass?.settings = nil
+            return saved
+        } catch ContactError.moved {
+            throw ContactError.moved
+        } catch GuardError.raced {
+            throw ContactError.moved
+        } catch ContactError.message(let words) where words == Settings.contactsFull {
+            upgradesWithoutRoom[id.lowercased()] = version
+            return (noted, entry)
+        } catch where !endsSession(error) {
+            return (pin, entry)
+        }
     }
 
     /*
@@ -534,6 +628,7 @@ extension Vault {
         let noted = (before?.replacedKeys ?? []).map(\.core)
         let replaced = base.map { replacedKeysWith(held: noted, left: $0.keys) } ?? noted
         pin.replacedKeys = replaced.isEmpty ? nil : replaced.map(ReplacedIdentity.init)
+        pin.note(base?.keys.onlyVersion2 ?? [])
         pin.resealShares = true
         return pin
     }
@@ -786,7 +881,8 @@ extension Vault {
      * the readers that judge from them (who wrote what, and Verified on Contacts). Every act left
      * pending is settled first, and a pin that came with the settings with nothing for it in the
      * guard yet (a new phone, one signed back into) is written to the guard before it is used, so a
-     * later change made on another device is met here as a change, never as first use.
+     * later change made on another device is met here as a change, never as first use. What the settings
+     * note of keys an entry holds is written to it as well (`onlyVersion2`).
      */
     func guardedView() async throws -> (pins: [String: ContactPin], entries: [String: GuardEntry]) {
         try await withGuardTurn {
@@ -800,13 +896,22 @@ extension Vault {
             }
             var (entries, pending) = try read()
             var due = Set(pending.keys)
-            for pin in settings.contacts.values where entries[pin.userId.lowercased()] == nil && pin.held { due.insert(pin.userId.lowercased()) }
+            for pin in settings.contacts.values where pin.held {
+                let held = entries[pin.userId.lowercased()]
+                if held == nil || notesLeft(held?.onlyVersion2, pin.onlyVersion2) { due.insert(pin.userId.lowercased()) }
+            }
             if !due.isEmpty {
                 for id in due {
                     let pin = settings.pin(of: id)
                     let (entry, kept) = try guardFor(id, pin: pin, at: settings.version)
-                    guard entry == nil, let pin, pin.held else { continue }
-                    _ = try rememberKeys(id, nil, pin, keep: kept)
+                    guard let pin, pin.held else { continue }
+                    // Never from a pin of other keys: those the entry holds stay, and so do its notes.
+                    if let entry {
+                        guard notesLeft(entry.onlyVersion2, pin.onlyVersion2), agreement(id, entry, pin) == .agrees else { continue }
+                        _ = try rememberNotes(id, entry, pin, keep: kept)
+                    } else {
+                        _ = try rememberKeys(id, nil, pin, keep: kept)
+                    }
                 }
                 (entries, _) = try read()
             }
@@ -846,9 +951,11 @@ extension Vault {
     func effectivePins() async throws -> [ContactPin] {
         let (pins, entries) = try await guardedView()
         var out: [ContactPin] = []
-        for pin in pins.values {
+        for var pin in pins.values {
             let entry = entries[pin.userId.lowercased()]
             if agreement(pin.userId, entry, pin) != .changed {
+                // All that either notes, also past what there is room to store: what this phone noted holds beside settings without it.
+                pin.onlyVersion2 = (pin.onlyVersion2 ?? []) + (entry?.onlyVersion2 ?? [])
                 if pin.held { out.append(pin) }
             } else if let entry {
                 var held = ContactPin(userId: pin.userId, email: pin.email, name: pin.name, keys: entry.keys, pinnedAt: pin.pinnedAt, firstSeen: nil)
@@ -886,11 +993,18 @@ extension Settings {
         // A pin over the same keys that vouches for nothing (a fingerprint over other keys) is never kept: it is what the act
         // replaces, and kept, every later guard write over it would be refused.
         if let current, current.held, ContactPin.sameKeys(current, target), !verify || (current.trust == .verified && current.trustedVia == nil) {
-            forgetRemoval(target.userId)
-            return
+            return try keep(current, noting: target)
         }
         guard ContactPin.sameKeys(current, expected) else { throw ContactError.moved }
         try setPinOnce(target)
+    }
+
+    /* `current` kept as another device saved it, but for the notes `target` adds to it. */
+    mutating func keep(_ current: ContactPin, noting target: ContactPin) throws {
+        guard notesLeft(current.onlyVersion2, target.onlyVersion2) else { return forgetRemoval(target.userId) }
+        var noted = current
+        noted.note(target.onlyVersion2 ?? [])
+        try setPinOnce(noted)
     }
 }
 

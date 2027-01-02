@@ -42,9 +42,9 @@ import java.io.FileNotFoundException
  * app's copies and never tells itself (FamilySync's `sweeps` and `tellsFiles`). A root is a family that sync accepted;
  * its folders are the ones route 25 proved and the ledger opened (FamilyArea.openable), never what a member list
  * claims. Rows are only the ledger's own (Vault.item), plaintext copies go under the family folder's copies folder
- * (opened/family/<workspace>) and edits under its edits folder (edits/family/<workspace>), both deleted whole by every
- * forget of the folder, and every write goes through the vault's family write path (familyTarget at its entry, the
- * final gate before each send, the reply gate after).
+ * (opened/family/<workspace>), deleted whole by every forget of the folder, and edits under its edits folder
+ * (edits/family/<workspace>), somebody's unsent work, which only the family's end deletes; and every write goes through
+ * the vault's family write path (familyTarget at its entry, the final gate before each send, the reply gate after).
  */
 
 /* A document id in a family's root: the family's top (its folders), or a node of one of its folders, by workspace. */
@@ -598,17 +598,17 @@ class ProviderFamilies internal constructor(
 
     /*
      * Where another app writes a family file's new bytes: its own file under the family folder's edits (edits/family/
-     * <workspace>/<node>/<random>, which every forget of the folder deletes, and no allowlist sweep), made under the
+     * <workspace>/<node>/<random>, which only the family's end deletes, or the account's), made under the
      * copies lock only while the folder stands and the session lasts, holding the current version first when the mode
      * keeps the contents (WriteModes: appending, or reading and writing without truncating).
      */
     /*
      * The edit for another app opening a family file in `mode` (WriteModes). `epoch`: the folder's invalidation count read
-     * before anything was checked (the open's, which its save checks again).
+     * before anything was checked.
      */
     fun editFor(doc: FamilyDoc.Node, mode: String, epoch: Long = vault.familyEpoch(doc.workspaceId)): File = editCopy(doc, WriteModes.keepsContents(mode), epoch)
 
-    /* The folder's invalidation count now: read before an open checks anything, and carried to its save. */
+    /* The folder's invalidation count now: read before an open checks anything. */
     fun epochOf(doc: FamilyDoc.Node): Long = vault.familyEpoch(doc.workspaceId)
 
     fun editCopy(doc: FamilyDoc.Node, keepContents: Boolean, epoch: Long = vault.familyEpoch(doc.workspaceId)): File {
@@ -627,8 +627,8 @@ class ProviderFamilies internal constructor(
      * still `epoch` (read before its access was checked); null if `fill` had nothing.
      */
     private fun editCopy(doc: FamilyDoc.Node, folder: FamilyRoot.Folder, item: Opened, epoch: Long, fill: (File) -> Boolean): File? {
-        // Durable (filesDir/edits/family/<workspace>): a save kept for a Retry outlives a cache clear; the folder's revocation
-        // deletes it. The file it would replace is written beside it as it is made.
+        // Durable (filesDir/edits/family/<workspace>): a save kept for a Retry outlives a cache clear, and only the family's
+        // end deletes it. The file it would replace is written beside it as it is made.
         val edits = FamilyCopies.edits(vault.context.filesDir, folder.workspaceId) ?: throw FileNotFoundException(FamilyWords.COULDNT_CHECK_KEYS)
         val parent = item.node.parentId ?: throw FileNotFoundException(FamilyWords.COULDNT_CHECK_KEYS)
         val target = WriteBacks.Target(item.node.workspaceId, item.id, item.name, item.metadata.mime, parent, doc.groupId.lowercase(), folder.workspaceId.lowercase())
@@ -688,34 +688,42 @@ class ProviderFamilies internal constructor(
      * the family in its own vault, finds the file by workspace and node where it is now, keeps its reservation on the
      * ledger from begin until settled, waits out a key change, and is retried until it lands or the family lets the
      * account go (endFamily, which takes the slot with it). Nothing here asks the network: whatever blocks a write only
-     * for now is the job's to wait out. A family that let go of the file before the close deleted its edits, so there is
-     * nothing to save; a sign-out since the open keeps nothing (WriteBacks.save). `opened` is the file as the app opened
-     * it. False when nothing was kept.
+     * for now is the job's to wait out, a family that couldn't be checked since the open too. One that ended before the
+     * close took its edits along (FamilySync.end), so there is nothing to save; a sign-out since the open keeps nothing
+     * (WriteBacks.save). `opened` is the file as the app opened it. False when nothing was kept.
      */
-    fun save(doc: FamilyDoc.Node, edit: File, opened: Opened, epoch: Long): Boolean {
+    fun save(doc: FamilyDoc.Node, edit: File, opened: Opened): Boolean {
         if (!edit.exists()) return false
         val parent = opened.node.parentId ?: return false
         val target = WriteBacks.Target(opened.node.workspaceId, opened.id, opened.name, opened.metadata.mime, parent, doc.groupId.lowercase(), doc.workspaceId.lowercase())
         // Its order among the file's saves (never fails), then the edit marked as that save by one rename (no room needed):
         // from here it goes only once kept, dismissed, or let go of with its family or account. Both only while the account
         // it was opened in is still here (under the wipe's lock): after a sign-out nothing of it is written.
-        // The account left meanwhile: the edit goes (deleting writes nothing of it back).
+        // The account left meanwhile: the edit goes (deleting writes nothing of it back). Outside the copies lock: it may wait for
+        // another file's copy, and an end that meets the rename isn't over while the folder is there (FamilyCopies.deleteEdits).
         val (number, closed) = WriteBacks.reserveAndClose(vault.context, slotOf(doc), edit, vault.ledgerGeneration) ?: run { WriteBacks.discardEdit(edit); return false }
-        // Kept only while the folder's invalidation count is still the one the open read before it checked anything, and
-        // the session lasts, under the copies lock a removal's cleanup takes: a family let go of since keeps no plaintext.
-        // The copy into the slot is made outside the copies lock (a sign-out's close on the main thread waits for that lock,
-        // never for a whole file's copy), and only published under it, the check made again first.
+        // Kept while its edit is there and the session lasts, whether or not the folder was let go of since the open: only
+        // the family's end deletes an edit, under the copies lock. The copy into the slot is made outside that lock (a
+        // sign-out's close on the main thread waits for it, never for a whole file's copy), and only published under it,
+        // looked at again first.
         // The app being locked meanwhile lets go of nothing: the save is kept as ever, and sent at the unlock.
-        fun letGo() = vault.closed && !vault.locked || vault.familyWordsSince(doc.workspaceId, epoch) != null
-        if (synchronized(FamilyCopies.LOCK) { letGo() }) { WriteBacks.discardEdit(closed); return false }
+        // One the end couldn't delete yet goes nowhere: it is there for the end to finish.
+        val records = com.hushos.app.data.families.FamilyRecords.of(vault.context)
+        fun ending() = records.ending(vault.api.session.userId, doc.groupId.lowercase())
+        fun over() = vault.closed && !vault.locked || !closed.isFile || ending()
+        // A session that ended without its account leaving the phone keeps the closed edit, for that account's next sign-in
+        // (reconcileEdits), as it keeps one of its own drive.
+        if (synchronized(FamilyCopies.LOCK) { over() }) return false
         val kept = try {
             WriteBacks.stage(vault.context, vault.ledgerGeneration, target, closed, number) { publish ->
-                synchronized(FamilyCopies.LOCK) { if (letGo()) null else publish() }
-            } ?: run { WriteBacks.discardEdit(closed); null }
+                synchronized(FamilyCopies.LOCK) { if (over()) null else publish() }
+            }.also { if (it == null && com.hushos.app.data.transfers.Reservations.generation != vault.ledgerGeneration) WriteBacks.discardEdit(closed) }
         } catch (failure: Exception) {
+            // Its family ended while it was copied.
+            if (!closed.isFile || ending()) return false
             // Not kept (a full disk, say): the closed edit stays, with a row to retry it when one can be written (else the
-            // next reconcile makes it); a removal's cleanup deletes it.
-            TransferQueue.stagingFailed(vault.context, target, closed, failure, vault.ledgerGeneration, number, epoch)
+            // next reconcile makes it); the family's end deletes it.
+            TransferQueue.stagingFailed(vault.context, target, closed, failure, vault.ledgerGeneration, number)
             throw EditKept(failure)
         } ?: return false
         TransferQueue.enqueueSlot(vault.context, kept.slot, opened.name, target.family, vault.ledgerGeneration)

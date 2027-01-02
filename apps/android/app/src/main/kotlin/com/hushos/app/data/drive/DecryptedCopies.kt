@@ -1,6 +1,7 @@
 package com.hushos.app.data.drive
 
 import com.hushos.app.data.families.FamilyRecords
+import com.hushos.app.data.transfers.FailedTransfers
 import com.hushos.app.data.transfers.WriteBacks
 import com.hushos.app.data.vault.SessionEnded
 import java.io.File
@@ -287,19 +288,70 @@ object FamilyCopies {
 
     /*
      * Where the Files app writes a family file's new bytes until they go up (filesDir/edits/family/<workspace>: durable, so
-     * a save kept for a Retry outlives a cache clear; every forget of the workspace deletes it): apart from the copies,
-     * not among them, so an allowlist sweep (a vault's first, before its sync accepted anything) never deletes an edit
-     * still being written; every forget of the workspace deletes it with them.
+     * a save kept for a Retry outlives a cache clear): apart from the copies, not among them. Somebody's unsent work: only
+     * the family's end deletes it (`deleteEdits`), or the account's.
      */
     fun edits(files: File, workspaceId: String): File? =
         if (FamilyRecords.valid(workspaceId)) File(files, "${WriteBacks.EDITS}/family/${workspaceId.lowercase()}") else null
 
-    /* What a family's clear leaves of these workspaces' copies and edits: nothing. A folder the personal drive's id names holds none. */
-    fun delete(cache: File, files: File, workspaceIds: Collection<String>) {
-        for (id in workspaceIds) {
-            folder(cache, id)?.deleteRecursively()
-            edits(files, id)?.deleteRecursively()
+    /* What a family's clear leaves of these workspaces' read copies: nothing. A folder the personal drive's id names holds none. */
+    fun delete(cache: File, workspaceIds: Collection<String>) {
+        for (id in workspaceIds) folder(cache, id)?.deleteRecursively()
+    }
+
+    /* A folder with an unsent edit, by the target beside it: the family it is in, and the account that made it. */
+    data class Unsent(val workspaceId: String, val family: String, val account: String?)
+
+    /* Every edit's own word for its family, its failed save's row among them. What can't be read, or says nothing, names none. */
+    class Unsents(val named: Set<Unsent>, val all: Boolean)
+
+    fun unsent(files: File): Unsents {
+        val top = File(files, "${WriteBacks.EDITS}/family")
+        fun folderOf(at: File) = at.relativeTo(top).path.substringBefore('/').lowercase()
+        val named = HashSet<Unsent>()
+        for (row in runCatching { FailedTransfers(File(files, FailedTransfers.FILE)).stored() }.getOrDefault(emptyList())) {
+            val edit = row.file?.let(::File)?.takeIf { it.startsWith(top) && it.exists() } ?: continue
+            val stage = row.stage ?: continue
+            WriteBacks.decodeTarget(stage)?.family?.let { named.add(Unsent(folderOf(edit), it, WriteBacks.accountOf(stage))) }
+        }
+        top.walkTopDown().filter { it.isFile && it.name.endsWith(".json") }.forEach { target ->
+            val text = runCatching { target.readText() }.getOrNull() ?: return@forEach
+            WriteBacks.decodeTarget(text)?.family?.let { named.add(Unsent(folderOf(target), it, WriteBacks.accountOf(text))) }
+        }
+        return Unsents(named, top.list() != null || java.nio.file.Files.notExists(top.toPath()))
+    }
+
+    /*
+     * The edits nothing says whose they are, as the process starts: of a day and more since their last write, their target gone or
+     * without a word, and in a folder that no family here names (`named`, by the edits themselves too). Put aside, where nothing opens,
+     * offers or sends them, for as long as a draft is kept (`dropUnknown`). One whose target the phone can't read now waits for
+     * another start. No family's end asks for this or waits for it.
+     */
+    fun setAside(files: File, named: Set<String>) {
+        val now = System.currentTimeMillis()
+        val rows = runCatching { FailedTransfers(File(files, FailedTransfers.FILE)).stored() }.getOrElse { return }.mapNotNull { it.file }.toSet()
+        for (folder in File(files, "${WriteBacks.EDITS}/family").listFiles().orEmpty().filter { it.name.lowercase() !in named }) {
+            folder.walkTopDown().filter { it.isFile && WriteBacks.isRetainedEdit(it.name) && it.path !in rows && it.lastModified() in 1 until now - 86_400_000L }.toList().forEach { edit ->
+                val target = WriteBacks.sidecarOf(edit)
+                val silent = java.nio.file.Files.notExists(target.toPath()) || runCatching { target.readText() }.getOrNull()?.let { WriteBacks.decodeTarget(it) == null } == true
+                if (silent) edit.renameTo(File(files, "$UNKNOWN/$now/${folder.name}/${edit.name}").apply { parentFile?.mkdirs() })
+            }
         }
     }
 
+    /* Thirty days after they were put aside, by the name of what they were put in. */
+    fun dropUnknown(files: File) {
+        val before = System.currentTimeMillis() - 30 * 86_400_000L
+        File(files, UNKNOWN).listFiles().orEmpty().filter { (it.name.toLongOrNull() ?: 0L) < before }.forEach { it.deleteRecursively() }
+    }
+
+    /* Beside the edits, not among them: whatever goes over those never meets one. AccountStore lists it so it goes with the account. */
+    const val UNKNOWN = "edits-unknown"
+
+    /*
+     * The unsent edits in these folders of a family that ended. Whether all of them went: only once the folders themselves are gone,
+     * since an edit closed meanwhile is there under another name.
+     */
+    fun deleteEdits(files: File, workspaceIds: Collection<String>): Boolean =
+        workspaceIds.mapNotNull { edits(files, it) }.map { it.deleteRecursively(); java.nio.file.Files.notExists(it.toPath()) }.all { it }
 }

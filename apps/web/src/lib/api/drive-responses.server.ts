@@ -1274,6 +1274,7 @@ export const addLinksResponse = t.Object({
             linkId: t.String(),
             madeById: t.String(),
             endedAt: t.Nullable(t.String()),
+            since: t.Nullable(t.String()),
             files: t.Integer(),
             changed: t.Integer(),
             waiting: t.Integer(),

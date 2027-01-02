@@ -566,12 +566,13 @@ fun AccessText(
 /*
  * A folder known only by its saved id (after the system restarted the app): found again from the
  * catalogue, then shown; while it is found the screen says it is opening. Gone (trashed, unshared):
- * `onGone`, so the screen goes back rather than showing nothing.
+ * `onGone`, so the screen goes back rather than showing nothing. In `workspace` only, when given: a
+ * family's folder is never another row with its id.
  */
 @Composable
-fun RestoredFolder(model: DriveViewModel, id: String, onGone: () -> Unit, content: @Composable (com.hushos.app.data.vault.Opened) -> Unit) {
-    val known = model.item(id)
-    val found by androidx.compose.runtime.produceState(known, id) { if (value == null) value = model.find(id) ?: run { onGone(); null } }
+fun RestoredFolder(model: DriveViewModel, id: String, workspace: String? = null, onGone: () -> Unit, content: @Composable (com.hushos.app.data.vault.Opened) -> Unit) {
+    val known = if (workspace == null) model.item(id) else model.itemIn(workspace, id)
+    val found by androidx.compose.runtime.produceState(known, id) { if (value == null) value = model.find(id, workspace) ?: run { onGone(); null } }
     val folder = known ?: found
     if (folder != null) content(folder) else OpeningScreen()
 }

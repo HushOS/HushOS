@@ -6,6 +6,7 @@ import {
     isRefusal,
     lapsedPlansIn,
     NO_ANSWER,
+    type AddLinkAnswers,
     type LapsedPlanNamed,
 } from './api';
 import type { GroupContext } from './context';
@@ -20,6 +21,8 @@ import {
     holdsTo,
     keepRemoval,
     lapsedFor,
+    letOut,
+    settleOut,
     tooLongAgo,
     loadRemovals,
     RemovalFirst,
@@ -258,13 +261,24 @@ type RemovalOptions = {
     demoteFirst?: boolean;
     /* The lapsed plans (ids) this person pays for that the remover confirmed end. */
     endsLapsed?: string[];
+    /* What becomes of links they made for adding files (AddLinkAnswers). */
+    addLinks?: AddLinkAnswers;
     /* The removal `ends-lapsed` handed back: it goes on as it was, with the plans confirmed since. */
     carried?: KeptRemoval;
     onStep?: (step: RemovalStep) => void;
 };
 
-/* One removal's turn: it as it was last kept, and whether it failed with nothing said for good. */
-type Turn = { removal: KeptRemoval; pressed: boolean; undecided: boolean };
+/*
+ * One removal's turn: it as it was last kept, and whether it failed with nothing said for good. `folders`:
+ * the family's, once its list was read; `told`: the server has what was chosen for their links.
+ */
+type Turn = {
+    removal: KeptRemoval;
+    pressed: boolean;
+    undecided: boolean;
+    folders?: string[];
+    told?: boolean;
+};
 
 /* One removal of a family at a time in this browser, whether pressed or going on by itself. */
 const inRemovalTurn = <T>(ctx: GroupContext, groupId: string, work: () => Promise<T>) =>
@@ -276,11 +290,11 @@ export function removeMember(
     groupId: string,
     options: RemovalOptions,
 ): Promise<RemovalOutcome> {
-    const { confirmed, carried, endsLapsed = [], onStep } = options;
+    const { confirmed, carried, endsLapsed = [], addLinks, onStep } = options;
     const { userId } = confirmed;
     return inRemovalTurn(ctx, groupId, async () => {
         const before = (await loadRemovals(ctx, groupId)).removals.find(
-            (kept) => kept.userId === userId,
+            (kept) => kept.userId === userId && !kept.out,
         );
         const removal: KeptRemoval =
             carried?.userId === userId
@@ -294,6 +308,7 @@ export function removeMember(
                       first: options.first ?? 'They',
                       family: options.family ?? 'The family',
                       endsLapsed,
+                      ...(addLinks ? { addLinks } : {}),
                       demote: options.demoteFirst ?? false,
                       confirmed,
                       demoted:
@@ -362,9 +377,18 @@ async function removeKept(
             };
         else outcome = later;
     }
-    if (outcome.status !== 'pending') await ctx.store.deleteRemoval(asked.id);
+    const out = outcome.status === 'removed' || outcome.status === 'changed';
+    if (out && turn.folders && !turn.told)
+        await letOut(ctx, groupId, turn.removal, turn.folders, () => viewNow(ctx, groupId));
+    else if (outcome.status !== 'pending') await ctx.store.deleteRemoval(asked.id);
     return outcome;
 }
+
+/* The member list as it is now; null where there is no answer, which changes nothing of a removal that is over. */
+const viewNow = async (ctx: GroupContext, groupId: string) => {
+    const synced = await syncGroup(ctx, groupId).catch(() => null);
+    return synced?.status === 'accepted' ? synced.view : null;
+};
 
 /* Whether a call of this removal is still kept: it may have landed, and is sent again as it is. What can't be read counts. */
 async function unresolved(ctx: GroupContext, groupId: string, removal: KeptRemoval) {
@@ -394,7 +418,12 @@ export async function continueRemovals(
     if (!ctx.rotations || (await ctx.store.removals(ctx.userId, groupId)).length === 0)
         return false;
     return inRemovalTurn(ctx, groupId, async () => {
-        let { removals, lost } = await loadRemovals(ctx, groupId);
+        const kept = await loadRemovals(ctx, groupId);
+        const { lost } = kept;
+        const out = kept.removals.filter((removal) => removal.out);
+        const now = out.length ? await viewNow(ctx, groupId) : null;
+        if (now) for (const removal of out) await settleOut(ctx, groupId, removal, now);
+        let removals = kept.removals.filter((removal) => !removal.out);
         if (lost > 0) ctx.removalEnded?.(stoppedWords({ first: '', family }, 'lost', null), false);
         let ended = false;
         let changed: readonly string[] = [];
@@ -404,7 +433,7 @@ export async function continueRemovals(
             synced = await syncGroup(ctx, groupId);
             // That sync sends the calls kept for them, and lets go of one the server refused.
             const before = removals.length;
-            ({ removals } = await loadRemovals(ctx, groupId));
+            removals = (await loadRemovals(ctx, groupId)).removals.filter(({ out }) => !out);
             ended = removals.length < before;
         }
         const over = async (removal: KeptRemoval) => {
@@ -464,7 +493,7 @@ async function removeInTurn(
     turn: Turn,
     onStep?: (step: RemovalStep) => void,
 ): Promise<RemovalOutcome> {
-    const { userId, family, demote, endsLapsed } = turn.removal;
+    const { userId, family, demote, endsLapsed, addLinks } = turn.removal;
     const own = userId;
     const changed = () => membersChanged(ctx, groupId, turn);
     const later: RemovalOutcome = { status: 'pending', message: carriesOn(family) };
@@ -498,6 +527,7 @@ async function removeInTurn(
     if (synced.status === 'wiped') return { status: 'wiped' };
     if (!turn.pressed && !(await hasRemoval(ctx, groupId, turn.removal.id))) throw new LetGo();
     if (synced.status !== 'accepted') return couldntCheck();
+    turn.folders = Object.keys(synced.view.areas);
     // A call kept for an earlier press went with that sync: its landing is this removal's too.
     if (earlier && !activeEntry(synced.view, userId)) return { status: 'removed' };
     const waiting = await unresolved(ctx, groupId, turn.removal);
@@ -765,6 +795,7 @@ async function removeInTurn(
                     userId,
                     rotations: read,
                     ...(endsLapsed.length ? { endsLapsed } : {}),
+                    ...(addLinks ? { addLinks } : {}),
                     members,
                     ...(together ? { left } : {}),
                     ...(await takingKeys(ctx, groupId, members)),
@@ -793,7 +824,10 @@ async function removeInTurn(
             if (staged.status === 'nothing' && staged.needsCheck.length > 0)
                 return continueFirst(turn.removal);
             const stopped = await failure(staged, turn, changed);
-            if (!stopped) await resealFolded(ctx, staged, members);
+            if (!stopped) {
+                turn.told = true;
+                await resealFolded(ctx, staged, members);
+            }
             return stopped ?? { status: 'removed' };
         }
         const ended = await resynced();

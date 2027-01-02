@@ -321,6 +321,22 @@ extension OnFakeDrive {
         var ended = try #require(shown.versions.last)
         ended.confirmed = ConfirmedBy(closer: ended.confirmed?.closer, keys: [Data(repeating: 1, count: 32)])
         #expect(ended.confirmed?.closer != nil && signers.provenance(of: ended, in: shown.item.node) == .unchecked)
+        // By somebody whose key is noted since as never having signed in version 1, as that list is.
+        let maya = UUID().uuidString.lowercased()
+        var pin = try pinned(maya, try makeIdentity(maya).keys)
+        let then = try TrustedSigners(userId: server.writer.id, identities: [], pins: [pin])
+        ended.confirmed = ConfirmedBy(closer: maya, keys: try #require(then.trusted(Signer(id: maya))?.all))
+        #expect(then.provenance(of: ended, in: shown.item.node) != .unchecked)
+        pin.onlyVersion2 = [pin.signingPublicKey]
+        #expect(try TrustedSigners(userId: server.writer.id, identities: [], pins: [pin]).provenance(of: ended, in: shown.item.node) == .unchecked)
+        // Nor by a key that counted as one of theirs from before, and is only noted now.
+        pin.onlyVersion2 = nil
+        let before = try makeIdentity(maya).keys.signingPublicKey
+        pin.previousSigningKeys = [before]
+        let whenRetired = try TrustedSigners(userId: server.writer.id, identities: [], pins: [pin])
+        ended.confirmed = ConfirmedBy(closer: maya, keys: try #require(whenRetired.trusted(Signer(id: maya))?.all))
+        (pin.previousSigningKeys, pin.onlyVersion2) = (nil, [before])
+        #expect(try TrustedSigners(userId: server.writer.id, identities: [], pins: [pin]).provenance(of: ended, in: shown.item.node) == .unchecked)
         // A name nobody signed says less than that: "Unverified" has no Try again.
         var unsigned = shown.item.node
         (unsigned.metadataSigner, unsigned.metadataSignature) = (nil, nil)

@@ -89,11 +89,8 @@ public struct SaveTargets: Sendable {
             try requireStands()
             return children
         }
-        let listed: [GroupSummary]
-        do { listed = try await families.list() } catch where FamilySync.transient(error) { throw DriveAPI.noAnswer(error) }
-        guard let summary = listed.first(where: { $0.id.lowercased() == family.groupId.lowercased() }) else { throw FamilyFailure.notInFamily }
         let view: FamilyView
-        switch await families.sync(summary) {
+        switch await families.sync(try await families.listedNow(family.groupId)) {
         case let .accepted(accepted): view = accepted
         case let .failed(words, .noAnswer): throw DriveAPIError.transport(words)
         case let .failed(words, _): throw FamilyFailure(message: words)

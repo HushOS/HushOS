@@ -34,6 +34,7 @@ import {
     displayName,
     driveError,
     folderQueryOptions,
+    groupOfSpace,
     inShare,
     invalidateFolders,
     moveRefusal,
@@ -49,6 +50,7 @@ import {
     useGroupsEnabled,
 } from '@/lib/families/families-shell';
 import { folderCapabilities } from '@/lib/drive/folder-capabilities';
+import { staying, staysWords, withTheirs } from '@/lib/drive/move-out';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { sharedRoles } from '@/lib/drive/shared-folder';
 import { sessionNow } from '@/lib/account/device-session';
@@ -173,6 +175,8 @@ function MovePicker({
     const groups = useGroupsEnabled() && !fromShare && !pick;
     const sourceWorkspace = pick?.workspaceId ?? nodes[0]?.workspaceId ?? null;
     const [at, setAt] = useState<At>({ folderId: rootId, workspaceId: sourceWorkspace });
+    /* This opening of it, in the keys of what is asked for it alone. */
+    const [opening] = useState(() => crypto.randomUUID());
     const [pending, setPending] = useState(false);
     const [progress, setProgress] = useState(0);
     const [error, setError] = useState('');
@@ -231,15 +235,54 @@ function MovePicker({
         moving.has(destination.id) ||
         (mode === 'move' && sameParent && destination.id === currentParent);
 
+    const outOfFamily =
+        across && sourceWorkspace !== null && groupOfSpace(sourceWorkspace) !== null;
+    // Out of a family folder, by somebody who doesn't manage the family: what may not go stands here before the
+    // button can be pressed. Without an answer the move goes on, and the server decides file by file.
+    const items = withTheirs(nodes, picked);
+    const asksOut = outOfFamily && !clientHere(sourceWorkspace)?.manages();
+    const behindKey = ['move-out', opening];
+    const behind = useQuery({
+        queryKey: behindKey,
+        queryFn: ({ signal }) =>
+            staying(
+                items,
+                async ({ id, workspaceId }) => {
+                    // As this device has it, where it is settled: a large tree costs no request a folder.
+                    const listing =
+                        clientHere(workspaceId)?.settledListing(id) ??
+                        (await queryClient.fetchQuery(folderQueryOptions(id, workspaceId)));
+                    return listing.children;
+                },
+                signal,
+            ),
+        enabled: asksOut,
+        staleTime: Infinity,
+        gcTime: 0,
+        retry: false,
+    });
+    const held = (asksOut && behind.data) || new Set<string>();
+    const stays = items.filter(([item]) => held.has(item!.id));
+    const goes = items.filter(([item]) => !held.has(item!.id));
+    const going = goes.flat();
+    // None of it may go: a copy is what it offers instead.
+    const copies = mode === 'copy' || (stays.length > 0 && !going.length);
+    /* Again of the tree as it goes: somebody may have added to it since. Nothing of it is made before this. */
+    async function askOut(childrenOf: (folder: DriveNode) => Promise<DriveNode[]>) {
+        const more = await staying(goes, childrenOf);
+        if (!more.size) return;
+        queryClient.setQueryData(behindKey, new Set([...held, ...more]));
+        throw new Error('What can move has just changed. Check it and try again.');
+    }
+
     // The folders a phone backs photos up to among what moves, and who sees them where they go. The button
     // waits for both, as Share does (`soon`). Not readable, or not in time: nothing is said and no yes
     // saved, and the phone asks.
-    const [opening] = useState(() => crypto.randomUUID());
-    const mayBackUp = mode === 'move' && !fromShare && nodes.some(({ kind }) => kind === 'folder');
-    const backupKey = ['backup-moves', opening];
+    const mayBackUp = mode === 'move' && !fromShare && going.some(({ kind }) => kind === 'folder');
+    const backupKey = ['backup-moves', opening, 'said', ...stays.map(([item]) => item!.id)];
     /* `said` null: none of them is one. No answer, or none in time, is no `Told` at all. */
     const askBackup = async (): Promise<Told> => ({
-        said: await backupRecord(userId).said(nodes, { moving: true }),
+        said: await backupRecord(userId).said(going, { moving: true }),
     });
     const backup = useQuery({
         queryKey: backupKey,
@@ -262,7 +305,7 @@ function MovePicker({
         gcTime: 0,
         retry: false,
     });
-    const reading = backup.isLoading || seers.isLoading;
+    const reading = backup.isLoading || seers.isLoading || (asksOut && behind.isLoading);
 
     const room = useRoomWait();
     async function submit() {
@@ -284,6 +327,9 @@ function MovePicker({
                 const refused = refuseWrite(destination);
                 if (refused) throw new Error(refused);
                 await pick.onPick(destination);
+            } else if (mode === 'move' && copies) {
+                const { copyAcross } = await import('@/lib/drive/move-across');
+                await copyAcross(queryClient, nodes, destination, { onProgress: setProgress });
             } else if (mode === 'copy')
                 // Out of someone else's drive a copy is encrypted again under this account's keys.
                 await (fromShare && destination.workspaceId !== sourceWorkspace
@@ -351,8 +397,15 @@ function MovePicker({
                 }
                 if (across) {
                     const { moveAcross } = await import('@/lib/drive/move-across');
-                    await moveAcross(queryClient, nodes, destination, {
+                    await moveAcross(queryClient, going, destination, {
                         onProgress: setProgress,
+                        ...(asksOut && {
+                            ahead: async (childrenOf) => {
+                                asking = true;
+                                await askOut(childrenOf);
+                                asking = false;
+                            },
+                        }),
                         // Long after this is closed, maybe: each folder once it is through. The phone goes
                         // on backing up to one that isn't.
                         onMoved: (folders) =>
@@ -384,10 +437,10 @@ function MovePicker({
             cue('error');
             const message = ended ?? driveError(error);
             setError(message);
-            if ((mode === 'copy' || asking) && room.closed() && here())
+            if ((copies || asking) && room.closed() && here())
                 toast.add({
                     type: 'error',
-                    title: mode === 'copy' ? 'Couldn’t copy' : 'Couldn’t move',
+                    title: copies ? 'Couldn’t copy' : 'Couldn’t move',
                     description: message,
                 });
             await invalidateFolders(queryClient, currentParent, destination.id);
@@ -407,11 +460,12 @@ function MovePicker({
     // 3.8): earlier versions, shares and links on what moves, and a family folder's writers.
     const revoked = (() => {
         if (!across || !sharing.data) return null;
+        const sent = new Set(going.map(({ id }) => id));
         const inside = (nodeId: string) =>
-            moving.has(nodeId) ||
+            sent.has(nodeId) ||
             // A family folder forgotten here meanwhile lists nothing; the move itself says so.
             (clientHere(sourceWorkspace)?.ancestorsOf(nodeId) ?? []).some((node) =>
-                moving.has(node.id),
+                sent.has(node.id),
             );
         const shares = sharing.data.shares.filter((share) => inside(share.node.id)).length;
         const links = sharing.data.links.filter((link) => inside(link.node.id)).length;
@@ -422,8 +476,10 @@ function MovePicker({
         ];
         return `Moving revokes ${parts.join(' and ')}.`;
     })();
-    const outOfFamily =
-        across && reachable?.find((place) => place.workspaceId === sourceWorkspace)?.family != null;
+    const stayWords = staysWords(
+        stays.map(([item]) => item!),
+        items.length,
+    );
 
     return (
         <>
@@ -556,13 +612,16 @@ function MovePicker({
                         });
                     })()}
             </div>
-            {backup.data?.said && seers.data?.length ? (
+            {stayWords && (
+                <output className="text-[13px] text-foreground wrap-anywhere">{stayWords}</output>
+            )}
+            {!copies && backup.data?.said && seers.data?.length ? (
                 <p className="text-[13px] text-foreground wrap-anywhere">
                     {backsUp(backup.data.said.folders)} {seen(seers.data, firstName)} will see{' '}
                     {backup.data.said.folders.length === 1 ? 'its' : 'their'} photos, and new ones.
                 </p>
             ) : null}
-            {across && (
+            {across && !copies && (
                 <div
                     data-move-across
                     className="flex flex-col gap-1.5 text-[13px] text-muted-foreground"
@@ -595,14 +654,14 @@ function MovePicker({
                 <Button onClick={() => void submit()} disabled={pending || disabled || reading}>
                     <PendingLabel
                         pending={pending}
-                        idle={already && !pick ? 'Already here' : `${verb} here`}
+                        idle={already && !pick ? 'Already here' : `${copies ? 'Copy' : verb} here`}
                         busy={
                             room.making
                                 ? MAKING_ROOM
-                                : mode === 'copy' || across
+                                : copies || across
                                   ? progress > 0
-                                      ? `${mode === 'copy' ? 'Copying' : 'Moving'}… ${progress}`
-                                      : `${mode === 'copy' ? 'Copying' : 'Moving'}…`
+                                      ? `${copies ? 'Copying' : 'Moving'}… ${progress}`
+                                      : `${copies ? 'Copying' : 'Moving'}…`
                                   : pick
                                     ? 'Adding…'
                                     : 'Moving…'

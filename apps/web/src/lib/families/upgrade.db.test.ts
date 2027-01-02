@@ -579,6 +579,55 @@ describe('members who upgraded', () => {
     });
 });
 
+describe('an invitation to manage, signed before the inviter’s keys moved on', () => {
+    /* Bob, who manages the family beside Alice, asks for Carol to manage it too. */
+    async function invited() {
+        const f = await family();
+        await manages(f, f.bob);
+        await synced(f.b, f.groupId);
+        const signed = await signedInvitation(f.b.ctx, f.groupId, f.carol.email, ['members']);
+        const invitation = { ...signed, invitedBy: f.bob.userId };
+        await f.bob.upgradeKeys(f.b);
+        const gives = (device: Device) =>
+            invitedRolesFor(device.ctx, f.groupId, { email: f.carol.email, invitation } as never);
+        return { f, gives };
+    }
+
+    test('holds before the list has the new keys, and after', async () => {
+        const { f, gives } = await invited();
+        const holds = async (keyVersion: number) => {
+            expect(await entry(f.a, f, f.bob)).toMatchObject({ keyVersion });
+            for (const device of [f.a, f.b])
+                expect(await gives(device)).toEqual({ roles: ['members'], refused: false });
+        };
+        await holds(1);
+        expect(await sharing(f.a, f, 'managers')).toMatchObject(landed);
+        await holds(2);
+    }, 240_000);
+
+    test('counts by the keys on the list alone where a link in the reply can’t be read', async () => {
+        const { f, gives } = await invited();
+        const { identities } = f.a.ctx.api;
+        f.a.ctx.api.identities = async (...asked) => {
+            const reply = await identities(...asked);
+            for (const member of reply.identities) member.links.unshift(null as never);
+            return reply;
+        };
+        const without = { roles: [], refused: true, withoutManaging: true };
+        expect(await gives(f.a)).toEqual(without);
+    }, 240_000);
+
+    test('gives nothing once the inviter stopped managing, and it is said', async () => {
+        const { f, gives } = await invited();
+        const roles = [] as never[];
+        expect(
+            await stageChange(f.a.ctx, f.groupId, { kind: 'roles', userId: f.bob.userId, roles }),
+        ).toMatchObject(landed);
+        const without = { roles: [], refused: true, withoutManaging: true };
+        expect(await gives(f.a)).toEqual(without);
+    }, 240_000);
+});
+
 /*
  * Continue takes back everybody it is for, or is refused. So whatever says "Press Continue first", and whoever
  * it met, pressing it for everybody offered lands. Mallory and Carol started over; `owed` are owed a folder's

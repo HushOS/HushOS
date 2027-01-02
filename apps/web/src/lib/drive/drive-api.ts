@@ -417,6 +417,8 @@ const serverApi: DriveApi = {
         unwrapDrive(api().workspaces({ id: workspaceId })['add-links'].get()),
     loseAddLink: (workspaceId, linkId, documentVersion) =>
         unwrapDrive(api()['add-links']({ id: linkId }).lost.post({ workspaceId, documentVersion })),
+    keepAddLink: (workspaceId, linkId, since) =>
+        unwrapDrive(api()['add-links']({ id: linkId }).keep.post({ workspaceId, since })),
     myAddLinks: () => unwrapDrive(api()['add-links'].mine.get()),
     updateAddLink: (workspaceId, linkId, input) =>
         unwrapDrive(
@@ -424,10 +426,12 @@ const serverApi: DriveApi = {
                 ['add-links']({ id: linkId })
                 .patch({ workspaceId, ...input }),
         ),
-    stopAddLink: (workspaceId, linkId) =>
-        unwrapDrive(api()['add-links']({ id: linkId }).delete({ workspaceId })),
-    undoAddLink: (workspaceId, linkId, waitingUntil) =>
-        unwrapDrive(api()['add-links']({ id: linkId }).undo.post({ workspaceId, waitingUntil })),
+    stopAddLink: (workspaceId, linkId, since) =>
+        unwrapDrive(api()['add-links']({ id: linkId }).delete({ workspaceId, since })),
+    undoAddLink: (workspaceId, linkId, waitingUntil, since) =>
+        unwrapDrive(
+            api()['add-links']({ id: linkId }).undo.post({ workspaceId, waitingUntil, since }),
+        ),
     waitingFiles: async (after, everyone) => {
         const page = await unwrapDrive(
             api()['add-links'].waiting.get({
@@ -486,6 +490,8 @@ const serverApi: DriveApi = {
         unwrapDrive(api().workspaces({ id: workspaceId }).kept.get({ query })),
     checkCopies: (workspaceId, input) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).copies.check.post(input)),
+    checkMoveOut: (workspaceId, nodeIds) =>
+        unwrapDrive(api().workspaces({ id: workspaceId })['move-out'].check.post({ nodeIds })),
     confirmKept: (workspaceId, items) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).kept.confirm.post({ items })),
     replaced: (workspaceId, ask) => {

@@ -117,6 +117,12 @@ import {
 } from './groups/group-testkit';
 import { replaceKeys, upgrade } from './groups/family-v3-testkit';
 import { rosterDigest, signGroupTakeover, type Roster } from './groups/groups';
+import {
+    invitationEmailDigest,
+    invitedRolesOn,
+    rolesAskedFor,
+    signInvitation,
+} from './groups/invitation';
 import { signIdentity, verifyIdentitySignature } from './primitives/identity-signatures';
 import { decode, encode } from './primitives/keys';
 import { mlDsaKeypair } from './primitives/pq';
@@ -1173,7 +1179,61 @@ const TABLE: Record<string, Record<string, Asked>> = {
             );
         },
     },
+    'groups/invitation': {
+        invitedRolesOn: async () => {
+            const maya = await person(1);
+            const { next, link } = await upgrade(maya);
+            const family = await history('family', { format: 3 });
+            await family.roster(maya, [maya.entry(['billing', 'members'])]);
+            await family.roster(next, [next.entry(['billing', 'members'])]);
+            const expected = { email: 'kim@example.com', invitationId: NODE, now: 1 };
+            const invited = (by: Person) => invitationBy(by, expected.email);
+            for (const [list, by] of [
+                [1, next],
+                [1, maya],
+                [0, next],
+            ] as const)
+                await ask(invitedRolesOn, [
+                    family.statements[list]!,
+                    await invited(by),
+                    next.mlDsaPublicKey,
+                    { ...expected },
+                    { ...link },
+                ]);
+        },
+        rolesAskedFor: async () => {
+            const email = 'kim@example.com';
+            const signed = await invitationBy(await person(1), email);
+            await ask(
+                rolesAskedFor,
+                [
+                    {
+                        ...signed,
+                        signature: encode(signed.signature),
+                        statement: encode(signed.statement),
+                    },
+                    { groupId: GROUP, invitationId: NODE, email },
+                ],
+                (roles) => roles.length === 1 && roles,
+            );
+        },
+    },
 };
+
+/* `by`'s signed invitation of whoever has `email`, to manage the family. */
+const invitationBy = async (by: Person, email: string) =>
+    signInvitation(
+        {
+            groupId: GROUP,
+            invitationId: NODE,
+            emailDigest: await invitationEmailDigest(email),
+            roles: ['members'],
+            inviterUserId: by.userId,
+            inviterKeyVersion: by.keyVersion,
+            expiresAt: 10,
+        },
+        by.signer,
+    );
 
 /* Not held to it yet: they come in a change of their own, and nothing new goes here. */
 const OWED: Record<string, string> = {
@@ -1236,7 +1296,7 @@ const OWED: Record<string, string> = {
     'groups/groups':
         'areaGrantHolds areaGrantStatement areaRows checkAreaRoot groupFingerprint groupKeyDigest groupKeyPair groupKeySealHolds groupKeySealStatement groupWords memberRecipient memberSigner nextAreaKey openAreaGrant openEarlierAreaGrant openGroupKey rosterDigest sealAreaGrant sealGroupKey signGroup signGroupSuccession signRoster verifyGroup verifyMemberSignature',
     'groups/invitation':
-        'checkInvitationForServer invitationEmailDigest invitedRoles invitedRolesOn signInvitation',
+        'checkInvitationForServer invitationEmailDigest invitedRoles signInvitation',
     'groups/outbox-upgrade': 'commitmentBeforeUpgrade',
     'groups/rotation-records': 'carryNode legacyRecord openVersionUnder rekeyNode rekeyRecord',
     'groups/session-groups':

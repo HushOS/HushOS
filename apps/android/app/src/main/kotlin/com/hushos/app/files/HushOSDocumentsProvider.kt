@@ -960,7 +960,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
      * refuses before it is queued is deleted, as the family's plaintext never outlives the try.
      */
     private fun openFamily(families: ProviderFamilies, doc: FamilyDoc.Node, mode: String): ParcelFileDescriptor {
-        // The folder's invalidation count before anything is checked: the edit is made, and its save kept, only while it holds.
+        // The folder's invalidation count before anything is checked: the edit is made only while it holds.
         val epoch = families.epochOf(doc)
         val edit = families.editFor(doc, mode, epoch)
         val opened = families.node(doc)
@@ -968,7 +968,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         // Opened only while the account it was made for is still here: a mode that creates would make it again after a sign-out.
         return com.hushos.app.data.transfers.Reservations.whileAccount(families.vault.ledgerGeneration) {
             stillAllowedEdit(edit)
-            ParcelFileDescriptor.open(edit, ParcelFileDescriptor.parseMode(mode), WriteBacks.closes) { error -> onFamilyEditClosed(error, families, doc, edit, opened, epoch) }
+            ParcelFileDescriptor.open(edit, ParcelFileDescriptor.parseMode(mode), WriteBacks.closes) { error -> onFamilyEditClosed(error, families, doc, edit, opened) }
         } ?: run { WriteBacks.discardEdit(edit); throw FileNotFoundException(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN) }
     }
 
@@ -976,12 +976,12 @@ class HushOSDocumentsProvider : DocumentsProvider() {
      * The other app closed a family file it wrote: it becomes the file's pending save, here in the close callback so saves
      * keep the order they were closed in (ProviderFamilies.save). Nothing is sent from here; the slot's job sends it.
      */
-    internal fun onFamilyEditClosed(error: java.io.IOException?, families: ProviderFamilies, doc: FamilyDoc.Node, edit: File, opened: com.hushos.app.data.vault.Opened, epoch: Long) {
+    internal fun onFamilyEditClosed(error: java.io.IOException?, families: ProviderFamilies, doc: FamilyDoc.Node, edit: File, opened: com.hushos.app.data.vault.Opened) {
         // Nothing escapes the close thread, whatever happens. The other app's write failed: what it left was never saved.
         // Otherwise the save decides (ProviderFamilies.save): a closed edit goes only once kept or let go of, never here.
         try {
             if (error != null) { WriteBacks.discardEdit(edit); return }
-            if (!families.save(doc, edit, opened, epoch)) android.util.Log.w("HushOSFiles", "a family save wasn't kept")
+            if (!families.save(doc, edit, opened)) android.util.Log.w("HushOSFiles", "a family save wasn't kept")
         } catch (failure: Throwable) {
             android.util.Log.w("HushOSFiles", "a family save couldn't be kept: ${failure.javaClass.name}")
         }

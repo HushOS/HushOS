@@ -98,7 +98,7 @@ extension OnFakeDrive {
         }
 
         /*
-         * Codex #283, 1: Maya's family is no longer listed by the time a fresh process seals her shared file into it, so the
+         * Codex #283, 1: Maya isn't in the family any more by the time a fresh process seals her shared file into it, so the
          * queue's family seal refuses it and removes its folder. The sheet still holds the file, and saving it into Files
          * then works. Fails if a refused family seal takes the sheet's only copy with it.
          */
@@ -116,7 +116,7 @@ extension OnFakeDrive {
             let copy = staging.appendingPathComponent("receipt.txt")
             let bytes = Data("receipt, shared".utf8)
             try bytes.write(to: copy)
-            server.listed = false
+            (server.listed, server.notMember) = (false, true)
             let refused = Unbacked.folder(Unbacked.transfers).appendingPathComponent(UUID().uuidString, isDirectory: true)
             do {
                 _ = try await StagedSave.seal(copy, in: refused) { _ in
@@ -125,7 +125,7 @@ extension OnFakeDrive {
                     try await targets.sealFamily(&upload, in: refused, thumbnail: nil)
                     return upload
                 }
-                Issue.record("sealed into a family that no longer lists Maya")
+                Issue.record("sealed into a family Maya isn’t in")
             } catch {
                 #expect(SaveTargets.notInFamily(error))
             }
@@ -140,22 +140,23 @@ extension OnFakeDrive {
         }
 
         /*
-         * Route 2 stops listing the family after the sheet listed it (its removal reached the list first): the folder isn't
-         * opened to save into. Fails if a family the server no longer lists is still saved into.
+         * Route 2 stops listing the family after the sheet listed it: the folder isn't opened to save into, and only the server's
+         * own word says that Maya isn't in the family any more. Fails if a family the server no longer lists is still saved into,
+         * or if a list that leaves it out is taken for its end.
          */
-        @Test func aFamilyNoLongerListedIsNotOpened() async throws {
+        @Test(arguments: [true, false]) func aFamilyNoLongerListedIsNotOpened(ended: Bool) async throws {
             let family = try FamilyFixture()
             let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
             let phone = try await family.phone(server)
             defer { phone.done() }
             let targets = sheet(phone, family)
             let folder = try #require(try await targets.listFamilies().first?.folders.first)
-            server.listed = false
+            (server.listed, server.notMember) = (false, ended)
             do {
                 _ = try await targets.open(folder)
                 Issue.record("opened a family the server no longer lists")
             } catch {
-                #expect(SaveTargets.notInFamily(error))
+                #expect(SaveTargets.notInFamily(error) == ended && Resumable.retryable(error) != ended, "\(error)")
             }
         }
 

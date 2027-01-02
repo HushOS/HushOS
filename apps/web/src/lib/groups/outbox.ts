@@ -4,6 +4,7 @@ import {
     outboxStep,
     readOutboxEntry,
     type CreateGroupBody,
+    type CryptoRequests,
     type CryptoResults,
     type GroupStageOp,
     type GroupRole,
@@ -14,7 +15,14 @@ import {
 import { parseRoster } from '@hushos/crypto/groups';
 import { entryCommitment, keyCommitment, pinKeysOfServed, type PinKeys } from '@hushos/crypto/pins';
 import { MAX_GRANTS_PER_CALL } from '@hushos/groups/protocol';
-import { GroupApiError, isNotMember, isRefusal, NO_ANSWER, type ChainHead } from './api';
+import {
+    GroupApiError,
+    isNotMember,
+    isRefusal,
+    NO_ANSWER,
+    type AddLinkAnswers,
+    type ChainHead,
+} from './api';
 import { sameSession, type GroupContext, type GroupNotice } from './context';
 import {
     beingRemoved,
@@ -75,8 +83,11 @@ export type ChainRoute =
     | { kind: 'rosters' }
     | { kind: 'admit'; userId: string }
     | { kind: 'member'; userId: string }
-    /* `endsLapsed`: sent with the call (route 19's confirmation, by id, of the lapsed plans it ends). */
-    | { kind: 'remove'; userId: string; endsLapsed?: string[] }
+    /*
+     * Sent with the call (route 19): `endsLapsed`, the lapsed plans it ends, confirmed by id; `addLinks`,
+     * what becomes of the links for adding files they made.
+     */
+    | { kind: 'remove'; userId: string; endsLapsed?: string[]; addLinks?: AddLinkAnswers }
     | { kind: 'areas' }
     | { kind: 'rotation'; workspaceId: string }
     /* Deleting a family folder (groups design 2.10). */
@@ -271,14 +282,22 @@ async function endRemoval(
     if (route.kind !== 'remove' && route.kind !== 'member' && route.kind !== 'rosters') return;
     const removal = (await loadRemovals(ctx, entry.groupId)).removals.find(
         (kept) =>
-            kept.outboxId === entry.id || (route.kind === 'remove' && kept.userId === route.userId),
+            !kept.out &&
+            (kept.outboxId === entry.id ||
+                (route.kind === 'remove' && kept.userId === route.userId)),
     );
     if (!removal || removal.userId === own) return;
     if (end.landed && route.kind !== 'remove' && !marksLeft(entry, removal.userId)) return;
     if (!end.landed && waits(end.code)) return;
     if (end.landed) {
-        await keepRemoval(ctx, entry.groupId, { ...removal, landed: true });
-        return removal;
+        // Told with the call: nothing is left to do for their links.
+        const told =
+            route.kind === 'remove' &&
+            JSON.stringify(route.addLinks) === JSON.stringify(removal.addLinks);
+        const { addLinks, ...rest } = removal;
+        const landed = told || !addLinks ? rest : { ...rest, addLinks };
+        await keepRemoval(ctx, entry.groupId, { ...landed, landed: true });
+        return landed;
     }
     await ctx.store.deleteRemoval(removal.id);
     ctx.removalEnded?.(stoppedWords(removal, end.code, end.data, end.said), false);
@@ -313,11 +332,11 @@ function send(ctx: GroupContext, entry: OutboxEntry): Promise<ChainHead | null> 
         case 'member':
             return ctx.api.patchMember(groupId, route.userId, call);
         case 'remove':
-            return ctx.api.removeMember(
-                groupId,
-                route.userId,
-                route.endsLapsed ? { ...call, endsLapsed: route.endsLapsed } : call,
-            );
+            return ctx.api.removeMember(groupId, route.userId, {
+                ...call,
+                ...(route.endsLapsed ? { endsLapsed: route.endsLapsed } : {}),
+                ...(route.addLinks ? { addLinks: route.addLinks } : {}),
+            });
         case 'areas':
             return ctx.api.createArea(groupId, call);
         case 'rotation':
@@ -457,20 +476,35 @@ async function refetchReplaced(
     const rotations = await ctx.rotations.read(groupId, areas);
     const writers = await ctx.rotations.writers(groupId);
     const again = await withCommitted(ctx, groupId, () =>
-        ctx.rpc('groupRestage', {
+        build(ctx, 'groupRestage', {
             groupId,
             stagedEnvelope,
             body: restaged.body,
             rebuild: { rotations, writers },
         }),
     );
-    noteLinks(ctx, again.linksRead);
     return again;
 }
 
-/* What the worker opened for a key change counts as read on this device too, whether or not that lands. */
-function noteLinks(ctx: GroupContext, read: CryptoResults['groupRestage']['linksRead']) {
-    for (const { workspaceId, version } of read) ctx.rotations?.linksRead?.(workspaceId, version);
+/*
+ * Builds a change in the worker. A folder's list of links that opened for it counts as read on this device
+ * too, whether or not the change could be made, and whether or not it lands.
+ */
+async function build<K extends 'groupStage' | 'groupRestage'>(
+    ctx: GroupContext,
+    operation: K,
+    input: CryptoRequests[K],
+): Promise<CryptoResults[K]> {
+    try {
+        return await ctx.rpc(operation, input);
+    } finally {
+        const { rotations } = ctx;
+        if (rotations?.linksRead) {
+            // Locked meanwhile, the worker has forgotten them, and the next reading says it again.
+            const { lists } = await ctx.rpc('driveAddLinksSeen', {}).catch(() => ({ lists: [] }));
+            for (const { workspaceId, version } of lists) rotations.linksRead(workspaceId, version);
+        }
+    }
 }
 
 /* The list of a folder's links comes back by itself (`tidyAddLinks`): nobody has anything to do. */
@@ -503,14 +537,13 @@ async function rebuild(
     const rotations = await ctx.rotations.read(entry.groupId, areas);
     const writers: GroupWriter[] = await ctx.rotations.writers(entry.groupId);
     const first = await withCommitted(ctx, entry.groupId, () =>
-        ctx.rpc('groupRestage', {
+        build(ctx, 'groupRestage', {
             groupId: entry.groupId,
             stagedEnvelope: entry.stagedEnvelope,
             body,
             rebuild: { rotations, writers },
         }),
     );
-    noteLinks(ctx, first.linksRead);
     const restaged = await refetchReplaced(ctx, entry.groupId, entry.stagedEnvelope, first);
     // The roster, the succession, the seals, the grants and the rest are the signed call.
     if (signedPart(restaged.body) !== signedPart(body))
@@ -590,7 +623,8 @@ async function landed(
     if (mode.inSync) return { status: 'landed', head, sync: null, notices };
     const synced = () => syncLocked(ctx, entry.groupId, { flush: false }).catch(() => null);
     let sync = await synced();
-    if (removed && sync?.status === 'accepted') await sayRemoved(ctx, [removed], sync.view);
+    if (removed && sync?.status === 'accepted')
+        await sayRemoved(ctx, entry.groupId, [removed], sync.view);
     if (sync?.status === 'accepted' && leftSome(entry))
         await fillTheRest(ctx, entry.groupId).catch(async () => {
             // Signed out, or out of the family since: the sync says which, and lets go of it.
@@ -918,10 +952,13 @@ export async function flushOutbox(ctx: GroupContext, groupId: string, own?: stri
 const ROUTES: Record<GroupStageOp['kind'], (op: GroupStageOp) => ChainRoute> = {
     admit: (op) => ({ kind: 'admit', userId: (op as { userId: string }).userId }),
     remove: (op) => {
-        const { userId, endsLapsed } = op as { userId: string; endsLapsed?: string[] };
-        return endsLapsed?.length
-            ? { kind: 'remove', userId, endsLapsed }
-            : { kind: 'remove', userId };
+        const { userId, endsLapsed, addLinks } = op as Extract<GroupStageOp, { kind: 'remove' }>;
+        return {
+            kind: 'remove',
+            userId,
+            ...(endsLapsed?.length ? { endsLapsed } : {}),
+            ...(addLinks ? { addLinks } : {}),
+        };
     },
     roles: (op) => ({ kind: 'member', userId: (op as { userId: string }).userId }),
     markLeft: () => ({ kind: 'rosters' }),
@@ -1105,7 +1142,7 @@ async function stageLocked(
             : op;
     let staged: CryptoResults['groupStage'];
     try {
-        staged = await ctx.rpc('groupStage', {
+        staged = await build(ctx, 'groupStage', {
             groupId,
             expectedRevision: detail.head.revision,
             op: signing,
@@ -1135,7 +1172,6 @@ async function stageLocked(
         const blocked = all && needsCheck.length > 0 ? { blocked: true as const } : {};
         return { status: 'nothing', needsCheck, view: sync.view, ...blocked };
     }
-    noteLinks(ctx, staged.linksRead);
     const owed = stillOwed(detail, staged.body, op);
     if (owed.size > 0) {
         const taken =

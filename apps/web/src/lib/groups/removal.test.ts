@@ -6,7 +6,7 @@ import { describe, expect, test, vi } from 'vitest';
 import type { Api } from '@/lib/api.server';
 import { createGroupsApi, GroupApiError } from './api';
 import type { GroupContext } from './context';
-import { keepRemoval, loadRemovals, type FamilyEntry } from './kept-removals';
+import { keepRemoval, keptRemovals, loadRemovals, type FamilyEntry } from './kept-removals';
 import { createFamily, stageChange } from './outbox';
 import {
     continueRemovals,
@@ -651,7 +651,8 @@ describe('a removal kept on this device', () => {
         const pro = { id: 'sub_pro', name: 'Family Pro', standing: 'paused' as const };
         server.answer('remove', refusal(409, 'ends-lapsed', { plans: [pro] }));
         const confirmed = await entryOf(ctx, groupId, BOB);
-        const asked = await remove(ctx, groupId, BOB);
+        const addLinks = { keep: ['class'], stop: ['trip'] };
+        const asked = await remove(ctx, groupId, BOB, { addLinks });
         if (asked.status !== 'ends-lapsed') throw new Error(asked.status);
         later(ctx, 4 * DAY);
         server.answer('hold', noAnswer());
@@ -665,13 +666,16 @@ describe('a removal kept on this device', () => {
         later(ctx, 5 * DAY);
         await continueRemovals(ctx, groupId, 'Lindqvist');
         expect(await stateOf(ctx, groupId, BOB)).toBe('left');
+        // What was chosen for their links is said however late it goes.
+        expect(server.sent('remove').at(-1)).toMatchObject({ addLinks });
     });
 
     test('a signed removal without an answer is asked about however old it is', async () => {
         const { server, ctx, groupId } = await family({ carol: true });
         const said = hears(ctx);
         silent(server, 'remove');
-        expect(await remove(ctx, groupId, BOB)).toEqual(LATER);
+        const addLinks = { keep: [], stop: ['trip'] };
+        expect(await remove(ctx, groupId, BOB, { addLinks })).toEqual(LATER);
         later(ctx, 30 * DAY);
         // Still no answer: kept, and nothing said.
         silent(server, 'remove');
@@ -681,6 +685,62 @@ describe('a removal kept on this device', () => {
         for (let at = 0; at < 4 && !said.length; at++) await syncGroup(ctx, groupId);
         expect(said).toEqual([['Bob is no longer in Lindqvist.', true]]);
         expect(signedRemovals(server)).toBe(1);
+        expect(server.sent('remove').every((call) => 'addLinks' in call)).toBe(true);
+    });
+
+    test('what was chosen for the links of somebody who left meanwhile is done all the same, once there is an answer', async () => {
+        const { server, ctx, groupId } = await family({ carol: true });
+        const addLinks = { keep: ['class'], stop: ['trip'] };
+        const asked: unknown[][] = [];
+        let open = { ctx, groupId };
+        const departures: (number | undefined)[] = [];
+        let answers = false;
+        const settleLinks = async (...of: unknown[]) => {
+            asked.push(of);
+            // Kept with it before anything is asked: the tab may close now.
+            const [kept] = (await loadRemovals(open.ctx, open.groupId)).removals;
+            departures.push(kept?.out?.left);
+            if (!answers) throw new TypeError('network');
+            return [];
+        };
+        ctx.settleLinks = settleLinks;
+        silent(server, 'remove');
+        expect(await remove(ctx, groupId, BOB, { addLinks })).toEqual(LATER);
+        // Told with the call, had it landed: nothing is left to do.
+        for (let at = 0; at < 4 && (await ctx.store.removals(ALICE, groupId)).length; at++)
+            await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(asked).toEqual([]);
+
+        const again = await family({ carol: true });
+        open = again;
+        again.ctx.settleLinks = settleLinks;
+        again.server.departures.push(BOB);
+        expect(await remove(again.ctx, again.groupId, BOB, { addLinks })).toEqual({
+            status: 'removed',
+        });
+        expect(asked).toEqual([[expect.any(Array), addLinks]]);
+        expect(departures).toEqual([expect.any(Number)]);
+        // No removal any more: somebody let in again isn't taken out by it.
+        expect(await keptRemovals(again.ctx, again.groupId)).toEqual([]);
+        answers = true;
+        await continueRemovals(again.ctx, again.groupId, 'Lindqvist');
+        await continueRemovals(again.ctx, again.groupId, 'Lindqvist');
+        expect(asked).toHaveLength(2);
+
+        // Let in again and gone another time before that: nothing of it is done to what they left behind then.
+        answers = false;
+        const later = await family({ carol: true });
+        open = later;
+        later.ctx.settleLinks = settleLinks;
+        later.server.departures.push(BOB);
+        await remove(later.ctx, later.groupId, BOB, { addLinks });
+        const [kept] = (await loadRemovals(later.ctx, later.groupId)).removals;
+        const out = { ...kept!.out!, left: kept!.out!.left! - 1 };
+        await keepRemoval(later.ctx, later.groupId, { ...kept!, out });
+        answers = true;
+        await continueRemovals(later.ctx, later.groupId, 'Lindqvist');
+        expect(asked).toHaveLength(3);
+        expect(await later.ctx.store.removals(ALICE, later.groupId)).toEqual([]);
     });
 
     test('refused for now after three days, that old removal isn’t signed anew', async () => {

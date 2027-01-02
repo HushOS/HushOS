@@ -5,6 +5,7 @@ import {
     DriveApiError,
     servedDocument,
     type PartUrls,
+    type AddLinksView,
     type AddLinkView,
     type AddPageApi,
     type AddressView,
@@ -106,6 +107,18 @@ function requestOf(sealed: Sealed, objectId: string) {
 const isOf = ({ node, versionSignature }: TakeInInput, { signatures }: SignedTooLongAgo) =>
     [node.metadataSignature, versionSignature].some((signature) => signatures.includes(signature));
 
+/*
+ * What of a link only the folder's list opens: a manager's of somebody else's, or its maker's own that a
+ * manager gave another password since. Null where this account's own record does, or nothing.
+ */
+const byList = ({ maker, manage }: AddLinkView) =>
+    maker ? (maker.recordGeneration === undefined ? null : maker) : (manage ?? null);
+/* What the server compares before another link takes its place. */
+const asShown = (link: AddLinkView) => {
+    const { generation, title } = (link.maker ?? link.manage)!;
+    const { id, spaceLimit, expiresAt, choice } = link;
+    return { id, generation, title, spaceLimit, expiresAt, since: choice?.since ?? null };
+};
 const makers = (workspaceId: string, link: AddLinkView) => {
     if (!link.maker) throw new Error('Only whoever made this link can change it.');
     const { generation, record, title } = link.maker;
@@ -203,6 +216,28 @@ export function createMakersLinks(drive: {
         });
     }
     /*
+     * A new address for a link of a family's folder: another link on that folder, with the space and end date of
+     * the old one, which ends in the same call. Its files that still wait stay the old one's. What password and
+     * title it has is said by whoever asks, since of one with a password nobody here knows either.
+     */
+    const renewAddLink = (
+        workspaceId: string,
+        link: AddLinkView,
+        { password, title }: Pick<AddLinkChoices, 'password' | 'title'>,
+        beforeSend?: () => void,
+    ) =>
+        overAgain(async () => {
+            const list = await linksOf(workspaceId);
+            const over = list.at ? await overIn(workspaceId, list) : [];
+            const spaceLimit = link.spaceLimit === null ? null : BigInt(link.spaceLimit);
+            return makeAddLink(
+                { id: link.nodeId, workspaceId },
+                { password, title, spaceLimit, expiresAt: link.expiresAt },
+                beforeSend,
+                { list, over, replaces: link },
+            );
+        });
+    /*
      * A change to a family's folder's list, made again on the newer one where another device was first:
      * never what was made of the older list, nor the two put together.
      */
@@ -223,10 +258,14 @@ export function createMakersLinks(drive: {
         return links.map(({ linkId }) => linkId).filter((linkId) => !needed.has(linkId));
     }
     async function makeAddLink(
-        folder: DriveNode,
+        folder: Pick<DriveNode, 'id' | 'workspaceId'>,
         choices: AddLinkChoices,
         beforeSend?: () => void,
-        { list, over }: { list?: FolderLinks; over?: string[] } = {},
+        {
+            list,
+            over,
+            replaces,
+        }: { list?: FolderLinks; over?: string[]; replaces?: AddLinkView } = {},
     ) {
         if (list && !list.at) throw new Error(LINKS_LATER);
         const userId = await drive.keyholder(true);
@@ -244,38 +283,88 @@ export function createMakersLinks(drive: {
             linkId,
             password: choices.password,
             title: choices.title,
-            ...(list?.at ? { links: { ...list.at, over } } : {}),
+            ...(list?.at
+                ? { links: { ...list.at, over, ...(replaces ? { newAddress: true } : {}) } }
+                : {}),
         });
-        const { link } = await drive.send(
-            workspaceId,
-            (server) =>
-                server.createAddLink(workspaceId, folder.id, {
-                    ...seal,
-                    linkId,
-                    linkIdSeed,
-                    token,
-                    spaceLimit: decimal(choices.spaceLimit),
-                    expiresAt: choices.expiresAt,
-                    ...(document ? { document } : {}),
-                }),
-            beforeSend,
-        );
+        let link: AddLinkView;
+        try {
+            ({ link } = await drive.send(
+                workspaceId,
+                (server) =>
+                    server.createAddLink(workspaceId, folder.id, {
+                        ...seal,
+                        linkId,
+                        linkIdSeed,
+                        token,
+                        spaceLimit: decimal(choices.spaceLimit),
+                        expiresAt: choices.expiresAt,
+                        ...(document ? { document } : {}),
+                        ...(replaces ? { replaces: asShown(replaces) } : {}),
+                    }),
+                beforeSend,
+            ));
+        } catch (error) {
+            // Without an answer it may be made all the same: the old address is over then, and this is the new one.
+            if (!replaces || grantRefused(error)) throw error;
+            const now = await api.driveAddLinks(workspaceId).catch(() => null);
+            const made = now?.links.find(({ id }) => id === linkId);
+            if (!made) throw error;
+            link = made;
+        }
         if (document) drive.seen?.raise(workspaceId, document.over + 1);
         return { link, token, secret };
     }
     /* A folder's live links, and what each it has or had could undo. */
     const addLinks = (folder: Pick<DriveNode, 'id' | 'workspaceId'>) =>
         api.addLinks(folder.workspaceId, folder.id);
-    /* The titles of one's own links, in their order: '' for none, null for a link that doesn't open here. */
+    /* Every live link of a drive, whatever folder it is on. */
+    const driveLinks = async (workspaceId: string) => (await api.driveAddLinks(workspaceId)).links;
+    /*
+     * The titles of links, in their order: '' for none, null for one that isn't this person's to see, has a
+     * password somebody else gave it, or doesn't open here. One's own open by their records, the others in
+     * a family's folder by its list, which fails for its links alone.
+     */
     async function addLinkTitles(links: { workspaceId: string; link: AddLinkView }[]) {
-        if (!links.length) return [];
-        const userId = await drive.keyholder(false);
-        const { titles } = await rpc('driveAddLinkTitles', {
-            userId,
-            links: links.map(({ workspaceId, link }) => {
-                const { at, title } = makers(workspaceId, link);
-                return { ...at, title };
-            }),
+        const titles = links.map((): string | null => null);
+        const own = links.flatMap(({ link }, at) => (link.maker && !byList(link) ? [at] : []));
+        if (own.length) {
+            const userId = await drive.keyholder(false);
+            const opened = await rpc('driveAddLinkTitles', {
+                userId,
+                links: own.map((at) => {
+                    const { at: mine, title } = makers(links[at]!.workspaceId, links[at]!.link);
+                    return { ...mine, title };
+                }),
+            });
+            for (const [index, at] of own.entries()) titles[at] = opened.titles[index] ?? null;
+        }
+        const listed = links.flatMap(({ workspaceId, link }, at) => {
+            const now = link.hasPassword ? null : byList(link);
+            return now ? [{ workspaceId, link, at, now }] : [];
+        });
+        for (const workspaceId of new Set(listed.map((one) => one.workspaceId))) {
+            const some = listed.filter((one) => one.workspaceId === workspaceId);
+            const opened = await listedTitles(workspaceId, some).catch(() => null);
+            for (const [index, { at }] of some.entries()) titles[at] = opened?.[index] ?? null;
+        }
+        return titles;
+    }
+    async function listedTitles(
+        workspaceId: string,
+        links: { link: AddLinkView; now: NonNullable<ReturnType<typeof byList>> }[],
+    ) {
+        const { at } = await linksOf(workspaceId);
+        if (!at) return null;
+        const { titles } = await rpc('driveAddLinkTitlesByList', {
+            ...at,
+            links: links.map(({ link, now: { generation, salt, title } }) => ({
+                linkId: link.id,
+                nodeId: link.nodeId,
+                generation,
+                salt,
+                title,
+            })),
         });
         return titles;
     }
@@ -285,7 +374,7 @@ export function createMakersLinks(drive: {
      */
     async function addLinkUrl(workspaceId: string, link: AddLinkView, origin: string) {
         const inFamily = workspaceId !== drive.own();
-        if (inFamily && (!link.maker || link.maker.recordGeneration !== undefined)) {
+        if (inFamily && (!link.maker || byList(link))) {
             const { at } = await linksOf(workspaceId);
             if (!at) throw new Error(LINKS_LATER);
             const { token, secret } = await rpc('driveAddLinkAddress', {
@@ -313,9 +402,9 @@ export function createMakersLinks(drive: {
             if (!(error instanceof DriveApiError) || error.code !== 'stale') throw error;
             const { links } = await addLinks({ id: link.nodeId, workspaceId });
             const now = links.find(({ id }) => id === link.id);
+            const [before, after] = [link.maker ?? link.manage, now?.maker ?? now?.manage];
             const titleAlone =
-                now?.maker?.generation === link.maker?.generation &&
-                now?.maker?.title !== link.maker?.title;
+                after?.generation === before?.generation && after?.title !== before?.title;
             if (!now || !titleAlone) throw error;
             return sendChange(workspaceId, now, change);
         }
@@ -325,21 +414,16 @@ export function createMakersLinks(drive: {
         link: AddLinkView,
         change: Partial<AddLinkChoices>,
     ) {
-        const { at, title: sealedTitle } = makers(workspaceId, link);
         const { password, title, spaceLimit, expiresAt } = change;
+        const now = byList(link) ?? makers(workspaceId, link).at;
         const sealed =
             password === undefined && title === undefined
                 ? {}
-                : await rpc('driveAddLinkChange', {
-                      userId: await drive.keyholder(false),
-                      ...at,
-                      password,
-                      title,
-                      sealedTitle,
-                  });
+                : await sealChange(workspaceId, link, { password, title });
+        const sealedTitle = (link.maker ?? link.manage)!.title;
         const { link: changed } = await drive.send(workspaceId, (server) =>
             server.updateAddLink(workspaceId, link.id, {
-                generation: at.generation,
+                generation: now.generation,
                 ...sealed,
                 ...('seal' in sealed && title === undefined ? { titleWas: sealedTitle } : {}),
                 ...(spaceLimit === undefined ? {} : { spaceLimit: decimal(spaceLimit) }),
@@ -348,11 +432,67 @@ export function createMakersLinks(drive: {
         );
         return changed;
     }
-    const stopAddLink = (workspaceId: string, linkId: string) =>
-        drive.send(workspaceId, (server) => server.stopAddLink(workspaceId, linkId));
-    /* Turns it off, deletes what waits and moves what is still the link's alone to the Trash. */
-    const undoAddLink = (workspaceId: string, linkId: string, waitingUntil: string | null) =>
-        drive.send(workspaceId, (server) => server.undoAddLink(workspaceId, linkId, waitingUntil));
+    async function sealChange(
+        workspaceId: string,
+        link: AddLinkView,
+        change: Pick<Partial<AddLinkChoices>, 'password' | 'title'>,
+    ) {
+        const now = byList(link);
+        if (!now) {
+            const { at, title: sealedTitle } = makers(workspaceId, link);
+            const userId = await drive.keyholder(false);
+            return rpc('driveAddLinkChange', { userId, ...at, ...change, sealedTitle });
+        }
+        const { at } = await linksOf(workspaceId);
+        if (!at) throw new Error(LINKS_LATER);
+        return rpc('driveAddLinkChangeByList', {
+            ...at,
+            linkId: link.id,
+            nodeId: link.nodeId,
+            generation: now.generation,
+            salt: now.salt,
+            sealedTitle: now.title,
+            ...change,
+            // Its maker sends a record of their own with a new password.
+            ...(link.maker ? { userId: await drive.keyholder(false) } : {}),
+        });
+    }
+    /* A manager's: the link goes on as it is, by the choice they were shown. `stale` where that is another by now. */
+    async function keepAddLink(
+        workspaceId: string,
+        link: Pick<AddLinkView, 'id' | 'choice'>,
+        beforeSend?: () => void,
+    ) {
+        const since = link.choice!.since;
+        const { link: kept } = await drive.send(
+            workspaceId,
+            (server) => server.keepAddLink(workspaceId, link.id, since),
+            beforeSend,
+        );
+        return kept;
+    }
+    /* The link as it was shown, never its id alone: `stale` where it waits for another choice by now, or for none. */
+    const stopAddLink = (workspaceId: string, link: AddLinkView) =>
+        drive.send(workspaceId, (server) =>
+            server.stopAddLink(workspaceId, link.id, link.choice?.since ?? null),
+        );
+    /*
+     * Turns it off, deletes what waits and moves what is still the link's alone to the Trash. The link as it was
+     * shown too, or what its row said of one that is over.
+     */
+    const undoAddLink = (
+        workspaceId: string,
+        shown: AddLinkView | AddLinksView['undo'][number],
+        waitingUntil: string | null,
+    ) => {
+        const [linkId, since] =
+            'linkId' in shown
+                ? [shown.linkId, shown.since]
+                : [shown.id, shown.choice?.since ?? null];
+        return drive.send(workspaceId, (server) =>
+            server.undoAddLink(workspaceId, linkId, waitingUntil, since),
+        );
+    };
 
     /*
      * A page of what waits in every drive, opened in the worker, which holds it until it is let go.
@@ -870,8 +1010,11 @@ export function createMakersLinks(drive: {
 
     return {
         createAddLink,
+        renewAddLink,
         addLinks,
+        driveLinks,
         addLinkTitles,
+        keepAddLink,
         addLinkUrl,
         updateAddLink,
         stopAddLink,

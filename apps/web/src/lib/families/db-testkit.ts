@@ -4,6 +4,7 @@ import type { FamilyEnd, GroupRole } from '@hushos/crypto';
 import type { FamilySharesMark } from '@hushos/crypto/family-shares';
 import { publicIdentityOf } from '@hushos/crypto/identity-v3';
 import { groupsRepository } from '@hushos/db';
+import * as addLinks from '@hushos/drive/add-links';
 import { DriveApiError, type DriveApi, type SignatureHalves } from '@hushos/drive/api';
 import {
     createDriveClient,
@@ -226,6 +227,16 @@ export async function deviceOf(who: Person, pins: Person[]) {
         confirmReplaced: asDrive((ws: string, items: never) =>
             drive.confirmReplaced(me, ws, items, true),
         ),
+        createAddLink: asDrive((ws: string, id: string, input: never) =>
+            addLinks.createAddLink(me, ws, id, input),
+        ),
+        driveAddLinks: asDrive((ws: string) => addLinks.listDriveAddLinks(me, ws)),
+        stopAddLink: asDrive((ws: string, id: string, since: string | null) =>
+            addLinks.stopAddLink(me, ws, id, since),
+        ),
+        keepAddLink: asDrive((ws: string, id: string, since: string) =>
+            addLinks.keepAddLink(me, ws, id, since),
+        ),
     } as unknown as DriveApi;
     const driveApi = createWriteGate().wrap(
         served,
@@ -345,6 +356,8 @@ export async function deviceOf(who: Person, pins: Person[]) {
             rotationTrust: async () => ({ groupId, staged: null, writers: await writers() }),
             familyShares,
             openIdentity: async () => {},
+            // Open since the device was unlocked.
+            openSettingsKey: async () => {},
             renewIdentity: renew,
             identityInUse: () => inUse?.key,
             signsVersion2: () => inUse?.version === 3,

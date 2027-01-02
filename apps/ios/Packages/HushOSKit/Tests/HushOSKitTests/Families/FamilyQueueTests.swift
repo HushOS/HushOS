@@ -551,6 +551,61 @@ extension OnFakeDrive {
             }
         }
 
+        /*
+         * The list leaves the family out as a queued file is sealed for it, and as one already sent is finished. While the server
+         * doesn't say this person isn't in it (it still serves the family, is busy, or refuses), the files stay: they wait or can be
+         * retried, and go once the family is listed again (where it refuses, one already sent is the server's to complete, and not
+         * asked about here). Once it does say so, both go, and what this phone holds of the family too. Fails if anything but the server's word ends them, or if they stay after it.
+         */
+        @Test func aFamilyTheListLeavesOutKeepsItsUploadsUntilTheServerSaysNotMember() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let first = try await family.phone(server)
+            let place = FamilyUpload.Family(groupId: family.groupId, workspaceId: family.workspaceId)
+            func new(_ name: String) -> FamilyUpload {
+                FamilyUpload(family: place, folderId: family.rootId, name: name, mime: "text/plain", replacingId: nil, replacingVersionId: nil)
+            }
+            let sentAt = try queued(Data("Sent.".utf8)), waitingAt = try queued(Data("Waiting.".utf8))
+            var sent = new("Sent.txt"), waiting = new("Waiting.txt")
+            guard case .send = await queue(first).seal(&sent, in: sentAt, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
+            try await send(&sent, from: sentAt, with: first.vault)
+            first.done()
+
+            enum Said: CaseIterable { case served, busy, refused, notMember }
+            for said in [Said.served, .busy, .refused, .notMember] {
+                // Nothing of the family is open in this process, as after a background launch.
+                let phone = try await family.phone(server, records: first.records)
+                defer { phone.done() }
+                server.listed = false
+                server.notMember = said == .notMember
+                server.lock.withLock {
+                    server.rostersAnswer = switch said {
+                    case .busy: (503, ["code": "unavailable", "message": "Not now."])
+                    case .refused: (403, ["code": "not-today", "message": "Not today."])
+                    default: nil
+                    }
+                }
+                var steps = [await queue(phone).seal(&waiting, in: waitingAt, thumbnail: nil, goesOver: { _ in })]
+                if said != .refused { steps.append(await queue(phone).finish(&sent, in: sentAt, asked: false)) }
+                for step in steps {
+                    switch (said, step) {
+                    case (.served, .retry), (.busy, .retry): break
+                    case (.refused, .failed(let error)): #expect(!FamilyUploads.notInFamily(error))
+                    case (.notMember, .failed(let error)): #expect(FamilyUploads.notInFamily(error))
+                    default: Issue.record("\(said): \(step)")
+                    }
+                }
+                #expect(QueuedFile.isKept(in: waitingAt) == (said != .notMember) && QueuedFile.isKept(in: sentAt) == (said != .notMember), "\(said)")
+                #expect((phone.records.read(userId: family.member.userId, groupId: family.groupId) == nil) == (said == .notMember), "\(said)")
+                guard said == .refused else { continue }
+                server.listed = true
+                server.lock.withLock { server.rostersAnswer = nil }
+                let again = try queued(Data("Waiting.".utf8))
+                var upload = new("Again.txt")
+                guard case .send = await queue(phone).seal(&upload, in: again, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed once listed again"); return }
+            }
+        }
+
         private func queue(_ phone: FamilyFixture.Phone) -> FamilyUploads {
             FamilyUploads(vault: phone.vault, families: phone.sync, pause: { _ in })
         }

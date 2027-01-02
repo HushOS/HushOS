@@ -185,6 +185,8 @@ final class BackgroundTransfers {
     /* Each family whose kept files are being planned or finished, and when one that had to wait is looked at again. */
     private var keepingFamilies: [String: Task<Void, Never>] = [:]
     private var familyWaits: [String: (attempts: Int, until: Date)] = [:]
+    /* The uploads into families that got no answer, until each is asked about again. */
+    private var pauses = RetryPauses()
     /* Files taken off this phone while a newer version of them may be landing: that one goes too. */
     private var removedKeeps: Set<Offline.KeptID> = []
     /* The ids in `records`, for a keep being put together off the main thread: whether it still stands as it is recorded. */
@@ -222,6 +224,8 @@ final class BackgroundTransfers {
 
     /* Registers the background task that starts waiting transfers; before the app finishes launching. */
     static func registerTask() {
+        // Whoever finds the end of a family, the queue's own families are asked about too (StillHere).
+        StillHere.asks { await BackgroundTransfers.shared.families }
         BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier, using: .main) { task in
             task.expirationHandler = { task.setTaskCompleted(success: false) }
             Task { @MainActor in
@@ -571,6 +575,7 @@ final class BackgroundTransfers {
                 case (.upload, .waiting):
                     guard NetworkWatch.shared.online else { continue }
                     if record.family != nil {
+                        if pauses.holds(id) { continue }
                         sealFamily(record, vault)
                         continue
                     }
@@ -594,6 +599,7 @@ final class BackgroundTransfers {
                     guard NetworkWatch.shared.online, let sealed = record.sealed else { continue }
                     if let half = record.half, !LivePhoto.mayFinish(half.part, other: otherHalf(of: record)?.queued.stage) { continue }
                     if record.family != nil {
+                        if pauses.holds(id) { continue }
                         finishFamily(record, vault)
                         continue
                     }
@@ -654,6 +660,7 @@ final class BackgroundTransfers {
     func look() async {
         sayLeftVideos()
         pause.end()
+        pauses.endAll()
         await pump()
     }
 
@@ -882,6 +889,7 @@ final class BackgroundTransfers {
 
     private func apply(_ step: FamilyUploadStep, _ upload: FamilyUpload, to id: UUID) {
         update(id) { $0.take(upload) }
+        pauses.end(id)
         switch step {
         case .send:
             update(id) { $0.state = .sending; $0.expired = []; $0.failures = 0 }
@@ -901,7 +909,8 @@ final class BackgroundTransfers {
                 await pump()
             }
         case .retry:
-            // Nothing changed (no answer, or a landed version's name still to sign): the row stays as it is, looked at again.
+            // Nothing changed (no answer, or a landed version's name still to sign): the row stays as it is, looked at again shortly.
+            pauses.begin(id)
             update(id) { $0.failures += 1 }
             save()
             scheduleRetry()
@@ -1451,6 +1460,7 @@ final class BackgroundTransfers {
     }
 
     private func begin(again id: UUID) {
+        pauses.end(id)
         update(id) {
             $0.state = .waiting; $0.sealed = nil; $0.etags = [:]; $0.expired = []; $0.failures = 0; $0.message = nil; $0.noRoom = nil; $0.keyChangeSince = nil; $0.published = nil; $0.restarts = nil; $0.asked = nil
         }
@@ -1509,21 +1519,37 @@ final class BackgroundTransfers {
         return parts.count == 3 ? String(parts[2]) : nil
     }
 
+    /* The families something of this account's in the queue belongs to: a failed upload while it has its file, the others until they are done. */
+    private var families: Set<String> {
+        let ours = records.filter { $0.family != nil && $0.state != .done }
+        guard !ours.isEmpty else { return [] }
+        // Asked once: it reads the keychain.
+        let signedIn = AccountOwner.signedIn
+        return Set(ours.filter { TransferOwnership.of($0.owner, signedIn: signedIn) == .run && ($0.state != .failed || canRetry($0)) }.compactMap { $0.family?.groupId })
+    }
+
     /*
      * This account is not in the family any more (its sync wiped it): every upload queued into the
-     * family's folders fails at once, its tasks stopped and its folder, plaintext included, removed.
+     * family's folders fails at once, its tasks stopped and its folder, plaintext included, removed; one that failed
+     * before and was kept for a Retry loses its file too.
      * The server's half is left: it refuses a member it no longer has, and its expiry releases it.
      * What was coming down to be kept from it just goes: the notice says what was kept went.
      */
     func endFamily(_ groupId: String) {
         removeKeeps(records.filter { $0.kind == .keep && $0.state != .done && $0.family?.groupId.lowercased() == groupId.lowercased() })
         familyWaits[groupId] = nil
-        let gone = records.filter { $0.family?.groupId.lowercased() == groupId.lowercased() && [.waiting, .sending, .finishing].contains($0.state) }
-        guard !gone.isEmpty else { return }
+        let theirs = records.filter { $0.kind == .upload && $0.family?.groupId.lowercased() == groupId.lowercased() }
+        let kept = theirs.filter(canRetry)
+        for record in kept {
+            update(record.id) { $0.message = FamilyWords.notInFamily; $0.noRoom = nil; $0.sealed = nil; $0.etags = [:] }
+            drop(record.id)
+        }
+        let gone = theirs.filter { [.waiting, .sending, .finishing].contains($0.state) }
+        guard !(gone + kept).isEmpty else { return }
         for record in gone {
             sealing.removeValue(forKey: record.id)?.cancel()
             inFlight[record.id] = nil
-            update(record.id) { $0.state = .failed; $0.message = FamilyWords.notInFamily; $0.sealed = nil; $0.etags = [:] }
+            update(record.id) { $0.state = .failed; $0.message = FamilyWords.notInFamily; $0.noRoom = nil; $0.sealed = nil; $0.etags = [:] }
             endMark(record.id)
             drop(record.id)
             if let current = self.record(record.id) { ended(current, reason: FamilyWords.notInFamily) }

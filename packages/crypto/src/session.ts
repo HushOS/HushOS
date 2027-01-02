@@ -3225,7 +3225,18 @@ export function createCryptoSession() {
                 ...at,
                 metadataVersion: node.metadataVersion,
             });
-            const opened = await openVersionUnder(key, workspaceId, node.id, version);
+            // Under a past key that whoever changed the file's keys didn't have, which a device that does may
+            // put there; or one whose entry is for another key of the file than this row's, read before or
+            // after it. That it doesn't open says nothing of the file then.
+            const { pastKey } = version;
+            const unsure = pastKey && (!pastKey.keyEnvelope || pastKey.keyEpoch !== node.keyEpoch);
+            const opened = await openVersionUnder(key, workspaceId, node.id, version).catch(
+                (error: unknown) => {
+                    if (unsure && error instanceof CryptoError) return null;
+                    throw error;
+                },
+            );
+            if (!opened) return 'unknown';
             wipe.push(opened.contentKey);
             const same =
                 opened.suite === sent.suite &&
@@ -5918,8 +5929,14 @@ export function createCryptoSession() {
                 return addLinks.change(message.input);
             case 'driveAddLinksRead':
                 return addLinks.listLinks(message.input);
+            case 'driveAddLinksSeen':
+                return addLinks.listsSeen();
             case 'driveAddLinksWrite':
                 return addLinks.changeLinks(message.input);
+            case 'driveAddLinkTitlesByList':
+                return addLinks.listedTitles(message.input);
+            case 'driveAddLinkChangeByList':
+                return addLinks.changeListed(message.input);
             case 'driveAddLinkAddress':
                 return addLinks.addressOf(message.input);
             case 'driveAddPageOpen':

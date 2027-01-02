@@ -40,6 +40,13 @@ import {
     type RemovalOutcome,
     type RemovalStep,
 } from '@/lib/groups/removal';
+import { answersOf, familyLinksKey, settleChosen, type Chosen } from '@/lib/families/family-links';
+import {
+    RemovalLinks,
+    SettledLinks,
+    useLinkChoices,
+    type Settled,
+} from '@/components/families/family-links';
 // Loads the family folders' clients, which build a removal's rotations and walk them.
 import '@/lib/families/spaces';
 
@@ -58,16 +65,28 @@ type Phase =
     | { kind: 'confirm' }
     /* The server named a lapsed plan they pay for: it ends with the removal, asked first. */
     | { kind: 'confirm-plan'; line: string; ids: string[]; carried: KeptRemoval }
-    | { kind: 'running'; step: RemovalStep; demote: boolean; finished: boolean }
-    | { kind: 'done'; outcome: RemovalOutcome; demoted: boolean; finished: boolean }
+    | { kind: 'running'; step: RemovalStep | 'links'; demote: boolean; finished: boolean }
+    | {
+          kind: 'done';
+          outcome: RemovalOutcome;
+          demoted: boolean;
+          finished: boolean;
+          links?: Settled;
+      }
     | { kind: 'error'; message: string };
 
-const STEPS: { step: RemovalStep; label: (who: string) => string }[] = [
-    { step: 'demote', label: (who) => `Stopping ${who} managing the family` },
-    { step: 'hold', label: (who) => `Pausing ${who}’s changes` },
-    { step: 'finish', label: () => 'Finishing an earlier key change' },
-    { step: 'remove', label: (who) => `Removing ${who}` },
-];
+const STEPS: { step: RemovalStep | 'links'; label: (who: string, addresses: number) => string }[] =
+    [
+        { step: 'demote', label: (who) => `Stopping ${who} managing the family` },
+        { step: 'hold', label: (who) => `Pausing ${who}’s changes` },
+        { step: 'finish', label: () => 'Finishing an earlier key change' },
+        { step: 'remove', label: (who) => `Removing ${who}` },
+        {
+            step: 'links',
+            label: (_, addresses) =>
+                addresses === 1 ? 'Making a new address' : `Making ${addresses} new addresses`,
+        },
+    ];
 
 export function RemoveDialog({
     userId,
@@ -101,6 +120,11 @@ export function RemoveDialog({
     const [phase, setPhase] = useState<Phase>({ kind: 'confirm' });
     const [confirmed, setConfirmed] = useState(entry);
     const busy = phase.kind === 'running';
+    const links = useLinkChoices(userId, groupId, member.userId, phase.kind === 'confirm');
+    const [lacks, setLacks] = useState<string | null>(null);
+    /* As chosen when the removal was pressed: the list moves on as it lands. */
+    const [chosen, setChosen] = useState<Chosen[]>([]);
+    const addresses = chosen.filter(({ choice }) => choice === 'address').length;
 
     // `endsLapsed`: the plans (ids) the person has read end: the line shown, or the plans the
     // server named when it asked first.
@@ -108,6 +132,7 @@ export function RemoveDialog({
         demote: boolean,
         endsLapsed: string[] = planShown?.ids ?? [],
         carried?: KeptRemoval,
+        decided: Chosen[] = chosen,
     ) {
         // Whether an earlier key change was running and had to be finished: its step shows then.
         let finished = false;
@@ -119,6 +144,7 @@ export function RemoveDialog({
                 family,
                 demoteFirst: demote,
                 endsLapsed,
+                ...(decided.length ? { addLinks: answersOf(decided) } : {}),
                 carried,
                 onStep: (step) => {
                     if (step === 'finish') finished = true;
@@ -134,20 +160,36 @@ export function RemoveDialog({
                 });
                 return;
             }
+            // Once they are out, what the removal didn't say by itself: a new address is made once the
+            // folder has its new keys, which this device has read by then.
+            let settled: Settled | undefined;
+            if (decided.length && ['removed', 'changed'].includes(outcome.status)) {
+                if (decided.some(({ choice }) => choice === 'address'))
+                    setPhase({ kind: 'running', step: 'links', demote, finished });
+                await afterMembershipChange(queryClient, userId).catch(() => {});
+                settled = await settleChosen(decided);
+            }
             cue(outcome.status === 'removed' ? 'success' : 'error');
-            setPhase({ kind: 'done', outcome, demoted: demote, finished });
+            setPhase({ kind: 'done', outcome, demoted: demote, finished, links: settled });
         } catch (cause) {
             cue('error');
             setPhase({ kind: 'error', message: errorCopy(cause, { family, person: who }) });
         } finally {
             void afterMembershipChange(queryClient, userId);
+            void queryClient.invalidateQueries({ queryKey: familyLinksKey });
         }
     }
 
     if (phase.kind === 'confirm')
         return (
             <AlertDialog open onOpenChange={(open) => !open && onClose()}>
-                <AlertDialogContent>
+                <AlertDialogContent
+                    className={
+                        links.theirs.length
+                            ? 'max-h-[92svh] overflow-y-auto sm:max-w-[480px]'
+                            : undefined
+                    }
+                >
                     <AlertDialogHeader>
                         <AlertDialogTitle>
                             Remove {who} from {family}?
@@ -161,9 +203,19 @@ export function RemoveDialog({
                             {planLine}
                         </p>
                     )}
+                    <RemovalLinks who={who} choices={links} error={lacks && links.missing} />
                     <AlertDialogFooter>
                         <AlertDialogCancel>Cancel</AlertDialogCancel>
-                        <Button variant="destructive" onClick={() => void run(false)}>
+                        <Button
+                            variant="destructive"
+                            disabled={links.waits}
+                            onClick={() => {
+                                setLacks(links.missing);
+                                if (links.missing) return;
+                                setChosen(links.chosen);
+                                void run(false, undefined, undefined, links.chosen);
+                            }}
+                        >
                             Remove from family
                         </Button>
                     </AlertDialogFooter>
@@ -196,13 +248,16 @@ export function RemoveDialog({
 
     const steps = STEPS.filter((entry) => {
         if (phase.kind !== 'running' && phase.kind !== 'done')
-            return entry.step !== 'demote' && entry.step !== 'finish';
+            return !['demote', 'finish', 'links'].includes(entry.step);
         if (entry.step === 'demote') return phase.kind === 'running' ? phase.demote : phase.demoted;
         if (entry.step === 'finish') return phase.finished;
+        if (entry.step === 'links') return addresses > 0;
         return true;
     });
     const at = phase.kind === 'running' ? steps.findIndex((s) => s.step === phase.step) : -1;
     const removed = phase.kind === 'done' && phase.outcome.status === 'removed';
+    const unmade =
+        phase.kind === 'done' && phase.links?.failed.some(({ choice }) => choice === 'address');
     return (
         <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
             <DialogContent className="sm:max-w-[480px]" data-removal={phase.kind}>
@@ -216,7 +271,9 @@ export function RemoveDialog({
                 </DialogHeader>
                 <ol className="flex flex-col gap-2 text-[15px]" aria-label="Progress">
                     {steps.map((entry, index) => {
-                        const finished = removed || (at >= 0 && index < at);
+                        const finished =
+                            (removed && !(entry.step === 'links' && unmade)) ||
+                            (at >= 0 && index < at);
                         const current = index === at;
                         return (
                             <li
@@ -237,7 +294,7 @@ export function RemoveDialog({
                                 <span
                                     className={current || finished ? '' : 'text-muted-foreground'}
                                 >
-                                    {entry.label(who)}
+                                    {entry.label(who, addresses)}
                                 </span>
                             </li>
                         );
@@ -252,6 +309,9 @@ export function RemoveDialog({
                         names={names}
                         onDemote={() => void run(true)}
                     />
+                )}
+                {phase.kind === 'done' && phase.links && (
+                    <SettledLinks {...phase.links} chosen={chosen} />
                 )}
                 {phase.kind === 'error' && (
                     <p role="alert" className="text-sm text-destructive">

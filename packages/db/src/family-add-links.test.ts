@@ -56,6 +56,7 @@ import {
     READ_BACK_MINUTES,
     WAITING_PAGE,
 } from './take-in';
+import { listUndo, undoLink } from './undo-link';
 import { waitingCounts } from './waiting';
 
 /*
@@ -89,6 +90,34 @@ const keep = async (who: Who, id: string, since?: Date) =>
         userId: who.userId,
         since: since ?? (await to.row(id)).choiceSince!,
     });
+/* As the link is now, unless it was shown with another choice. */
+const stop = async (who: Who, id: string, since?: Date | null) =>
+    stopAddLink(
+        f.areaId,
+        id,
+        who.userId,
+        since === undefined ? (await to.row(id)).choiceSince : since,
+    );
+const update = async (who: Who, id: string, over: Partial<Parameters<typeof updateAddLink>[0]>) =>
+    updateAddLink({
+        workspaceId: f.areaId,
+        linkId: id,
+        userId: who.userId,
+        generation: (await to.row(id)).generation,
+        ...over,
+    });
+/* A link as a device was shown it, for the one that takes its place. */
+const shown = async (id: string) => {
+    const { generation, title, spaceLimit, expiresAt, choiceSince } = await to.row(id);
+    return {
+        id,
+        generation,
+        title: title!,
+        spaceLimit,
+        expiresAt: expiresAt!,
+        since: choiceSince,
+    };
+};
 const at = (file: { id: string; visit: { linkId: string } }) => ({
     workspaceId: f.areaId,
     linkId: file.visit.linkId,
@@ -185,8 +214,8 @@ describe('a link whose maker goes', () => {
         await to.takenIn(f.creator, after);
         expect(await space()).toEqual({ used: 4n * size, reserved: 0n });
         expect((await to.row(link.id)).waiting).toBe(0);
-        expect(await stopAddLink(f.areaId, link.id, plainMember.userId)).toBe('forbidden');
-        expect(await stopAddLink(f.areaId, link.id, f.creator.userId)).toBe('ok');
+        expect(await stop(plainMember, link.id)).toBe('forbidden');
+        expect(await stop(f.creator, link.id)).toBe('ok');
         expect(await heldByAddLink(link.id)).toEqual([]);
     });
 
@@ -362,13 +391,13 @@ describe('a link whose maker goes', () => {
             const theirs = await madeAs(second);
             if (deleted) expect(await deletesAccount(f.member.userId)).toBe(true);
             else await left();
-            for (const { id } of [kept, stopped])
-                expect((await keep(f.creator, id)).status).toBe('ok');
+            expect((await keep(f.creator, kept.id)).status).toBe('ok');
             // Another goes by themself after that, account and all, before any member list says so.
             expect(await deletesAccount(second.userId)).toBe(true);
             const result = await f.next([...everyone], {
                 left: 'removed',
-                addLinks: { stop: [stopped.id, theirs.id] },
+                // What the removal was to do with one that was kept since undoes nothing.
+                addLinks: { stop: [stopped.id, kept.id, theirs.id] },
                 alsoLeft: [second.userId],
             });
             expect(result.status).toBe('ok');
@@ -393,7 +422,7 @@ describe('a link whose maker goes', () => {
             f.member.userId,
             f.member.userId,
         ]);
-        await stopAddLink(f.areaId, over.id, f.creator.userId);
+        await stop(f.creator, over.id);
         expect(await whose(over.id)).toBeNull();
         await f.next([...everyone], { left: true });
         expect([await whose(link.id), await choice(link.id)]).toEqual([null, 'left']);
@@ -482,7 +511,7 @@ describe('a link whose maker goes', () => {
         await removed({ keep: [link.id] });
         expect(await choice(link.id)).toBe('lost');
         await to.newKeys();
-        const anew = await to.made(f.creator, { replaces: link.id });
+        const anew = await to.made(f.creator, { replaces: await shown(link.id) });
         expect([await opens(link), await opens(anew)]).toEqual(['gone', 'ok']);
     });
 
@@ -541,18 +570,6 @@ describe('a link whose maker goes', () => {
 });
 
 describe('changing one somebody else made', () => {
-    const update = async (
-        who: Who,
-        id: string,
-        over: Partial<Parameters<typeof updateAddLink>[0]>,
-    ) =>
-        updateAddLink({
-            workspaceId: f.areaId,
-            linkId: id,
-            userId: who.userId,
-            generation: (await to.row(id)).generation,
-            ...over,
-        });
     const seal = () => ({ ...addLinkSeal(), makerRecord: null });
 
     test('a manager gives it a new password, and the maker’s record stays, of the one it is of', async () => {
@@ -595,10 +612,12 @@ describe('changing one somebody else made', () => {
             .where(eq(workspaces.id, f.areaId));
         const owed = { status: 'folder-owed-keys' };
         expect(await createAddLink(await to.given(f.creator))).toEqual(owed);
-        expect(await createAddLink(await to.given(f.creator, { replaces: link.id }))).toEqual(owed);
+        expect(
+            await createAddLink(await to.given(f.creator, { replaces: await shown(link.id) })),
+        ).toEqual(owed);
         expect(await update(f.creator, link.id, { seal: addLinkSeal() })).toEqual(owed);
         expect((await update(f.creator, link.id, { spaceLimit: null })).status).toBe('ok');
-        expect(await stopAddLink(f.areaId, link.id, f.creator.userId)).toBe('ok');
+        expect(await stop(f.creator, link.id)).toBe('ok');
     });
 });
 
@@ -744,22 +763,76 @@ describe('the document that goes with one', () => {
             status: 'too-many-links',
         });
         // One that can't be, for whatever reason, leaves the old one as it was.
-        const stale = await to.given(f.creator, { replaces: old.id, document: linksDocument(7) });
+        const stale = await to.given(f.creator, {
+            replaces: await shown(old.id),
+            document: linksDocument(7),
+        });
         expect((await createAddLink(stale)).status).toBe('refused-document');
         expect(await opens(old)).toBe('ok');
-        const theirs = await to.given(f.member, { replaces: old.id });
+        const theirs = await to.given(f.member, { replaces: await shown(old.id) });
         expect((await createAddLink(theirs)).status).toBe('ok');
         expect([await opens(old), await opens(theirs)]).toEqual(['gone', 'ok']);
         expect(await waits(plainMember)).toEqual([waiting.id]);
-        expect(await createAddLink(await to.given(f.creator, { replaces: old.id }))).toEqual({
+        expect(
+            await createAddLink(await to.given(f.creator, { replaces: await shown(old.id) })),
+        ).toEqual({
             status: 'replaced-gone',
         });
-        const managers = await to.given(f.creator, { replaces: theirs.id });
+        const managers = await to.given(f.creator, { replaces: await shown(theirs.id) });
         expect((await createAddLink(managers)).status).toBe('ok');
-        expect(await createAddLink(await to.given(f.member, { replaces: managers.id }))).toEqual({
+        expect(
+            await createAddLink(await to.given(f.member, { replaces: await shown(managers.id) })),
+        ).toEqual({
             status: 'forbidden',
         });
         expect(await opens(managers)).toBe('ok');
+    });
+
+    test('what was decided over an older look at a link undoes nothing that came since', async () => {
+        const link = await to.made(f.member);
+        const before = await shown(link.id);
+        const renew = async (replaces: typeof before) =>
+            (await createAddLink(await to.given(f.creator, { replaces }))).status;
+        // Its maker gives it a password, and then less space.
+        const seal = { ...addLinkSeal(), hasPassword: true };
+        expect((await update(f.member, link.id, { seal })).status).toBe('ok');
+        expect(await renew(before)).toBe('replaced-changed');
+        const locked = await shown(link.id);
+        expect((await update(f.member, link.id, { spaceLimit: 200n * 1024n ** 2n })).status).toBe(
+            'ok',
+        );
+        expect(await renew(locked)).toBe('replaced-changed');
+
+        // They leave, and one manager keeps it while another is still deciding.
+        await left();
+        const waiting = await shown(link.id);
+        expect((await keep(f.creator, link.id)).status).toBe('ok');
+        await to.newKeys();
+        expect(await renew(waiting)).toBe('replaced-changed');
+        expect(await stop(f.creator, link.id, waiting.since)).toBe('stale');
+        expect(await opens(link)).toBe('ok');
+        expect(await renew(await shown(link.id))).toBe('ok');
+    });
+
+    test('one shown without a choice isn’t turned off or undone once its maker was removed, until it is shown again', async () => {
+        const link = await to.made(f.member);
+        const file = await to.sent(link);
+        await removed();
+        // What is offered to undo names the choice too, and when the last file came, by the server's clock.
+        const [offered] = await listUndo(f.areaId, link.nodeId, f.creator.userId);
+        const until = offered!.waitingUntil;
+        const undo = async (since: Date | null) =>
+            (await undoLink(f.areaId, link.id, f.creator.userId, until, since)).status;
+        expect(await stop(f.creator, link.id, null)).toBe('stale');
+        expect(await undo(null)).toBe('stale');
+        expect(await choice(link.id)).toBe('removed');
+        expect(await sentRows()).toEqual([file.id]);
+
+        expect(offered!.since).toEqual((await to.row(link.id)).choiceSince);
+        expect(await undo(offered!.since)).toBe('ok');
+        expect(await sentRows()).toEqual([]);
+        // Once it is over it waits for none.
+        expect(await undo(offered!.since)).toBe('ok');
     });
 
     test('still needs those that ended with something nobody has taken in or read back', async () => {
@@ -772,8 +845,7 @@ describe('the document that goes with one', () => {
         await to.sent(waiting);
         const file = await to.sent(taken);
         const { read } = await to.takenIn(f.creator, file, true);
-        for (const { id } of [waiting, taken, over])
-            await stopAddLink(f.areaId, id, f.creator.userId);
+        for (const { id } of [waiting, taken, over]) await stop(f.creator, id);
         const needed = async () => {
             const { links, ended } = await listDriveAddLinks(f.areaId, f.creator.userId);
             return [links.map(({ id }) => id), ended.map(({ id }) => id).sort()];
@@ -795,7 +867,7 @@ describe('the document that goes with one', () => {
             .where(eq(driveAddLinks.id, past.id));
         expect(await ended()).toEqual([past.id]);
         // The file on its way through this one is nobody's to open: it doesn't come in any more.
-        await stopAddLink(f.areaId, stopped.id, f.creator.userId);
+        await stop(f.creator, stopped.id);
         expect(await ended()).toEqual([past.id]);
         expect((await under.finish()).status).not.toBe('received');
         expect(await sentRows()).toEqual([]);
@@ -1202,7 +1274,7 @@ describe('a file that was taken in and is read back', () => {
         };
         expect((await signed.copyFile(copying, signed.SAVED)).status).toBe('ok');
         expect(await sentRows()).toEqual([file.id]);
-        await stopAddLink(f.areaId, link.id, f.creator.userId);
+        await stop(f.creator, link.id);
         expect(await purge(f.creator, node.id)).toBe('ok');
         expect(await db.$count(driveObjects)).toBe(1);
         expect(await sentRows()).toEqual([]);
