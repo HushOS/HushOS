@@ -4,7 +4,7 @@ import {
     type DriveNode,
     type SignedRow,
 } from '@hushos/drive/client';
-import { isLongerRecord } from '@hushos/drive/named-records';
+import { signsLonger } from '@hushos/drive/named-records';
 import {
     PENDING,
     recordIssues,
@@ -53,18 +53,17 @@ type Entry = {
 /* How long whoever shows an item waits with showing it. What comes later still counts. */
 const SHOWN_AFTER_MS = 10_000;
 
-/* Whether there is anything to ask about it. */
-export const isLookedAt = (node: LookedAt, version = node.currentVersion) =>
-    node.integrity !== null &&
-    [
-        { signature: node.metadataSignature, rekey: node.metadataRekey },
-        ...(version ? [{ signature: version.signature, rekey: version.rekey }] : []),
-    ].some(isLongerRecord);
-function keyOf(node: LookedAt, version?: VersionRow) {
+/* What is signed of it, as it is checked: with that version, or the present one. */
+function signedOf(node: LookedAt, version?: VersionRow | null) {
     const row = version ? { ...node, keyEpoch: version.keyEpoch } : node;
     const one = version ?? node.currentVersion;
-    return JSON.stringify([node.workspaceId, signedNodeOf(row, one ? [one] : [])]);
+    return signedNodeOf(row, one ? [one] : []);
 }
+/* Whether there is anything to ask about it. */
+export const isLookedAt = (node: LookedAt, version?: VersionRow | null) =>
+    node.integrity !== null && signsLonger(signedOf(node, version));
+const keyOf = (node: LookedAt, version?: VersionRow) =>
+    JSON.stringify([node.workspaceId, signedOf(node, version)]);
 
 /* Whether a check by itself still lacks something the server may bring. */
 export const waitsStill = (checks: LookedAt['integrity']) =>

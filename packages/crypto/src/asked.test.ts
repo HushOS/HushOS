@@ -47,6 +47,7 @@ import {
     signHistoryList,
 } from './drive/history';
 import { halfId, packRecordSignature, type RecordSignature } from './drive/record-signature';
+import { lineOn } from './drive/ring';
 import { versionTwoIntegrity } from './drive/row-verdict';
 import {
     keptIntegrity,
@@ -602,6 +603,21 @@ const TABLE: Record<string, Record<string, Asked>> = {
             );
         },
     },
+    'drive/ring': {
+        lineOn: async () => {
+            const version = {
+                id: uuid(1),
+                objectId: uuid(2),
+                contentSuite: 3,
+                contentKeyEnvelope: encode(random(72)),
+                plaintextSize: null,
+                signer: uuid(3),
+                signature: encode(random(64)),
+                rekey: null,
+            };
+            for (const listVersion of [1, 2] as const) await ask(lineOn, [version, listVersion]);
+        },
+    },
     'drive/add-files': {
         addFilesPin: () =>
             ask(addFilesPin, [
@@ -1069,7 +1085,7 @@ const OWED: Record<string, string> = {
     'drive/replaced': 'judgeReplaced',
     'drive/reports-v3': 'openReportKeyV3 sealReportKeyV3',
     'drive/reports': 'openReportKey openReportWithAny sealPageReport sealReportKey sealToOperators',
-    'drive/ring': 'digestOf lineOf lineOn opensUnder rekeyRing',
+    'drive/ring': 'digestOf lineOf opensUnder rekeyRing',
     'drive/share-form': 'granterKeysFor openShareWithAny sealShareTo',
     'drive/shares-v3': 'openShareKeyV5 sealShareKeyV5',
     'drive/shares': 'openShareKey sealShareKey',

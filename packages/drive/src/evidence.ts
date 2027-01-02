@@ -10,7 +10,7 @@ import {
     type LookEvidence,
 } from './act-wait';
 import type { DriveApi, SignatureHalves } from './api';
-import { namedInNodes } from './named-records';
+import { namedInNodes, recordsOf, signaturesOf } from './named-records';
 import { MAX_HALVES_ASKED } from './protocol';
 import { createRecordWriters } from './record-writers';
 
@@ -37,38 +37,14 @@ const ONCE_MORE_AFTER_MS = 1000;
  */
 export type Evidence = { halves?: SignatureHalves; writers?: ServedWriter[]; short?: true };
 
-/* A record's signatures: its own, a key change's over it, and the one its writer gave it before that. */
-type Signed = {
-    signature: string | null;
-    rekey?: {
-        signature: string;
-        origin: { signature: string | null; signerId?: string | null };
-    } | null;
-};
-const signaturesOf = ({ signature, rekey }: Signed) => [
-    signature,
-    rekey?.signature,
-    rekey?.origin.signature,
-];
-const nameOf = (node: DriveSignedNode): Signed => ({
-    signature: node.metadataSignature,
-    rekey: node.metadataRekey,
-});
+type Signed = ReturnType<typeof recordsOf>[number];
 const idsOf = (record: Signed, of: (signature: string) => boolean = () => true) =>
     signaturesOf(record).flatMap((signature) =>
         signature && of(signature) ? (halfId(signature) ?? []) : [],
     );
-/* The list an earlier version has to be on is a record of its own, signed by whoever closed the version's key. */
-const recordsOf = (nodes: readonly DriveSignedNode[]): Signed[] =>
-    nodes.flatMap(({ versions = [], ...node }) => [
-        nameOf(node),
-        ...versions.flatMap((version) =>
-            version.pastKey ? [version, { signature: version.pastKey.signature }] : [version],
-        ),
-    ]);
 /* What each lattice half of these records is asked for by, once. */
 export const halfIdsIn = (nodes: readonly DriveSignedNode[]) => [
-    ...new Set(recordsOf(nodes).flatMap((record) => idsOf(record))),
+    ...new Set(nodes.flatMap(recordsOf).flatMap((record) => idsOf(record))),
 ];
 /*
  * Those a check of them needs. Beside a key change's word a record's own is for older apps, and one that isn't a
@@ -76,7 +52,7 @@ export const halfIdsIn = (nodes: readonly DriveSignedNode[]) => [
  */
 const neededOf = (record: Signed) =>
     idsOf(record.rekey ? { ...record, signature: null } : record, hasHalf);
-const needed = (nodes: readonly DriveSignedNode[]) => recordsOf(nodes).flatMap(neededOf);
+const needed = (nodes: readonly DriveSignedNode[]) => nodes.flatMap(recordsOf).flatMap(neededOf);
 
 /*
  * Whether whoever wrote a record, or changed its keys, still waits for an answer: not where one left out something of
@@ -91,7 +67,11 @@ export function unanswered(
     const [version] = node.versions ?? [];
     const { signature, rekey, signer } =
         record === 'metadata'
-            ? { ...nameOf(node), signer: node.metadataSigner }
+            ? {
+                  signature: node.metadataSignature,
+                  rekey: node.metadataRekey,
+                  signer: node.metadataSigner,
+              }
             : { ...version, signature: version?.signature ?? null };
     const why = (half: string | null | undefined, person: string | null | undefined) => {
         const id = half && hasHalf(half) ? halfId(half) : null;

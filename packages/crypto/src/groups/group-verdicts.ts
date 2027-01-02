@@ -10,10 +10,10 @@ import {
     type Vouched,
 } from './group-trust';
 import { groupKeptIntegrity, isKeptInVersion2, keysHeld, type NamedPerson } from './kept-records';
-import { edHalf, isLonger, type ProofOf } from '../drive/row-verdict';
+import { edAlone, edHalf, isLonger, type ProofOf } from '../drive/row-verdict';
 import type { HeldHalves } from '../drive/held-halves';
 import type { SignedRecord } from '../drive/signed-records';
-import { keysOfPin, type PersonKeys } from '../trust/writer-keys';
+import { keysOfPin, withAnyLarger, type PersonKeys } from '../trust/writer-keys';
 import { listSignerOf, type ListSigner } from '../drive/history';
 import { listsInVersion2 } from '../drive/list-signers';
 import { CryptoError } from '../primitives/errors';
@@ -250,7 +250,9 @@ export function recordVerdicts(input: VerdictInput) {
         const signer = pastKeySigner(reading, id, inOne ?? { trust: 'unchecked' });
         const may = inTwo && pastKeySigner(reading, id, inTwo);
         const keys = may && may !== 'unchecked' && 'keys' in inTwo ? inTwo.keys : null;
-        const inVersion2 = listsInVersion2(keys, proofOf, halves);
+        // By the Ed25519 half alone a larger key that didn't come is no matter: it only tells that the list waits for it.
+        const pairs = keys && proofOf === edAlone ? withAnyLarger(keys) : keys;
+        const inVersion2 = listsInVersion2(pairs, proofOf, halves);
         if (!inVersion2) return signer;
         const known = signer && signer !== 'unchecked' ? signer : { keys: [], linksLoaded: false };
         return { ...known, inVersion2 };

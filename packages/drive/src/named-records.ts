@@ -13,14 +13,34 @@ export type NamedRecord = {
 /* Version 1's 64 bytes in Base64url: whatever is longer is signed in version 2, or after it. */
 export const isLongerText = (signature: string | null | undefined) => (signature?.length ?? 0) > 86;
 
-/* Whether any of an item's records, or of the versions given with it, is that, or was before a change of keys. */
-export const signsLonger = (node: DriveSignedNode) =>
-    [
-        { signature: node.metadataSignature, rekey: node.metadataRekey },
-        ...(node.versions ?? []),
-    ].some(isLongerRecord);
-export const isLongerRecord = ({ signature, rekey }: Pick<By, 'signature' | 'rekey'>) =>
-    [signature, rekey?.signature, rekey?.origin.signature].some(isLongerText);
+/*
+ * A record's signatures: its own, a key change's over it, and the one its writer gave it before that. And an item's
+ * records: its own, the versions given with it, and the lists that closed the keys of those, which are signed too.
+ * Whatever goes by what is signed of an item asks here, so that none of them is forgotten in one place.
+ */
+export const signaturesOf = ({ signature, rekey }: Pick<By, 'signature' | 'rekey'>) => [
+    signature,
+    rekey?.signature,
+    rekey?.origin.signature,
+];
+const nameOf = (node: DriveSignedNode) => ({
+    signer: node.metadataSigner,
+    signature: node.metadataSignature,
+    rekey: node.metadataRekey,
+});
+const listsOf = ({ versions = [] }: DriveSignedNode) =>
+    versions.flatMap(({ pastKey }) =>
+        pastKey ? [{ signer: pastKey.signerId, signature: pastKey.signature, rekey: null }] : [],
+    );
+export const recordsOf = (node: DriveSignedNode) => [
+    nameOf(node),
+    ...(node.versions ?? []),
+    ...listsOf(node),
+];
+/* Whether any of an item's records is signed in version 2, or was before a change of keys. */
+export const signsLonger = (node: DriveSignedNode) => recordsOf(node).some(isLongerRecord);
+const isLongerRecord = (record: Pick<By, 'signature' | 'rekey'>) =>
+    signaturesOf(record).some(isLongerText);
 
 /*
  * A record as a row has it. After a change of keys `rekey` has that one's signature, `signature` at most the one older
@@ -51,18 +71,10 @@ function peopleOf(records: By[]): NamedRecord['people'] {
 /* Whom a listing's records name, or a copy's source. The lists that closed a file's past keys are the item's. */
 export function namedInNodes(nodes: readonly DriveSignedNode[]): NamedRecord[] {
     return nodes.flatMap((node) => {
-        const versions = node.versions ?? [];
-        const own = {
-            signer: node.metadataSigner,
-            signature: node.metadataSignature,
-            rekey: node.metadataRekey,
-        };
-        const lists = versions.flatMap(({ pastKey }) =>
-            pastKey ? [{ signer: pastKey.signerId, signature: pastKey.signature }] : [],
-        );
+        const own = [nameOf(node), ...listsOf(node)];
         return [
-            { kind: 'node' as const, id: node.id, people: peopleOf([own, ...lists]) },
-            ...versions.map(({ id, signer, signature, rekey }) => ({
+            { kind: 'node' as const, id: node.id, people: peopleOf(own) },
+            ...(node.versions ?? []).map(({ id, signer, signature, rekey }) => ({
                 kind: 'version' as const,
                 id,
                 people: peopleOf([{ signer, signature, rekey }]),
@@ -79,7 +91,7 @@ export const signaturesInReplaced = (page: ReplacedPage) =>
             { signature: node.metadataSignature, rekey: node.metadataRekey },
             ...versions,
             ...replaced.parts,
-        ].flatMap(({ signature, rekey }) => [signature, rekey?.signature, rekey?.origin.signature]),
+        ].flatMap(signaturesOf),
     );
 /* Whom an item's records name and what a member's batch replaced of it, all of which its holder is told of the item. */
 export function namedInReplaced(page: ReplacedPage): NamedRecord[] {
