@@ -234,9 +234,10 @@ data class TransferItem(
 
 /*
  * One item of a paste, or moved or saved to another drive: as what, where, in which session, and what of it was made by then.
- * `sameDrive`: whether it stays in its drive, as decided at the first try, since the folder's row may be forgotten by the next.
+ * `drive`: the one `folder` is in, as it was when this was asked for, since the folder's row may be forgotten by the next try.
  */
-class Unpasted(val item: Opened, val folder: String, val cut: Boolean, val from: Vault?, @Volatile var sameDrive: Boolean? = null) {
+class Unpasted(val item: Opened, val folder: String, val drive: String, val cut: Boolean, val from: Vault?) {
+    val sameDrive = item.node.workspaceId.equals(drive, ignoreCase = true)
     val begun = com.hushos.app.data.vault.PasteBegun()
     /* What it is called there, once that was decided. */
     @Volatile var name: String? = null
@@ -5003,7 +5004,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         var stopped = false
         val from = vault
         val ok = writing(folder, { reason = it }) { vault ->
-            try { what.tried { name(vault); vault.copy(what.item.id, folder, what.name, room = room, begun = what.begun) } } catch (ended: com.hushos.app.data.transfers.RoomWaitEnded) { stopped = true; throw ended }
+            try { what.tried { vault.findAgain(what.item, folder, what.drive); name(vault); vault.copy(what.item.id, folder, what.name, room = room, begun = what.begun) } } catch (ended: com.hushos.app.data.transfers.RoomWaitEnded) { stopped = true; throw ended }
         }
         if (!stopped) { finish(ticket, failed = !ok, message = reason, unpasted = what); return true }
         // Said at once; what was copied by then is listed after, as a write's is, and only where it was copied.
@@ -5022,7 +5023,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // What is already here stays as it is; only the rest comes over.
         val items = all.filter { it.node.parentId != folder }
         val from = vault
-        pasting { room -> pasteInto(folder, items.map { Unpasted(it, folder, cut, from) }, room) }
+        val drive = io { it.item(folder)?.node?.workspaceId } ?: items.firstOrNull()?.node?.workspaceId ?: return@launch
+        pasting { room -> pasteInto(folder, items.map { Unpasted(it, folder, drive, cut, from) }, room) }
     }
 
     /*
@@ -5049,7 +5051,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* `items`, all for one folder, one after the other. Whether whatever comes after them goes on. */
     private suspend fun pasteInto(folder: String, items: List<Unpasted>, room: com.hushos.app.data.transfers.RoomWait): Boolean {
         if (items.isEmpty() || vault !== items.first().from) return false
-        val targetWorkspace = io { it.item(folder)?.node?.workspaceId } ?: items.first().item.node.workspaceId
         // Named together, by what is there before the first lands: a photo and its video keep one name. One that goes again keeps its name.
         var named = false
         fun name(vault: Vault) {
@@ -5061,11 +5062,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // Locked or signed out during a wait: the rest isn't the next session's to paste.
             if (vault !== left.from) return false
             val (item, cut) = left.item to left.cut
-            val sameDrive = left.sameDrive ?: (item.node.workspaceId == targetWorkspace).also { left.sameDrive = it }
-            if (cut && sameDrive) { move(item, folder).join(); continue }
+            if (cut && left.sameDrive) { move(item, folder).join(); continue }
             // A cut into or out of someone's share is refused before anything is read: Copy is the route there.
             if (cut && io({}) { it.mayMove(item.id, folder, item.node.workspaceId) } == false) { notify(com.hushos.app.data.vault.SHARE_MOVE_REFUSED); continue }
-            if (sameDrive) {
+            if (left.sameDrive) {
                 if (copyHere(left, room, ::name)) continue
                 return false
             }
@@ -5081,6 +5081,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         var reason: String? = null
         val ok = write(left.folder, { reason = it }) { vault ->
             left.tried {
+                vault.findAgain(item, left.folder, left.drive)
                 // Between one's own files and a family folder: one server step per file (`moveOf`), never a copy then a trash.
                 if (left.cut) vault.moveAcross(item.id, left.folder, item.node.workspaceId, left.begun) { fraction -> progress(ticket, fraction) }
                 // Else (into a shared folder) the object is fetched and uploaded again.
@@ -6480,7 +6481,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 continue
             }
             if (io({}) { it.mayMove(item.id, folder, item.node.workspaceId) } == false) { notify(com.hushos.app.data.vault.SHARE_MOVE_REFUSED); failed++; continue }
-            if (!across(Unpasted(item, folder, cut = true, from = vault, sameDrive = false))) failed++
+            if (!across(Unpasted(item, folder, targetWorkspace, cut = true, from = vault))) failed++
         }
         refresh(folder)
         val moved = moving.size - failed
@@ -6499,10 +6500,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     fun saveCopy(items: List<Opened>) = viewModelScope.launch {
         val root = copyRoot() ?: return@launch
+        val own = io { it.workspaceId } ?: return@launch
         // What stops this stops the copy too, which says so.
         val taken = com.hushos.core.FreeNames((quietly { it.listChildren(root) } ?: emptyList()).map { it.name })
         for (item in items) {
-            across(Unpasted(item, root, cut = false, from = vault, sameDrive = false).apply { name = taken.next(item.name) })
+            across(Unpasted(item, root, own, cut = false, from = vault).apply { name = taken.next(item.name) })
         }
         if (items.size == 1) notify("Saving a copy of “${items[0].name}”")
     }

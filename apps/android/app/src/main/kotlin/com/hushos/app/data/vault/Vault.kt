@@ -2144,7 +2144,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* `taken`: the source folders made at the destination so far, so the last look knows each one it finds (`onlyFolders`). */
     private fun moveTree(source: Opened, parentId: String, name: String, taken: MutableSet<String>, begun: PasteBegun, progress: (Float) -> Unit): Opened? {
-        if (!begun.knows(source.id)) throw Refused(MOVE_REFUSED_TITLE, addedMeanwhile(source.name))
+        if (!begun.knows(source.id)) throw AddedSince(addedMeanwhile(source.name))
         val prior = movePrior(source)
         if (source.isFolder) {
             val made = standing(begun, source.id, parentId) ?: createFolder(parentId, name, prior, source.metadata.attributes, moving = true).also { begun.madeFolder(source.id, parentId, it.id) }
@@ -2164,9 +2164,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     failures.add(error)
                 }
             }
-            // None of them fit: there is no more to say than of one, and what is left goes once there is room.
-            if (failures.size == 1 || failures.isNotEmpty() && failures.all { it is ApiError && it.status == 402 }) throw failures[0]
-            if (failures.isNotEmpty()) throw Refused(MOVE_REFUSED_TITLE, folderStayed(source.name, failures.size))
+            // None of them fit: there is no more to say than of one, and what is left goes once there is room. What was added since
+            // stays either way, and is said once the rest has gone.
+            val failed = failures.filter { it !is AddedSince }
+            if (failed.isNotEmpty() && failed.all { it is ApiError && it.status == 402 }) throw failed[0]
+            if (failures.size == 1) throw failures[0]
+            if (failures.isNotEmpty()) throw folderStayed(source.name, failures.size).let { if (failed.isEmpty()) AddedSince(it) else Refused(MOVE_REFUSED_TITLE, it) }
             if (!onlyFolders(source, taken)) throw Refused(MOVE_REFUSED_TITLE, folderStayed(source.name, 1))
             // Everything moved: the emptied folder goes to the Trash. Refused now (no answer, a key change), it only stays empty
             // where it was; the move itself happened, and is never reported as failed.
@@ -3375,6 +3378,19 @@ class Vault(internal val context: Context, val api: DriveApi) {
             }
         }
         return nodes.row(drive, id) ?: if (nodes.unread(drive, id) != null) throw ItemUnreadable() else null
+    }
+
+    /*
+     * What is pasted, moved or saved as a copy, and the folder of `drive` it goes into, each looked for in its own drive where no row of it
+     * is held: by its id alone, neither a family's folder nor what somebody shared is found again after a key change.
+     */
+    fun findAgain(item: Opened, folder: String, drive: String) {
+        if (nodes.row(drive, folder) == null) {
+            if (!ownPlace(drive)) openShareOf(folder, drive)
+            resolve(folder, drive)
+        }
+        val from = item.node.workspaceId
+        nodes.row(from, item.id) ?: foundAgain(item.id, from) ?: throw NotFound("This item no longer exists.")
     }
 
     /* The shares opened again, for `id` of someone's `drive`. Throws the refusal of the one it is, or was last seen in, where none of those opens now. */
@@ -5249,6 +5265,9 @@ const val SHARE_MOVE_REFUSED = "Items can’t move into or out of a shared folde
 
 /* Said when the server failed a move `stale`: the file changed after it was read, and stayed where it was. */
 fun movedMeanwhile(name: String) = "“$name” changed while it was being moved, so it stayed where it was."
+
+/* All that stayed of a move is what came after it began: none of it goes, however often the rest is tried. */
+internal class AddedSince(message: String) : Refused(MOVE_REFUSED_TITLE, message)
 
 /* Said of what came into a folder after its move was first tried, as the rest of it goes on. */
 fun addedMeanwhile(name: String) = "“$name” was added after the move began, so it stayed where it was."

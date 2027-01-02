@@ -799,23 +799,59 @@ class MakingRoomTest {
         assertEquals("First twice, for its two places, and Last three times", 5, asked.size)
     }
 
-    /* A folder that didn't fit into a family's gets a file, or a folder, from another device. Fails if that moves too, and the family can open it. */
+    /*
+     * A folder that didn't fit into a family's gets a file, or a folder, from another device, beside what didn't fit or in a folder of it.
+     * Fails if that moves too, and the family can open it, or if the rest can't go on for it while there is still no room.
+     */
     @Test
     fun whatIsAddedToAFolderAfterItsMoveBeganStays() {
         val family = inFamily()
-        for (folder in listOf(false, true)) {
-            val own = tree(server.root, "Own $folder")
+        for ((folder, within) in listOf(false to false, true to false, false to true)) {
+            val at = "Own $folder $within"
+            val own = tree(server.root, at)
+            val into = if (within) server.child(own, "Sub").id else own
             vault.listChildren(server.root); vault.list(own, fresh = true)
             val begun = PasteBegun()
             answers(*Array(4) { full() })
             assertEquals(402, assertThrows(ApiError::class.java) { vault.moveAcross(own, family.rootId, begun = begun) }.status)
-            val added = if (folder) server.folder(own, "Diary").also { server.file(it, "Page.txt", "page".toByteArray()) } else server.file(own, "Diary", "diary".toByteArray())
+            val added = if (folder) server.folder(into, "Diary").also { server.file(it, "Page.txt", "page".toByteArray()) } else server.file(into, "Diary", "diary".toByteArray())
             vault.list(own, fresh = true)
+            answers(*Array(4) { full() })
+            assertEquals("$at: still no room", 402, assertThrows(ApiError::class.java) { vault.moveAcross(own, family.rootId, begun = begun) }.status)
             assertEquals(addedMeanwhile("Diary"), assertThrows(Refused::class.java) { vault.moveAcross(own, family.rootId, begun = begun) }.message)
-            assertEquals("$folder", own to null, server.node(added).let { it.parentId to it.trashedAt })
-            assertNull("$folder", server.node(own).trashedAt)
-            assertFalse("$folder", "Diary" in names(server.child(family.rootId, "Own $folder").id))
-            assertEquals("$folder: the rest went", listOf("Diary", "Sub"), names(own))
+            assertEquals(at, into to null, server.node(added).let { it.parentId to it.trashedAt })
+            assertNull(at, server.node(own).trashedAt)
+            val made = server.child(family.rootId, at).id
+            assertEquals("$at: the rest went", listOf("A.txt", "B.txt", "Sub") to listOf("C.txt", "D.txt"), names(made) to names(server.child(made, "Sub").id))
+            assertEquals("$at: and nothing else stayed", if (within) listOf("Sub") to listOf("Diary") else listOf("Diary", "Sub") to emptyList<String>(), names(own) to names(server.child(own, "Sub").id))
         }
+    }
+
+    /*
+     * A key change drops the rows held here before the rest goes. Fails if a family's own folder, a file in it, or what somebody shared is then
+     * asked for by its id alone, which finds none of them.
+     */
+    @Test
+    fun whatIsPastedIsFoundAgainInItsOwnDrive() {
+        server.pinGrace()
+        val theirs = server.file(server.graceRoot, "Theirs.txt", "theirs".toByteArray())
+        server.shareWithMe(theirs)
+        val family = inFamily()
+        vault.listChildren(server.root); vault.listChildren(trips)
+        vault.mountShares()
+        val root = vault.item(server.root)!!.node.workspaceId
+        val ways = listOf<Triple<Opened, Pair<String, String>, () -> Unit>>(
+            Triple(vault.item(family.workspaceId, family.fileId)!!, family.rootId to family.workspaceId) { vault.copy(family.fileId, family.rootId, "Again.txt") },
+            Triple(vault.item(server.graceWorkspace, theirs)!!, server.root to root) { vault.copyAcross(theirs, server.root, "Again.txt") },
+            Triple(vault.item(plan)!!, family.rootId to family.workspaceId) { vault.moveAcross(plan, family.rootId, root) },
+        )
+        for ((item, into, go) in ways) {
+            vault.nodes.forgetRows()
+            vault.findAgain(item, into.first, into.second)
+            go()
+        }
+        assertEquals(1, names(family.rootId).count { it == "Again.txt" })
+        assertEquals(1, names(server.root).count { it == "Again.txt" })
+        assertTrue("Plan.txt" in names(family.rootId) && "Plan.txt" !in names(trips))
     }
 }

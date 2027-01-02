@@ -3546,6 +3546,8 @@ class DriveViewModelTest {
             eventually("$at: emptied") { emptying.isCompleted }
             settle()
             assertEquals("$at", at, server.children(into).size)
+            // As after a key change here.
+            model.currentVault!!.nodes.forgetRows()
             row.retry!!()
             row.retry()
             eventually("$at: it landed") { server.children(into).size > at && model.state.value.transfers.all { it.done } }
