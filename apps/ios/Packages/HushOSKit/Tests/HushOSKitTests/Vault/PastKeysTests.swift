@@ -583,11 +583,12 @@ extension OnFakeDrive {
         let versions = try await vault.versions(of: file.ref)
         #expect(versions.map(\.id) == ids)
         for version in versions { _ = try await vault.openVersion(file, version: version) }
-        #expect(try await vault.versionsNow(of: file.ref)?.count == 5)
+        let now = try #require(try await vault.versionsNow(of: file.ref))
+        #expect(now.versions.count == 5 && now.changes == past.changes)
         // Not told of every version: no list to decide by, so nothing is said to be deleted from it.
         past.whole = false
         #expect(try await vault.versionsNow(of: file.ref) == nil)
-        #expect(!ImageClean.mayReplaceOriginal(try await vault.versionsNow(of: file.ref)))
+        #expect(!ImageClean.mayReplaceOriginal(try await vault.versionsNow(of: file.ref)?.versions))
     }
 
     /*

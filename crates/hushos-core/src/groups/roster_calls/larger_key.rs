@@ -57,6 +57,7 @@ pub(crate) fn entry_from_before(
             ml_dsa_public_key_hash: hash(&link.new_ml_dsa_public_key),
             kem_public_key_hash: hash(&link.new_kem_public_key),
             fingerprint: String::new(),
+            only_version2: vec![],
         });
         link.old_key_version == entry.key_version
             && link.old_encryption_public_key == entry.encryption_public_key

@@ -39,7 +39,6 @@ import { BREAKDOWN, removableVersions, removeWords } from '@/lib/billing/storage
 import { stillInTrash } from '@/lib/drive/trash';
 import { drainTrash, emptiedTitle } from '@/lib/drive/trash-place';
 import { useTrashQuestion, useTrashTitle } from '@/lib/drive/trash-question';
-import { useWaitingLoss, waitingInMyTrash } from '@/lib/drive/waiting-loss';
 import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { formatQuota, storageQueryOptions, useBillingEnabled } from '@/lib/billing/queries';
 import { cue } from '@/lib/platform/sounds';
@@ -116,7 +115,6 @@ export function StorageFullDialog({ userId }: { userId: string }) {
         enabled: open,
         staleTime: 0,
     });
-    const lost = useWaitingLoss(asking === 'trash', undefined, waitingInMyTrash);
     const trashQuestion = useTrashQuestion(asking === 'trash', stopAsking);
     const trashTitle = useTrashTitle(userId, open);
     const billing = useBillingEnabled();
@@ -162,11 +160,17 @@ export function StorageFullDialog({ userId }: { userId: string }) {
     }
 
     async function emptyTrash() {
+        const { upTo, loss } = trashQuestion;
+        if (loss.state !== 'known') return;
+        const counted = { upTo, waiting: loss.told };
         setEmptying(true);
+        let gone = 0;
         try {
+            const step = (check: () => void) => driveClient.emptyTrash(check, counted);
             // Signed out or locked meanwhile: nothing more is deleted, and nothing is said.
-            const { upTo } = trashQuestion;
-            const went = await drainTrash((check) => driveClient.emptyTrash(check, upTo), stands);
+            const went = await drainTrash(step, stands, (sofar) => {
+                gone = sofar;
+            });
             if (went === null) return;
             const changed = await stillInTrash();
             if (!stands()) return;
@@ -183,6 +187,7 @@ export function StorageFullDialog({ userId }: { userId: string }) {
             await retryRefused();
         } catch (error) {
             if (!stands()) return;
+            if ((await trashQuestion.refused(error, gone)) || !stands()) return;
             stopAsking();
             // Part of it may be gone.
             void queryClient.invalidateQueries({ queryKey: storageQueryOptions.queryKey });
@@ -301,14 +306,12 @@ export function StorageFullDialog({ userId }: { userId: string }) {
                             <AlertDialogTitle>{trashTitle}</AlertDialogTitle>
                             <AlertDialogDescription>{trashQuestion.says}</AlertDialogDescription>
                         </AlertDialogHeader>
-                        <WaitingLossLine loss={lost} through="links to what’s in it" />
+                        <WaitingLossLine loss={trashQuestion.loss} />
                         <AlertDialogFooter>
                             <AlertDialogCancel disabled={emptying}>Cancel</AlertDialogCancel>
                             <AlertDialogAction
                                 variant="destructive"
-                                disabled={
-                                    emptying || !trashQuestion.ready || lost.state !== 'known'
-                                }
+                                disabled={emptying || !trashQuestion.ready}
                                 onClick={() => void emptyTrash()}
                             >
                                 {emptying ? 'Emptying…' : 'Empty Trash'}

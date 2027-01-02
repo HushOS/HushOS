@@ -21,6 +21,7 @@ function session() {
     const state = { on: true };
     const sent: string[] = [];
     const client: CleanUpClient = {
+        awaitFeed: async () => {},
         trashMany: async (_ws, ids) => {
             sent.push(`trash ${ids.length}`);
             state.on = false;
@@ -83,6 +84,7 @@ describe('a sign-out during a clean-up', () => {
         const sends = cleanUpSends(
             () => true,
             () => ({
+                awaitFeed: async () => {},
                 trashMany: async () => ({ results: [] }),
                 purgeMany: neverAsked,
                 purgeMade: async (_ws, ids) => {
@@ -119,6 +121,7 @@ describe('a family folder that may not be changed', () => {
         const sends = cleanUpSends(
             () => true,
             () => ({
+                awaitFeed: async () => {},
                 trashMany: async (_ws, ids) => {
                     sent.push(`trash ${ids.length}`);
                     return {
@@ -195,6 +198,7 @@ describe('the clean-up where each request leaves', () => {
         const sends = cleanUpSends(
             () => now.on,
             () => ({
+                awaitFeed: async () => {},
                 trashMany: (_ws, _ids, check) => request('trash', check),
                 purgeMany: neverAsked,
                 purgeMade: (_ws, _made, check) => request('purge', check),
@@ -217,6 +221,7 @@ describe('a delete forever of what a run made', () => {
         const sends = cleanUpSends(
             () => true,
             () => ({
+                awaitFeed: async () => {},
                 trashMany: async (_ws, ids) => ({
                     results: ids.map((id): TrashBatchItem =>
                         id === 'node-a'
@@ -275,6 +280,7 @@ describe('a delete forever of what a run made', () => {
         const plain = cleanUpSends(
             () => true,
             () => ({
+                awaitFeed: async () => {},
                 trashMany: neverAsked,
                 purgeMade: neverAsked,
                 purgeMany: async (_ws, ids) => ({

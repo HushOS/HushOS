@@ -12,14 +12,22 @@ public struct StorageAllowance: Codable, Sendable {
     public let workspaceId: String
     public let quotaBytes: String
     public let usedBytes: String
+    /* Files and the Trash alone; nil from a server that keeps no earlier versions longer. */
+    public let filesBytes: String?
+    /* Earlier versions go by themselves when room is needed: then only the two above take any. */
+    public let versionsMakeRoom: Bool
     public let reservedBytes: String
     public let availableBytes: String
     public let pool: StoragePool?
     /* While `pool` is set: what the account's own files take, exact, and what they may still take as an upload begin checks it. */
     public let ownUsedBytes: String?
+    public let ownFilesBytes: String?
     public let ownFreeBytes: String?
     public var quota: Int64 { Int64(quotaBytes) ?? 0 }
-    public var used: Int64 { Int64(usedBytes) ?? 0 }
+    /* What takes room: earlier versions too, unless the server says that they make it. */
+    public var used: Int64 { Int64(versionsMakeRoom ? filesBytes ?? usedBytes : usedBytes) ?? 0 }
+    /* The same of this account's own files, which in a pool are only a part of it. */
+    public var own: Int64 { ownUsedBytes.map { Int64(versionsMakeRoom ? ownFilesBytes ?? $0 : $0) ?? 0 } ?? used }
     /*
      * What an upload can still take, as the server checks it. Never quota less used: in a pool
      * the server leaves other members' uploads in flight out of `usedBytes` (they would give
@@ -27,9 +35,10 @@ public struct StorageAllowance: Codable, Sendable {
      */
     public var free: Int64 { max(0, Int64(availableBytes) ?? 0) }
 
-    private enum CodingKeys: String, CodingKey { case workspaceId, quotaBytes, usedBytes, reservedBytes, availableBytes, pool, own }
+    private enum CodingKeys: String, CodingKey { case workspaceId, quotaBytes, usedBytes, filesBytes, versionsMakeRoom, reservedBytes, availableBytes, pool, own }
     private struct Own: Codable {
         let usedBytes: String
+        var filesBytes: String?
         var freeBytes: String?
     }
 
@@ -38,6 +47,8 @@ public struct StorageAllowance: Codable, Sendable {
         workspaceId = try container.decode(String.self, forKey: .workspaceId)
         quotaBytes = try container.decode(String.self, forKey: .quotaBytes)
         usedBytes = try container.decode(String.self, forKey: .usedBytes)
+        filesBytes = try container.decodeIfPresent(String.self, forKey: .filesBytes)
+        versionsMakeRoom = try container.decodeIfPresent(Bool.self, forKey: .versionsMakeRoom) ?? false
         reservedBytes = try container.decode(String.self, forKey: .reservedBytes)
         availableBytes = try container.decode(String.self, forKey: .availableBytes)
         // A pool this build can't read is no pool: the figures still show, under today's words,
@@ -45,6 +56,7 @@ public struct StorageAllowance: Codable, Sendable {
         pool = (try? container.decodeIfPresent(StoragePool.self, forKey: .pool)) ?? nil
         let own = (try? container.decodeIfPresent(Own.self, forKey: .own)) ?? nil
         ownUsedBytes = own?.usedBytes
+        ownFilesBytes = own?.filesBytes
         ownFreeBytes = own?.freeBytes
     }
 
@@ -53,10 +65,12 @@ public struct StorageAllowance: Codable, Sendable {
         try container.encode(workspaceId, forKey: .workspaceId)
         try container.encode(quotaBytes, forKey: .quotaBytes)
         try container.encode(usedBytes, forKey: .usedBytes)
+        try container.encodeIfPresent(filesBytes, forKey: .filesBytes)
+        try container.encode(versionsMakeRoom, forKey: .versionsMakeRoom)
         try container.encode(reservedBytes, forKey: .reservedBytes)
         try container.encode(availableBytes, forKey: .availableBytes)
         try container.encodeIfPresent(pool, forKey: .pool)
-        try container.encodeIfPresent(ownUsedBytes.map { Own(usedBytes: $0, freeBytes: ownFreeBytes) }, forKey: .own)
+        try container.encodeIfPresent(ownUsedBytes.map { Own(usedBytes: $0, filesBytes: ownFilesBytes, freeBytes: ownFreeBytes) }, forKey: .own)
     }
 }
 

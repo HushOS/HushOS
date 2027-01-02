@@ -311,16 +311,44 @@ public struct VersionListView: Codable, Sendable, Identifiable, Hashable {
 
 public struct VersionsResponse: Codable, Sendable { public let versions: [VersionListView] }
 
-public struct StorageBreakdown: Codable, Sendable {
+public struct StorageBreakdown: Decodable, Sendable {
+    /* When the last of the versions that Remove deletes was replaced, as these figures count them. */
+    public enum UpTo: Sendable, Equatable {
+        /* A server from before it. */
+        case unsaid
+        /* There are none. */
+        case nothing
+        case time(String)
+    }
+
     public let trashBytes: String
     public let trashItems: Int
     public let supersededBytes: String
     public let supersededVersions: Int
+    /* Every version Remove deletes, those of files in the Trash too; nil from a server from before it (`removable`). */
+    public let removableBytes: String?
+    public let removableUpTo: UpTo
+
+    enum CodingKeys: CodingKey { case trashBytes, trashItems, supersededBytes, supersededVersions, removableBytes, removableUpTo }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        trashBytes = try values.decode(String.self, forKey: .trashBytes)
+        trashItems = try values.decode(Int.self, forKey: .trashItems)
+        supersededBytes = try values.decode(String.self, forKey: .supersededBytes)
+        supersededVersions = try values.decode(Int.self, forKey: .supersededVersions)
+        removableBytes = try values.decodeIfPresent(String.self, forKey: .removableBytes)
+        removableUpTo = !values.contains(.removableUpTo) ? .unsaid : try values.decodeIfPresent(String.self, forKey: .removableUpTo).map(UpTo.time) ?? .nothing
+    }
 }
 
 public struct EmptyTrashResult: Codable, Sendable {
     public let purged: Int
     public let remaining: Int
+    /* Earlier versions only: those of files in the Trash counted too; nil from a server that doesn't say. */
+    public var removable: Int? = nil
+
+    var left: Int { removable ?? remaining }
 }
 
 public struct SharedWithMeView: Codable, Sendable, Identifiable {

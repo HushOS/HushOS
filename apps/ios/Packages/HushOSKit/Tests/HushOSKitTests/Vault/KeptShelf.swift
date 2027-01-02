@@ -218,6 +218,19 @@ extension FakeDrive {
         }
     }
 
+    /* `id`'s records signed by the owner in version 2, as a newer app's: longer than version 1, and of no use without their other halves. */
+    func inVersionTwo(_ id: String) throws {
+        let signature = base64urlEncode(bytes: try randomBytes(length: 76))
+        try mark(id) { row in
+            var version = row.currentVersion
+            version?.signer = Signer(id: session.userId)
+            version?.signature = signature
+            row = row.with(contents: version)
+            row.metadataSigner = Signer(id: session.userId)
+            row.metadataSignature = signature
+        }
+    }
+
     /* Someone renames `id` under the key given (its own when none), or to an envelope that opens for nobody. */
     func renamedBy(_ who: String, _ id: String, to name: String?, under key: Data? = nil) throws {
         try locked {
@@ -367,6 +380,14 @@ extension NodeView {
                            metadataVersion: metadataVersion, metadataEnvelope: metadataEnvelope, currentVersion: currentVersion, trashedAt: trashedAt,
                            changeSeq: changeSeq, createdAt: createdAt, updatedAt: updatedAt)
         (row.metadataSigner, row.metadataSignature, row.metadataUnopened) = (metadataSigner, metadataSignature, metadataUnopened)
+        return row
+    }
+
+    func with(contents: VersionView?) -> NodeView {
+        var row = NodeView(id: id, workspaceId: workspaceId, parentId: parentId, kind: kind, keyEpoch: keyEpoch, parentKeyEpoch: parentKeyEpoch, keyEnvelope: keyEnvelope,
+                           metadataVersion: metadataVersion, metadataEnvelope: metadataEnvelope, currentVersion: contents, trashedAt: trashedAt,
+                           changeSeq: changeSeq, createdAt: createdAt, updatedAt: updatedAt)
+        (row.metadataSigner, row.metadataSignature) = (metadataSigner, metadataSignature)
         return row
     }
 

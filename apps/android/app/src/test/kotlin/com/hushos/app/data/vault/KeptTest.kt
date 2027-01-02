@@ -7,17 +7,21 @@ import com.hushos.app.data.Wrapped
 import com.hushos.app.data.addedBy
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.DriveApi
+import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.freshMirror
+import com.hushos.app.data.inVersionTwo
 import com.hushos.app.data.keptInFront
 import com.hushos.app.data.linkUnder
 import com.hushos.app.data.movedBy
 import com.hushos.app.data.rekeyedBy
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.renamedBy
+import com.hushos.app.data.trust.metadataVerdict
 import com.hushos.app.data.worded
+import com.hushos.core.Integrity
 import com.hushos.core.KeptAnswer
 import com.hushos.core.KeptWorkspaceKey
 import com.hushos.core.LinkContext
@@ -278,6 +282,17 @@ class KeptTest {
         assertEquals(listOf(g), shelf.confirmed.last().map { it.first })
         assertEquals(server.node(g).changeSeq, vault.item(g)!!.node.changeSeq)
         assertTrue(shelf.isEmpty)
+    }
+
+    /* One signed in version 2, whose other half nobody here has, goes back too, re-sealed. Fails if the item waits for it. */
+    @Test
+    fun aNameInVersionTwoGoesBackReSealed() {
+        for (folder in listOf(server.root, b)) vault.listChildren(folder)
+        server.inVersionTwo(g)
+        server.renamedBy(carol, g, null)
+        look()
+        assertEquals(listOf("g.txt"), names(g))
+        assertEquals(Integrity.RESEALED, metadataVerdict(NodeView.from(server.node(g).json()), vault.trust()))
     }
 
     /*

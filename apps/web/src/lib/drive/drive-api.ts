@@ -174,15 +174,17 @@ const serverApi: DriveApi = {
         unwrapDrive(api().workspaces({ id: workspaceId })['trash-batch'].post({ nodeIds })),
     restoreBatch: (workspaceId, nodeIds) =>
         unwrapDrive(api().workspaces({ id: workspaceId })['restore-batch'].post({ nodeIds })),
-    purgeBatch: (workspaceId, nodeIds) =>
-        unwrapDrive(api().workspaces({ id: workspaceId })['purge-batch'].post({ nodeIds })),
+    purgeBatch: (workspaceId, nodeIds, waiting) =>
+        unwrapDrive(
+            api().workspaces({ id: workspaceId })['purge-batch'].post({ nodeIds, waiting }),
+        ),
     purgeMade: (workspaceId, made) =>
         unwrapDrive(api().workspaces({ id: workspaceId })['purge-batch'].post({ made })),
-    purgeFrozen: (workspaceId, frozen) =>
+    purgeFrozen: (workspaceId, frozen, waiting) =>
         unwrapDrive(
             api()
                 .workspaces({ id: workspaceId })
-                ['purge-batch'].post({ frozen: [frozen] }),
+                ['purge-batch'].post({ frozen: [frozen], waiting }),
         ),
     beginUpload: (workspaceId, input) => unwrapDrive(api().uploads.post({ workspaceId, ...input })),
     uploadState: (workspaceId, uploadId) =>
@@ -244,8 +246,8 @@ const serverApi: DriveApi = {
             unwrapDrive(api().versions({ id: versionId }).url.get({ query: { workspaceId } })),
         );
     },
-    purge: (workspaceId, nodeId) =>
-        unwrapDrive(api().nodes({ id: nodeId }).delete({ workspaceId })),
+    purge: (workspaceId, nodeId, waiting) =>
+        unwrapDrive(api().nodes({ id: nodeId }).delete({ workspaceId, waiting })),
     storageBreakdown: (workspaceId) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).storage.get()),
     discardSupersededVersions: (workspaceId, upTo) =>
@@ -262,12 +264,8 @@ const serverApi: DriveApi = {
         ),
     chooseVersionTime: (workspaceId, keep) =>
         unwrapDrive(api().workspaces({ id: workspaceId })['version-time'].put({ keep })),
-    emptyTrash: (workspaceId, upTo) =>
-        unwrapDrive(
-            api()
-                .workspaces({ id: workspaceId })
-                .trash.empty.post(upTo === undefined ? {} : { upTo }),
-        ),
+    emptyTrash: (workspaceId, counted) =>
+        unwrapDrive(api().workspaces({ id: workspaceId }).trash.empty.post(counted)),
     copy: (workspaceId, sourceNodeId, input) =>
         unwrapDrive(
             api()
@@ -388,6 +386,12 @@ const serverApi: DriveApi = {
         );
         return { ...page, files: page.files.filter(fetchable) };
     },
+    waitingCounts: (trash) =>
+        unwrapDrive(
+            api()['add-links'].waiting.counts.get({
+                query: trash ? { trash: trash.workspaceId, upTo: trash.upTo } : {},
+            }),
+        ),
     takeIn: (workspaceId, files) =>
         unwrapDrive(api()['add-links'].waiting['take-in'].post({ workspaceId, files })),
     deleteWaiting: (workspaceId, linkId, id) =>

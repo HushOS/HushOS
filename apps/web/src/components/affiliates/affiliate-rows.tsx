@@ -5,6 +5,7 @@ import { TreeLines } from '@/components/affiliates/affiliate-lines';
 import { td } from '@/components/app/operator';
 import { setBranchOpen } from '@/lib/billing/affiliate-open';
 import type { TreeRow } from '@/lib/billing/affiliate-tree';
+import { NOTHING } from '@/lib/billing/earnings';
 
 /*
  * What the operators' tree and an affiliate's own have alike: one table on a wide screen. On a
@@ -17,6 +18,18 @@ export const wide = 'max-xl:hidden';
 export const number = 'text-right whitespace-nowrap tabular-nums max-xl:text-left';
 /* What a column's heading says on a wide screen. */
 export const said = 'font-normal text-muted-foreground xl:hidden';
+
+/* On a narrow screen, a menu at the end of the line with the name. */
+export const menuBeside =
+    'max-xl:col-start-3 max-xl:row-start-1 max-xl:-mr-2 max-xl:justify-self-end';
+
+/* Of whoever was invited, in the columns for money and orders; a narrower screen leaves them out. */
+export const NoFigures = ({ columns }: { columns: number }) =>
+    Array.from({ length: columns }, (_, column) => (
+        <td key={column} className={cn(cell, number, wide, 'text-sm')}>
+            {NOTHING}
+        </td>
+    ));
 
 // Where the marks, the names and the lines between them are; see TreeLines. Without anybody below
 // anybody there are no marks to leave room for.
@@ -61,7 +74,7 @@ export function NameCell({
             className={cn(
                 cell,
                 // At its top, where the lines meet it, beside an amount in two currencies.
-                'max-xl:col-span-2 max-xl:row-start-1 max-xl:self-start xl:relative xl:max-w-[340px]',
+                'max-xl:col-span-2 max-xl:row-start-1 max-xl:self-start xl:relative xl:max-w-[280px] 2xl:max-w-[340px]',
                 'xl:ps-[calc(var(--base)+var(--depth)*var(--step)+var(--slot))]',
             )}
         >

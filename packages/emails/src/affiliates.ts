@@ -3,8 +3,8 @@ import { compose, deliver, logoUrl } from './service';
 import { typed } from './takeover';
 
 /*
- * The mails to an affiliate from whoever is above them. `name` is what that person, or an operator,
- * typed: shown as a name and nothing more, and never in an invitation's subject.
+ * The mails to an affiliate from whoever is above them, or from HushOS. `name` is what that person,
+ * or an operator, typed: shown as a name and nothing more, and never in an invitation's subject.
  */
 
 const day = new Intl.DateTimeFormat('en-GB', {
@@ -61,28 +61,42 @@ export async function sendAffiliateInvitation(to: string, input: AffiliateInvita
     await deliver(composeAffiliateInvitation(to, input));
 }
 
-export type AffiliateChangeMail = { appOrigin: string } & (
-    | { kind: 'lowered'; name: string; beforeBps: number; commissionBps: number }
-    /* Because one further up was: who that is, and who did it, isn't said. */
-    | { kind: 'lowered-along'; beforeBps: number; commissionBps: number }
-    | { kind: 'paused' | 'removed'; name: string; code: string }
-);
+export type AffiliateChangeMail = { appOrigin: string } &
+    /* `name` null: an operator did it, and HushOS stands there. */
+    (
+        | { kind: 'lowered'; name: string | null; beforeBps: number; commissionBps: number }
+        /* Because one further up was: who that is, and who did it, isn't said. */
+        | { kind: 'lowered-along'; beforeBps: number; commissionBps: number }
+        | {
+              kind: 'paused' | 'removed' | 'removed-no-commission';
+              name: string | null;
+              code: string;
+          }
+    );
 export function composeAffiliateChange(to: string, input: AffiliateChangeMail) {
-    const name = 'name' in input ? typed(input.name) : '';
+    const above = 'name' in input && input.name !== null ? typed(input.name) : '';
+    const name = above || ('name' in input ? 'HushOS' : '');
+    const gone = `You’re no longer an affiliate with ${name}`;
     const subject = {
         lowered: 'Your commission changed',
         'lowered-along': 'Your commission changed',
         paused: 'Your code is paused',
-        removed: `You’re no longer an affiliate with ${name}`,
+        removed: gone,
+        'removed-no-commission': gone,
     }[input.kind];
-    return compose(to, `${subject} · HushOS`, affiliateMail[input.kind], {
-        name,
-        code: 'code' in input ? input.code : '',
-        before: 'beforeBps' in input ? percent(input.beforeBps) : '',
-        commission: 'beforeBps' in input ? percent(input.commissionBps) : '',
-        openUrl: new URL('/app/affiliate', input.appOrigin).href,
-        logoUrl: logoUrl(input.appOrigin),
-    });
+    return compose(
+        to,
+        subject.endsWith('HushOS') ? subject : `${subject} · HushOS`,
+        affiliateMail[input.kind],
+        {
+            name,
+            code: 'code' in input ? input.code : '',
+            before: 'beforeBps' in input ? percent(input.beforeBps) : '',
+            commission: 'beforeBps' in input ? percent(input.commissionBps) : '',
+            openUrl: new URL('/app/affiliate', input.appOrigin).href,
+            logoUrl: logoUrl(input.appOrigin),
+        },
+    );
 }
 export async function sendAffiliateChange(to: string, input: AffiliateChangeMail) {
     await deliver(composeAffiliateChange(to, input));
