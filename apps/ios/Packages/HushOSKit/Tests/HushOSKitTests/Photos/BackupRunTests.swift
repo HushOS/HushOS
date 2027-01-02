@@ -2003,7 +2003,8 @@ extension OnFakeDrive {
             default: on.withLock { $0 = false }
             }
         }
-        let ran = try #require(try await here.made().run({ [gallery = here.gallery] in gallery.listed() }, videosToo: { on.withLock { $0 } }))
+        let run = try await here.made().run({ [gallery = here.gallery] in gallery.listed() }, videosToo: { on.withLock { $0 } })
+        let ran = try #require(run)
         #expect(read.withLock { $0 } == piece)
         #expect(ran.photos[PhotoRef(id: "1")] != .inHushOS)
         switch no {
