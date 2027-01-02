@@ -144,6 +144,41 @@ export const versionChecks = (version: VersionRow): NodeIntegrity | null =>
         ...(version.waits ? { waits: { metadata: null, version: 'unasked' } } : {}),
         ...(version.trust === undefined ? {} : { trust: version.trust }),
     };
+/*
+ * The file as of one version, for the viewer and a download: its bytes, and its own check, never the one of the row
+ * in the folder. Not checked yet until that is in.
+ */
+export function fileAsOf(
+    node: DriveNode,
+    version: NonNullable<DriveNode['currentVersion']> & Pick<VersionRow, 'keyEpoch' | 'content'>,
+    check: Pick<VersionRow, 'integrity' | 'rekeyed' | 'waits' | 'trust'> | undefined,
+): DriveNode {
+    const { integrity } = node;
+    return {
+        ...node,
+        // The one that opened it, which a key change since the row was listed left behind.
+        keyEpoch: version.keyEpoch,
+        currentVersion: version,
+        content: version.content,
+        integrity: !integrity
+            ? null
+            : integrity === PENDING || !check
+              ? PENDING
+              : {
+                    metadata: integrity.metadata,
+                    version: check.integrity,
+                    rekeyed: {
+                        metadata: integrity.rekeyed?.metadata ?? null,
+                        version: check.rekeyed,
+                    },
+                    waits: {
+                        metadata: integrity.waits?.metadata ?? null,
+                        version: check.waits ? 'unasked' : null,
+                    },
+                    trust: Math.min(integrity.trust ?? 0, check.trust ?? 0),
+                },
+    };
+}
 /* Who a check of one version names, with what a look at that one found. */
 export function versionVerdict(version: VersionRow, look?: Look) {
     const own = { integrity: versionChecks(version), currentVersion: version };

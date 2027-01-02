@@ -12,7 +12,7 @@ import {
     type MakerContext,
 } from './drive/add-files';
 import { sealRecordBefore } from './drive/add-files-testkit';
-import { openDocumentText, sealDocumentText } from './drive/drive';
+import { openDocumentText, sealDocumentText, contentLength, encryptChunk } from './drive/drive';
 import {
     linkKeysDigest,
     linkWordStatement,
@@ -30,6 +30,16 @@ import {
     vouchedByMaker,
 } from './drive/link-writer';
 import { familyCase, filled } from './drive/link-writer-testkit';
+import {
+    hashesOf,
+    openChunk,
+    opensLastChunk,
+    openThumbnail,
+    openVersionRecord,
+    sealVersionRecord,
+    type StoredContent,
+} from './drive/stored-content';
+import { signedFile } from './testing';
 import {
     asOf,
     bytes,
@@ -372,7 +382,60 @@ const replacedOnce = async () => {
     return { userId, now: publicIdentityV3(identity), links };
 };
 
+/* A small file in suite 4, with a thumbnail, and its list as a reader holds it. */
+const fileAt = { workspaceId: uuid(1), nodeId: uuid(2), versionId: uuid(3), objectId: uuid(4) };
+async function aSignedFile() {
+    const nodeKey = random(32);
+    const file = await signedFile(fileAt, nodeKey, random(900), random(300));
+    const checked = (await hashesOf(file.content, file.hashes, file.root))!;
+    return { ...file, nodeKey, checked };
+}
+
 const TABLE: Record<string, Record<string, Asked>> = {
+    'drive/stored-content': {
+        openVersionRecord: async () => {
+            const { envelope, nodeKey } = await aSignedFile();
+            await ask(openVersionRecord, [decode(envelope), nodeKey, { ...fileAt, suite: 4 }]);
+        },
+        sealVersionRecord: async () => {
+            const { content, nodeKey } = await aSignedFile();
+            await ask(sealVersionRecord, [content, nodeKey, fileAt]);
+        },
+        hashesOf: async () => {
+            const { content, hashes, root } = await aSignedFile();
+            await ask(hashesOf, [content, hashes, root], (list) => list !== null);
+        },
+        openChunk: async () => {
+            const { content, checked, object } = await aSignedFile();
+            // The part itself is handed over, so each of the two gets its own.
+            await ask(
+                (file: StoredContent, index: number) =>
+                    openChunk(file, checked, index, object.slice()),
+                [content, 0],
+            );
+            // What its caller does with the buffer once it was handed over changes nothing, in an older suite either.
+            const older = { ...content, suite: 3, thumbnailBytes: 0 };
+            const plain = random(contentLength(3, content.plaintextSize, 0));
+            const ctx = { ...older, index: 0, chunkCount: 1 };
+            const sealed = await encryptChunk(plain, older.contentKey, older.contentNonce, ctx);
+            const room = new Uint8Array(sealed.length + 8);
+            room.set(sealed, 8);
+            for (const part of [sealed, room.subarray(8)]) {
+                const opening = openChunk(older, null, 0, part);
+                // Nothing is left in it, or what is left is the caller's own again.
+                if (part.length) part.fill(0);
+                expect(await opening).toEqual(plain);
+            }
+        },
+        openThumbnail: async () => {
+            const { content, object } = await aSignedFile();
+            await ask(openThumbnail, [content, object]);
+        },
+        opensLastChunk: async () => {
+            const { content, object } = await aSignedFile();
+            await ask(opensLastChunk, [content, object]);
+        },
+    },
     'primitives/signatures': {
         digest: () => ask(digest, [message]),
         signStatement: () => ask(signStatement, [message, signers[0]!.signer.signingKey]),

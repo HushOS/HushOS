@@ -14,6 +14,7 @@ import { listsInVersion2 } from './list-signers';
 import { underPastKey, type PastKey } from './past-versions';
 import { packRecordSignature } from './record-signature';
 import { digestOf, lineOf, lineOn, listOf } from './ring';
+import { sealVersionRecord } from './stored-content';
 import { edAlone, type ProofOf } from './row-verdict';
 
 /* A file at epoch 2 with a past key from epoch 1, closed by the owner over one version. */
@@ -270,6 +271,23 @@ describe('a list of version 2', () => {
             version = { ...version, ...change, pastKey };
             expect(await found(by(() => half))).toEqual(['unlisted', false]);
         }
+    });
+
+    test('has a file in suite 4 on it with the stored bytes its row names, and says nothing where the row names none', async () => {
+        const ctx = { ...at, versionId: version.id, objectId: version.objectId };
+        const record = { suite: 4, contentKey, plaintextSize: 5, thumbnailBytes: 0 };
+        const sealed = await sealVersionRecord({ ...record, thumbnailHash: null }, old, ctx);
+        const contentRoot = encode(random(32));
+        const row = { contentSuite: 4, contentKeyEnvelope: encode(sealed), contentRoot };
+        version = { ...version, ...row };
+        await closedInVersion2();
+        const signed = version;
+        expect(await found(by(() => half))).toEqual(['listed', false]);
+        version = { ...signed, contentRoot: encode(random(32)) };
+        expect(await found(by(() => half))).toEqual(['unlisted', false]);
+        const { contentRoot: _, ...bare } = signed;
+        version = bare as typeof version;
+        expect(await found(by(() => half))).toEqual(['unchecked', false]);
     });
 
     test('by keys of theirs that aren’t here, or that others alone say are theirs, isn’t told', async () => {
