@@ -35,6 +35,8 @@ const opener = (id: string, over: Partial<Opener> = {}): Opener => ({
     ...over,
 });
 
+/* What the server answers of one that waits on. */
+const STAYS = new Set(['refused', 'unanswered']);
 function drive() {
     const server = {
         files: [] as WaitingFile[],
@@ -89,7 +91,7 @@ function drive() {
             beforeSend();
             server.sent.push({ into: folder.id, names: files.map(({ name }) => name), audience });
             const answers = files.map(({ file: { file: sent } }) => server.answer(sent.id));
-            const left = answers.flatMap(({ id, status }) => (status === 'refused' ? [id] : []));
+            const left = answers.flatMap(({ id, status }) => (STAYS.has(status) ? [id] : []));
             server.files = server.files.filter(
                 (one) =>
                     left.includes(one.file.id) ||
@@ -247,6 +249,17 @@ test('one whose name can’t be used, or that couldn’t be sealed, is set aside
         ['long', 'folder'],
         ['c', 'folder'],
     ]);
+});
+
+test('one no answer came for waits as it was, without a word, and goes again at the next round', async () => {
+    const { server, round, aside } = drive();
+    server.files = [file('a'), file('b')];
+    server.answer = (id) =>
+        id === 'b' ? { id, status: 'unanswered', error: new Error() } : { id, status: 'gone' };
+    await round();
+    expect(aside()).toEqual([]);
+    await round();
+    expect(server.sent.map(({ names }) => names)).toEqual([['2-a.pdf', 'b.pdf'], ['b.pdf']]);
 });
 
 test('in a family that isn’t checked, or that she can’t change, nothing is asked about', async () => {

@@ -33,6 +33,8 @@ import type {
     VersionListView,
 } from '../src/api';
 import { createDriveClient, type DriveClientOptions, type Rpc } from '../src/client';
+import { signing } from '../src/signed-writes';
+import { createWriteGate } from '../src/write-gate';
 
 /*
  * A drive of one account on version 3 keys, with real keys and the real worker over a server in memory, some of whose
@@ -54,7 +56,8 @@ export async function person(name: string) {
     const old = (await createIdentity(root, userId)) as IdentityEnvelopeV2;
     const { identity, link } = await upgradeToV3(root, userId, old);
     const keys = await openIdentityV3(root, userId, identity);
-    const open = async (): Promise<Call> => {
+    /* `before`: as somebody who hasn't upgraded, on the keys of before. */
+    const open = async (before = false): Promise<Call> => {
         const deviceKey = await createDeviceKey();
         const bundle = await rememberAccountKey(root, deviceKey, {
             userId,
@@ -69,7 +72,10 @@ export async function person(name: string) {
                 typeof session.handle
             >[0])) as unknown as Call;
         await call('restore', { deviceKey, bundle });
-        await call('identityOpen', { userId, identity, history: [old] });
+        await call(
+            'identityOpen',
+            before ? { userId, identity: old, history: [] } : { userId, identity, history: [old] },
+        );
         return call;
     };
     return { userId, name, root, identity, old, link, keys, open };
@@ -79,11 +85,17 @@ type Version = 1 | 2;
 /* The two of every drive in one test file: their keys take most of the time to make a drive. */
 const both = Promise.all([person('Olga'), person('Femi')]);
 export type Tools = { call: Call; owner: Person; friend: Person; trust: DriveSigners };
-/* `over`: what else the client is made with, a family folder's judges for one. */
-export async function driveInVersionTwo(over?: (tools: Tools) => DriveClientOptions) {
+/*
+ * `over`: what else the client is made with, a family folder's judges for one. `before`: the account hasn't upgraded,
+ * so what it writes here is signed in version 1.
+ */
+export async function driveInVersionTwo(
+    over?: (tools: Tools) => DriveClientOptions,
+    { before = false } = {},
+) {
     const [owner, friend] = await both;
     const ws = randomUUID();
-    const call = await owner.open();
+    const call = await owner.open(before);
     const grant = await createWorkspaceGrant(owner.root, owner.userId, ws, 1);
     await call('driveOpenWorkspace', { userId: owner.userId, workspaceId: ws, grant });
 
@@ -430,6 +442,12 @@ export async function driveInVersionTwo(over?: (tools: Tools) => DriveClientOpti
             return { people: server.knows.map(servedKeys) } as RecordWriters;
         },
     } as unknown as DriveApi;
+    /* The halves a write brings with its records. */
+    function keepHalves(brought: unknown) {
+        const { batches, records } = (brought ?? {}) as Partial<SignatureHalves>;
+        for (const { id, batch, index, path } of (batches && records) || [])
+            halves.set(id, { ...batches![batch]!, index, path });
+    }
     /* What a key change handed the server. */
     const sent: RotateNodeWire[] = [];
     const logged = new Proxy(api, {
@@ -438,6 +456,7 @@ export async function driveInVersionTwo(over?: (tools: Tools) => DriveClientOpti
             if (typeof value !== 'function') return value;
             return (...asked: unknown[]) => {
                 server.log.push({ what: String(what), asked });
+                keepHalves(asked.at(-1));
                 return (value as (...asked: unknown[]) => unknown)(...asked);
             };
         },
@@ -456,7 +475,16 @@ export async function driveInVersionTwo(over?: (tools: Tools) => DriveClientOpti
         pin: await pinKeysOfServed(publicIdentityV3(who.identity) as never, 'verified'),
     });
     const trust: DriveSigners = { [friend.userId]: await pinned(friend) };
-    const client = createDriveClient(rpc, logged, {
+    const own = {
+        asNow: (signatures: string[]) => call('driveSignatures', { signatures }),
+        renew: async () => {},
+        keep: (signatures: string[]) => call('driveSignaturesKeep', { signatures }),
+    };
+    const gated = createWriteGate().wrap(
+        logged,
+        signing(() => own),
+    );
+    const client = createDriveClient(rpc, gated, {
         signers: async () => ({ ...trust }),
         ledger: {
             read: async () => ({ shares: {}, links: {} }),

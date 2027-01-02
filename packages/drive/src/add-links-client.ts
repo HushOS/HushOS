@@ -14,6 +14,7 @@ import {
     type TakeInInput,
     type WaitingFilesView,
     type TakenInView,
+    type Unanswered,
     type WaitingFileView,
 } from './api';
 import type { DriveNode, Rpc } from './client';
@@ -52,9 +53,12 @@ export type WaitingFile = { file: WaitingFileView; workspaceId: string } & (
  */
 export type TakenIn =
     | TakenInView
+    | Unanswered
     | { id: string; status: 'here'; nodeId: string }
     | { id: string; status: 'unsealed' };
 
+/* Answers after which it waits no more. */
+const LANDED: ReadonlySet<string | undefined> = new Set(['taken', 'gone']);
 /* A batch's requests, by object: null for one that couldn't be sealed. */
 type Sealed = Map<string, TakeInInput | null>;
 /* One of them. None: whoever sealed them saw it in the drive, which has changed again. */
@@ -320,6 +324,13 @@ export function createMakersLinks(drive: {
             for (const { file, entry } of some)
                 if (held.get(file.objectId) === entry) held.delete(file.objectId);
         };
+        /* No answer came for these: they go again as they were. */
+        const mayHaveLanded = (some: typeof batch) => {
+            for (const { file, entry } of some) {
+                entry.lost.add(file.objectId);
+                held.set(file.objectId, entry);
+            }
+        };
 
         let filed: Map<string, string>;
         let requests: Sealed;
@@ -343,7 +354,7 @@ export function createMakersLinks(drive: {
         forget(unsealed);
         const coming = batch.filter(({ file }) => requests.get(file.objectId));
         const sending = coming.map(({ file }) => requests.get(file.objectId)!);
-        let answers: TakenInView[] = [];
+        let answers: (TakenInView | Unanswered)[] = [];
         let left = false;
         if (coming.length)
             try {
@@ -360,20 +371,17 @@ export function createMakersLinks(drive: {
                             ({ file, entry }) => entry === mine && !entry.lost.has(file.objectId),
                         ),
                     );
-                else
-                    for (const { file, entry } of coming) {
-                        entry.lost.add(file.objectId);
-                        held.set(file.objectId, entry);
-                    }
+                else mayHaveLanded(coming);
                 throw error;
             }
         const said = new Map(coming.map(({ file }, at) => [file.objectId, answers[at]!]));
-        forget(coming.filter(({ file }) => said.get(file.objectId)?.status === 'refused'));
+        const saidOf = ({ file }: (typeof batch)[number]) => said.get(file.objectId)?.status;
+        forget(coming.filter((one) => saidOf(one) === 'refused'));
+        mayHaveLanded(coming.filter((one) => saidOf(one) === 'unanswered'));
         await forgetWaiting(
             files.filter(
                 ({ file }) =>
-                    filed.has(file.objectId) ||
-                    (said.has(file.objectId) && said.get(file.objectId)!.status !== 'refused'),
+                    filed.has(file.objectId) || LANDED.has(said.get(file.objectId)?.status),
             ),
         );
         return files.map(({ file }) => {

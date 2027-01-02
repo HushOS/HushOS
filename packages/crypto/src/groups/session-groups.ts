@@ -68,6 +68,7 @@ import {
     type ProofOf,
     type ServedHalves,
 } from '../drive/row-verdict';
+import type { RequestHalves } from '../drive/own-signatures';
 import { recordOfRow, type SignedRecord } from '../drive/signed-records';
 import {
     acceptKept,
@@ -187,10 +188,8 @@ import type {
 } from '../session';
 import {
     digest,
-    metadataStatementAs,
     metadataStatements,
     signHybrid,
-    signStatement,
     successionConsentStatement,
     versionStatements,
     HYBRID_SIGNATURE_BYTES,
@@ -336,6 +335,8 @@ export type CreateGroupBody = {
         workspaceId: string;
         idSeed: string;
         root: AreaRootWire;
+        /* The lattice half of the root's name, from an account on version 3 keys. */
+        halves?: RequestHalves;
         grant: { envelope: string };
         selfGrant: WorkspaceKeyEnvelope;
     };
@@ -354,6 +355,7 @@ export type RosterCallBody = {
         workspaceId: string;
         idSeed: string;
         root: AreaRootWire;
+        halves?: RequestHalves;
         selfGrant: WorkspaceKeyEnvelope;
     };
     /* With a folder's deletion: what the manager was told waits in it, link by link (@hushos/drive/api, WaitingTold). */
@@ -1316,6 +1318,8 @@ export type GroupHost = {
      */
     identity(): { userId: string; served: ServedIdentity; history: ServedIdentity[] };
     hybridKeys(): HybridSigningKey;
+    /* A record as this account's own writing, with the lattice half that goes with it on version 3 keys. */
+    signRecord(record: SignedRecord): Promise<{ signature: string; halves: RequestHalves | null }>;
     /* `sign` with the keys this account's entry on `chain` names: before a roster names an upgraded account's new ones, the ones they replaced. */
     asListed<T>(chain: AcceptedRosters, sign: (signer: ListedSigner) => Promise<T>): Promise<T>;
     granteeSecrets(keyVersion: number): GranteeSecrets;
@@ -2837,8 +2841,7 @@ export function createGroupSession(host: GroupHost) {
         areaKey: Uint8Array,
         rootKey: Uint8Array,
         name: string,
-        signer: HybridSigningKey,
-    ): Promise<AreaRootWire> {
+    ): Promise<{ root: AreaRootWire; halves?: RequestHalves }> {
         const node = await newId('node', workspaceId);
         const keyEnvelope = await wrapNodeKey(rootKey, areaKey, {
             workspaceId,
@@ -2852,22 +2855,25 @@ export function createGroupSession(host: GroupHost) {
             nodeId: node.id,
             metadataVersion: 1,
         });
-        const signature = await signStatement(
-            await metadataStatementAs(
-                'ordinary',
+        const { signature, halves } = await host.signRecord(
+            recordOfRow(
+                'metadata',
                 { workspaceId, nodeId: node.id, kind: 'folder', metadataVersion: 1 },
                 metadataEnvelope,
             ),
-            signer.signingKey,
         );
+        // Kept with the member list and sent again as the very same bytes, the half included.
         return {
-            id: node.id,
-            idSeed: node.seed,
-            keyEpoch: 1,
-            parentKeyEpoch: 1,
-            keyEnvelope: encode(keyEnvelope),
-            metadataEnvelope: encode(metadataEnvelope),
-            metadataSignature: encode(signature),
+            root: {
+                id: node.id,
+                idSeed: node.seed,
+                keyEpoch: 1,
+                parentKeyEpoch: 1,
+                keyEnvelope: encode(keyEnvelope),
+                metadataEnvelope: encode(metadataEnvelope),
+                metadataSignature: signature,
+            },
+            ...(halves ? { halves } : {}),
         };
     }
 
@@ -2983,13 +2989,7 @@ export function createGroupSession(host: GroupHost) {
                 },
                 { chain, areaIdSeed: area.seed, granteeKemPublicKey: kem, granter: signer },
             );
-            const rootWire = await newRoot(
-                area.id,
-                areaKey,
-                rootKey,
-                input.areaName ?? 'Family',
-                signer,
-            );
+            const made = await newRoot(area.id, areaKey, rootKey, input.areaName ?? 'Family');
             const selfGrant = await grantAreaKey(
                 areaKey,
                 root,
@@ -3023,7 +3023,7 @@ export function createGroupSession(host: GroupHost) {
                     area: {
                         workspaceId: area.id,
                         idSeed: area.seed,
-                        root: rootWire,
+                        ...made,
                         grant: { envelope: encode(grant) },
                         selfGrant,
                     },
@@ -4421,13 +4421,7 @@ export function createGroupSession(host: GroupHost) {
             body.area = {
                 workspaceId,
                 idSeed,
-                root: await newRoot(
-                    workspaceId,
-                    key,
-                    secrets.rootKeys.get(workspaceId)!,
-                    name,
-                    host.hybridKeys(),
-                ),
+                ...(await newRoot(workspaceId, key, secrets.rootKeys.get(workspaceId)!, name)),
                 selfGrant: await selfGrantOf(chain.groupId, workspaceId, key, 1),
             };
         }
