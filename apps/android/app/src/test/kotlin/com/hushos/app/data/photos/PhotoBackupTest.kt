@@ -61,6 +61,11 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import android.app.NotificationManager
+import com.hushos.app.ui.photos.BackupMark
+import com.hushos.app.ui.photos.BackupReason
+import com.hushos.app.ui.photos.BackupWords
+import com.hushos.app.ui.photos.backupStatus
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.shadows.ShadowNetworkInfo
@@ -110,6 +115,7 @@ class PhotoBackupTest {
     @After
     fun close() {
         Resumable.pause = Thread::sleep
+        Reservations.now = System::currentTimeMillis
         server.close()
         assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
     }
@@ -119,7 +125,10 @@ class PhotoBackupTest {
         storage.entries["$FOLDER/$name.jpg"] = PickedFolderTest.Storage.Entry(FOLDER, "image/jpeg", "photo $name", "photo $name".length.toLong(), day)
     }
     private fun pass(vaultFor: (Boolean) -> Vault? = { Vault(app, vault.api) }, checkStop: () -> Unit = {}) = PhotoBackup.run(app, { ThisPhone(app, choice = it) }, vaultFor, checkStop)
-    private fun jobs() = WorkManager.getInstance(app).getWorkInfosByTag(PhotoBackup.TAG).get().filterNot { it.state.isFinished }
+    private fun jobs() = WorkManager.getInstance(app).getWorkInfosByTag(PhotoBackup.TAG).get().filterNot { it.state.isFinished || PhotoBackupWeek::class.java.name in it.tags }
+    private fun week() = WorkManager.getInstance(app).getWorkInfosByTag(PhotoBackupWeek::class.java.name).get().singleOrNull { !it.state.isFinished }
+    /* The week's job that is for `due`, as Android runs it. */
+    private suspend fun weekOver(due: Long?) = TestListenableWorkerBuilder<PhotoBackupWeek>(app).setInputData(FamilyWalkWork.sessionKey(Shared.session(app)!!).let { if (due == null) workDataOf(PhotoBackup.SESSION to it) else workDataOf(PhotoBackup.SESSION to it, PhotoBackup.DUE to due) }).build().doWork()
     private fun job() = TestListenableWorkerBuilder<PhotoBackupWorker>(app).setInputData(workDataOf(PhotoBackup.SESSION to FamilyWalkWork.sessionKey(Shared.session(app)!!))).build()
     private fun there() = Vault(app, vault.api).also { it.listChildren(server.root) }.listChildren(camera).map { it.name }.toSet()
 
@@ -203,7 +212,7 @@ class PhotoBackupTest {
         // One the person said yes to is left out for now, while its app fetches it anew, and so is one she wasn't asked about yet.
         list.mayBeThere(target, "partly", listOf(AskedPhoto(PhotoRef("6"), "print"), AskedPhoto(PhotoRef("10"), "print")), emptyList())
         list.anyway(target, listOf(AskedPhoto(PhotoRef("6"), "print")))
-        BackupWatch(list, target, "partly", { "1" }, { it.id == "6" }).run {
+        BackupWatch(list, target, "partly", { "1" }, { listOf(PhotoRef("6")) }).run {
             listed(listOf(photo("3"), photo("6")))
             listed(listOf(photo("3")))
             assertEquals("a run cut off here", 2, list.found(target, listOf("partly"))!!.seen.photos)
@@ -211,6 +220,11 @@ class PhotoBackupTest {
             ended(BackupEnds.Through)
         }
         assertEquals(mapOf(BackupStands.IN_HUSHOS to 1, BackupStands.WAITS to 1), list.found(target, listOf("partly"))!!.seen.counts)
+        // So is one that was there as backup was turned on and has to be compared: that isn't all.
+        list.keepOlder(target, listOf(PhotoRef("7"), PhotoRef("11")), off = false)
+        BackupWatch(list, target, "older", { "1" }, { listOf(PhotoRef("7")) }).run { listed(listOf(photo("3"))); told(mapOf(PhotoRef("3") to BackupStands.IN_HUSHOS)); ended(BackupEnds.Through) }
+        assertEquals(BackupSays.Checking(1, 2), list.found(target, listOf("older"))!!.seen.says(0))
+        list.notOlder(target, listOf(PhotoRef("7"), PhotoRef("11")))
         // A large video of another folder is on its way.
         list.wait(BackupSent("mine", server.workspace, camera, Copy("n", "v"), emptyList(), null, "sealed", source = "src", large = LargeSent("parts", PhotoRef("5"), "", null, false, 1, "src")))
         assertNull(list.found(target, listOf("partly"))!!.large)
@@ -244,8 +258,8 @@ class PhotoBackupTest {
     }
 
     /*
-     * A folder is picked, and one inside it, whose app may give its folders any ids. Fails if its photos are counted or sent twice,
-     * or if they are left out once the one inside is taken off the list.
+     * A folder picked inside another one is read by itself, whatever ids its app gives. Taken off the list it stays out of
+     * the outer one, until it is picked again or the outer one anew.
      */
     @Test
     fun aFolderInsideAnotherCountsOnce() {
@@ -262,10 +276,23 @@ class PhotoBackupTest {
         assertTrue(Shared.writePhotoBackup(app, server.userId, BackupChoice(listOf(trip, tree), true)))
         assertEquals(PhotoBackup.Outcome.DONE, pass())
         assertEquals(Triple(setOf("one.jpg", "trip.jpg"), 2, 2), Triple(there(), puts, photos()))
-        choose(true)
-        storage.entries["late.jpg"] = PickedFolderTest.Storage.Entry("42", "image/jpeg", "of the trip too", 15, 3)
+        fun change(to: (BackupChoice) -> BackupChoice) = assertTrue(Shared.writePhotoBackup(app, server.userId, to(Shared.photoBackup(app, server.userId)!!)))
+        fun late(name: String, day: Long) { storage.entries["$name.jpg"] = PickedFolderTest.Storage.Entry("42", "image/jpeg", "of the trip, $name", 13L + name.length, day) }
+        change { it.without(trip) }
+        late("late", 3)
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
+        assertEquals(Triple(setOf("one.jpg", "trip.jpg"), 2, 1), Triple(there(), puts, photos()))
+        assertEquals("in the record too", Shared.photoBackup(app, server.userId), BackupChoice.from(Shared.photoBackup(app, server.userId)!!.record()))
+        change { it.with(trip) }
         assertEquals(PhotoBackup.Outcome.DONE, pass())
         assertEquals(Triple(setOf("one.jpg", "trip.jpg", "late.jpg"), 3, 3), Triple(there(), puts, photos()))
+        val other = DocumentsContract.buildTreeDocumentUri("photos.test", "other")
+        assertEquals("picked again, and another in its place since", setOf("other"), BackupChoice(listOf(tree, trip), true).without(trip).with(trip).with(other, inPlaceOf = trip).besides(tree))
+        change { it.without(trip).with(other).without(tree).with(tree) }
+        late("later", 4)
+        storage.entries["other"] = PickedFolderTest.Storage.Entry(null, Document.MIME_TYPE_DIR, "", null, 1)
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
+        assertEquals("all that is in it was picked anew", setOf("one.jpg", "trip.jpg", "late.jpg", "later.jpg"), there())
     }
 
     /* Two passes over a picked folder. Fails if a photo is left out, or if the second pass, with a vault of its own, sends one again. */
@@ -316,6 +343,204 @@ class PhotoBackupTest {
         assertEquals(done.last, found()!!.seen.last)
     }
 
+    /*
+     * A photo the person deleted for good in HushOS, and that is still on the phone, is said beside those that are backed up
+     * and stays unsent, until it is gone from the phone too or was edited.
+     */
+    @Test
+    fun whatThePersonDeletedIsSaidAndNotSent() {
+        val target = PhotoTarget(server.workspace, camera, open = false)
+        fun list() = PhotoList(app, vault.mirror, server.userId)
+        val from = PickedFolder(app.contentResolver, tree, list()::keyed)
+        fun card() = BackupWords.card(backupStatus(list().found(target, listOf(from.source))!!, "Summer") { "" }!!)
+        for (one in 1L..3L) take("$one", one)
+        pass()
+        val before = puts
+        val gone = from.photos {}.first { it.name == "1.jpg" }.photo
+        list().change(target, gone, PickedFolder.ERA) { it!!.copy(sent = it.sent.copy(lost = PhotoLoss.DELETED)) }
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
+        assertEquals(before, puts)
+        assertEquals(listOf("2 of 3 backed up", "1 deleted in HushOS", emptyList<BackupReason>()), card().run { listOf(title, line, reasons) })
+        assertEquals("nothing is wrong", BackupMark.DONE, card().mark)
+        storage.entries["$FOLDER/1.jpg"] = PickedFolderTest.Storage.Entry(FOLDER, "image/jpeg", "edited", 6, 9)
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
+        assertEquals("Backed up" to before + 1, card().title to puts)
+        list().change(target, gone, PickedFolder.ERA) { it!!.copy(sent = it.sent.copy(lost = PhotoLoss.DELETED)) }
+        storage.entries.remove("$FOLDER/1.jpg")
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
+        assertEquals("Backed up", card().title)
+    }
+
+    /*
+     * "Backed up" is said by a run that listed the photos after the person last took in more, and by no other; the pass
+     * looks again until one did.
+     */
+    @Test
+    fun aRunThatBeganBeforeDoesntSpeakForWhatCameSince() {
+        val target = PhotoTarget(server.workspace, camera, open = false)
+        val list = PhotoList(app, vault.mirror, server.userId)
+        fun says() = list.found(target, listOf("src"))!!.says()
+        val all = listOf(PickedPhoto(PhotoRef("1"), "1.jpg", "image/jpeg", 10, 1))
+        fun run(meanwhile: () -> Unit = {}) = BackupWatch(list, target, "src", { "1" }).run {
+            lists(); listed(all); meanwhile(); told(mapOf(PhotoRef("1") to BackupStands.IN_HUSHOS)); ended(BackupEnds.Through)
+        }
+        run()
+        assertTrue(says() is BackupSays.Done)
+        run(list::looksAnew)
+        assertEquals(BackupSays.Going(1, 1), says())
+        run()
+        assertTrue(says() is BackupSays.Done)
+        list.looksAnew()
+        assertEquals("before any run", BackupSays.Going(1, 1), says())
+        take("one", 1)
+        onPut = list::looksAnew
+        assertEquals(PhotoBackup.Outcome.RETRY, pass())
+        onPut = {}
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
+    }
+
+    /*
+     * The same account signs in again, which ends its old session's jobs. Fails if the week that was running is forgotten with them,
+     * if it begins anew, or if it is said again at each start of the app once it was.
+     */
+    @Test
+    fun aWeekGoesOnInTheNextSession() = runBlocking {
+        val day = 24 * 60 * 60_000L
+        val began = System.currentTimeMillis()
+        Reservations.now = { began }
+        take("one", 1)
+        pass()
+        val old = Shared.session(app)!!
+        Reservations.now = { began + 3 * day }
+        Shared.writeSession(app, Shared.Session(old.origin, "another token", old.userId, old.email))
+        PhotoBackup.over(app, FamilyWalkWork.sessionKey(old))
+        assertNull(week())
+        PhotoBackup.follow(app)
+        assertEquals(4 * day, week()!!.initialDelayMillis)
+        weekOver(Shared.photoWeek(app, old.userId))
+        PhotoBackup.over(app, FamilyWalkWork.sessionKey(Shared.session(app)!!))
+        PhotoBackup.follow(app)
+        assertNull("said already", week())
+    }
+
+    /*
+     * A pass got to its end as its session did, and somebody is signed in again. Fails if it takes down what that one was shown,
+     * or sets a week for them.
+     */
+    @Test
+    fun whatAPassSetsIsForItsOwnSession() {
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val old = Shared.session(app)!!
+        Shared.writeSession(app, Shared.Session(old.origin, "another token", old.userId, old.email))
+        BackupNotices.week(app)
+        PhotoBackup.wentThrough(app, old)
+        assertNull(week())
+        assertNull(Shared.photoWeek(app, old.userId))
+        assertEquals(1, shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications.size)
+        // The wipe came, and the same session's words are there still: as it is under way.
+        val now = Shared.session(app)!!
+        Reservations.wipe(app.filesDir)
+        PhotoBackup.wentThrough(app, now)
+        assertNull(week())
+        assertNull(Shared.photoWeek(app, old.userId))
+    }
+
+    /*
+     * Android runs the week's job late, and a pass got to its end just before. Fails if the person is told that nothing was backed
+     * up for a week, or if the new week is forgotten.
+     */
+    @Test
+    fun aWeekThatBeganAnewIsNotOver() = runBlocking {
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val day = 24 * 60 * 60_000L
+        val began = System.currentTimeMillis()
+        Reservations.now = { began }
+        take("one", 1)
+        pass()
+        val old = Shared.photoWeek(app, server.userId)!!
+        Reservations.now = { began + 7 * day }
+        pass()
+        weekOver(old)
+        assertEquals(0, shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications.size)
+        assertEquals(began + 14 * day, Shared.photoWeek(app, server.userId))
+        assertEquals(7 * day, week()!!.initialDelayMillis)
+    }
+
+    /*
+     * The phone's store doesn't answer as the account signs in again, and later doesn't take what it is given. Fails if the week is
+     * forgotten by that, or if a pass that couldn't set the new one is taken for done: the old one would be said after it.
+     */
+    @Test
+    fun aStoreThatFailsForgetsNoWeek() = runBlocking {
+        val day = 24 * 60 * 60_000L
+        val began = System.currentTimeMillis()
+        Reservations.now = { began }
+        take("one", 1)
+        pass()
+        val opened = Shared::class.java.getDeclaredField("opened").apply { isAccessible = true }
+        val store = opened.get(null) as SharedPreferences
+        PhotoBackup.over(app, FamilyWalkWork.sessionKey(Shared.session(app)!!))
+        Reservations.now = { began + 3 * day }
+        try {
+            opened.set(null, object : SharedPreferences by store {
+                override fun getString(key: String?, other: String?) = if (key == "photo-backup-week") throw SecurityException("busy") else store.getString(key, other)
+            })
+            PhotoBackup.follow(app)
+            assertEquals(0L, week()?.initialDelayMillis)
+            assertEquals(ListenableWorker.Result.retry(), weekOver(null))
+            opened.set(null, store)
+            PhotoBackup.over(app, FamilyWalkWork.sessionKey(Shared.session(app)!!))
+            assertEquals(ListenableWorker.Result.success(), weekOver(null))
+            assertEquals(4 * day, week()!!.initialDelayMillis)
+
+            opened.set(null, object : SharedPreferences by store {
+                // As Android's own: it says what it was told, whether the disk has it or not.
+                override fun edit(): SharedPreferences.Editor = store.edit().let { its ->
+                    object : SharedPreferences.Editor by its {
+                        private var fails = false
+                        override fun putString(key: String?, value: String?) = apply { fails = fails || key == "photo-backup-week"; its.putString(key, value) }
+                        override fun remove(key: String?) = apply { its.remove(key) }
+                        override fun commit() = its.commit() && !fails
+                    }
+                }
+            })
+            assertEquals(PhotoBackup.Outcome.RETRY, pass())
+            assertEquals(began + 7 * day, Shared.photoWeek(app, server.userId))
+        } finally { opened.set(null, store) }
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
+        assertEquals(began + 10 * day, Shared.photoWeek(app, server.userId))
+    }
+
+    /*
+     * A week without a pass that got to its end is said once, while backup is on. A pass that waits for Wi-Fi moves nothing.
+     */
+    @Test
+    fun aWeekWithoutBackupIsSaid() = runBlocking {
+        fun said() = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications.map { it.extras.getString("android.title") }
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        take("one", 1)
+        assertNull(week())
+        pass()
+        val first = week()!!
+        assertEquals(7L * 24 * 60 * 60_000, first.initialDelayMillis)
+        assertTrue("on a pass that got to its end", run { pass(); week()!!.id != first.id })
+        val still = week()!!.id
+        choose(false)
+        shadowOf(app.getSystemService(ConnectivityManager::class.java)).setActiveNetworkInfo(null)
+        pass()
+        assertEquals(still, week()!!.id)
+        val due = Shared.photoWeek(app, server.userId)
+        weekOver(due)
+        assertEquals(listOf("Photos haven’t been backed up for a week"), said())
+        BackupNotices.clear(app)
+        assertTrue(Shared.writePhotoBackup(app, server.userId, null))
+        assertTrue(Shared.writePhotoWeek(app, server.userId, due))
+        weekOver(due)
+        assertEquals(emptyList<String>(), said())
+        PhotoBackup.follow(app)
+        assertNull("off", week())
+    }
+
     /* Videos are off. Fails if a new one goes, or if one that is in HushOS already is counted as gone. */
     @Test
     fun withoutVideosOnlyThePhotosGo() {
@@ -327,6 +552,35 @@ class PhotoBackupTest {
         val all = listOf(PickedPhoto(there, "a.mp4", "video/mp4", 1, 1), PickedPhoto(new, "b.mp4", "video/mp4", 1, 1), PickedPhoto(PhotoRef("photo"), "c.jpg", "image/jpeg", 1, 1))
         assertEquals(listOf(there, PhotoRef("photo")), list.wanted(target, all, videos = false).map { it.photo })
         assertEquals(all, list.wanted(target, all, videos = true))
+    }
+
+    /*
+     * Videos are off, and some were on the phone as backup was turned on again, or had a yes. Fails if the screen waits for them
+     * for ever, or if it calls all backed up while one that is still being copied has to be compared.
+     */
+    @Test
+    fun whatIsLeftOutIsNotWaitedFor() {
+        val list = PhotoList(app, vault.mirror, server.userId)
+        val target = PhotoTarget(server.workspace, camera, open = false)
+        assertTrue(Shared.writePhotoBackup(app, server.userId, BackupChoice(listOf(tree), mobileData = true, videos = false)))
+        take("one", 1)
+        for (name in listOf("a", "b")) storage.entries["$FOLDER/$name.mp4"] = PickedFolderTest.Storage.Entry(FOLDER, "video/mp4", "clip $name", 6, 1)
+        val from = PickedFolder(app.contentResolver, tree, list::keyed)
+        val (a, b) = from.photos {}.filter { it.isVideo }.map { it.photo }
+        list.keepOlder(target, listOf(a), off = false)
+        list.mayBeThere(target, from.source, listOf(AskedPhoto(b, "print")), emptyList())
+        list.anyway(target, listOf(AskedPhoto(b, "print")))
+        fun says() = list.found(target, listOf(from.source))!!.says()
+        BackupWatch(list, target, from).listed(list.wanted(target, from.photos {}, videos = false))
+        assertEquals("one to send, and nothing else", BackupSays.Going(0, 1), says())
+        pass()
+        assertTrue("${says()}", says() is BackupSays.Done)
+        // On its way to the phone still, and nobody knows what it will be.
+        storage.entries["$FOLDER/late.jpg"] = PickedFolderTest.Storage.Entry(FOLDER, "image/jpeg", "late", 4, 1, partial = true)
+        from.photos {}
+        list.keepOlder(target, from.unlisted, off = false)
+        pass()
+        assertEquals(BackupSays.Checking(1, 2), says())
     }
 
     /* The person takes mobile data back, or the folder off the list, while a pass goes on. Fails if anything of the next batch is still sent. */
@@ -348,6 +602,68 @@ class PhotoBackupTest {
         // Nothing was there to let go of as it was turned off, and now something is.
         assertTrue(PhotoList.anyWaiting(app))
         assertEquals("nobody tells the server", 1, jobs().size)
+    }
+
+    /* A start of the app asks Android for the hourly run of a backup that is on. */
+    @Test
+    @Config(application = com.hushos.app.HushOSApplication::class)
+    fun aStartOfTheAppHasItRunEveryHour() {
+        assertEquals(0, jobs().size)
+        (app as com.hushos.app.HushOSApplication).onCreate()
+        val until = System.currentTimeMillis() + 20_000
+        while (jobs().isEmpty() && System.currentTimeMillis() < until) Thread.sleep(20)
+        assertEquals(1, jobs().size)
+    }
+
+    /* With backup turned off, a photo whose begin got no answer is let go of at the server, once. */
+    @Test
+    fun whatWasBegunUnheardIsLetGoOfOnceTurnedOff() {
+        take("one", 1)
+        server.dropReply = { _, path -> path.endsWith("begin-batch") }
+        pass()
+        assertEquals(1, server.uploadsHeld.size)
+        server.dropReply = null
+        assertTrue(Shared.writePhotoBackup(app, server.userId, null))
+        assertTrue(PhotoList.anyWaiting(app))
+        pass()
+        assertEquals(emptySet<String>(), server.uploadsHeld)
+        assertFalse(PhotoList.anyWaiting(app))
+    }
+
+    /* Backup is off, so no hourly look comes. Fails if nobody asks again about what the server couldn't let go of, be it one whose begin got no answer, or one that waited and that no record could be made of. */
+    @Test
+    fun whatIsNotSettledBringsAnotherPassOnceTurnedOff() {
+        val routes = server.extraRoutes!!
+        var down = ""
+        server.extraRoutes = { method, path, query, body -> if (path.last() == down) 503 to JSONObject().put("message", "Down.") else routes(method, path, query, body) }
+        take("one", 1)
+        server.dropReply = { _, path -> path.endsWith("begin-batch") }
+        pass()
+        server.dropReply = null
+        assertTrue(Shared.writePhotoBackup(app, server.userId, null))
+        server.refusesInBatch = { "unavailable" }
+        assertEquals(PhotoBackup.Outcome.RETRY, pass())
+        server.refusesInBatch = { null }
+        down = "abort"
+        assertEquals(PhotoBackup.Outcome.RETRY, pass())
+        assertEquals(1, server.uploadsHeld.size)
+        down = ""
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
+        assertEquals(emptySet<String>(), server.uploadsHeld)
+
+        choose(true)
+        down = "complete-batch"
+        pass()
+        assertEquals(1, server.uploadsHeld.size)
+        assertTrue(Shared.writePhotoBackup(app, server.userId, null))
+        down = "abort"
+        // The record of uploads that the next start asks about can't be written, either.
+        val rename = Reservations.rename
+        Reservations.rename = { _, _ -> false }
+        try { assertEquals(PhotoBackup.Outcome.RETRY, pass()) } finally { Reservations.rename = rename }
+        down = ""
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
+        assertEquals(emptySet<String>(), server.uploadsHeld)
     }
 
     /*

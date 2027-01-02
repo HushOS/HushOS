@@ -75,6 +75,8 @@ class Backup internal constructor(private val vault: Vault) {
         if (reading.state() == BackupState.READY && own(reading) != null) {
             write { listOfNotNull(own(it)) }
             reading = read()
+            // That write didn't get through: a question now would be about a record this phone has no part in.
+            if (reading.state() == BackupState.READY && own(reading) != null) throw BackupUntold()
         }
         val met = reading.state() == BackupState.READY && reading.mark()?.agreed != true
         val others = if (met) entry(reading)?.to.orEmpty().filter { place -> wanted.none { it.place == place } }.map { BackupSpot(it) } else emptyList()
@@ -289,7 +291,7 @@ class Backup internal constructor(private val vault: Vault) {
             val document = write.document
             if (document == null) {
                 // Nothing to send, so its mark counts at once.
-                write.mark?.let { keepWrite(it, null) }
+                write.mark?.let(::keepWrite)
                 if (state != BackupState.READY && state != BackupState.NEW) return BackupSaved.Wait(state)
                 chosen()
                 return BackupSaved.Saved
@@ -303,20 +305,17 @@ class Backup internal constructor(private val vault: Vault) {
                 return@repeat
             }
             // Only now that the server took it: kept after a stale one, it would say the person agreed to a record that was never written.
-            write.mark?.let { keepWrite(it, document) }
+            write.mark?.let(::keepWrite)
             chosen()
             return BackupSaved.Saved
         }
         return BackupSaved.AskAgain
     }
 
-    /* The mark of a write, and this phone's entry as it was written: read back from the document, as any device will. */
-    private fun keepWrite(mark: BackupMark, document: String?): Unit = synchronized(KEEPING) {
+    /* The mark of a write. Its name and its folders this phone keeps by the person's own choice (`chosen`) or by what it reads, and by no other write. */
+    private fun keepWrite(mark: BackupMark): Unit = synchronized(KEEPING) {
         val kept = kept()
-        if (!BackupKept.follows(kept.mark, mark)) return
-        if (document == null) return keep(kept.copy(mark = mark))
-        val entry = entry(backupRecordRead(BackupRow.Served(mark.version, document, null), null, me()))
-        keep(kept.copy(mark = mark, name = entry?.name, to = entry?.to.orEmpty()))
+        if (BackupKept.follows(kept.mark, mark)) keep(kept.copy(mark = mark))
     }
 
     // What this phone keeps.
@@ -396,7 +395,10 @@ class Backup internal constructor(private val vault: Vault) {
             // One that is above it on this phone alone, and there no more, has none.
             if (id in path) throw gone
         }
-        return FolderSharing(path, known, shares, links, noted(space), vault.familyOf(space))
+        val noted = noted(space)
+        // Where they can't be read, somebody only this phone's list has is somebody.
+        val contacts = try { vault.settingsToLook().first.contacts.values.associate { it.userId.lowercase() to it.email } } catch (error: Exception) { error.rethrowIfCancelled(); emptyMap() }
+        return FolderSharing(path, known, shares, links, noted, vault.familyOf(space), contacts)
     }
 
     /* The folders above `id` by this phone's own copy of the tree. */
@@ -416,7 +418,7 @@ class Backup internal constructor(private val vault: Vault) {
             val ws = space.lowercase()
             val group = vault.familyOf(ws) ?: throw BackupUntold()
             val user = vault.familyUserIdOrNull() ?: throw BackupUntold()
-            val read = vault.readToldList(ws, vault.familySharesDoc(ws) { vault.families.servedRosters(group) }) { vault.familyShares.read(user, ws).mark }
+            val read = vault.readToldList(ws, vault.familySharesDoc(ws) { vault.families.servedRosters(group) }) { vault.familyShares.read(user, ws) }
             vault.familyShares.keepMark(user, ws, read.checked.mark)
             return read.checked.list?.entries.orEmpty().map { FolderSharing.Noted(it.nodeId, it.grantee) }
         }

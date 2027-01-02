@@ -5,6 +5,7 @@ import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.BatchRefusal
 import com.hushos.app.data.drive.BatchUnsupported
 import com.hushos.app.data.drive.Covered
+import com.hushos.app.data.drive.FilesWaiting
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
@@ -1954,7 +1955,7 @@ class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJourna
                         error is ApiError && error.held -> SaveItemFate.HELD
                         error is NotFound || (error is ApiError && error.status == 403) -> SaveItemFate.DENIED
                         // Files sent through a link wait in it, more than this run made: in the Trash for good too.
-                        error is ApiError && error.code == "files-waiting" -> SaveItemFate.CHANGED
+                        error is ApiError && error.code == FilesWaiting.CODE -> SaveItemFate.CHANGED
                         else -> throw error
                     }
                     waiting.forEach { fates[it] = fate }

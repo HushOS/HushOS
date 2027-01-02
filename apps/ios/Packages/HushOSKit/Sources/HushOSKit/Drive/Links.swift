@@ -242,15 +242,13 @@ extension Vault {
         let workspaceId = item.node.workspaceId
         try await requireFamilySharing(workspaceId)
         // All that can fail comes before the link is made: after it, only the list is left, and that is said as unlisted.
-        let (link, record, url, grantee) = try await writing { () async throws -> (LinkView, SignedShareRecord, URL, String) in
+        let (link, url, toList) = try await writing { () async throws -> (LinkView, URL, FamilyToList) in
             guard try await familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
             let made = try mint(.link, in: workspaceId)
             let record = try areaLedger.familyShareRecord(workspaceId: workspaceId, nodeId: item.id, grantee: .link(linkId: made.id), role: .viewer, granter: try await listedKeys(workspaceId))
             let nodeKey = try await writableKey(of: item)
             let ctx = LinkContext(workspaceId: workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, linkId: made.id)
             let created = try linkCreate(ctx: ctx, nodeKey: nodeKey, password: password)
-            var body = Self.linkBody(ctx, seed: made.seed, created: created, expiresAt: expiresAt)
-            body["record"] = Self.wire(record)
             let grantee = try linkGrantee(linkId: made.id)
             guard let url = URL(string: try linkUrl(origin: session.origin, token: created.token, secret: created.secret)) else {
                 throw DriveAPIError.server(500, "Bad link URL")
@@ -259,15 +257,18 @@ extension Vault {
             // The last moment a stop can still mean nothing was granted, as in My files.
             try Task.checkCancellation()
             let kept = DriveAPI.Dispatch()
-            let link: LinkView
             do {
-                link = try await sendLink(of: item, versionId: expectedVersionId, body: body, kept: kept)
+                let (link, toList) = try await grantInFamily(record, in: workspaceId, nodeId: item.id, grantee: grantee, kept: kept) {
+                    var body = Self.linkBody(ctx, seed: made.seed, created: created, expiresAt: expiresAt)
+                    body["record"] = Self.wire(record)
+                    return try await sendLink(of: item, versionId: expectedVersionId, body: body, kept: kept)
+                }
+                return (link, url, toList)
             } catch {
                 throw Self.unmade(error, kept, heldTo: expectedVersionId)
             }
-            return (link, record, url, grantee)
         }
-        try await listMade(record, in: workspaceId, nodeId: item.id, grantee: grantee)
+        try await listMade(toList)
         return (link, url)
     }
 
@@ -334,6 +335,12 @@ public actor LinkVault {
     public let token: String
     private let secret: String
     private var link: OpenedLink?
+    /* The one that opened it last, in memory for as long as somebody looks at the link: one for every opening of it (`anew`). */
+    private let typed: Typed
+    private actor Typed {
+        private(set) var password: String?
+        func opened(with password: String?) { self.password = password }
+    }
     private var nodeKeys: [String: Data] = [:]
     private var opened: [String: Opened] = [:]
 
@@ -344,7 +351,27 @@ public actor LinkVault {
         self.api = api
         token = parts.token
         secret = parts.secret
+        typed = Typed()
     }
+
+    private init(as other: LinkVault) { (api, token, secret, typed) = (other.api, other.token, other.secret, other.typed) }
+
+    /*
+     * The link asked for and opened anew, its rows and keys as they are now, in a vault of its own: this one goes on for who
+     * still reads from it. Without a root, the link wants a password that this one doesn't have.
+     */
+    public func anew() async throws -> (vault: LinkVault, root: Opened?) {
+        let vault = LinkVault(as: self), fetched = try await vault.load(), locked = fetched.link.hasPassword
+        // Sealed as it was: the key is the one worked out of the password before.
+        if let link, link.node.id == fetched.node.id, link.link.linkEnvelope == fetched.link.linkEnvelope, let key = nodeKeys[fetched.node.id] {
+            return (vault, try await vault.open(fetched.node, key: key))
+        }
+        let password = await typed.password
+        if locked, password == nil { return (vault, nil) }
+        do { return (vault, try await vault.open(password: locked ? password : nil)) } catch where locked && !(error is LinkItemUnreadable) { return (vault, nil) }
+    }
+
+    public func item(_ id: String) -> Opened? { opened[id] }
 
     /* Whether the link wants a password; fetches the link once. */
     public func needsPassword() async throws -> Bool {
@@ -377,7 +404,12 @@ public actor LinkVault {
             ctx: ctx, envelope: try base64urlDecode(value: fetched.link.linkEnvelope), secret: try base64urlDecode(value: secret),
             password: password, salt: try base64urlDecode(value: fetched.link.linkSalt)
         )
-        let node = fetched.node
+        let root = try open(fetched.node, key: key)
+        await typed.opened(with: password)
+        return root
+    }
+
+    private func open(_ node: NodeView, key: Data) throws -> Opened {
         let metadata: NodeMetadata
         do {
             metadata = try metadataOpen(
@@ -419,6 +451,8 @@ public actor LinkVault {
         var found = FolderContents()
         repeat {
             let page = try await api.linkChildren(token: token, nodeId: folderId, after: after)
+            // The way down to it from the linked item, when the link was opened anew (`anew`).
+            for row in page.ancestors + [page.folder] where nodeKeys[row.id] == nil { _ = try open(row) }
             for child in page.children {
                 do { found.items.append(try open(child)) } catch where Damage.explains(error) { found.unreadable.append(UnreadableItem(child)) }
             }

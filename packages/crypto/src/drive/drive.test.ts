@@ -465,7 +465,7 @@ describe('suite 2 framing (read, never written)', () => {
         // Suites 1 and 2 cover the file alone; an unknown suite is refused rather than guessed.
         expect(contentLength(1, 1000, 0)).toBe(1000);
         expect(contentLength(S2, 1000, 3000)).toBe(1000);
-        expect(() => contentLength(4, 1000, 0)).toThrow(CryptoError);
+        expect(() => contentLength(5, 1000, 0)).toThrow('Update HushOS');
     });
 
     test('chunk nonces differ by index in the trailing counter', () => {

@@ -48,6 +48,9 @@ pub enum PhotoLoss {
     /// Gone from where others can change things, or no longer the photo that was sent: somebody deleted
     /// it, took it away or put other bytes over it. Not sent again by itself.
     LostThere,
+    /// Deleted for good by the person, where nobody else can change anything: HushOS has it no more. Not sent
+    /// again, and nothing went wrong, but it isn't backed up.
+    Deleted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -218,9 +221,11 @@ pub fn photo_compare(listed: Option<PhotoSent>, read: PhotoRead, matched: bool) 
     goes(PhotoStep::Edited, now)
 }
 
-/// What was sent and is lost stays said when the row goes on to other bytes.
+/// What was sent and is lost stays said when the row goes on to other bytes. Not what the person deleted: the photo as
+/// it is now is all they have of it.
 fn owe(owed: &mut Vec<PhotoOwed>, sent: &PhotoSent) {
-    if let (Some(loss), Some(lost)) = (sent.lost, &sent.fingerprint) {
+    let lost = sent.lost.filter(|&loss| loss != PhotoLoss::Deleted);
+    if let (Some(loss), Some(lost)) = (lost, &sent.fingerprint) {
         owed.retain(|owed| owed.fingerprint != *lost);
         owed.push(PhotoOwed { fingerprint: lost.clone(), loss });
     }
@@ -395,8 +400,9 @@ pub struct PhotoStands {
 /// };
 /// // Somebody emptied the Trash of a folder others can open, or closed the folder to this person.
 /// assert_eq!(lost("gone", None, true), Some(Some(PhotoLoss::LostThere)));
-/// // Where nobody else can change anything it was the person.
-/// assert_eq!(lost("gone", None, false), Some(None));
+/// // Where nobody else can change anything it was the person. In the Trash it is still there.
+/// assert_eq!(lost("gone", None, false), Some(Some(PhotoLoss::Deleted)));
+/// assert_eq!(lost("trashed", None, false), Some(None));
 /// // Its stored file is lost: sent again only to the folder it is still in, and nobody knows that yet.
 /// assert_eq!(lost("missing", None, false), None);
 /// let there = PhotoStands { in_folder: true, same_version: true, own_version: true };
@@ -420,22 +426,24 @@ pub fn photo_checked(
         "set-aside" => Some(PhotoLoss::NotBackedUp),
         // Gone: the Trash was emptied since, it was moved out of a folder shared with this person, or that was closed to them.
         "trashed" | "gone" if shared => Some(PhotoLoss::LostThere),
+        // One that HushOS lost first goes up again all the same.
+        "gone" => still_lost(&sent).or(Some(PhotoLoss::Deleted)),
         "replaced" => match file? {
             PhotoStands { same_version: true, .. } => return None,
             // The version before is deleted after 30 days, so what was sent is as good as gone.
             PhotoStands { own_version: false, .. } => Some(PhotoLoss::LostThere),
             // Backup replaces nothing, so it was the person.
-            _ => still_missing(&sent),
+            _ => still_lost(&sent),
         },
         // `there` also where it was moved: the server says so only to somebody who can still open it. In the Trash it
         // was the person who threw it away.
         "there" | "trashed" => None,
-        _ => still_missing(&sent),
+        _ => still_lost(&sent),
     };
     Some(PhotoSent { lost, ..sent })
 }
 
-/// It was found lost, and nothing says that it is back: it goes up again all the same.
-fn still_missing(sent: &PhotoSent) -> Option<PhotoLoss> {
-    sent.lost.filter(|&loss| loss == PhotoLoss::Missing)
+/// It was found lost or deleted, and nothing says that it is back: one that is missing goes up again all the same.
+fn still_lost(sent: &PhotoSent) -> Option<PhotoLoss> {
+    sent.lost.filter(|loss| matches!(loss, PhotoLoss::Missing | PhotoLoss::Deleted))
 }

@@ -355,6 +355,19 @@ public actor FamilySync: FamilyJudge {
         Set(try await api.spaces().filter { $0.space.kind == "group" && $0.space.groupId?.lowercased() == groupId.lowercased() }
             .flatMap(\.areas).map { $0.workspaceId.lowercased() })
     }
+
+    /* The folders that stay when this account goes: of every family somebody else is in too. None on a server without families. */
+    public func sharedFolderWorkspaces() async throws -> Set<String> {
+        let spaces: [SpaceList.Entry]
+        do { spaces = try await api.spaces() } catch let error as GroupsAPIError where error.status == 501 { return [] }
+        var out: Set<String> = []
+        for (groupId, entries) in Dictionary(grouping: spaces.filter { $0.space.kind == "group" }, by: { $0.space.groupId?.lowercased() }) {
+            guard let groupId, try await api.group(groupId).members.filter({ $0.state == "active" }).count > 1 else { continue }
+            out.formUnion(entries.flatMap(\.areas).map { $0.workspaceId.lowercased() })
+        }
+        return out
+    }
+
     /* Chain calls this sync saw land: each makes a pass's folder listing from before it stale. */
     var landings: UInt64 = 0
     /* By run: the folder's change number when only a newer version of the app could finish it (`leftForUpdate`). */
@@ -969,6 +982,7 @@ public actor FamilySync: FamilyJudge {
         let key = groupId.lowercased()
         standing.add(key)
         await vault.familyChecked(key, accepted: true)
+        vault.sharesPending.stands(key)
         // In it, as the server and its member list say: what goes with it next is news again.
         if !leavingNow.contains(key) { Offline.leaving(family: groupId, false) }
         guard let folders = unlisted.removeValue(forKey: key), !folders.isEmpty else { return }
@@ -1570,7 +1584,7 @@ public actor FamilySync: FamilyJudge {
         forgetCopies(areas)
         await step?("kept")
         await vault.finishKeptRemovals()
-        guard await vault.rowsGone(areas) else { throw FamilyRecords.RecordsError.busy }
+        guard await vault.rowsGone(areas), vault.sharesPending.end(areas, of: groupId) else { throw FamilyRecords.RecordsError.busy }
         // A manager's calls kept for the family go with it, before the record: nothing of it is sent again.
         await step?("calls")
         try records.outboxDeleteAll(userId: userId, groupId: groupId)

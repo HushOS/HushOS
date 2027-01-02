@@ -230,10 +230,11 @@ export function servedMime(node: DriveNode, kind: 'image' | 'video' | 'audio') {
 /*
  * A reader over the node's decrypted chunks. One that reads the whole file
  * (text, an image, an Office file) keeps one chunk, not four: those chunks
- * would only sit in memory beside the copy the viewer is making.
+ * would only sit in memory beside the copy the viewer is making. `asked`:
+ * a person opens the file here, rather than the page fetching it by itself.
  */
-export function openReader(node: DriveNode, wholeRead = false) {
-    return downloads.openReader(node, wholeRead ? 1 : undefined);
+export function openReader(node: DriveNode, wholeRead = false, asked = false) {
+    return downloads.openReader(node, wholeRead ? 1 : undefined, { asked });
 }
 
 export type ReadProgress = { done: number; total: number };

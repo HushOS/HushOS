@@ -38,6 +38,8 @@ extension Vault {
         if reading.state() == .ready, try keptBackupEntry(missingIn: reading) != nil {
             _ = try await writeBackup { try self.keptBackupEntry(missingIn: $0).map { [$0] } ?? [] }
             reading = try await readBackup()
+            // That write didn't get through: a question now would be about a record this phone has no part in.
+            if reading.state() == .ready, try keptBackupEntry(missingIn: reading) != nil { throw BackupUntold() }
         }
         let met = reading.state() == .ready && reading.mark()?.agreed != true
         var spots = asked
@@ -291,7 +293,7 @@ extension Vault {
             if whole, write.applied.contains(false) { return reading.state() == .ready || begins ? .askAgain : .wait(reading.state()) }
             guard let document = write.document else {
                 // Nothing to send, so its mark counts at once.
-                if let mark = write.mark { keepBackupWrite(mark, entry: nil) }
+                if let mark = write.mark { keepBackupWrite(mark) }
                 guard [.ready, .new].contains(reading.state()) else { return .wait(reading.state()) }
                 try chosen()
                 return .saved
@@ -305,23 +307,19 @@ extension Vault {
                 _ = try await api.putDocument(workspaceId: drive, kind: Self.backupKind, version: Int(write.over), envelope: base64urlEncode(bytes: envelope))
             } catch DriveAPIError.stale { continue }
             // Only now that the server took it: kept after a stale one, it would say the person agreed to a record that was never written.
-            if let mark = write.mark { keepBackupWrite(mark, entry: document) }
+            if let mark = write.mark { keepBackupWrite(mark) }
             try chosen()
             return .saved
         }
         return .askAgain
     }
 
-    /* The mark of a write, and this phone's entry as it was written: read back from the document, as any device will. */
-    private func keepBackupWrite(_ mark: BackupMark, entry document: String?) { Self.backupKeeping.withLock {
+    /* The mark of a write. Its name and its folders this phone keeps by the person's own choice (`chosen`) or by what it reads, and by no other write. */
+    private func keepBackupWrite(_ mark: BackupMark) { Self.backupKeeping.withLock {
         guard var kept = try? backupKept() else { return }
         let next = BackupKept.Mark(mark)
         guard BackupKept.follows(kept.mark, next) else { return }
         kept.mark = next
-        if let document, let me = backupDevice() {
-            let entry = backupRecordRead(row: .served(version: mark.version, document: document, age: nil), mark: nil, me: me).devices().first { $0.id == me }
-            (kept.name, kept.to) = (entry?.name, (entry?.to ?? []).map(BackupKept.Place.init))
-        }
         keepBackup(kept)
     } }
 
@@ -413,7 +411,10 @@ extension Vault {
                 links[id] = try await api.links(of: id, workspaceId: space)
             } catch DriveAPIError.notFound {}
         }
-        return FolderSharing(path: path, known: known, shares: shares, links: links, noted: try await notedSharing(space), family: familyGroup(of: space))
+        let noted = try await notedSharing(space)
+        // Where they can't be read, somebody only this phone's list has is somebody.
+        let contacts = (try? await settingsToLook().contacts.values.map { ($0.userId.lowercased(), $0.email) }) ?? []
+        return FolderSharing(path: path, known: known, shares: shares, links: links, noted: noted, family: familyGroup(of: space), contacts: Dictionary(contacts) { one, _ in one })
     }
 
     /* The folders above `id` by this phone's own copy of the tree. */

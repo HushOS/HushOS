@@ -52,7 +52,7 @@ import { SIGNED_CONTENT_SUITE } from '@hushos/crypto/content-v4';
 import { linkEnds } from '@hushos/crypto/identity-links';
 import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { SIZES } from '@hushos/crypto/sizes';
-import { mayDelete } from './deletes';
+import { mayDelete, mayMoveOut } from './deletes';
 import {
     adoptEarlier,
     clock,
@@ -2742,9 +2742,29 @@ async function samePool(tx: Tx, destination: StorageFigures, sourceWorkspaceId: 
 }
 
 /*
+ * Which of these files `userId` may not move out of the drive (mayMoveOut), as a move of each is told at
+ * begin and again at its end: for an app to ask before it reads any of them. Null for who isn't a member.
+ */
+export async function staysOnMove(input: {
+    workspaceId: string;
+    userId: string;
+    nodeIds: string[];
+}) {
+    const { workspaceId, userId, nodeIds } = input;
+    return db.transaction(
+        async (tx) => {
+            if (!(await holdsWorkspace(tx, userId, workspaceId))) return null;
+            const may = await mayMoveOut(tx, workspaceId, userId, nodeIds);
+            return nodeIds.filter((id) => !may.has(id));
+        },
+        { accessMode: 'read only' },
+    );
+}
+
+/*
  * A move's source at begin (docs/families-shared-pool.md 3.8): a file in another
  * workspace, which the mover holds as a member (never through a share) and may
- * delete, at the version they read, and not in the Trash. With the listed change
+ * delete for good, at the version they read, and not in the Trash. With the listed change
  * sequence named, nothing at all has been done to it since (a rename or a move keeps
  * its version): completion deletes it, so it must be where the mover saw it. Anything
  * that changed is `move-stale`, as at completion. The destination must be the mover's
@@ -2755,7 +2775,10 @@ async function samePool(tx: Tx, destination: StorageFigures, sourceWorkspaceId: 
 async function moveSourceAtBegin(
     tx: Tx,
     input: UploadBegin & { moveOf: MoveOf },
-): Promise<MoveRecord | { status: 'invalid' | 'not-found' | 'policy' | 'move-stale' | 'held' }> {
+): Promise<
+    | MoveRecord
+    | { status: 'invalid' | 'not-found' | 'policy' | 'move-stale' | 'move-not-theirs' | 'held' }
+> {
     const { moveOf } = input;
     if (input.node.existing || moveOf.workspaceId === input.workspaceId)
         return { status: 'invalid' };
@@ -2785,6 +2808,8 @@ async function moveSourceAtBegin(
         (moveOf.changeSeq !== undefined && node.changeSeq !== moveOf.changeSeq)
     )
         return { status: 'move-stale' };
+    if (!(await mayMoveOut(tx, moveOf.workspaceId, input.userId, [moveOf.nodeId])).size)
+        return { status: 'move-not-theirs' };
     // Last, as at completion: a pause ends, and the same move can be made then.
     if (await isHeld(tx, input.userId, moveOf.workspaceId)) return { status: 'held' };
     return {
@@ -3243,7 +3268,6 @@ async function beginUploadOnce(input: UploadBegin) {
                 ...nameOfKey(input.version.keyId, keyEpoch),
                 signerId: versionSignature && input.userId,
                 signature: versionSignature,
-                // A move's copy may lose it again as it lands (settleMove).
                 writtenBy: input.userId,
                 status: 'pending',
                 ...newVersion(),
@@ -3812,25 +3836,29 @@ async function lockForCompletion(
 /*
  * Whether a move may still finish, under both workspaces' locks (and the pool's,
  * for a move charged less than its copy; docs/families-shared-pool.md 3.8): the
- * source's workspace is there, its mover may still delete in it and still write
- * to the destination (not left, removed or held), a move that
+ * source's workspace is there, its mover still holds it and the destination (not
+ * left, removed or held), a move that
  * leaned on the source's bytes is still within one pool (a member who left, or a
  * plan that ended, makes it two), and the file is as begin found it: not trashed
  * or deleted, nothing written to it (its change sequence: no rename, move, new or
  * restored version), its versions free what begin counted (none discarded), or, where the file keeps many and the
  * worker clears them, still as much as the move leans on beside what it reserved.
  * Anything else is `stale`: the copy is released and the source left as it is,
- * newer version and all. A source where all that holds but an upload of a new
- * version is under way is `busy`: deleting it would throw that version away, so the
- * copy is released too, but the same move can be made again once that upload ended.
+ * newer version and all. So it is, as `move-not-theirs`, where the mover may not delete
+ * the file for good (any more): they stopped managing the family since begin, say. A
+ * source where all that holds but an upload of a new version is under way is `busy`:
+ * deleting it would throw that version away, so the copy is released too, but the same
+ * move can be made again once that upload ended.
  */
 async function moveStanding(
     tx: Tx,
     row: UploadRow,
     move: MoveRecord,
     sourceThere: boolean,
-): Promise<'holds' | 'move-stale' | 'move-busy' | 'held'> {
+): Promise<'holds' | 'move-stale' | 'move-not-theirs' | 'move-busy' | 'held'> {
     if (!(await sourceAsBegun(tx, row, move, sourceThere))) return 'move-stale';
+    if (!(await mayMoveOut(tx, move.workspaceId, move.by, [move.nodeId])).size)
+        return 'move-not-theirs';
     for (const workspaceId of [move.workspaceId, row.workspaceId])
         if (await isHeld(tx, move.by, workspaceId)) return 'held';
     const [pending] = await tx
@@ -3891,17 +3919,9 @@ async function sourceAsBegun(tx: Tx, row: UploadRow, move: MoveRecord, sourceThe
 /*
  * A move's copy is published: its source is purged in the same transaction, and
  * the upload forgets where it came from, so no row links the two once it is done.
- *
- * Whoever moves a file sends it again, which must not make somebody else's work theirs to delete:
- * unless they could delete the source for good (deletes.ts), the copy's writer isn't known. Asked
- * here, under both workspaces' locks, and not at begin: a manager may have stopped being one since.
+ * Only after `moveStanding` said so in this transaction, whoever may delete the source included.
  */
-async function settleMove(tx: Tx, { id: uploadId, versionId }: UploadRow, move: MoveRecord) {
-    if (!(await mayDelete(tx, move.workspaceId, move.by, [move.nodeId])).size)
-        await tx
-            .update(fileVersions)
-            .set({ writtenBy: null })
-            .where(eq(fileVersions.id, versionId));
+async function settleMove(tx: Tx, { id: uploadId }: UploadRow, move: MoveRecord) {
     const sourceSeq = await nextChangeSeq(tx, move.workspaceId);
     await purgeOne(tx, move.workspaceId, move.nodeId, sourceSeq);
     await tx

@@ -5,12 +5,14 @@ import { decode, encode } from '../primitives/keys';
 import { generateKey } from './drive';
 import {
     historyKeyId,
+    listedVersion,
     openHistoryEntry,
     sealHistoryEntry,
     signHistoryList,
     type ListSigner,
 } from './history';
-import { MOST_WITH_A_FILE, rekeyRing, type ServedHistory } from './ring';
+import { signedFile } from '../testing';
+import { digestOf, MOST_WITH_A_FILE, rekeyRing, type ServedHistory } from './ring';
 
 /*
  * The device's part of a file's past keys (ring.ts) on a server that doesn't say what it has. What the file's next
@@ -164,6 +166,51 @@ test('a list is signed in the version its lines were asked for in, or the keys h
     await expect(rekeyed(of, { list: 2 }, { ...upgraded, back })).rejects.toThrow(
         'this is compared once more',
     );
+});
+
+test('on a list of version 2 a file whose stored pieces are signed is named with their root', async () => {
+    const of = await file();
+    const ids = { versionId: OWNER, objectId: OTHER };
+    const stored = await signedFile({ ...at, ...ids }, of.own, new Uint8Array(100));
+    const version = {
+        id: ids.versionId,
+        objectId: ids.objectId,
+        contentSuite: 4,
+        contentKeyEnvelope: stored.envelope,
+        contentRoot: stored.root,
+        plaintextSize: null,
+        signer: OTHER,
+        signature: encode(new Uint8Array(64).fill(3)),
+        rekey: null,
+    };
+    const signer = { userId: OWNER, keyVersion: 1, signingKey: signing[OWNER]!.privateKey };
+    const over: Uint8Array[] = [];
+    const kept = (_signature: Uint8Array, statement: Uint8Array) => {
+        over.push(statement);
+        return 'in version 2';
+    };
+    await rekeyed(
+        of,
+        { unnamed: [version], list: 2 },
+        { signer: { ...signer, inVersion2: { kept } } },
+    );
+    const line = await listedVersion(2, {
+        ...ids,
+        contentSuite: 4,
+        contentKeyEnvelope: decode(stored.envelope),
+        bytes: { root: stored.root },
+        signerId: OTHER,
+        signature: new Uint8Array(64).fill(3),
+        rekeySignature: null,
+    });
+    const list = {
+        version: 2,
+        ...at,
+        closes: { key: await historyKeyId(of.own) },
+        signer: { userId: OWNER, keyVersion: 1 },
+    };
+    const said = await signHistoryList(list, 1, await digestOf(line!), signer.signingKey);
+    expect(over).toEqual([said.statement]);
 });
 
 test('a list beside an envelope says nothing: what the entry holds goes along', async () => {

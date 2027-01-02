@@ -1,23 +1,27 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { CREATED_METADATA_VERSION, madeWith, nothingMade } from '@hushos/crypto/made';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
     closeDatabase,
     createTestAccount,
     createTestFamily,
     createTestIdentity,
+    holdOwnWorkspace,
     resetDatabase,
     setTestMember,
     unchecked,
 } from '../test/helpers';
 import { account, driveOf, holdKey, rowOf, type Account, type Item } from '../test/kept-device';
 import * as signed from '../test/signed';
+import { sending } from '../test/uploads-v4';
+import { onSigningVersion3 } from '../test/writing';
 import { db } from './client';
 import { mayDelete } from './deletes';
 import * as drive from './drive';
 import * as rotations from './rotations';
 import { driveNodes, driveUploads, fileVersions } from './schema';
+import { takeUnfinished } from './unfinished-uploads';
 
 /*
  * Who may delete for good (deletes.ts): the owner of a drive or a family's manager anything, anyone
@@ -239,101 +243,246 @@ describe('a family folder’s Trash', () => {
         expect(await gone(other)).toBe(false);
     });
 
-    test('moving someone else’s file between family folders doesn’t make it theirs to delete', async () => {
-        for (const person of [maya, ben]) await holdKey(family.areaIds[1]!, person.userId);
-        const other = driveOf(family.areaIds[1]!, maya.userId);
-        const there = await other.root();
-        const move = async (file: Item) => {
-            const moved = await other.upload(
-                {
-                    into: there,
-                    moveOf: {
-                        workspaceId: folder.workspaceId,
-                        nodeId: file.id,
-                        versionId: (await rowOf(file.id)).currentVersionId!,
-                    },
-                },
-                ben.userId,
-            );
-            await moved.finish();
-            expect(await gone(file)).toBe(true);
-            await drive.trashNode({ workspaceId: other.workspaceId, nodeId: moved.item.id });
-            return (
-                await drive.purgeNode({
-                    workspaceId: other.workspaceId,
-                    nodeId: moved.item.id,
-                    writer: ben.userId,
-                })
-            ).status;
-        };
-        expect(await move(await folder.file(top, 'hers', cleo.userId))).toBe('forbidden');
-        expect(await move(await folder.file(top, 'his', ben.userId))).toBe('ok');
-    });
-
-    test('a manager who stops managing while a move is under way moves the file, and can’t delete the copy', async () => {
-        await holdKey(family.areaIds[1]!, maya.userId);
-        const other = driveOf(family.areaIds[1]!, maya.userId);
-        const there = await other.root();
-        const manages = (roles: ['members'] | []) =>
+    describe('moved out of a family folder', () => {
+        let other: ReturnType<typeof driveOf>;
+        let there: Item;
+        beforeEach(async () => {
+            for (const person of [maya, ben]) await holdKey(family.areaIds[1]!, person.userId);
+            other = driveOf(family.areaIds[1]!, maya.userId);
+            there = await other.root();
+        });
+        const mayaManages = async (roles: ['members'] | []) =>
             setTestMember({
                 groupId: family.groupId,
                 userId: maya.userId,
                 state: 'active',
                 roles,
             });
-        const begin = async (file: Item) =>
-            other.upload({
-                into: there,
-                moveOf: {
-                    workspaceId: folder.workspaceId,
-                    nodeId: file.id,
-                    versionId: (await rowOf(file.id)).currentVersionId!,
+        const moveOf = async (file: Item) => ({
+            workspaceId: folder.workspaceId,
+            nodeId: file.id,
+            versionId: (await rowOf(file.id)).currentVersionId!,
+        });
+        const inIt = async (into: Item) =>
+            db.$count(
+                driveNodes,
+                and(eq(driveNodes.parentId, into.id), isNull(driveNodes.purgedAt)),
+            );
+        const reserved = async (workspaceId: string) =>
+            (await drive.getStorage(workspaceId))!.reserved;
+        const notTheirs = { status: 'move-not-theirs', released: true };
+        /* The copy is let go of, its room given back, and the file is where it was with both its versions. */
+        async function stayed(file: Item, to = { workspaceId: other.workspaceId, folder: there }) {
+            expect(await inIt(to.folder)).toBe(0);
+            expect(await reserved(to.workspaceId)).toBe(0n);
+            expect(await rowOf(file.id)).toMatchObject({ purgedAt: null, trashedAt: null });
+            expect(await versionsOf(file)).toHaveLength(2);
+        }
+        const cleosFile = async () => saveOver(await folder.file(top, 'hers', cleo.userId), cleo);
+
+        test.each(['another family folder', 'their own files'])(
+            'into %s a member takes only what is theirs alone, and a manager anything',
+            async (to) => {
+                await holdOwnWorkspace(ben);
+                await holdOwnWorkspace(maya);
+                const into = async (by: Account) => {
+                    if (to === 'another family folder') return { drive: other, folder: there };
+                    const own = driveOf(by.workspaceId, by.userId);
+                    return { drive: own, folder: await own.root() };
+                };
+                const his = await saveOver(await folder.file(top, 'his', ben.userId), ben);
+                const savedOver = await saveOver(await folder.file(top, 'both', ben.userId), cleo);
+                const unknown = await saveOver(await folder.file(top, 'old', ben.userId), ben);
+                await db
+                    .update(fileVersions)
+                    .set({ writtenBy: null })
+                    .where(eq(fileVersions.id, (await earlierOf(unknown)).id));
+                const hers = await cleosFile();
+
+                const bens = await into(ben);
+                const move = async (file: Item, where: typeof bens, by: Account) =>
+                    where.drive.upload(
+                        { into: where.folder, moveOf: await moveOf(file) },
+                        by.userId,
+                    );
+                for (const file of [hers, savedOver, unknown]) {
+                    await expect(move(file, bens, ben)).rejects.toThrow('move-not-theirs');
+                    await stayed(file, {
+                        workspaceId: bens.drive.workspaceId,
+                        folder: bens.folder,
+                    });
+                }
+                expect(await db.$count(driveUploads, isNotNull(driveUploads.moveNodeId))).toBe(0);
+
+                const moved = await move(his, bens, ben);
+                await moved.finish();
+                expect(await gone(his)).toBe(true);
+                // And it is still his to delete.
+                const copy = { workspaceId: bens.drive.workspaceId, nodeId: moved.item.id };
+                await drive.trashNode(copy);
+                expect(await drive.purgeNode({ ...copy, writer: ben.userId })).toMatchObject({
+                    status: 'ok',
+                });
+
+                const mayas = await into(maya);
+                for (const file of [hers, savedOver, unknown]) {
+                    await (await move(file, mayas, maya)).finish();
+                    expect(await gone(file)).toBe(true);
+                }
+            },
+        );
+
+        /* How each way of ending a move ends this one. */
+        const route = async (id: string) => {
+            await drive.startCompleting(other.workspaceId, id);
+            return drive.finishCompleting(other.workspaceId, id, 1_048_576n, maya.userId);
+        };
+        const worker = async (id: string, size = 1_048_576n) => {
+            await drive.startCompleting(other.workspaceId, id);
+            await db
+                .update(driveUploads)
+                .set({ completingAt: new Date(Date.now() - 2 * 3600_000) })
+                .where(eq(driveUploads.id, id));
+            const attempt = await takeUnfinished(id);
+            if (!attempt) throw new Error('not the worker’s to finish');
+            return drive.finishCompleting(other.workspaceId, id, size, undefined, attempt);
+        };
+        // Landing after a conflict, as another file beside it.
+        const attach = async (id: string) => {
+            await drive.startCompleting(other.workspaceId, id);
+            await db
+                .update(driveUploads)
+                .set({ status: 'conflicted' })
+                .where(eq(driveUploads.id, id));
+            return signed.attachUpload(other.workspaceId, id, {
+                userId: maya.userId,
+                contentKeyEnvelope: randomBytes(72),
+                mode: 'sibling',
+                node: {
+                    id: randomUUID(),
+                    parentId: there.id,
+                    keyEpoch: (await drive.allocateKeyEpochs(other.workspaceId, 1))!.from,
+                    parentKeyEpoch: there.epoch,
+                    keyEnvelope: randomBytes(72),
+                    metadataEnvelope: randomBytes(100),
                 },
             });
-        const deleteCopy = async (nodeId: string) => {
-            await drive.trashNode({ workspaceId: other.workspaceId, nodeId });
-            const { status } = await drive.purgeNode({
-                workspaceId: other.workspaceId,
-                nodeId,
-                writer: maya.userId,
-            });
-            return status;
         };
 
-        const hers = await folder.file(top, 'hers', cleo.userId);
-        const moving = await begin(hers);
-        await manages([]);
-        await moving.finish();
-        expect(await gone(hers)).toBe(true);
-        expect(await deleteCopy(moving.item.id)).toBe('forbidden');
+        test.each([
+            ['its device', route],
+            ['the worker', worker],
+            ['a device after a conflict', attach],
+        ])(
+            'a manager who stops managing while a move is under way moves nothing, ended by %s',
+            async (_who, end) => {
+                const file = await cleosFile();
+                const begin = async () =>
+                    (await other.upload({ into: there, moveOf: await moveOf(file) })).uploadId;
+                const first = await begin();
+                await mayaManages([]);
+                expect(await end(first)).toMatchObject({ status: 'move-not-theirs' });
+                await stayed(file);
 
-        // Landing after a conflict, as another file beside it.
-        await manages(['members']);
-        const late = await folder.file(top, 'late', cleo.userId);
-        const conflicted = await begin(late);
-        await drive.startCompleting(other.workspaceId, conflicted.uploadId);
-        await db
-            .update(driveUploads)
-            .set({ status: 'conflicted' })
-            .where(eq(driveUploads.id, conflicted.uploadId));
-        await manages([]);
-        const id = randomUUID();
-        const attached = await signed.attachUpload(other.workspaceId, conflicted.uploadId, {
-            userId: maya.userId,
-            contentKeyEnvelope: randomBytes(72),
-            mode: 'sibling',
-            node: {
-                id,
-                parentId: there.id,
-                keyEpoch: (await drive.allocateKeyEpochs(other.workspaceId, 1))!.from,
-                parentKeyEpoch: there.epoch,
-                keyEnvelope: randomBytes(72),
-                metadataEnvelope: randomBytes(100),
+                // The same move goes through for a manager.
+                await mayaManages(['members']);
+                expect(await end(await begin())).toMatchObject({ status: 'published' });
+                expect(await gone(file)).toBe(true);
             },
+        );
+
+        test('nor one signed over all of its bytes, which the worker ends by itself', async () => {
+            const file = await cleosFile();
+            await onSigningVersion3(maya.userId);
+            const copy = await sending(
+                other.workspaceId,
+                maya.userId,
+                { into: there },
+                { moveOf: await moveOf(file) },
+            );
+            const begun = await copy.begin([1], { with: 'signature' });
+            if (begun.status !== 'ok') throw new Error(begun.status);
+            // The store compared its parts: only such a move is the worker's.
+            await db
+                .update(driveUploads)
+                .set({ partCheck: 'sha256-checksum' })
+                .where(eq(driveUploads.id, begun.uploadId));
+            await mayaManages([]);
+            expect(await worker(begun.uploadId, copy.size)).toEqual(notTheirs);
+            await stayed(file);
         });
-        expect(attached.status).toBe('published');
-        expect(await gone(late)).toBe(true);
-        expect(await deleteCopy(id)).toBe('forbidden');
+
+        test('a member’s move that began before this was asked is asked as it ends', async () => {
+            const file = await cleosFile();
+            const { changeSeq } = await rowOf(file.id);
+            const source = await moveOf(file);
+            const { uploadId } = await other.upload({ into: there }, ben.userId);
+            await db
+                .update(driveUploads)
+                .set({
+                    moveWorkspaceId: source.workspaceId,
+                    moveNodeId: source.nodeId,
+                    moveVersionId: source.versionId,
+                    moveChangeSeq: changeSeq,
+                    moveFreedBytes: 2n * 1_048_576n,
+                    moveBy: ben.userId,
+                })
+                .where(eq(driveUploads.id, uploadId));
+            await drive.startCompleting(other.workspaceId, uploadId);
+            expect(
+                await drive.finishCompleting(other.workspaceId, uploadId, 1_048_576n, ben.userId),
+            ).toEqual(notTheirs);
+            await stayed(file);
+        });
+
+        test('somebody else’s save still on its way only makes a member’s move wait', async () => {
+            const his = await saveOver(await folder.file(top, 'his', ben.userId), ben);
+            const move = async () =>
+                other.upload({ into: there, moveOf: await moveOf(his) }, ben.userId);
+            const end = async (id: string) => {
+                await drive.startCompleting(other.workspaceId, id);
+                return drive.finishCompleting(other.workspaceId, id, 1_048_576n, ben.userId);
+            };
+            const save = await folder.upload({ onto: his }, cleo.userId);
+            expect(await end((await move()).uploadId)).toEqual({
+                status: 'move-busy',
+                released: true,
+            });
+            expect(await gone(his)).toBe(false);
+            const begun = await move();
+            await drive.abortUpload(folder.workspaceId, save.uploadId, { by: cleo.userId });
+            expect(await end(begun.uploadId)).toMatchObject({ status: 'published' });
+            expect(await gone(his)).toBe(true);
+        });
+
+        test('a copy a member makes of it there is theirs to move, and the file stays', async () => {
+            const file = await cleosFile();
+            const copy = { ...file, id: randomUUID() };
+            const made = await signed.copyFile({
+                workspaceId: folder.workspaceId,
+                userId: ben.userId,
+                sourceNodeId: file.id,
+                sourceVersionId: (await rowOf(file.id)).currentVersionId!,
+                node: {
+                    id: copy.id,
+                    parentId: top.id,
+                    envelopes: {
+                        keyEpoch: (await drive.allocateKeyEpochs(folder.workspaceId, 1))!.from,
+                        parentKeyEpoch: top.epoch,
+                        keyEnvelope: randomBytes(72),
+                        metadataEnvelope: randomBytes(100),
+                    },
+                },
+                version: { id: randomUUID(), contentKeyEnvelope: randomBytes(84) },
+            });
+            expect(made.status).toBe('ok');
+            await (
+                await other.upload({ into: there, moveOf: await moveOf(copy) }, ben.userId)
+            ).finish();
+            expect(await gone(copy)).toBe(true);
+            expect(await gone(file)).toBe(false);
+            expect(await versionsOf(file)).toHaveLength(2);
+        });
     });
 
     test('what is too big to look through is left to a manager', async () => {

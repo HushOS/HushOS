@@ -37,6 +37,9 @@ interface PhotoLibrary {
     /* Whether it was there as the library was listed last, also one it leaves out for now: a file that is still being written. */
     fun has(photo: PhotoRef): Boolean = false
 
+    /* Those of them that the last listing left out. */
+    val unlisted: List<PhotoRef> get() = emptyList()
+
     /* The photo's bytes, as the phone has them; NoSuchPhoto for one the library doesn't hold any more. */
     fun open(photo: PhotoRef): InputStream
 }

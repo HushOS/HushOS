@@ -16,7 +16,7 @@ import {
     type IdentityEnvelopeV3,
 } from './account/identity-v3';
 import { CONTENT_SUITE } from './drive/drive';
-import { packRecordSignature } from './drive/record-signature';
+import { packRecordSignature, readRecordSignature } from './drive/record-signature';
 import type { ServedHalves } from './drive/row-verdict';
 import { recordStatement, type RecordForm, type SignedRecord } from './drive/signed-records';
 import { createWorkspaceGrant } from './drive/workspace';
@@ -26,6 +26,7 @@ import { signBatch } from './primitives/signature-batch';
 import { metadataStatement, signStatement } from './primitives/signatures';
 import { createCryptoSession, type CryptoRequests, type CryptoResults } from './session';
 import { pinKeysOfServed } from './trust/pins';
+import { signedFile as storedFile } from './testing';
 
 /*
  * An account whose own identity is on version 3, on a device that did not make
@@ -457,8 +458,8 @@ describe('a file signed in version 2, copied or given new keys', () => {
     ];
     const metadata = { name: 'notes.txt', mime: null, size: 100, modified: null };
 
-    /* `theirs`: of somebody who may edit there, and the file's owner is on version 2 keys. */
-    async function signedFile(theirs = false) {
+    /* `theirs`: of somebody who may edit there, and the file's owner is on version 2 keys. `contentSuite`: how it is stored. */
+    async function signedFile(theirs = false, contentSuite = CONTENT_SUITE) {
         const owner = await account(OWNER);
         const call = theirs
             ? await owner.open(owner.old)
@@ -496,7 +497,7 @@ describe('a file signed in version 2, copied or given new keys', () => {
                 },
             ],
         });
-        const { contentKeyEnvelope } = await call('driveUploadPrepare', {
+        const prepared = await call('driveUploadPrepare', {
             workspaceId: WS,
             nodeId: FILE,
             keyEpoch: 2,
@@ -505,6 +506,22 @@ describe('a file signed in version 2, copied or given new keys', () => {
             plaintextSize: 100,
         });
         const { keyEnvelope, metadataEnvelope } = nodes[0]!;
+        // No device stores one in suite 4 yet, so that one is made beside the session, under the file's key.
+        const { nodeKey } = await call('driveExportKeys', {
+            workspaceId: WS,
+            nodeId: FILE,
+            version: null,
+        });
+        const stored =
+            contentSuite === CONTENT_SUITE
+                ? null
+                : await storedFile(
+                      { workspaceId: WS, nodeId: FILE, versionId: VERSION, objectId: OBJECT },
+                      decode(nodeKey),
+                      new Uint8Array(100),
+                  );
+        const contentKeyEnvelope = stored?.envelope ?? prepared.contentKeyEnvelope;
+        const ofRow = stored ? { contentRoot: stored.root } : {};
         const records: SignedRecord[] = [
             {
                 record: 'metadata',
@@ -518,10 +535,10 @@ describe('a file signed in version 2, copied or given new keys', () => {
                     nodeId: FILE,
                     versionId: VERSION,
                     objectId: OBJECT,
-                    contentSuite: CONTENT_SUITE,
+                    contentSuite,
                 },
                 envelope: decode(contentKeyEnvelope),
-                bytes: 'unread',
+                bytes: stored ? { root: stored.root } : 'unread',
             },
         ];
         const keys = await openIdentityV3(writer.root, writer.userId, writer.now);
@@ -578,6 +595,7 @@ describe('a file signed in version 2, copied or given new keys', () => {
                 rekeys?: { name: ServedRekey | null; version: ServedRekey | null };
             },
             halves?: ServedHalves,
+            root: { contentRoot?: string } = ofRow,
         ) => {
             const { nodes: checked } = await call('driveVerify', {
                 workspaceId: WS,
@@ -598,7 +616,8 @@ describe('a file signed in version 2, copied or given new keys', () => {
                             {
                                 id: versionId,
                                 objectId: OBJECT,
-                                contentSuite: CONTENT_SUITE,
+                                contentSuite,
+                                ...root,
                                 contentKeyEnvelope: row.contentKeyEnvelope,
                                 signer: writer.userId,
                                 signature: row.version,
@@ -645,7 +664,13 @@ describe('a file signed in version 2, copied or given new keys', () => {
             return read(COPY, COPY_VERSION, { ...made, name, version }, sent.halves ?? undefined);
         };
         /* And the file's own, after a key change of it, once: with these halves of what was written. */
-        const rekeyed = async ({ name, version }: Signed, halves?: ServedHalves) => {
+        let lastKept: boolean | null = null;
+        const rekeyed = async (
+            { name, version }: { name: string; version: string | null },
+            halves?: ServedHalves,
+            /* What its row says it is afterwards, where that is another than before. */
+            after?: { contentRoot: string },
+        ) => {
             const { nodes: walked } = await call('driveRotateNodes', {
                 workspaceId: WS,
                 targetEpoch: 9,
@@ -670,9 +695,10 @@ describe('a file signed in version 2, copied or given new keys', () => {
                                 id: VERSION,
                                 objectId: OBJECT,
                                 contentKeyEnvelope,
-                                contentSuite: CONTENT_SUITE,
+                                contentSuite,
+                                ...ofRow,
                                 plaintextSize: null,
-                                signer: writer.userId,
+                                signer: version && writer.userId,
                                 signature: version,
                             },
                         ],
@@ -702,8 +728,10 @@ describe('a file signed in version 2, copied or given new keys', () => {
                     : null;
             const rekeys = {
                 name: kept(metadataEnvelope, name, node.metadataRekey),
-                version: kept(contentKeyEnvelope, version, locked!.rekey),
+                version: kept(contentKeyEnvelope, version ?? '', locked!.rekey),
             };
+            const own = readRecordSignature(decode(rekeys.version?.signature ?? version ?? name));
+            lastKept = own.is === 'v2' && own.form === 'rekeyed' ? own.held : null;
             // Signed by version 2 keys there are none.
             const made = theirs
                 ? { batches: [], records: [] }
@@ -724,7 +752,7 @@ describe('a file signed in version 2, copied or given new keys', () => {
                 rekeys,
             };
             await call('driveRotateCommit', { workspaceId: WS, nodeIds: [FILE] });
-            return read(FILE, VERSION, row, {
+            const both = {
                 batches: [...batches, ...made.batches],
                 records: [
                     ...(halves?.records ?? []),
@@ -733,8 +761,11 @@ describe('a file signed in version 2, copied or given new keys', () => {
                         batch: each.batch + batches.length,
                     })),
                 ],
-            });
+            };
+            return read(FILE, VERSION, row, both, after);
         };
+        /* What the last key change signed of who wrote the file: that it was good there, if in version 2. */
+        const heldGood = () => lastKept;
         const relock = async () => {
             await call.relock();
             await call('identityOpen', {
@@ -743,7 +774,7 @@ describe('a file signed in version 2, copied or given new keys', () => {
                 history: [owner.old],
             });
         };
-        return { sign, listed, copied, rekeyed, relock };
+        return { sign, listed, copied, rekeyed, relock, heldGood };
     }
 
     test('is what its listing says it is, by the same halves', async () => {
@@ -811,6 +842,41 @@ describe('a file signed in version 2, copied or given new keys', () => {
             'unchecked',
         ]);
     });
+
+    /* Left out of what is signed, its root would stop the key change at this file, and with it everybody's in the folder. */
+    test.each([
+        ['their own device', false],
+        ['a device on version 2 keys, of somebody else’s', true],
+    ])(
+        'whose stored pieces are signed keeps its writer through a key change by %s',
+        async (_, theirs) => {
+            const made = async () => {
+                const file = await signedFile(theirs, 4);
+                return { ...file, signed: await file.sign('written') };
+            };
+            const { signed, listed, rekeyed, heldGood } = await made();
+            expect(await listed(signed, signed.halves)).toEqual(['verified', 'verified']);
+            expect(await rekeyed(signed, signed.halves)).toEqual(['verified', 'verified']);
+            expect(heldGood()).toBe(theirs ? null : true);
+            // What was signed is the root its row had: with another one beside it, it holds no more.
+            const other = await made();
+            const contentRoot = encode(new Uint8Array(32).fill(7));
+            const [name, version] = (await other.rekeyed(other.signed, other.signed.halves, {
+                contentRoot,
+            })) as [string, string];
+            expect(name).toBe('verified');
+            expect(version).not.toBe('verified');
+            // And one that nobody signed is locked again by this device's word for that alone.
+            if (theirs) return;
+            const unsigned = await made();
+            expect(
+                await unsigned.rekeyed(
+                    { ...unsigned.signed, version: null },
+                    unsigned.signed.halves,
+                ),
+            ).toEqual(['verified', 'resealed']);
+        },
+    );
 
     test('once good needs no half any more, until a lock; one that wasn’t is judged by what comes next', async () => {
         const { sign, listed, copied, relock } = await signedFile();

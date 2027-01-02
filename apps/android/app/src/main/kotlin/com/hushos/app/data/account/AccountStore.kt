@@ -197,6 +197,7 @@ class AccountStore(
             androidx.work.WorkManager.getInstance(context).pruneWork()
             // Finished-transfer notifications name the account's files.
             TransferNotices.clear(context)
+            com.hushos.app.data.photos.BackupNotices.clear(context)
             // The folder last added to (Save to HushOS and the shortcuts start there).
             Places.forget(context)
             ThumbnailStore.shared(context).clear()

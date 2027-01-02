@@ -292,15 +292,24 @@ fn renamed(f: &Family, name: &str, by: Option<usize>) -> RotatingNode {
     }
 }
 
-/* As the web answers, which doesn't read suite 4 yet: two devices never judge one key change differently. */
+/* As the web answers (the shared cases): two devices never judge one key change differently. */
 #[test]
-fn an_item_with_a_file_in_suite_4_waits_until_every_client_reads_it() {
+fn a_file_in_suite_4_is_judged_as_the_others_and_one_in_a_later_suite_waits() {
     let f = family();
     let ledger = f.ledger(1);
     let (mut before, mut now) = lost(&f);
-    assert_eq!(by_2(&f, look(&now, &before).answer(&f, &ledger)), put_back(true, Some(1), &[1]));
     before.versions = vec![version_by_v4(&f, 1, &HAD, 2, None)];
     now.versions = vec![RotatingVersion { envelope: vec![7; 120], ..before.versions[0].clone() }];
+    // A version 1 signature says nothing of such a file, so its stored bytes are asked which record is theirs.
+    let looks = look(&now, &before).judged(&f, &ledger).unwrap();
+    let [ReplacedLook::Files { files, .. }] = &looks[..] else { panic!("{looks:?}") };
+    assert_eq!(
+        files.iter().map(|file| (&file.version_id, file.size)).collect::<Vec<_>>(),
+        [(&version_id(1), 100)]
+    );
+    for versions in [&mut before.versions, &mut now.versions] {
+        versions[0].content_suite = 5;
+    }
     let format = ReplacedAnswer::Wait { reason: ReplacedWait::Format };
     assert_eq!(look(&now, &before).answer(&f, &ledger), format);
 }

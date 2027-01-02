@@ -43,7 +43,7 @@ class PickedFolder internal constructor(private val resolver: ContentResolver, p
     private val root = DocumentsContract.getTreeDocumentId(tree)
     @Volatile private var paths: Map<String, String>? = null
     /* Those the last listing left out because their files weren't whole yet. */
-    @Volatile var unlisted: List<PhotoRef> = emptyList()
+    @Volatile override var unlisted: List<PhotoRef> = emptyList()
         private set
     /* Each folder that was read, and its date just before. */
     @Volatile private var dates: Map<String, Long> = emptyMap()
@@ -52,8 +52,9 @@ class PickedFolder internal constructor(private val resolver: ContentResolver, p
      * All of them, as they are now. PhotosClosed rather than some of them: a folder that wasn't read to its end would show the
      * rest as gone from the phone. Left out as the phone's own gallery does: what is hidden, a file still being written among
      * them, and folders that say they aren't for it. One in two folders counts once.
+     * `check`: asked before each folder and every so many files of one, and throws to stop.
      */
-    fun photos(check: () -> Unit = {}): List<PickedPhoto> {
+    fun photos(check: () -> Unit): List<PickedPhoto> {
         val found = ArrayList<PickedPhoto>()
         val known = HashMap<String, String>()
         val seen = hashSetOf(root)
@@ -73,7 +74,7 @@ class PickedFolder internal constructor(private val resolver: ContentResolver, p
                 if (it.unfinished()) throw PhotosClosed()
                 var rowsRead = 0
                 while (it.moveToNext()) {
-                    rowsRead++
+                    if (++rowsRead % 500 == 0) check()
                     val id = it.getString(0) ?: continue
                     val name = it.getString(1) ?: continue
                     val mime = it.getString(2).orEmpty()
@@ -132,7 +133,8 @@ class PickedFolder internal constructor(private val resolver: ContentResolver, p
     }
 
     private fun path(photo: PhotoRef): String? {
-        if (paths == null) photos()
+        // A run has listed it by now, and asks before each photo it opens.
+        if (paths == null) photos {}
         return paths!![photo.id]
     }
 

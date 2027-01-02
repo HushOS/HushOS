@@ -26,7 +26,28 @@ private fun entry(digest: String) = given[digest] ?: FamilyListEntry(digest, "no
 
 class FamilySharesListTest {
     /* A folder's served list: `version` and the digests it holds, written only over the version a writer read. */
-    private class Folder(var version: Int = 0, var digests: List<String> = emptyList()) : FamilySharesDoc {
+    private class Folder(var version: Int = 0, listed: List<String> = emptyList()) : FamilySharesDoc {
+        /* The version each was listed at: as the core keeps it, an entry as it was read keeps its own, any other is new. */
+        val at = HashMap<String, Int>()
+        var digests: List<String> = emptyList()
+            set(value) {
+                at.keys.retainAll(value.toSet())
+                value.forEach { at.getOrPut(it) { version } }
+                field = value
+            }
+        init { digests = listed }
+        /* The records the server serves as live (null: no whole answer), what each look asked for, and what happens as it answers. */
+        var live: Set<String>? = null
+        val asked = ArrayList<List<String>>()
+        var whileAsked: (() -> Unit)? = null
+        fun served(entries: List<FamilyListEntry>): Set<String>? {
+            asked.add(entries.map { it.digest })
+            whileAsked?.also { whileAsked = null }?.invoke()
+            return live
+        }
+        /* What happens as the next list is read; and whether the next write lands unheard. */
+        var whileRead: (() -> Unit)? = null
+        var loseAnswer = false
         val writes = ArrayList<Pair<Int, List<String>>>()
         /* Run before a write is judged: another device's write landing first. */
         var before: (() -> Unit)? = null
@@ -37,39 +58,62 @@ class FamilySharesListTest {
         var repairsAsked = 0
         /* What each stored repair leaves off. */
         var left = emptyList<LeftOff>()
-        override fun repair(document: String, version: Int): List<LeftOff>? { repairsAsked++; return if (repairAnswers.removeFirstOrNull() == true) left else null }
+        override fun repair(document: String, version: Int, owed: List<com.hushos.core.FamilyEnd>): List<LeftOff>? { repairsAsked++; return if (repairAnswers.removeFirstOrNull() == true) left else null }
 
-        override fun read() = if (version == 0) null else JSONObject().put("digests", JSONArray(digests)).toString() to version
+        override fun read(): Pair<String, Int>? {
+            whileRead?.also { whileRead = null }?.invoke()
+            return if (version == 0) null else JSONObject().put("digests", JSONArray(digests)).toString() to version
+        }
         override fun open(version: Int, envelope: String) = envelope
         override fun check(document: String?, number: ULong?, mark: FamilySharesMark?): FamilySharesChecked {
             checked++
             refusals.removeFirstOrNull()?.let { throw com.hushos.core.CoreException.Input(it) }
             val listed = document?.let { JSONObject(it).getJSONArray("digests") }?.let { a -> (0 until a.length()).map(a::getString) }
-            return FamilySharesChecked(listed?.let { FamilySharesView(version.toULong(), it.map(::entry), "d$version") },
+            return FamilySharesChecked(listed?.let { FamilySharesView(version.toULong(), it.map { digest -> entry(digest).copy(addedAt = at.getValue(digest).toULong()) }, "d$version") },
                 FamilySharesMark(listOf(SeenList(1uL, version.toULong(), "d$version"))))
         }
         /* The mark a signature hands back: what this writer will have seen once its write lands (listed records included). */
         override fun sign(current: String?, number: ULong?, entries: List<FamilyListEntry>, mark: FamilySharesMark?): com.hushos.core.FamilySharesSigned {
             val digests = entries.map { it.digest }
             // Each entry as this fake lists it: a digest for its own item and recipient, unless the test gave it another's.
-            entries.forEach { given[it.digest] = it }
+            entries.forEach { given[it.digest] = it.copy(addedAt = 0uL) }
+            signing = entries.size
+            kept = entries.filter { it.addedAt > 0uL && at[it.digest] == it.addedAt.toInt() }.map { it.digest }.toSet()
             return com.hushos.core.FamilySharesSigned(JSONObject().put("digests", JSONArray(digests)).toString(),
                 FamilySharesMark(listOf(SeenList(1uL, (version + 1).toULong(), "signed", digests))))
         }
+        private var kept = emptySet<String>()
+        var signing = 0
         override fun seal(version: Int, document: String) = document to 1L
         override fun put(base: Int, envelope: String, keyVersion: Long) {
             before?.invoke()
             if (base != version) throw ApiError(409, "stale", "stale")
             val digests = JSONObject(envelope).getJSONArray("digests").let { a -> (0 until a.length()).map(a::getString) }
             version = base + 1
+            at.keys.retainAll(kept)
             this.digests = digests
             writes.add(base to digests)
+            if (loseAnswer) { loseAnswer = false; throw com.hushos.app.data.drive.Unreachable() }
         }
     }
 
-    private var mark: FamilySharesMark? = null
-    private fun update(folder: Folder, add: String? = null, remove: String? = null) =
-        updateFamilyShares(folder, mark = { mark }, keepMark = { mark = it }, add = add?.let(::entry), remove = listOfNotNull(remove).map { Grant.of(entry(it)) })
+    private val home = java.nio.file.Files.createTempDirectory("family-list").toFile()
+    private val store = FamilySharesStore(home)
+    @org.junit.After fun cleared() { home.deleteRecursively(); given.clear() }
+    private val mark: FamilySharesMark? get() = store.read(markUser, markFolder).mark
+    private val owed: FamilyOwed get() = store.read(markUser, markFolder).owed
+    private fun owe(more: FamilyOwed) = store.pend(markUser, markFolder) { FamilyOwed(it.ends + more.ends, it.looks + more.looks) }
+    private fun list(folder: Folder, tell: (List<LeftOff>, Set<String>) -> Unit = { _, _ -> }) =
+        FamilyList(store, markUser, markFolder, doc = { folder }, served = folder::served, tell = tell)
+    /* A share (`add`), made on the server first, or what an end takes off the pair of `remove` as the list stands. */
+    private fun update(folder: Folder, add: String? = null, remove: String? = null) {
+        if (add != null) {
+            folder.live = folder.live.orEmpty() + folder.digests + add
+            share(folder, add)
+        } else list(folder).update(store.owe(markUser, markFolder, FamilyOwed(listOf(endFor(Grant.of(entry(remove!!)))))))
+    }
+    /* One the server made, with nothing said of whether it serves it. */
+    private fun share(folder: Folder, digest: String) = list(folder).update(store.made(markUser, markFolder, entry(digest), before = 0uL))
 
     /* A share made here goes on the list, written over the version read; ended, it comes off. Fails if either write is lost. */
     @Test
@@ -82,17 +126,16 @@ class FamilySharesListTest {
         update(folder, remove = "share-a")
         assertEquals(listOf("share-b"), folder.digests)
         assertEquals(3, folder.version)
-        // The mark the last landed write's signature handed back is kept, with the records it lists.
+        // The mark the last landed write's signature handed back is kept.
         assertEquals(3uL, mark!!.seen.single().listVersion)
-        assertEquals(listOf("share-b"), mark!!.seen.single().records)
     }
 
-    /* Nothing to change (listed already, or not listed to remove): no write, no new version. */
+    /* Nothing to change (not listed to remove): no write, no new version, and nothing owed. */
     @Test
     fun aListThatAlreadySaysSoIsNotWritten() {
-        val folder = Folder(version = 4, digests = listOf("share-a"))
-        update(folder, add = "share-a")
+        val folder = Folder(version = 4, listed = listOf("share-a"))
         update(folder, remove = "share-z")
+        assertTrue(owed.isEmpty)
         assertTrue(folder.writes.isEmpty())
         assertEquals(4, folder.version)
     }
@@ -104,7 +147,7 @@ class FamilySharesListTest {
      */
     @Test
     fun aStaleWriteIsReadAgainAndKeepsTheOtherDevicesShare() {
-        val folder = Folder(version = 1, digests = listOf("old"))
+        val folder = Folder(version = 1, listed = listOf("old"))
         var raced = false
         folder.before = {
             if (!raced) {
@@ -124,7 +167,7 @@ class FamilySharesListTest {
     /* Ending one while another device removed something else: their removal stays, and so does the rest. */
     @Test
     fun aStaleRemovalKeepsTheOtherDevicesRemoval() {
-        val folder = Folder(version = 1, digests = listOf("a", "b", "c"))
+        val folder = Folder(version = 1, listed = listOf("a", "b", "c"))
         var raced = false
         folder.before = { if (!raced) { raced = true; folder.version = 2; folder.digests = listOf("a", "c") } }
         update(folder, remove = "a")
@@ -134,7 +177,7 @@ class FamilySharesListTest {
     /* A list that keeps moving is given up after three tries, said, never written over blindly. */
     @Test
     fun aListThatKeepsMovingIsGivenUpAfterThreeTries() {
-        val folder = Folder(version = 1, digests = listOf("a"))
+        val folder = Folder(version = 1, listed = listOf("a"))
         folder.before = { folder.version++ }
         val error = assertThrows(ApiError::class.java) { update(folder, add = "mine") }
         assertEquals(409, error.status)
@@ -170,7 +213,7 @@ class FamilySharesListTest {
      */
     @Test
     fun theSignedMarkIsKeptOnlyOnceTheWriteLanded() {
-        val folder = Folder(version = 2, digests = listOf("a"))
+        val folder = Folder(version = 2, listed = listOf("a"))
         folder.before = { throw ApiError(403, "forbidden", "forbidden") }
         assertThrows(ApiError::class.java) { update(folder, add = "mine") }
         assertEquals("the read's mark, not the signature's", "d2", mark!!.seen.single().digest)
@@ -183,8 +226,9 @@ class FamilySharesListTest {
     /* Removals owed from earlier ends go with any write, and a digest shared again is never also removed. */
     @Test
     fun owedRemovalsGoWithTheNextWriteAndASharedAgainDigestStays() {
-        val folder = Folder(version = 1, digests = listOf("a", "b", "c"))
-        updateFamilyShares(folder, mark = { mark }, keepMark = { mark = it }, add = entry("b"), remove = listOf("a", "b").map { Grant.of(entry(it)) })
+        val folder = Folder(version = 1, listed = listOf("a", "b", "c"))
+        owe(FamilyOwed(listOf("a", "b").map { endFor(Grant.of(entry(it))) }))
+        update(folder, add = "b")
         assertEquals(setOf("b", "c"), folder.digests.toSet())
     }
 
@@ -198,14 +242,220 @@ class FamilySharesListTest {
         given["editor"] = FamilyListEntry("editor", "file", "grace")
         given["viewer"] = FamilyListEntry("viewer", "file", "grace")
         given["other"] = FamilyListEntry("other", "file", "sam")
-        val folder = Folder(version = 1, digests = listOf("editor", "other"))
-        update(folder, add = "viewer")
+        val folder = Folder(version = 1, listed = listOf("editor", "other"))
+        folder.live = setOf("other", "viewer")
+        share(folder, "viewer")
         assertEquals(listOf("other", "viewer"), folder.digests)
         // A list another writer left naming the pair twice: both go with the end.
         folder.digests = listOf("editor", "viewer", "other")
-        updateFamilyShares(folder, mark = { mark }, keepMark = { mark = it }, remove = listOf(Grant("file", "grace")))
+        update(folder, remove = "viewer")
         assertEquals(listOf("other"), folder.digests)
-        given.clear()
+    }
+
+    private val pair = Grant("file", "grace")
+    private fun forPair(vararg digests: String) = digests.forEach { given[it] = FamilyListEntry(it, pair.nodeId, pair.grantee) }
+    private fun look(except: String? = null) = FamilyLook(pair, except)
+    private fun paying(vararg looks: FamilyLook) = FamilyListChange(looks = looks.toList())
+
+    /*
+     * An end takes off what the list held for its pair when it was first read, whatever becomes of the write: one another device
+     * lists meanwhile, or after a write whose answer was lost, is a share made since. Fails if a later try, or the next check,
+     * takes the newer one off.
+     */
+    @Test
+    fun aShareListedAfterTheEndWasReadStays() {
+        forPair("old", "new")
+        val folder = Folder(version = 1, listed = listOf("old"))
+        folder.before = { folder.before = null; folder.version = 2; folder.digests = listOf("old", "new") }
+        update(folder, remove = "old")
+        assertEquals(listOf("new"), folder.digests)
+        folder.loseAnswer = true
+        assertThrows(com.hushos.app.data.drive.Unreachable::class.java) { update(folder, remove = "new") }
+        folder.version++
+        folder.digests = listOf("new")
+        list(folder).update(FamilyListChange())
+        assertEquals(listOf("new"), folder.digests)
+        assertTrue(owed.isEmpty)
+    }
+
+    /*
+     * What the server doesn't serve as live comes off after the edit, and what it serves stays, as does one shared here again
+     * while it was asked. One owed since before says nothing of it. Fails if an ended share stays listed, or a live one goes.
+     */
+    @Test
+    fun whatTheServerDoesntServeComesOffAfterTheEdit() {
+        forPair("late", "live")
+        val folder = Folder(version = 1, listed = listOf("late", "live"))
+        folder.live = setOf("live")
+        list(folder).update(paying(look()))
+        assertEquals(listOf("live"), folder.digests)
+        assertTrue(owed.isEmpty)
+        folder.live = emptySet()
+        folder.whileAsked = { owe(FamilyOwed(looks = listOf(look(except = "live")))) }
+        runCatching { list(folder).update(paying(look())) }
+        assertEquals(listOf("live"), folder.digests)
+        assertTrue(owed.ends.isEmpty())
+        assertTrue(owed.looks.any { it.except == "live" })
+        list(folder).update(paying(look()))
+        assertEquals(emptyList<String>(), folder.digests)
+    }
+
+    /* A share ended elsewhere before it was listed here comes off again. Fails if the next edit lists it once more. */
+    @Test
+    fun aShareEndedBeforeItWasListedComesOff() {
+        forPair("a")
+        val folder = Folder()
+        folder.live = emptySet()
+        share(folder, "a")
+        assertEquals(emptyList<String>(), folder.digests)
+        assertTrue(owed.isEmpty)
+    }
+
+    /*
+     * With no whole answer nothing more comes off, a share is listed all the same, an end isn't finished, and its look, tried
+     * again however often, stays the one it was. Fails if no answer is taken for none live, or every try leaves another look.
+     */
+    @Test
+    fun withoutAWholeAnswerNothingMoreComesOff() {
+        forPair("a")
+        val folder = Folder()
+        folder.live = null
+        share(folder, "a")
+        assertEquals(listOf("a"), folder.digests)
+        val left = owed.looks.single()
+        repeat(2) { assertThrows(ApiError::class.java) { list(folder).update(paying(left)) } }
+        folder.refusals.addAll(listOf("unreadable", "unreadable"))
+        repeat(2) { assertThrows(com.hushos.core.CoreException::class.java) { list(folder).update(paying(left)) } }
+        assertEquals(listOf("a"), folder.digests)
+        assertEquals(listOf(left), owed.looks)
+    }
+
+    /* An edit asks about its own pair alone. Fails if a share waits for the looks other items are owed, or settles them unasked. */
+    @Test
+    fun anEditPaysItsOwnLookAlone() {
+        val folder = Folder(version = 1, listed = listOf("x"))
+        val other = FamilyLook(Grant.of(entry("x")))
+        owe(FamilyOwed(looks = listOf(other)))
+        update(folder, add = "a")
+        assertEquals(listOf(listOf("a")), folder.asked)
+        assertEquals(listOf(other), owed.looks)
+    }
+
+    /*
+     * What is owed as it is kept once the list was read has the say: one that came to be owed meanwhile waits for the next edit,
+     * and one whose record was shared again since doesn't take it off. Fails if either goes by what was read before.
+     */
+    @Test
+    fun whatIsKeptOfAnEndHasTheSay() {
+        forPair("a")
+        val folder = Folder(version = 1, listed = listOf("a"))
+        folder.whileRead = { owe(FamilyOwed(listOf(endFor(pair)))) }
+        list(folder).update(FamilyListChange())
+        assertEquals(listOf(endFor(pair)), owed.ends)
+        folder.whileRead = { store.pend(markUser, markFolder) { FamilyOwed(listOf(endFor(pair, except = "a"))) } }
+        list(folder).update(FamilyListChange())
+        assertEquals(listOf("a"), folder.digests)
+    }
+
+    /*
+     * With no room to keep how far an owed end goes, nothing is sent, and it stays owed until there is. Fails if the list is
+     * written all the same: with its answer lost, the end, still open, would take off a share listed after it.
+     */
+    @Test
+    fun nothingIsSentUntilHowFarAnEndGoesIsKept() {
+        forPair("a")
+        val folder = Folder(version = 1, listed = listOf("a"))
+        val open = endFor(pair)
+        owe(FamilyOwed(listOf(open)))
+        // The storage fills up once the mark of the list read is kept.
+        val inTheWay = java.io.File(home, "${markUser}_$markFolder.shares.next")
+        var asked = 0
+        val full = FamilySharesStore(home) { if (++asked == 2) assertTrue(inTheWay.mkdir()); true }
+        assertThrows(java.io.IOException::class.java) { FamilyList(full, markUser, markFolder, doc = { folder }, served = folder::served).update(FamilyListChange()) }
+        assertEquals(emptyList<Any>(), folder.writes)
+        assertEquals(listOf(open), owed.ends)
+        assertTrue(inTheWay.delete())
+        list(folder).update(FamilyListChange())
+        assertEquals(emptyList<String>(), folder.digests)
+        assertTrue(owed.isEmpty)
+    }
+
+    /*
+     * A share's look is owed as its list is sent, and one owed before that doesn't stand for it. Fails if nothing is left to
+     * look again.
+     */
+    @Test
+    fun aShareOwesItsLookAsItsListIsSent() {
+        forPair("a")
+        val folder = Folder()
+        folder.live = setOf("a")
+        var earlier = emptyList<FamilyLook>()
+        folder.whileRead = { earlier = owed.looks }
+        var sent = emptyList<FamilyLook>()
+        folder.before = {
+            store.pend(markUser, markFolder) { it.copy(looks = it.looks - earlier.toSet()) }
+            sent = owed.looks
+        }
+        share(folder, "a")
+        assertEquals(listOf("a"), earlier.map { it.except })
+        assertEquals(listOf("a"), sent.map { it.except })
+        assertTrue(owed.isEmpty)
+    }
+
+    /* A look owed for a list is paid by that list or a later one, never by one before it. Fails if the list as it was pays it. */
+    @Test
+    fun aLookWaitsForTheListItIsOwedFor() {
+        forPair("a")
+        val folder = Folder()
+        folder.live = emptySet()
+        folder.before = { folder.before = null; throw com.hushos.app.data.drive.Unreachable() }
+        assertThrows(com.hushos.app.data.drive.Unreachable::class.java) { share(folder, "a") }
+        repeat(2) { runCatching { list(folder).update(paying(*owed.looks.toTypedArray())) } }
+        assertEquals(1, owed.looks.size)
+        assertFalse(owed.isDue)
+        folder.version = 1
+        folder.digests = listOf("a")
+        list(folder).update(paying(*owed.looks.toTypedArray()))
+        assertEquals(emptyList<String>(), folder.digests)
+        assertTrue(owed.isEmpty)
+    }
+
+    /*
+     * A look read before it was owed for a later list leaves that one as it is, one of it, with no answer and with a whole one.
+     * Fails if it is owed as it was read again, for an earlier list to pay, or settles the later one.
+     */
+    @Test
+    fun aLookNeverGoesBackToAnEarlierList() {
+        forPair("a")
+        for (live in listOf(null, setOf("a"))) {
+            val folder = Folder(version = 1, listed = listOf("a"))
+            folder.live = live
+            val read = look()
+            val later = read.copy(from = 7)
+            folder.whileAsked = { store.pend(markUser, markFolder) { FamilyOwed(looks = listOf(later)) } }
+            runCatching { list(folder).update(paying(read)) }
+            assertEquals(listOf(later), owed.looks)
+        }
+    }
+
+    /*
+     * A new role on a list with no room for both: the old one is looked at first, and stays where it was shared here again
+     * meanwhile. Fails if the write is refused as too long, or a live share goes for it.
+     */
+    @Test
+    fun aNewRoleFitsOnAFullList() {
+        forPair("viewer", "editor")
+        val folder = Folder(version = 1, listed = listOf("viewer") + (1 until FamilyList.MAX_LISTED).map { "d$it" })
+        folder.live = setOf("editor")
+        val sizes = ArrayList<Int>()
+        folder.before = { sizes.add(folder.signing) }
+        share(folder, "editor")
+        assertEquals(listOf(FamilyList.MAX_LISTED), sizes)
+        assertTrue("editor" in folder.digests && "viewer" !in folder.digests)
+        folder.live = setOf("viewer")
+        folder.whileAsked = { owe(FamilyOwed(looks = listOf(look(except = "editor")))); folder.live = setOf("viewer", "editor") }
+        share(folder, "viewer")
+        assertTrue("editor" in folder.digests)
     }
 
     /*
@@ -222,14 +472,24 @@ class FamilySharesListTest {
             val ws = "0b0b0b0b-0000-4000-8000-000000000002"
             val kept = FamilySharesMark(listOf(SeenList(3uL, 4uL, "d4", listOf("r1", "r2")), SeenList(5uL, 6uL, "d6", null)))
             kept.seen.forEach { store.keepSeen(user, ws, it) }
-            store.owe(user, ws, "r9")
+            val ends = listOf(endFor(Grant("n", "sam")), endFor(Grant("n", "ana"), addedAt = 7uL, except = "e"), endFor(Grant("n", "link:l"), digest = "d"))
+            val looks = listOf(FamilyLook(Grant("n", "sam")), FamilyLook(Grant("n", "ana"), "e", from = 7))
+            store.pend(user, ws) { FamilyOwed(ends, looks) }
             val again = FamilySharesStore(folder).read(user, ws)
             assertEquals(kept, again.mark)
-            assertEquals(setOf("r9"), again.pending)
+            assertEquals(FamilyOwed(ends, looks), again.owed)
             assertEquals(listOf(ws), store.owing(user))
-            store.settle(user, ws, listOf("r9"))
-            assertTrue(store.read(user, ws).pending.isEmpty())
+            store.pend(user, ws) { it.copy(ends = emptyList()) }
+            assertEquals("a look alone", listOf(ws), store.owing(user))
+            store.pend(user, ws) { FamilyOwed() }
             assertTrue(store.owing(user).isEmpty())
+            // As an earlier release kept every one: the whole pair. One that doesn't read is never taken for one that names less.
+            val file = folder.listFiles()!!.single { it.name.endsWith(".shares") }
+            file.writeText(JSONObject(file.readText()).put("pending", JSONArray(listOf("n|sam", "n|sam|x|d|", "n|sam|0||"))).toString())
+            assertEquals(listOf(endFor(Grant("n", "sam"))), store.read(user, ws).owed.ends)
+            file.writeText("{")
+            store.pend(user, ws) { FamilyOwed(ends, looks) }
+            assertEquals("never written over", "{", file.readText())
         } finally {
             folder.listFiles()?.forEach { it.delete() }
             folder.delete()
@@ -332,14 +592,14 @@ class FamilySharesListTest {
             val mark = FamilySharesMark(listOf(SeenList(1uL, 1uL, "d", null)))
             val old = FamilySharesStore.at(noBackup)
             FamilyRecords.deleteAll(noBackup)
-            fun everyWrite(store: FamilySharesStore) { store.owe(user, ws, "x"); store.started(user, ws, "run"); store.keepMark(user, ws, mark); store.hold(user, call, mapOf(ws to mark)) }
+            fun everyWrite(store: FamilySharesStore) { store.pend(user, ws) { it.copy(ends = listOf(endFor(Grant("n", "x")))) }; store.started(user, ws, "run"); store.keepMark(user, ws, mark); store.hold(user, call, mapOf(ws to mark)) }
             everyWrite(old)
             assertEquals(0, java.io.File(noBackup, FamilyRecords.FOLDER).listFiles().orEmpty().size)
             val next = FamilySharesStore.at(noBackup)
             everyWrite(next)
             val kept = next.read(user, ws)
-            assertEquals(FamilySharesStore.Kept(mark, setOf("x"), setOf("run")), kept)
-            old.settle(user, ws, listOf("x"))
+            assertEquals(FamilySharesStore.Kept(mark, FamilyOwed(listOf(endFor(Grant("n", "x")))), setOf("run")), kept)
+            old.pend(user, ws) { FamilyOwed() }
             old.walked(user, ws, "run")
             assertEquals(emptyMap<String, FamilySharesMark>(), old.take(user, call))
             assertEquals(kept, next.read(user, ws))
@@ -348,8 +608,8 @@ class FamilySharesListTest {
             var open = true
             val closing = FamilySharesStore.at(noBackup) { open }
             open = false
-            closing.owe(user, ws, "late")
-            assertEquals(kept.pending, next.read(user, ws).pending)
+            closing.pend(user, ws) { it.copy(ends = it.ends + endFor(Grant("n", "late"))) }
+            assertEquals(kept.owed, next.read(user, ws).owed)
         } finally {
             noBackup.deleteRecursively()
         }

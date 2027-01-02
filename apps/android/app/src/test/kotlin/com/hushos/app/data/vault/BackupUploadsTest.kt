@@ -6,6 +6,8 @@ import com.hushos.app.data.PastShelf
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.freshMirror
+import com.hushos.app.data.photos.Copy
+import com.hushos.app.data.photos.PhotoList
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.Resumable
 import com.hushos.core.BackupPlace
@@ -55,6 +57,7 @@ class BackupUploadsTest {
 
     @After
     fun close() {
+        Reservations.now = System::currentTimeMillis
         server.close()
         assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
     }
@@ -65,10 +68,10 @@ class BackupUploadsTest {
     /* As many batches as it takes. */
     private fun begin(vararg photos: BackupFile, audience: List<String> = emptyList()): List<BackupBegun> {
         val all = ArrayList<BackupBegun>()
-        while (all.size < photos.size) all += vault.beginBackup(place, audience, photos.drop(all.size))
+        while (all.size < photos.size) all += vault.beginBackup(place, audience, photos.drop(all.size)) {}
         return all
     }
-    private fun send(vararg photos: BackupFile, audience: List<String> = emptyList()) = begin(*photos, audience = audience).map { vault.sendBackup(it as BackupBegun.Ready) }
+    private fun send(vararg photos: BackupFile, audience: List<String> = emptyList()) = begin(*photos, audience = audience).map { vault.sendBackup(it as BackupBegun.Ready, before = {}) }
     private fun finish(photos: List<BackupSent>, audience: List<String> = emptyList()) = vault.finishBackup(photos, { audience })
     private fun stopped(why: BackupStop, kept: Boolean) = BackupEnd.Stopped(BackupRefused(why, kept))
     /* Whether the version there now is on record under the key the file has. */
@@ -104,14 +107,54 @@ class BackupUploadsTest {
         assertEquals("one at a time", 0, server.requests.count { it.endsWith("/uploads") || it.endsWith("/complete") })
         assertEquals("left on record", emptyList<Reservations.Record>(), Reservations.all(app))
         assertEquals(emptyList<BackupSent>(), vault.keptBackups())
-        assertEquals(emptyList<BackupBegun>(), vault.beginBackup(place, emptyList(), emptyList()))
+        assertEquals(emptyList<BackupBegun>(), vault.beginBackup(place, emptyList(), emptyList()) {})
     }
 
     /* Fails if a second batch is begun before the first is in anybody's hands: the app closed then, nobody could send those. */
     @Test
     fun oneBatchAtATime() {
-        assertEquals(50, vault.beginBackup(place, emptyList(), (1..51).map { photo("photo $it") }).size)
+        assertEquals(50, vault.beginBackup(place, emptyList(), (1..51).map { photo("photo $it") }) {}.size)
         assertEquals(1, posts("begin-batch"))
+    }
+
+    /*
+     * What the server began of a request without an answer is let go of by asking again, but for what is on the phone's
+     * list; nothing else is begun by that. The request is written down first, or it isn't made.
+     */
+    @Test
+    fun whatWasBegunUnheardIsLetGoOf() {
+        val full = CopyOnWriteArrayList<String>()
+        server.refusesInBatch = { id -> if (full.isEmpty() || id in full) "over-quota".also { full += id } else null }
+        server.dropReply = { _, path -> path.endsWith("begin-batch") }
+        assertEquals(List(3) { BackupBegun.Stopped(BackupStop.LATER) }, begin(photo("full"), photo("one"), photo("two")))
+        assertEquals(3, posts("begin-batch"))
+        val list = PhotoList(app, vault.mirror, server.userId)
+        val note = list.asks().single()
+        val (one, two) = server.uploadsHeld.toList()
+        list.wait(BackupSent(one, note.space, note.folder, Copy("node", "version"), listOf("etag"), null, "sealed"))
+        // Nobody answers: it stays on the list.
+        assertNull(vault.dropUnheard {})
+        assertEquals(note.id, list.asks().single().id)
+        server.dropReply = null
+        server.refusesInBatch = { null }
+        // The first one may still be under way, and begin the one that isn't there yet.
+        assertEquals(false, vault.dropUnheard {})
+        assertEquals(note.id, list.asks().single().id)
+        assertEquals("$two goes", setOf(one), server.uploadsHeld)
+        Reservations.now = { note.at + 16 * 60_000 }
+        assertEquals(true, vault.dropUnheard {})
+        assertEquals("the third is begun", 2, server.begins.size)
+        assertEquals(emptyList<String>(), list.asks().map { it.id })
+        val asked = posts("begin-batch")
+        // As old as the server keeps any: there is nothing left to ask about.
+        list.ask(UnheardBegin("old", note.space, note.folder, note.files, note.at - UnheardBegin.KEPT_MS))
+        assertEquals(true, vault.dropUnheard {})
+        assertEquals(emptyList<String>() to asked, list.asks().map { it.id } to posts("begin-batch"))
+
+        // It can still be read there, as on a full disk.
+        vault.mirror.photoRows { it.execSQL("CREATE TRIGGER full BEFORE INSERT ON photos_state BEGIN SELECT RAISE(ABORT, 'full'); END") }
+        assertEquals(listOf(BackupBegun.Stopped(BackupStop.LATER)), vault.beginBackup(place, emptyList(), listOf(photo("three")), choice = 0) {})
+        assertEquals("asked for room unnoted", asked, posts("begin-batch"))
     }
 
     /* Fails if photos go the old way to a server that can't hold them to who may open the folder. */
@@ -130,8 +173,9 @@ class BackupUploadsTest {
         server.refusesInBatch = { id -> if (refused.isEmpty() || id in refused) "over-quota".also { refused += id } else null }
         val begun = begin(photo("one"), photo("two"))
         assertEquals(BackupBegun.Stopped(BackupStop.FULL), begun[0])
+        assertEquals("all were answered", 0, PhotoList(app, vault.mirror, server.userId).asks().size)
         val more = begin(photo("three")).single() as BackupBegun.Ready
-        val sent = listOf(begun[1] as BackupBegun.Ready, more).map { vault.sendBackup(it) }
+        val sent = listOf(begun[1] as BackupBegun.Ready, more).map { vault.sendBackup(it, before = {}) }
         server.refusesInBatch = { id -> if (id == sent[0].uploadId) "frozen" else null }
         val ends = finish(sent)
         assertEquals(stopped(BackupStop.SET_ASIDE, false), ends[0])
@@ -194,7 +238,7 @@ class BackupUploadsTest {
     fun oneThatCannotBeKeptIsLetGoOf() {
         val begun = begin(photo("one")).single() as BackupBegun.Ready
         renamed("photos_waiting", "elsewhere")
-        assertThrows(Exception::class.java) { vault.sendBackup(begun) }
+        assertThrows(Exception::class.java) { vault.sendBackup(begun, before = {}) }
         renamed("elsewhere", "photos_waiting")
         restarted()
         assertEquals(emptySet<String>(), server.uploadsHeld)
@@ -465,13 +509,21 @@ class BackupUploadsTest {
         assertEquals(listOf(BackupBegun.Stopped(BackupStop.AGAIN)), begin(photo("one")))
     }
 
+    /* The bytes are others than those that were compared. Fails if they go up, or if room is asked for them. */
+    @Test
+    fun onlyTheBytesThatWereComparedGoUp() {
+        val file = photo("others").let { BackupFile(it.plain, it.name, it.mime, fingerprint = base64urlEncode(ByteArray(32))) }
+        assertEquals(listOf(BackupBegun.Stopped(BackupStop.AGAIN)), begin(file))
+        assertEquals(0, server.begins.size)
+    }
+
     /* The photo is edited as it goes up. Fails if what the record says isn't what is sent, or if room is held for it. */
     @Test
     fun aPhotoThatChangesOnTheWayIsLetGoOf() {
         val photo = photo("as it was")
         val begun = begin(photo).single() as BackupBegun.Ready
         (photo.plain as Plain.OnDisk).file.writeText("as it is!")
-        assertThrows(SourceChanged::class.java) { vault.sendBackup(begun) }
+        assertThrows(SourceChanged::class.java) { vault.sendBackup(begun, before = {}) }
         assertEquals(emptySet<String>(), server.uploadsHeld)
         assertEquals(emptyList<Reservations.Record>(), Reservations.all(app))
     }
@@ -641,7 +693,7 @@ class BackupUploadsTest {
     @Test
     fun theListSaysNoNameAndNoKey() {
         val begun = begin(photo("one", "The harbour.HEIC")).single() as BackupBegun.Ready
-        vault.sendBackup(begun)
+        vault.sendBackup(begun, before = {})
         val row = vault.mirror.photosRead { db -> db.rawQuery("SELECT record FROM photos_waiting", null).use { it.moveToFirst(); it.getString(0) } }
         assertTrue(row, "harbour" !in row && com.hushos.core.base64urlEncode(begun.content.key) !in row)
     }
@@ -665,12 +717,12 @@ class BackupUploadsTest {
             if (path.last() == "begin-batch") body.getJSONArray("files").let { files -> repeat(files.length()) { asked += files.getJSONObject(it).getJSONObject("node").getString("id") } }
             inner?.invoke(method, path, query, body)
         }
-        val begun = phone.vault.beginBackup(BackupPlace(family.workspaceId, family.rootId), emptyList(), listOf(photo("no"), photo("yes")))
+        val begun = phone.vault.beginBackup(BackupPlace(family.workspaceId, family.rootId), emptyList(), listOf(photo("no"), photo("yes"))) {}
         assertEquals(BackupBegun.Stopped(BackupStop.FULL), begun[0])
-        val sent = phone.vault.sendBackup(begun[1] as BackupBegun.Ready)
+        val sent = phone.vault.sendBackup(begun[1] as BackupBegun.Ready, before = {})
         val landed = phone.vault.finishBackup(listOf(sent), { emptyList() }).single() as BackupEnd.Landed
         assertNotNull(phone.vault.areaLedger.nodeKey(family.workspaceId, landed.copy.id))
-        val dropped = phone.vault.beginBackup(BackupPlace(family.workspaceId, family.rootId), emptyList(), listOf(photo("dropped"))).single() as BackupBegun.Ready
+        val dropped = phone.vault.beginBackup(BackupPlace(family.workspaceId, family.rootId), emptyList(), listOf(photo("dropped"))) {}.single() as BackupBegun.Ready
         phone.vault.dropBackup(dropped)
         assertEquals(3, asked.size)
         assertNull("the refused one's key", phone.vault.areaLedger.nodeKey(family.workspaceId, asked[0]))
@@ -693,14 +745,14 @@ class BackupUploadsTest {
         assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
         phone.vault.listChildren(family.rootId, family.workspaceId)
         val into = BackupPlace(family.workspaceId, family.rootId)
-        val sent = phone.vault.sendBackup(phone.vault.beginBackup(into, emptyList(), listOf(photo("one"))).single() as BackupBegun.Ready)
+        val sent = phone.vault.sendBackup(phone.vault.beginBackup(into, emptyList(), listOf(photo("one"))) {}.single() as BackupBegun.Ready, before = {})
         val inner = server.extraRoutes
         server.extraRoutes = { method, path, query, body -> if (path.last() == "epochs") 404 to JSONObject().put("code", "not-found").put("message", "No.") else inner?.invoke(method, path, query, body) }
-        assertEquals(listOf(BackupBegun.Stopped(BackupStop.LATER)), phone.vault.beginBackup(into, emptyList(), listOf(photo("two"))))
+        assertEquals(listOf(BackupBegun.Stopped(BackupStop.LATER)), phone.vault.beginBackup(into, emptyList(), listOf(photo("two"))) {})
         server.extraRoutes = inner
         val asked = posts("begin-batch") + posts("complete-batch")
         phone.vault.familyAreas.remove(family.workspaceId)
-        assertEquals(listOf(BackupBegun.Stopped(BackupStop.KEYS)), phone.vault.beginBackup(into, emptyList(), listOf(photo("three"))))
+        assertEquals(listOf(BackupBegun.Stopped(BackupStop.KEYS)), phone.vault.beginBackup(into, emptyList(), listOf(photo("three"))) {})
         assertEquals(listOf(stopped(BackupStop.KEYS, true)), phone.vault.finishBackup(listOf(sent), { emptyList() }))
         assertEquals("nothing was asked", asked, posts("begin-batch") + posts("complete-batch"))
         val again = family.phone().also { it.sync.sync(family.summary) }.vault
@@ -720,8 +772,8 @@ class BackupUploadsTest {
         assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
         fun look(vault: Vault) = vault.run { listChildren(family.rootId, family.workspaceId); listChildren(into, family.workspaceId) }
         look(phone.vault)
-        val begun = phone.vault.beginBackup(BackupPlace(family.workspaceId, into), emptyList(), listOf(photo("one"), photo("two")))
-        val sent = begun.map { phone.vault.sendBackup(it as BackupBegun.Ready) }
+        val begun = phone.vault.beginBackup(BackupPlace(family.workspaceId, into), emptyList(), listOf(photo("one"), photo("two"))) {}
+        val sent = begun.map { phone.vault.sendBackup(it as BackupBegun.Ready, before = {}) }
         keysChange(into)
         look(phone.vault)
         val ends = phone.vault.finishBackup(sent, { emptyList() }).map { (it as BackupEnd.Landed).copy.id }
@@ -748,7 +800,7 @@ class BackupUploadsTest {
         assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
         fun look() = phone.vault.run { (listOf(family.rootId) + folders).forEach { listChildren(it, family.workspaceId) } }
         look()
-        val sent = folders.map { phone.vault.sendBackup(phone.vault.beginBackup(BackupPlace(family.workspaceId, it), emptyList(), listOf(photo("one"))).single() as BackupBegun.Ready) }
+        val sent = folders.map { phone.vault.sendBackup(phone.vault.beginBackup(BackupPlace(family.workspaceId, it), emptyList(), listOf(photo("one"))) {}.single() as BackupBegun.Ready, before = {}) }
         folders.forEach(::keysChange)
         look()
         phone.vault.areaLedger.forgetNodeKey(family.workspaceId, folders[0])

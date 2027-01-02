@@ -333,6 +333,43 @@ class BackupTest {
         assertEquals(BackupDecision.Go(listOf(who)), decision())
     }
 
+    /*
+     * The tablet chose again, and this phone's own entry didn't get through as it put it back. Fails if it asks about the folder
+     * all the same, or if an answer to that takes the folder out: backup would be off, and nobody turned it off.
+     */
+    @Test
+    fun anAnswerNeverTakesTheFolderOut() {
+        chosen()
+        share(a, one)
+        val question = question()!!
+        elsewhere { listOf(BackupChange.DropDevice(phone), BackupChange.Device("Tablet", listOf(summer))) }
+        val routes = server.extraRoutes!!
+        // No answer, and another device that is first each time.
+        for ((status, code, thrown) in listOf(Triple(503, "down", com.hushos.app.data.drive.ApiError::class.java), Triple(409, "stale", BackupUntold::class.java))) {
+            server.extraRoutes = { method, path, query, body -> if (method == "PUT") status to JSONObject().put("code", code).put("message", "No.") else routes(method, path, query, body) }
+            assertThrows(thrown) { decision() }
+        }
+        server.extraRoutes = routes
+        assertEquals(BackupSaved.Saved, vault.backup.answer(question))
+        assertEquals(listOf(summer), vault.backup.lastPlaces())
+        assertEquals(BackupDecision.Go(listOf(who)), decision())
+        assertEquals(listOf(summer), reading().devices().first { it.id == phone }.to)
+    }
+
+    /*
+     * Who can open the folder is named before the yes, by the address. Fails if it is another than the server's, or if a contact
+     * only this account's own list has goes without the one it keeps.
+     */
+    @Test
+    fun whoCanOpenItIsNamedByTheAddress() {
+        chosen()
+        vault.updateSettings { it.pin(com.hushos.app.data.trust.ContactPin(maya, "kept@example.org", "Maya from work", "enc", "sig", "f", "2026-10-01T00:00:00Z", null, null)) }
+        vault.updateSettings { it.json.put("sharing", JSONObject().put("shares", JSONObject().put(a, JSONArray(listOf(maya)))).put("links", JSONObject())) }
+        assertEquals(listOf("kept@example.org" to false), question()!!.folders.single().who.map { it.email to it.served })
+        share(a, one)
+        assertEquals(listOf("maya@example.org" to true), question()!!.folders.single().who.map { it.email to it.served })
+    }
+
     /* The folder was moved on the web, which wrote `moved`. Fails if this phone puts the old one back, or goes on there. */
     @Test
     fun aMovedFolderIsFollowed() {

@@ -5,6 +5,7 @@ import android.media.MediaDataSource
 import android.media.MediaMetadataRetriever
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
@@ -26,15 +27,24 @@ internal object VideoFrame {
      */
     fun of(file: File): Bitmap? = of { it.setDataSource(file.path) }
 
-    /* Of one that lies elsewhere (`Plain.Elsewhere`): only what the system's reader asks for is read. */
-    fun of(video: Plain): Bitmap? = of { it.setDataSource(Read(video)) }
+    /*
+     * Of one that lies elsewhere (`Plain.Elsewhere`): only what the system's reader asks for is read, and nothing once `asking`
+     * throws, nor after this has answered: that reader may go on for as long as it likes.
+     */
+    fun of(video: Plain, asking: () -> Unit): Bitmap? {
+        val read = Read(video, asking)
+        return try { of { it.setDataSource(read) } } finally { read.over = true }
+    }
 
-    private class Read(private val video: Plain) : MediaDataSource() {
+    class Read(private val video: Plain, private val asking: () -> Unit) : MediaDataSource() {
         private val reader = video.open()
+        @Volatile var over = false
         override fun getSize() = video.size
         @Synchronized override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
             val some = minOf(size.toLong(), video.size - position).toInt()
             if (some <= 0) return if (size == 0) 0 else -1
+            if (over) throw IOException("Nobody waits for it any more.")
+            try { asking() } catch (error: Exception) { throw IOException(error) }
             ByteArray(some).also { reader.read(position, it) }.copyInto(buffer, offset)
             return some
         }

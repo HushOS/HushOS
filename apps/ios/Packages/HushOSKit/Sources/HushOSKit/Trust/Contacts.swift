@@ -574,7 +574,7 @@ extension Vault {
         try await requireFamilySharing(workspaceId)
         let contact = grantee.contact
         let keys = try await identityKeys()
-        let (share, record) = try await writing { () async throws -> (ShareView, SignedShareRecord) in
+        let (share, toList) = try await writing { () async throws -> (ShareView, FamilyToList) in
             guard try await familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
             let nodeKey = try await writableKey(of: item)
             let record = try areaLedger.familyShareRecord(
@@ -587,22 +587,22 @@ extension Vault {
             try await sendingIntoFamily(workspaceId)
             // The last moment a stop can still mean nothing was granted, as in My files.
             try Task.checkCancellation()
-            let body: [String: Any] = [
-                "workspaceId": workspaceId, "granteeUserId": contact.userId, "role": role, "keyEpoch": item.node.keyEpoch,
-                "shareEnvelope": base64urlEncode(bytes: envelope), "record": Self.wire(record),
-            ]
             let kept = DriveAPI.Dispatch()
-            let share: ShareView
             do {
-                share = try await sendShare(of: item, versionId: expectedVersionId, body: body, kept: kept)
+                return try await grantInFamily(record, in: workspaceId, nodeId: item.id, grantee: contact.userId, kept: kept) {
+                    let body: [String: Any] = [
+                        "workspaceId": workspaceId, "granteeUserId": contact.userId, "role": role, "keyEpoch": item.node.keyEpoch,
+                        "shareEnvelope": base64urlEncode(bytes: envelope), "record": Self.wire(record),
+                    ]
+                    return try await sendShare(of: item, versionId: expectedVersionId, body: body, kept: kept)
+                }
             } catch {
                 throw Self.unmade(error, kept, heldTo: expectedVersionId)
             }
-            return (share, record)
         }
-        // A role change replaces the pair's entry on the list in the same edit (FamilySharesList.granting).
+        // A role change replaces the pair's entry on the list in the same edit (FamilySharesList.made).
         do {
-            try await listMade(record, in: workspaceId, nodeId: item.id, grantee: contact.userId)
+            try await listMade(toList)
         } catch var unlisted as FamilySharesUnlisted {
             unlisted.trustChanged = grantee.trustChanged
             throw unlisted
@@ -625,11 +625,6 @@ extension Vault {
     /* A share or link just made noted in this account's own ledger. */
     func noteGrant(_ change: @escaping @Sendable (inout SharingLedger) -> Void) async throws {
         try await Task { _ = try await updateSettings { change(&$0.ledger) } }.value
-    }
-
-    /* A share or link just made put on its folder's list: a list write stopped halfway would leave what was shared off it. */
-    func listMade(_ record: SignedShareRecord, in workspaceId: String, nodeId: String, grantee: String) async throws {
-        try await toItsEnd { try await self.listFamilyShare(record, in: workspaceId, nodeId: nodeId, grantee: grantee) }
     }
 
     /* Out of the ledger first, so the rotation that follows never seals to them again. In a family folder: ended, then off its list. */
