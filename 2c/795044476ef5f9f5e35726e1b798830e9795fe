@@ -1,0 +1,21 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/KeptByAKeyChangeTests.swift
+  s_eac169b1291e31::t_493a3696f1183f 182
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/OnAListOfVersionTwoTests.swift
+  s_eac169b1291e31::t_ef515bb0917afc 18,32,78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2c795044476ef5f9f5e35726e1b798830e9795fe",
+  "prompts": {},
+  "sessions": {
+    "s_eac169b1291e31": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d5d6-d48a-7141-bfdc-acbc3efd37fa",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
