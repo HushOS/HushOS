@@ -491,7 +491,14 @@ function queue({ client, call }: Tab) {
         const [id] = transfers.enqueue([{ parent, file }]);
         return new Promise<string | null>((done) => over.set(id!, done));
     };
-    return { put };
+    /* Retry, for the one file there is. */
+    const again = () =>
+        new Promise<string | null>((done) => {
+            const { id } = transfers.getState().uploads[0]!;
+            over.set(id, done);
+            void transfers.retry(id);
+        });
+    return { put, again };
 }
 describe('a file of three parts, each signed for', () => {
     const MB = 1024 * 1024;
@@ -583,6 +590,19 @@ describe('a tab that signed before the account was upgraded elsewhere', () => {
             New: OWN_FOLDER,
             'plans.txt': OWN,
         });
+    });
+
+    test('has an upload in the earlier form refused, and it goes in the newer one once it is tried again', async () => {
+        const who = await someone();
+        const tab = await who.tab();
+        await who.upgrade();
+        const uploads = queue(tab);
+        const bytes = new TextEncoder().encode('hello');
+        expect(await uploads.put(tab.root, 'plan.txt', bytes)).toBe('Update HushOS to upload.');
+        expect(await uploads.again()).toBeNull();
+        expect(await readBack(who)).toEqual({ 'plan.txt': OWN });
+        const { rows } = await edge.db.$client.query('select content_suite from drive_objects');
+        expect(rows).toEqual([{ content_suite: 4 }]);
     });
 
     test('has a version it restores refused as one of several, and sends that one again', async () => {
