@@ -1,0 +1,21 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/FamilyFixture.kt
+  s_6efc6d2041d8be::t_74123a19772e05 248-249,255-256
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyRemovalTest.kt
+  s_6efc6d2041d8be::t_8c4a57dc451c61 261-266,268,286
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8254f99d1e16c2b8cf7818e060416807ce2fc10f",
+  "prompts": {},
+  "sessions": {
+    "s_6efc6d2041d8be": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ac55d6fec6e20d603",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
