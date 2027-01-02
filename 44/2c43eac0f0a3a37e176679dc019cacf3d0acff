@@ -1,0 +1,51 @@
+apps/web/src/components/drive/command-palette.tsx
+  s_4677cab5ae2f49::t_95950d3661b1ea 89-90,207-208,215-220,222,226,229,231,562-575,653-654,661
+apps/web/src/components/drive/dialogs/storage-full-dialog.test.tsx
+  s_4677cab5ae2f49::t_19f26c9f79e466 7,13,19-21,24-25,33,44-46,82,89-91,103,111,117,138-139,146,148-157,159-178,182,187-192,198-206,209-223,235-236,238,302-307
+apps/web/src/components/drive/dialogs/storage-full-dialog.tsx
+  s_4677cab5ae2f49::t_444b11b986b25d 12,38-41,70,124-125,170,174,176,179-181,185,195,212-222,231,271,311-312,319-321
+apps/web/src/components/drive/trash-view.test.tsx
+  s_4677cab5ae2f49::t_111d0f68e51ade 11,30-31,38-39,41-47,52-56,64,449-524
+apps/web/src/components/drive/trash-view.tsx
+  s_4677cab5ae2f49::t_5629eeee5dc2f6 52,441,454,462,465-466,552,564,964,970-973
+apps/web/src/lib/drive/drive-api.test.ts
+  s_4677cab5ae2f49::t_cc41fd1605e11b 83
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_51dd8c6a4bdad4 267-268
+apps/web/src/lib/drive/trash-place.test.ts
+  s_4677cab5ae2f49::t_33a912baf7cbae 12,795-797,808,810
+apps/web/src/lib/drive/trash-place.ts
+  s_4677cab5ae2f49::t_06634ef65ed076 53,60-61,454,456-458,484,489-492,499-500,505-507,522,527,542,546
+apps/web/src/lib/drive/trash-question.ts
+  s_4677cab5ae2f49::t_fffa9f8900bf37 1-73
+apps/web/src/lib/drive/trash.ts
+  s_4677cab5ae2f49::t_29ffa41b437db8 20-24,29-39,43,53-54,57-66,90-96
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_1fce54bb289a50 501-503
+crates/hushos-core/src/drive/backup_waiting.rs
+  s_4677cab5ae2f49::t_fa3b45954570e5 15,21,69,73,77-86,89-90,101-102,227-251
+crates/hushos-core/src/drive/upload_sealing.rs
+  s_4677cab5ae2f49::t_29b74a4437e763 8-9,11-15,49-52,95-97,207-209,213-230,240-241,280-281,321-323,327-328,335,344-379,381,398-399,402-408,413-418,422-470,473,478,490,492-493,593,615,658-663,949-955,1070,1099-1102,1107,1113-1215,1247
+e2e/palette.spec.ts
+  s_4677cab5ae2f49::t_ab953e5e09fc81 57-63,65-73,87-90
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_1ea2b004f83865 1895,1898
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_53cec8080b1b79 8851-8858,8860
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "442c43eac0f0a3a37e176679dc019cacf3d0acff",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
