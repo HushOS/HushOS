@@ -298,21 +298,35 @@ test.each([
 });
 
 test.each([
-    ['can’t be counted', () => (world.down = true), true],
-    ['are gone', () => (world.waits = {}), false],
-    ['are gone, and all the rest', () => (world.drive = { ...world.full, trashItems: 0 }), true],
-])('what went before a refusal is said though the files %s by then', async (_, then, shut) => {
-    const { user } = await opened();
-    await user.click(screen.getByRole('button', { name: /^Empty trash/ }));
-    const question = within(await screen.findByRole('alertdialog'));
-    const yes = question.getByRole<HTMLButtonElement>('button', { name: 'Empty Trash' });
-    await waitFor(() => expect(yes).toBeEnabled());
-    Object.assign(world, { first: 100, waits: { 41: 4 } });
-    world.onRefusal = then;
-    await user.click(yes);
-    await question.findByText(/100 items are already deleted\.$/);
-    await waitFor(() => expect(yes.disabled).toBe(shut));
-});
+    [
+        'can’t be counted',
+        () => (world.down = true),
+        true,
+        'Couldn’t check for files sent through links. ',
+    ],
+    ['are gone', () => (world.waits = {}), false, ''],
+    [
+        'are gone, and all the rest',
+        () => (world.drive = { ...world.full, trashItems: 0 }),
+        true,
+        '',
+    ],
+])(
+    'what went before a refusal is said though the files %s by then',
+    async (_, then, shut, before) => {
+        const { user } = await opened();
+        await user.click(screen.getByRole('button', { name: /^Empty trash/ }));
+        const question = within(await screen.findByRole('alertdialog'));
+        const yes = question.getByRole<HTMLButtonElement>('button', { name: 'Empty Trash' });
+        await waitFor(() => expect(yes).toBeEnabled());
+        Object.assign(world, { first: 100, waits: { 41: 4 } });
+        world.onRefusal = then;
+        await user.click(yes);
+        const said = `${before}100 items are already deleted.`;
+        await question.findByText(said, {}, { timeout: 4000 });
+        await waitFor(() => expect(yes.disabled).toBe(shut));
+    },
+);
 
 test('the Trash read at the second try: what waits is counted for that reading', async () => {
     const { queryClient, user } = await opened();
