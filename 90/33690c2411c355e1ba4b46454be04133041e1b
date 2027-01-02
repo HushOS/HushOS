@@ -1,0 +1,45 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_2dc34932b1f8e5 1252,1254,1673,1675
+apps/ios/docs/families.md
+  s_4677cab5ae2f49::t_36d5310547a750 359-361
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyShares.kt
+  s_4677cab5ae2f49::t_6ae76cf0dfe2fe 252,254,484-486,488-495,498-500,503-506,514-515,923-925,927,934,936,938,941-963,1028,1131,1159,1163,1169
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageStub.swift
+  s_4677cab5ae2f49::t_3d5a4afadf5824 72-73,518-519
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharingTest.kt
+  s_4677cab5ae2f49::t_ef3f482591bad1 843-880,904,928,938,985,993
+packages/drive/src/client.family-pending.test.ts
+  s_4677cab5ae2f49::t_b226daed367eaa 36
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_ecf0af3e37e6c9 254-257
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyPolicies.swift
+  s_4677cab5ae2f49::t_67e37ee8e86105 109,118,122
+docs/family-sharing-design.md
+  s_4677cab5ae2f49::t_54e313c50618c2 195,199,201
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyShares.swift
+  s_4677cab5ae2f49::t_a78de536910f1f 244-246,253,255-262,268-271,280-281,375-376,379,1249-1251,1259-1260,1265,1268-1286,1364
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySharingTests.swift
+  s_4677cab5ae2f49::t_daa8172f85b32c 523-525,1903,1918,1923-1967
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_7ea04b2b22f500 185,187-188
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharesListTest.kt
+  s_4677cab5ae2f49::t_eecbdaf6b22bdf 476
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_3df26cd03357b3 868-869
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9033690c2411c355e1ba4b46454be04133041e1b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
