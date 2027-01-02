@@ -3,9 +3,7 @@
 //! both hold the same are joined in `drive/signed_records.rs` alone. Here the row is read into what those take, and
 //! each answer goes through what the family says of the person (`group_rekeyed` is the same for version 1).
 
-use crate::drive::record_signature::{
-    record_signature_read, RecordSignature, ServedSignature, SignatureForm, WriterKind,
-};
+use crate::drive::record_signature::{record_signature_read, ServedSignature, SignatureForm, WriterKind};
 use crate::drive::row_verdict::{is_key_change, named_version, row_writer, signed_record, RowVerdict};
 use crate::drive::signature_halves::{is_longer, SignatureHalves};
 use crate::drive::signed_records::{
