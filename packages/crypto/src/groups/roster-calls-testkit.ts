@@ -1,6 +1,8 @@
 import { createAreaLedger } from './area-ledger';
 import { areaKeyCommitment, areaRootCommitment } from './area-keys';
 import { ROOT } from '../account/device-record-testkit';
+import { createOwnSignatures } from '../drive/own-signatures';
+import type { SignedRecord } from '../drive/signed-records';
 import { CryptoError } from '../primitives/errors';
 import {
     CHECKED,
@@ -288,6 +290,12 @@ export async function session(
             return signed;
         },
         granteeSecrets: () => who.secrets,
+        // As an account on version 2 keys signs: nothing goes beside it.
+        signRecord: async (record: SignedRecord) => {
+            const { signingKey } = who.signer;
+            const by = { userId: who.userId, keyVersion: who.keyVersion, signingKey, mlDsa: null };
+            return { signature: await createOwnSignatures().sign(by, record), halves: null };
+        },
         ledger,
         workspaceKey: ledger.workspaceKey,
         // A family folder's rotation (Core 5b), as session.ts gives the worker these.

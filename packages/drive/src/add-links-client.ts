@@ -14,10 +14,12 @@ import {
     type TakeInInput,
     type WaitingFilesView,
     type TakenInView,
+    type Unanswered,
     type WaitingFileView,
 } from './api';
 import type { DriveNode, Rpc } from './client';
 import { CONTENT_SUITE } from './protocol';
+import { SignedTooLongAgo } from './signed-writes';
 import { holdFolder } from './walk-holds';
 import { grantRefused } from './write-gate';
 
@@ -52,9 +54,12 @@ export type WaitingFile = { file: WaitingFileView; workspaceId: string } & (
  */
 export type TakenIn =
     | TakenInView
+    | Unanswered
     | { id: string; status: 'here'; nodeId: string }
     | { id: string; status: 'unsealed' };
 
+/* Answers after which it waits no more. */
+const LANDED: ReadonlySet<string | undefined> = new Set(['taken', 'gone']);
 /* A batch's requests, by object: null for one that couldn't be sealed. */
 type Sealed = Map<string, TakeInInput | null>;
 /* One of them. None: whoever sealed them saw it in the drive, which has changed again. */
@@ -63,6 +68,9 @@ function requestOf(sealed: Sealed, objectId: string) {
     if (request === undefined) throw new Error('This changed meanwhile. Try again.');
     return request;
 }
+
+const isOf = ({ node, versionSignature }: TakeInInput, { signatures }: SignedTooLongAgo) =>
+    [node.metadataSignature, versionSignature].some((signature) => signatures.includes(signature));
 
 const makers = (workspaceId: string, link: AddLinkView) => {
     if (!link.maker) throw new Error('Only whoever made this link can change it.');
@@ -295,6 +303,7 @@ export function createMakersLinks(drive: {
         audience: AudienceDigest,
         /* Throws to send nothing: asked again where the request leaves. */
         beforeSend?: () => void,
+        anew = false,
     ): Promise<TakenIn[]> {
         const { workspaceId } = folder;
         // A lock begins another one: what comes of these then is nobody's any more.
@@ -320,6 +329,13 @@ export function createMakersLinks(drive: {
             for (const { file, entry } of some)
                 if (held.get(file.objectId) === entry) held.delete(file.objectId);
         };
+        /* No answer came for these: they go again as they were. */
+        const mayHaveLanded = (some: typeof batch) => {
+            for (const { file, entry } of some) {
+                entry.lost.add(file.objectId);
+                held.set(file.objectId, entry);
+            }
+        };
 
         let filed: Map<string, string>;
         let requests: Sealed;
@@ -343,7 +359,7 @@ export function createMakersLinks(drive: {
         forget(unsealed);
         const coming = batch.filter(({ file }) => requests.get(file.objectId));
         const sending = coming.map(({ file }) => requests.get(file.objectId)!);
-        let answers: TakenInView[] = [];
+        let answers: (TakenInView | Unanswered)[] = [];
         let left = false;
         if (coming.length)
             try {
@@ -353,6 +369,12 @@ export function createMakersLinks(drive: {
                 };
                 answers = (await drive.send(workspaceId, send, beforeSend)).results;
             } catch (error) {
+                // What is too old to go as it was is sealed anew, and the others with it go as they were. That one of
+                // them landed long ago is no matter: its ids are the same again, and the server says that it is there.
+                if (!anew && error instanceof SignedTooLongAgo) {
+                    forget(coming.filter(({ file }) => isOf(requests.get(file.objectId)!, error)));
+                    return takeIn(folder, files, audience, beforeSend, true);
+                }
                 if (!left || grantRefused(error))
                     // Nothing came of these, but of one sent before it may have.
                     forget(
@@ -360,20 +382,17 @@ export function createMakersLinks(drive: {
                             ({ file, entry }) => entry === mine && !entry.lost.has(file.objectId),
                         ),
                     );
-                else
-                    for (const { file, entry } of coming) {
-                        entry.lost.add(file.objectId);
-                        held.set(file.objectId, entry);
-                    }
+                else mayHaveLanded(coming);
                 throw error;
             }
         const said = new Map(coming.map(({ file }, at) => [file.objectId, answers[at]!]));
-        forget(coming.filter(({ file }) => said.get(file.objectId)?.status === 'refused'));
+        const saidOf = ({ file }: (typeof batch)[number]) => said.get(file.objectId)?.status;
+        forget(coming.filter((one) => saidOf(one) === 'refused'));
+        mayHaveLanded(coming.filter((one) => saidOf(one) === 'unanswered'));
         await forgetWaiting(
             files.filter(
                 ({ file }) =>
-                    filed.has(file.objectId) ||
-                    (said.has(file.objectId) && said.get(file.objectId)!.status !== 'refused'),
+                    filed.has(file.objectId) || LANDED.has(said.get(file.objectId)?.status),
             ),
         );
         return files.map(({ file }) => {

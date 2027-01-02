@@ -224,19 +224,14 @@ export type RunRow = {
      * The person's answer to "Delete what was made?" when all of it was carried out but a folder
      * that may still be made: the row then names only those folders, and later opens only look
      * for them, quietly. One found is never deleted unasked: the answer is cleared and the row
-     * offered again, with `holds`, how many items it held when seen.
+     * offered again. (Rows of an earlier version also say how many items it held: `holds`,
+     * `uncounted`. Nothing reads them.)
      */
     /*
      * `keep`: the person kept what was made; the row stays only as a mark (`done`) so a Delete
      * another tab chose from an older snapshot finds it kept and removes nothing.
      */
     chosen?: 'delete' | 'keep';
-    holds?: number;
-    /*
-     * One of those folders was found but its items couldn't be counted (it is in the Trash): it
-     * may hold more than `holds` says, so it is never offered as empty.
-     */
-    uncounted?: boolean;
 };
 
 export interface RunJournal {

@@ -1013,6 +1013,8 @@ export type RestoreVersionRefusal =
     | 'conflict'
     /* It is bigger than the file is now, and the drive's files have no room for that. */
     | 'over-quota';
+/* Said by this device alone, of an item that was sent and may have landed: no answer came for it (signed-writes.ts). */
+export type Unanswered = { id: string; status: 'unanswered'; error: unknown };
 export type RestoreVersionResult =
     | { id: string; status: 'restored'; node: NodeView }
     | {
@@ -1694,6 +1696,10 @@ export type UploadState = {
     hashes?: { from: number; hashes: string }[];
 };
 
+/*
+ * A write that brings records takes their lattice halves last, where they are signed in version 2. Nobody who
+ * seals passes any: `signing` (signed-writes.ts) adds them as the request leaves.
+ */
 export interface DriveApi {
     beginUpload(
         workspaceId: string,
@@ -1721,6 +1727,7 @@ export interface DriveApi {
             /* The file this one moves here, in another workspace of the same pool (MoveOf). */
             moveOf?: MoveOf;
         },
+        halves?: SignatureHalves,
     ): Promise<{ upload: UploadView } & PartUrls>;
     uploadState(workspaceId: string, uploadId: string): Promise<UploadState>;
     uploadPartUrls(
@@ -1745,11 +1752,13 @@ export interface DriveApi {
          * meanwhile: only the answered node's `metadataVersion` says that it landed.
          */
         name?: CompletedNameInput,
+        halves?: SignatureHalves,
     ): Promise<{ status: 'completed'; published?: boolean; node: NodeView | null }>;
     attachUpload(
         workspaceId: string,
         uploadId: string,
         input: UploadAttachInput,
+        halves?: SignatureHalves,
     ): Promise<{ status: 'completed'; published?: boolean; node: NodeView | null }>;
     abortUpload(workspaceId: string, uploadId: string): Promise<{ aborted: boolean }>;
     /*
@@ -1813,6 +1822,7 @@ export interface DriveApi {
     createRoot(
         workspaceId: string,
         input: { id: string; idSeed: string } & NodeEnvelopes,
+        halves?: SignatureHalves,
     ): Promise<{ created: boolean; root: NodeView }>;
     /*
      * `link`: the link this listing is read through, or null for none, as it was when the listing
@@ -1827,6 +1837,7 @@ export interface DriveApi {
     createFolders(
         workspaceId: string,
         folders: ({ id: string; idSeed: string; parentId: string } & NodeEnvelopes)[],
+        halves?: SignatureHalves,
     ): Promise<{ nodes: NodeView[]; changeSeq: number | null }>;
     rename(
         workspaceId: string,
@@ -1845,6 +1856,7 @@ export interface DriveApi {
              */
             quiet?: boolean;
         },
+        halves?: SignatureHalves,
     ): Promise<{ node: NodeView }>;
     move(
         workspaceId: string,
@@ -1911,7 +1923,12 @@ export interface DriveApi {
     versionTime(workspaceId: string): Promise<VersionTimeView>;
     shorterVersionTime(workspaceId: string, keep: VersionTime): Promise<ShorterTimeView>;
     chooseVersionTime(workspaceId: string, keep: VersionTime): Promise<VersionTimeView>;
-    copy(workspaceId: string, sourceNodeId: string, input: CopyInput): Promise<{ node: NodeView }>;
+    copy(
+        workspaceId: string,
+        sourceNodeId: string,
+        input: CopyInput,
+        halves?: SignatureHalves,
+    ): Promise<{ node: NodeView }>;
     versions(workspaceId: string, nodeId: string): Promise<{ versions: VersionListView[] }>;
     restoreVersion(workspaceId: string, versionId: string): Promise<{ node: NodeView }>;
     /* `listsOnce`: a past key's list only on the first page that has a version under it. */
@@ -1935,7 +1952,8 @@ export interface DriveApi {
     restoreVersions(
         workspaceId: string,
         files: RestoreVersionInput[],
-    ): Promise<{ results: RestoreVersionResult[] }>;
+        halves?: SignatureHalves,
+    ): Promise<{ results: (RestoreVersionResult | Unanswered)[] }>;
     /*
      * Removes a copy this device made and didn't share, only while `versionId`, the version it
      * saved, is the copy's only one, nobody has a share or link on it, and it is still in the folder
@@ -2172,7 +2190,11 @@ export interface DriveApi {
         workspaceId: string;
         upTo?: string;
     }): Promise<{ links: WaitingLinkView[] }>;
-    takeIn(workspaceId: string, files: TakeInInput[]): Promise<{ results: TakenInView[] }>;
+    takeIn(
+        workspaceId: string,
+        files: TakeInInput[],
+        halves?: SignatureHalves,
+    ): Promise<{ results: (TakenInView | Unanswered)[] }>;
     deleteWaiting(workspaceId: string, linkId: string, id: string): Promise<{ deleted: boolean }>;
     /* Everything the caller shares out, by account and by link, with the nodes to name them. */
     sharedByMe(): Promise<{

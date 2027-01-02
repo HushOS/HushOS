@@ -137,6 +137,7 @@ import {
     type Naming,
     type WriteGate,
 } from './write-gate';
+import { signatureTaken } from './signed-writes';
 import {
     GranteeRefusedError,
     PENDING,
@@ -1306,6 +1307,8 @@ const OPERATIONS: { [K in DriveOperation]: KindOf<K> } = {
     drivePhotoIndexSeal: 'own',
     driveSealPageReport: 'own',
     driveSentPrepare: 'own',
+    driveSignatures: 'own',
+    driveSignaturesKeep: 'own',
     driveStashSeal: 'own',
     driveAddLinkAddress: 'reads',
     driveAddLinkSecret: 'reads',
@@ -3565,6 +3568,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         return send();
     }
+    /* A write's last check (`sendAdmitted`): the session it was asked for in, and whether it is still wanted. */
+    const wantedIn = (startedIn: number, stillWanted?: () => void) => () => {
+        if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
+        stillWanted?.();
+    };
     /*
      * A grant with its stop and its notice (`GrantOptions`) where the request really leaves, and
      * only in the session it was asked for in (`startedIn`).
@@ -4264,6 +4272,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
              * able to remove them (a save run) records them first. A throw sends nothing.
              */
             onMinted?: (ids: string[]) => Promise<void> | void;
+            /* Asked with the send, with nothing in between: throws where nobody wants them any more. */
+            stillWanted?: () => void;
         } = {},
     ) {
         const ws = parent.workspaceId;
@@ -4323,7 +4333,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             metadataEnvelope: nodes[index]!.metadataEnvelope,
             metadataSignature: nodes[index]!.metadataSignature,
         }));
-        const created = await api.createFolders(ws, sent);
+        const created = await sendAdmitted(ws, undefined, () => server.createFolders(ws, sent), {
+            check: wantedIn(startedIn, options.stillWanted),
+        });
         // Built from what was sent (its place, key epochs, envelopes and signature): the reply gives
         // only what the server assigns (its change number, times, the signer it recorded). A reply
         // naming another folder, or none, is no answer: nothing is filed under its key.
@@ -4334,10 +4346,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     throw new Error(
                         'HushOS answered with a different item. Refresh to see what was saved.',
                     );
-                const { idSeed: _seed, ...own } = folder;
+                const { idSeed: _seed, metadataSignature, ...own } = folder;
                 return {
                     ...served,
                     ...own,
+                    metadataSignature: signatureTaken(metadataSignature, served.metadataSignature),
                     workspaceId: ws,
                     kind: 'folder' as const,
                     prevKeyEnvelope: null,
@@ -5267,7 +5280,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         );
         if (session !== startedIn) throw new Error('Unlock your account first.');
         const { signal } = closed;
-        const copy: DriveApi['copy'] = (...it) => onceRoom(room, signal, () => api.copy(...it));
+        const check = wantedIn(startedIn, () => notCancelled(room));
+        const copy: DriveApi['copy'] = (...it) =>
+            onceRoom(room, signal, () =>
+                sendAdmitted(ws, undefined, () => server.copy(...it), { check }),
+            );
         const result = await copy(ws, node.id, {
             sourceVersionId: version.id,
             node: {
@@ -5401,8 +5418,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 signAs: signAs(source),
                 attributes:
                     source.metadata?.attributes && withCover(source.metadata.attributes, null),
-                // Cancel may have been pressed while it was sealed.
-                onMinted: () => notCancelled(room),
+                // Cancel may have been pressed while it was sealed, or signed.
+                stillWanted: () => notCancelled(room),
             });
             return { source, target: target! };
         };
@@ -5674,10 +5691,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             versionIdSeed: made.seed,
             ...sealed,
         };
-        const check = () => {
-            if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
-            stillWanted?.();
-        };
+        const check = wantedIn(startedIn, stillWanted);
         const send = () => server.restoreVersions(ws, [file]);
         let results;
         try {
@@ -5692,6 +5706,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const [result] = results;
         if (result?.status === 'restored') return (await decorate([result.node]))[0]!;
         if (!result) throw new DriveApiError(FILE_CHANGED, 'stale', 409);
+        if (result.status === 'unanswered') throw result.error;
         // Read again and sent once more, as one a key change came between (keyMoved).
         const code = result.reason === 'rotating' ? 'stale' : result.code;
         throw new DriveApiError(result.message, code, 409, result.data);
