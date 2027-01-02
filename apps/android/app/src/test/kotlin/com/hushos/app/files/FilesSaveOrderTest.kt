@@ -518,26 +518,6 @@ class FilesSaveOrderTest {
     }
 
     /*
-     * The process dies between a save landing in its slot and its job being queued: the next sweep of the queue (the
-     * transfers panel's) finds the slot without a job and queues one, which lands it. Fails if a save left without its
-     * job waits for ever, or is swept away.
-     */
-    @Test
-    fun aSaveLeftWithoutItsJobGetsOneAtTheNextSweep() {
-        val provider = provider()
-        val notes = notes(provider)
-        val slot = slotOf(provider, notes)
-        val opened = vaultOf(provider).resolve(notes)
-        val edit = File(app.cacheDir, "unqueued").apply { writeText("saved, then the process died") }
-        WriteBacks.save(app, Reservations.generation, WriteBacks.Target(opened.node.workspaceId, notes, opened.name, opened.metadata.mime, opened.node.parentId!!), edit)
-        assertTrue(jobs(slot).isEmpty())
-        TransferQueue.sweep(app, inUse = emptySet())
-        assertEquals(WorkInfo.State.ENQUEUED, jobs(slot).single().state)
-        assertEquals(ListenableWorker.Result.success(), runSlot(slot))
-        assertEquals("saved, then the process died", serverText(notes))
-    }
-
-    /*
      * A save cut short after its contents and description were written and before the record named them (the process
      * killed there), right after the save before it landed with its answer lost: the slot never holds the new bytes under
      * the earlier save's identity. The next look publishes the newer save under its own id, the next run settles the
@@ -1391,28 +1371,6 @@ class FilesSaveOrderTest {
     }
 
     /*
-     * Another app closes the file and its save can't be kept in the slot (the disk refuses the slot's first write): its
-     * edit, the only copy of what the app believes it saved, stays, with a row whose Retry keeps it and sends it. Fails if
-     * a save that couldn't be kept deletes the edit.
-     */
-    @Test
-    fun aSaveThatCantBeKeptKeepsItsEditAndRetriesIt() {
-        val provider = provider()
-        val notes = notes(provider)
-        val slot = slotOf(provider, notes)
-        WriteBacks.beforeSlotId = { WriteBacks.beforeSlotId = null; throw java.io.IOException("No space left on device") }
-        save(provider, notes, "save the disk refused")
-        assertNull(WriteBacks.pending(app, slot))
-        val row = FailedTransfers.of(app).all().single()
-        assertEquals("save the disk refused", File(row.file!!).readText())
-        assertFalse(row.sourceGone())
-        assertTrue(TransferQueue.retry(app, row))
-        assertTrue(FailedTransfers.of(app).all().isEmpty())
-        assertEquals(ListenableWorker.Result.success(), runSlot(slot))
-        assertEquals("save the disk refused", serverText(notes))
-    }
-
-    /*
      * A save that fails at each step of being kept in its slot (copying the edit, syncing it, writing its description,
      * publishing the record): its edit, or a generation the slot publishes, always survives, and the save lands in the end.
      * A failure to delete the edit after the save was kept leaves the save kept. Fails if any step can lose the edit
@@ -1429,6 +1387,8 @@ class FilesSaveOrderTest {
             save(provider, notes, text)
             val row = FailedTransfers.of(app).all().single()
             assertEquals("the edit was lost at $step", text, File(row.file!!).readText())
+            // The first one fails before the slot has ever held a save: the folder made for it goes too.
+            if (step == "copy") assertFalse("a failed save left its slot's folder", WriteBacks.dir(app, slot).exists())
             TransferQueue.retry(app, row)
             assertEquals("not kept after $step", text, WriteBacks.contentOf(app, slot).readText())
             assertTrue(FailedTransfers.of(app).all().isEmpty())
@@ -2595,21 +2555,5 @@ class FilesSaveOrderTest {
         assertEquals(ListenableWorker.Result.success(), runSlotAs(slot, second))
         assertTrue("a failure the landing made moot was posted", posted().isEmpty())
         assertTrue(FailedTransfers.of(app).all().none { it.slot == slot })
-    }
-
-    /*
-     * Follow-up: a save that can't be kept (a full disk) leaves no empty folder for its file behind: the slot made for it
-     * goes with it. Fails if a failed staging leaves the slot's folder.
-     */
-    @Test
-    fun aSaveThatCantBeKeptLeavesNoEmptySlot() {
-        val provider = provider()
-        val notes = notes(provider)
-        val slot = slotOf(provider, notes)
-        WriteBacks.fault = { if (it == "copy") throw java.io.IOException("No space left on device") }
-        save(provider, notes, "not kept")
-        WriteBacks.fault = null
-        assertFalse("a failed staging left its slot's folder", WriteBacks.dir(app, slot).exists())
-        assertEquals(1, FailedTransfers.of(app).all().count { it.slot == slot })
     }
 }

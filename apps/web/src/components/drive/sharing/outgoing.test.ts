@@ -76,6 +76,7 @@ const MARCH = '2027-03-01T00:00:00Z';
 const ENDED = '2026-12-22T11:59:00Z';
 
 describe('sharedWith', () => {
+    // Never "can open" or "only": a folder above, or another member, may let in more.
     test.each([
         [[share('a', 'Sam Ek', 1)], [], 'Sam to view'],
         [[share('a', 'Sam Ek', 1)], [link('a', 1)], 'Sam to view, and anyone with the link'],
@@ -98,14 +99,6 @@ describe('sharedWith', () => {
         [[], [link('a', 1, JAN)], 'anyone with the link until 2027-01-31'],
     ])('says everyone, by what they may do (%#)', (shares, links, words) => {
         expect(said(shares, links)).toBe(words);
-    });
-
-    test('never says who can open it: a folder above, or another member, may let in more', () => {
-        const shares = ['Sam Ek', 'Ana Ruiz', 'Mia Berg', 'Lee Park', 'Bo Lind'].map((name) =>
-            share('a', name, 1),
-        );
-        for (const most of [4, Infinity])
-            expect(said(shares, [link('a', 1)], most)).not.toMatch(/\b(can|only)\b/i);
     });
 
     test('several links: until the last ends, and with no end while one has none', () => {

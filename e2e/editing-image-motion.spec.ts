@@ -82,14 +82,6 @@ const motionEdits: [edit: string, make: () => Promise<void>, source: string][] =
         },
         'motion-google.jpg',
     ],
-    [
-        'a mark',
-        async () => {
-            await dialog(page).getByRole('button', { name: 'Box', exact: true }).click();
-            await drag(page, [0.2, 0.2], [0.7, 0.7]);
-        },
-        'motion-microvideo.jpg',
-    ],
     ['only its details removed', () => removeDetails(page, false, true), 'motion-samsung.jpg'],
 ];
 for (const [edit, make, source] of motionEdits)

@@ -1,6 +1,11 @@
-import { GetObjectCommand, UploadPartCommand } from '@aws-sdk/client-s3';
+import {
+    GetObjectCommand,
+    PutObjectCommand,
+    S3ServiceException,
+    UploadPartCommand,
+} from '@aws-sdk/client-s3';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { driveRepository, reportsRepository } from '@hushos/db';
+import { damagedObjectsRepository, driveRepository, reportsRepository } from '@hushos/db';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { db } from '../../db/src/client';
 import { objectV4 } from '../../db/test/files-v4';
@@ -8,13 +13,20 @@ import { closeDatabase, resetDatabase, setTestAdmin } from '../../db/test/helper
 import { file, member, root, type Account } from '../test/fixtures';
 import { makeBucket } from '../test/garage';
 import { PART_SIZE } from './copy-object';
-import { auditObjects, copyEvidence, deleteObjects, evidenceKey, replicateObjects } from './jobs';
+import {
+    auditObjects,
+    copyEvidence,
+    deleteObjects,
+    evidenceKey,
+    repairObjects,
+    replicateObjects,
+} from './jobs';
 import { hashing, unfitParts } from './signed-bytes';
 import type { ObjectStore } from './storage';
 
 /*
  * Stored files in content suite 4 whose bytes aren't what their writer signed any more, between buckets of the local
- * Garage: a damaged one is never copied, neither way, and is left as it is for an operator.
+ * Garage: a damaged one is never copied, neither way, and is put right from the replica only by what its writer signed.
  */
 type Bucket = ReturnType<typeof makeBucket>;
 let primary: Bucket;
@@ -94,11 +106,19 @@ async function rowOf({ objectId }: { objectId: string }) {
 }
 /*
  * A store that counts what is read of it. `slips`: it gives the first read of the last part with a byte changed.
- * `first` happens as the first is read.
+ * `first` happens as the first is read, `after` once the store has done what isn't a read.
  */
 function watched(
     real: ObjectStore,
-    { slips = false, first }: { slips?: boolean; first?: () => Promise<void> } = {},
+    {
+        slips = false,
+        first,
+        after,
+    }: {
+        slips?: boolean;
+        first?: () => Promise<void>;
+        after?: (command: unknown) => Promise<void> | void;
+    } = {},
 ) {
     const seen = { reads: 0 };
     const client = new Proxy(real.client, {
@@ -106,7 +126,10 @@ function watched(
             if (name !== 'send') return Reflect.get(target, name) as unknown;
             return async (command: never, options: never) => {
                 const answer: unknown = await target.send(command, options);
-                if (!((command as unknown) instanceof GetObjectCommand)) return answer;
+                if (!((command as unknown) instanceof GetObjectCommand)) {
+                    await after?.(command);
+                    return answer;
+                }
                 if (!seen.reads++) await first?.();
                 const { Body } = answer as {
                     Body: { transformToByteArray(): Promise<Uint8Array> };
@@ -266,13 +289,35 @@ describe('a primary copy that was damaged since', () => {
             await copy();
             const bad = as(object.bytes);
             await put(primary, object.key, bad);
-            expect(await audit()).toMatchObject({ recovered: 0, missing: 1 });
+            expect(await audit()).toMatchObject({ recovered: 0, missing: 1, damaged: 1 });
+            expect(await rowOf(object)).toMatchObject({ status: 'missing', damaged: true });
             expect((await bytesAt(primary, object.key)).equals(bad)).toBe(true);
             const { counts, kept } = await reported(object);
             expect(counts).toMatchObject({ copied: 1, failed: 0, damaged: 1 });
             expect(kept.equals(bad)).toBe(true);
         },
     );
+});
+
+test.each([
+    ['the nightly audit', audit],
+    ['replication', ({ primary: from }: { primary: ObjectStore }) => copy(from)],
+])('a primary copy whose size %s hears wrong once isn’t marked for that', async (_job, run) => {
+    const object = await stored(1);
+    let asked = 0;
+    const head: ObjectStore['head'] = async (...at) => {
+        const found = await primary.store.head(...at);
+        return found && asked++ === 0 ? { ...found, size: found.size - 1 } : found;
+    };
+    const from = { ...primary.store, head };
+    expect(await run({ primary: from })).toMatchObject({ damaged: 0 });
+    expect(asked).toBe(2);
+    expect(await rowOf(object)).toMatchObject({ status: 'ready', damaged: false });
+    // Of another size for good: replication, too, says so once and leaves it alone.
+    await put(primary, object.key, object.bytes.subarray(1));
+    expect(await copy()).toMatchObject({ damaged: 1, failed: 0 });
+    expect(await copy()).toMatchObject({ damaged: 0, failed: 0 });
+    expect(await rowOf(object)).toMatchObject({ damaged: true, copied: false });
 });
 
 test('a lost primary copy isn’t brought back from a damaged one, which is read once', async () => {
@@ -351,6 +396,243 @@ describe.each([
         if (how !== 'another') expect(from.seen.reads).toBe(0);
         expect(await replica.store.head(object.key)).toBeNull();
         expect(await deletions()).toMatchObject({ primaries: 1, waiting: 0 });
+    });
+});
+
+describe('a damaged file whose replica is good', () => {
+    const repair = (
+        stores: Partial<Record<'primary' | 'replica', ObjectStore>> = {},
+        signal?: AbortSignal,
+    ) => repairObjects({ primary: primary.store, replica: replica.store, ...stores }, { signal });
+    /* Copied, and then marked: `as` what the primary has by now, `there` what the replica has. */
+    async function marked({
+        parts = 1,
+        as = damaged,
+        there = (bytes: Buffer): Buffer | null => bytes,
+    }: {
+        parts?: number;
+        as?: (bytes: Buffer) => Buffer | null;
+        there?: (bytes: Buffer) => Buffer | null;
+    } = {}) {
+        const object = await stored(parts);
+        expect(await copy()).toMatchObject({ copied: 1 });
+        const [bad, copied] = [as(object.bytes), there(object.bytes)];
+        for (const [bucket, bytes] of [
+            [primary, bad],
+            [replica, copied],
+        ] as const)
+            if (bytes) await put(bucket, object.key, bytes);
+            else await bucket.store.delete(object.key);
+        await damagedObjectsRepository.markDamaged(object.objectId);
+        return { ...object, bad };
+    }
+    const change = (set: string) => db.$client.query(`update drive_objects set ${set}`);
+    const unfinished = async () => (await primary.store.listUploads('ws/')).uploads;
+    const whole = { status: 'ready', damaged: false, copied: true, fits: true };
+
+    test.each([
+        ['damaged', damaged, ''],
+        ['cut off', (bytes: Buffer) => bytes.subarray(1), ''],
+        ['gone', () => null, `status = 'missing'`],
+        // By a worker that was stopped before it could, or by a database that was restored since.
+        [
+            'damaged, and no copy written down',
+            damaged,
+            'replicated_at = null, copy_fits = null, copy_begun = false',
+        ],
+    ])(
+        'is put right where the primary’s is %s, and named, as its mark goes',
+        async (_how, as, known) => {
+            const object = await marked({ parts: 2, as });
+            await change(`storage_class = 'cold'${known && `, ${known}`}`);
+            const { objectId } = object;
+            expect(await repair()).toMatchObject({
+                repaired: 1,
+                repairedObjects: [objectId],
+                failed: 0,
+            });
+            expect((await bytesAt(primary, object.key)).equals(object.bytes)).toBe(true);
+            expect(await rowOf(object)).toEqual(whole);
+            const { rows } = await db.$client.query('select storage_class from drive_objects');
+            expect(rows).toEqual([{ storage_class: 'standard' }]);
+            expect(await repair()).toMatchObject({ examined: 0 });
+        },
+    );
+
+    test.each([
+        ['damaged too', damaged],
+        ['of another size', (bytes: Buffer) => bytes.subarray(1)],
+    ])(
+        'but %s: nothing is written, and it is read no more until an operator says so',
+        async (_how, there) => {
+            const object = await marked({ parts: 2, there });
+            const unfitObjects = [object.objectId];
+            expect(await repair()).toMatchObject({
+                repaired: 0,
+                unfit: 1,
+                unfitObjects,
+                failed: 0,
+            });
+            expect((await bytesAt(primary, object.key)).equals(object.bad!)).toBe(true);
+            expect(await unfinished()).toEqual([]);
+            expect(await rowOf(object)).toMatchObject({
+                damaged: true,
+                copied: false,
+                fits: false,
+            });
+            expect(await repair()).toMatchObject({ examined: 0 });
+            // As the self-hosting guide has the operator do it.
+            await put(replica, object.key, object.bytes);
+            await change('copy_fits = null');
+            expect(await repair()).toMatchObject({ repaired: 1 });
+            expect((await bytesAt(primary, object.key)).equals(object.bytes)).toBe(true);
+        },
+    );
+
+    test('but gone, or not to be asked about: the first is written down, the second is no failure', async () => {
+        const object = await marked({ there: () => null });
+        const head = async (): Promise<never> => {
+            throw new S3ServiceException({
+                name: 'AccessDenied',
+                $fault: 'client',
+                $metadata: { httpStatusCode: 403 },
+            });
+        };
+        const before = await rowOf(object);
+        expect(await repair({ replica: { ...replica.store, head } })).toMatchObject({
+            refused: 1,
+            failed: 0,
+        });
+        expect(await rowOf(object)).toEqual(before);
+        expect(await repair()).toMatchObject({ absent: 1, failed: 0 });
+        expect(await rowOf(object)).toMatchObject({ damaged: true, copied: false, fits: null });
+        expect((await bytesAt(primary, object.key)).equals(object.bad!)).toBe(true);
+    });
+
+    test('and heard of with another size once: it isn’t given up for that', async () => {
+        const object = await marked();
+        const before = await rowOf(object);
+        let asked = 0;
+        const head: ObjectStore['head'] = async (...at) => {
+            const found = await replica.store.head(...at);
+            return found && ++asked === 2 ? { ...found, size: found.size - 1 } : found;
+        };
+        const from = { ...replica.store, head };
+        expect(await repair({ replica: from })).toMatchObject({ unfit: 0, failed: 1 });
+        expect(asked).toBe(2);
+        expect(await rowOf(object)).toEqual(before);
+        expect(await repair({ replica: from })).toMatchObject({ repaired: 1 });
+    });
+
+    test('as the audit looks at it: what the audit saw before is written down no more', async () => {
+        const object = await marked({ as: (bytes) => bytes.subarray(1) });
+        const head: ObjectStore['head'] = async (...at) => {
+            const found = await primary.store.head(...at);
+            expect(await repair()).toMatchObject({ repaired: 1 });
+            return found;
+        };
+        expect(await audit({ primary: { ...primary.store, head } })).toMatchObject({ missing: 0 });
+        expect(await rowOf(object)).toEqual(whole);
+    });
+
+    test('goes on after a restart from the parts that arrived', async () => {
+        const object = await marked({ parts: 3 });
+        const stop = new AbortController();
+        const to = watched(primary.store, {
+            after: (command) => {
+                if (command instanceof UploadPartCommand) stop.abort();
+            },
+        });
+        expect(await repair({ primary: to.store }, stop.signal)).toMatchObject({
+            repaired: 0,
+            stopped: true,
+        });
+        expect((await bytesAt(primary, object.key)).equals(object.bad!)).toBe(true);
+        const from = watched(replica.store);
+        expect(await repair({ replica: from.store })).toMatchObject({ repaired: 1 });
+        expect(from.seen.reads).toBeLessThan(3);
+        expect((await bytesAt(primary, object.key)).equals(object.bytes)).toBe(true);
+    });
+
+    test.each([1, 2])(
+        'reported as it is copied: it stays until the report lets go (%i parts)',
+        async (parts) => {
+            const object = await marked({ parts });
+            let release: (() => Promise<unknown>) | undefined;
+            const from = watched(replica.store, {
+                first: async () => void ({ release } = await reported(object)),
+            });
+            expect(await repair({ replica: from.store })).toMatchObject({
+                repaired: 0,
+                leftAlone: 1,
+            });
+            expect((await bytesAt(primary, object.key)).equals(object.bad!)).toBe(true);
+            expect(await unfinished()).toEqual([]);
+            expect(await repair()).toMatchObject({ examined: 0 });
+            await release!();
+            expect(await repair()).toMatchObject({ repaired: 1 });
+        },
+    );
+
+    // What the self-hosting guide has an operator do, though with the worker still at it.
+    test.each(['as it is copied', 'as it is there'])(
+        'put right by hand %s: what they wrote down stands',
+        async (when) => {
+            const object = await marked();
+            const byHand = async () => {
+                await change(
+                    `status = 'ready', damaged_at = null, replicated_at = null, copy_fits = null`,
+                );
+            };
+            const from = watched(replica.store, {
+                first: when === 'as it is copied' ? byHand : undefined,
+            });
+            const to = watched(primary.store, {
+                after: async (command) => {
+                    if (command instanceof PutObjectCommand) await byHand();
+                },
+            });
+            expect(await repair({ primary: to.store, replica: from.store })).toMatchObject({
+                repaired: 0,
+                leftAlone: 1,
+            });
+            const now = await bytesAt(primary, object.key);
+            expect(now.equals(when === 'as it is copied' ? object.bad! : object.bytes)).toBe(true);
+            expect(await rowOf(object)).toEqual({
+                status: 'ready',
+                damaged: false,
+                copied: false,
+                fits: null,
+            });
+        },
+    );
+
+    test('deleted as it comes back: it is gone', async () => {
+        const object = await marked();
+        const to = watched(primary.store, {
+            after: async (command) => {
+                if (!(command instanceof PutObjectCommand)) return;
+                await purged(object);
+                await deletions();
+                await put(primary, object.key, object.bytes);
+            },
+        });
+        expect(await repair({ primary: to.store })).toMatchObject({ repaired: 0, leftAlone: 1 });
+        expect(await primary.store.head(object.key)).toBeNull();
+    });
+
+    test('its list of hashes lost: nothing is read, and nothing written', async () => {
+        const object = await marked();
+        await db.$client.query('delete from drive_object_hashes');
+        const from = watched(replica.store);
+        const lostLists = [object.objectId];
+        expect(await repair({ replica: from.store })).toMatchObject({
+            repaired: 0,
+            listsLost: 1,
+            lostLists,
+        });
+        expect(from.seen.reads).toBe(0);
+        expect((await bytesAt(primary, object.key)).equals(object.bad!)).toBe(true);
     });
 });
 

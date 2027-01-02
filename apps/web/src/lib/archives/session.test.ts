@@ -250,7 +250,7 @@ describe('a worker re-reading what a cache already holds', () => {
         const session = openArchive(main, () => worker.fake as unknown as Worker);
         session.listing.catch(() => {});
         await new Promise((resolve) => setTimeout(resolve, 0));
-        const read = reading(worker.main());
+        const read = reading(worker.main(), 50);
         // The first chunk, over and over: fetched once, then from the cache each time.
         for (let n = 0; n < 40 && !worker.terminated(); n++) await read(0, CHUNK);
         expect(worker.terminated()).toBe(true);
@@ -457,7 +457,7 @@ function driven() {
 }
 
 /* Reads `length` bytes from `offset` over `port`, as the worker's range source does. */
-function reading(port: MessagePort) {
+function reading(port: MessagePort, patience = 1_000) {
     let next = 0;
     const waiting = new Map<number, (ok: boolean) => void>();
     port.onmessage = (event) => {
@@ -465,13 +465,13 @@ function reading(port: MessagePort) {
         waiting.get(answer.id)?.(answer.type === 'data');
         waiting.delete(answer.id);
     };
-    // A port the page let go of answers nothing: given up on after a moment.
+    // A port the page let go of answers nothing: given up on after `patience`.
     return (offset: number, length: number) =>
         new Promise<boolean>((resolve) => {
             const id = next++;
             waiting.set(id, resolve);
             port.postMessage({ type: 'read', id, offset, length });
-            setTimeout(() => resolve(false), 1_000);
+            setTimeout(() => resolve(false), patience);
         });
 }
 
@@ -541,7 +541,7 @@ describe('downloads side by side', () => {
         });
         last.done.catch(() => {});
         await new Promise((resolve) => setTimeout(resolve, 0));
-        const hostile = reading(worker.asked.at(-1)!.port!);
+        const hostile = reading(worker.asked.at(-1)!.port!, 50);
         for (let n = 0; n < 60 && !worker.terminated(); n++) await hostile((n % 5) * CHUNK, 1);
         expect(worker.terminated()).toBe(true);
         // Its allowance (8 MiB four times, and three chunks) in whole chunks, and not one fetch past it.
@@ -576,7 +576,7 @@ describe('a large stored entry played by range', () => {
         await reader.close();
 
         // The worker's own reads are still charged: one-byte cycling over five chunks stops it.
-        const hostile = reading(worker.main());
+        const hostile = reading(worker.main(), 50);
         for (let n = 0; n < 200 && !worker.terminated(); n++) await hostile((n % 5) * CHUNK, 1);
         expect(worker.terminated()).toBe(true);
     });

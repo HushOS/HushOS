@@ -227,16 +227,6 @@ describe('a selection to the trash', () => {
         expect(result.error).toMatchObject({ message: 'This folder is read-only now.' });
     });
 
-    test('“N of M” counts only what reached the trash, in the order picked', async () => {
-        const { parts, inTrash } = server({ refuseTrash: ['b'] });
-        const picked = ['a', 'b', 'x'].map((id) => node(id));
-        const result = await trashBatch(picked, parts);
-        expect(result.gone).toEqual(['a', 'x']);
-        expect(ids(result.moved)).toEqual(['a', 'x']);
-        expect(result.error).toMatchObject({ message: 'refused b', code: 'forbidden' });
-        expect(['a', 'b', 'x'].filter(inTrash)).toEqual(['a', 'x']);
-    });
-
     test('a selection goes in one request, and one refusal leaves none of the rest behind', async () => {
         const files = many('f', 10);
         const { parts, sent, inTrash } = server({ refuseTrash: ['f0'] });
@@ -249,6 +239,8 @@ describe('a selection to the trash', () => {
         expect(sent.trash).toEqual([{ ws: 'ws', ids: files }]);
         expect(told).toEqual([files.slice(1)]);
         expect(result.gone).toEqual(files.slice(1));
+        expect(ids(result.moved)).toEqual(files.slice(1));
+        expect(result.error).toMatchObject({ message: 'refused f0', code: 'forbidden' });
         expect(files.filter(inTrash)).toEqual(files.slice(1));
     });
 
@@ -481,6 +473,8 @@ describe('Undo', () => {
         const undone = await restoreBatch(trashed.moved, parts, (back) => told.push(...ids(back)));
         expect(ids(undone.back)).toEqual(['a', 'x']);
         expect(told).toEqual(['a', 'x']);
+        expect(undone.failed.map(({ node: n }) => n.id)).toEqual(['F']);
+        expect(undone.failed[0]!.error).toMatchObject({ message: 'refused F' });
         expect(undone.error).toMatchObject({ message: 'refused F' });
         expect(['a', 'x'].some(inTrash)).toBe(false);
         expect(inTrash('F')).toBe(true);
@@ -611,34 +605,18 @@ describe('deleting Trash rows the server no longer has, or turned away whole', (
         expect(['a', 'b'].some(isPurged)).toBe(false);
     });
 
-    test('too many requests (429) is not sent again: its window runs a minute', async () => {
-        const { parts, sent, trashEach, paused } = server({ failRequests: [2], failStatus: 429 });
+    // Too many requests (429) among them: its window runs a minute.
+    test.each([429, 500])('a %i is not sent again', async (status) => {
+        const { parts, sent, trashEach, paused } = server({
+            failRequests: [2],
+            failStatus: status,
+        });
         await trashEach(['a', 'b']);
         const result = await purgeBatch([node('a'), node('b')], parts);
         expect(sent.purge).toHaveLength(1);
         expect(paused).toEqual([]);
         expect(result.gone).toEqual([]);
-        expect(result.error).toMatchObject({ status: 429 });
-    });
-
-    test('any other failure is not sent again', async () => {
-        const { parts, sent, trashEach, paused } = server({ failRequests: [2], failStatus: 500 });
-        await trashEach(['a', 'b']);
-        const result = await purgeBatch([node('a'), node('b')], parts);
-        expect(sent.purge).toHaveLength(1);
-        expect(paused).toEqual([]);
-        expect(result.error).toMatchObject({ status: 500 });
-    });
-});
-
-describe('restoring Trash rows', () => {
-    test('says which did not come back, and why', async () => {
-        const { parts, trashEach } = server({ refuseRestore: ['b'] });
-        await trashEach(['a', 'b']);
-        const result = await restoreBatch([node('a'), node('b')], parts);
-        expect(ids(result.back)).toEqual(['a']);
-        expect(result.failed.map(({ node: n }) => n.id)).toEqual(['b']);
-        expect(result.failed[0]!.error).toMatchObject({ message: 'refused b' });
+        expect(result.error).toMatchObject({ status });
     });
 });
 

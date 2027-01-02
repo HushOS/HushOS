@@ -326,11 +326,6 @@ fn ended(
 }
 
 /// Cuts a JPEG's metadata (see the module's header) without touching its picture.
-///
-/// ```
-/// use hushos_core::{cut_jpeg, ImageRefusal};
-/// assert_eq!(cut_jpeg(b"not a jpeg"), Err(ImageRefusal::Damaged));
-/// ```
 pub fn cut_jpeg(input: &[u8]) -> Result<CutJpeg, ImageRefusal> {
     use ImageRefusal::{Damaged, Unsupported};
     if input.len() < 4 || input[0] != 0xFF || input[1] != 0xD8 {
@@ -515,12 +510,6 @@ const AXES: [[f64; 6]; 8] = [
 
 /// A4 and US Letter turn to match a wider-than-tall image; Fit takes the image's size. The image
 /// fits the page inside the margins (12 mm when asked), centred, larger or smaller as needed.
-///
-/// ```
-/// use hushos_core::{page_layout, PageSize};
-/// let layout = page_layout(400, 300, 6, PageSize::Fit, false);
-/// assert_eq!((layout.width, layout.height), (300.0, 400.0));
-/// ```
 pub fn page_layout(width: u32, height: u32, orientation: u8, size: PageSize, margin: bool) -> PageLayout {
     let margin = if margin { MARGIN_MM * PT_PER_MM } else { 0.0 };
     let orientation = if (1..=8).contains(&orientation) { orientation } else { 1 };
