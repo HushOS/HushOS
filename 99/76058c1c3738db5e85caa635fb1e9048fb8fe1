@@ -1,0 +1,49 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_7c18775b5c2b6c 1070-1072
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/MakingRoom.kt
+  s_4677cab5ae2f49::t_a0a0295be2f374 37,46,48,59
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveRuns.kt
+  s_4677cab5ae2f49::t_dfa90919222b67 388-389,1337-1361,1368-1369,1371,1389,1467-1469,1476,1529-1542,1574,1696
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_c9cd5992cf4fb7 4744-4750,4831,5208
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_c6c1515c5fef90 5857-5858,5882,5899-5902,5905,5918,5963,5980,5991,6019,6033,6068,6138,6191,6249,6299,6368
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_4677cab5ae2f49::t_c6b8b1f39fe4e3 315-316,397,566,761,789
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/CompressSheet.kt
+  s_4677cab5ae2f49::t_b2edf99dad04e1 74
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ConvertImagesSheet.kt
+  s_4677cab5ae2f49::t_d43c484767c40a 113
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ExtractSheet.kt
+  s_4677cab5ae2f49::t_bfc50f8aa4ab88 88
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  s_4677cab5ae2f49::t_7fad14712935a9 105,393-405,639,641-643,653-654,657,737,893,919,996,1238
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImagesPdfSheet.kt
+  s_4677cab5ae2f49::t_a77e6bff500c73 197
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/PdfPagesSheet.kt
+  s_4677cab5ae2f49::t_970fafe4ff234b 266
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TextEditor.kt
+  s_4677cab5ae2f49::t_f567cacc7c54b5 77,583-595,598,600-602,614,743,754,794,813,824,868,977-978,981,984,1238
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/MakingRoomTest.kt
+  s_4677cab5ae2f49::t_7d4ec6646c33d7 19,532-631,668,676-678
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/ImageEditSaveTest.kt
+  s_4677cab5ae2f49::t_73daad43116cc3 516-584
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/SharedTextEditTest.kt
+  s_4677cab5ae2f49::t_c10f4874c295c9 740-805
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9976058c1c3738db5e85caa635fb1e9048fb8fe1",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
