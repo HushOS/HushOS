@@ -2311,6 +2311,8 @@ final class FamilyServer: @unchecked Sendable {
     var onVersionURL: (@Sendable () -> Void)?
     /* Whether a save over a file puts the version it replaced there. */
     var keepsReplaced = false
+    /* Whether it has the route of a file's history, and the delete of all of it at once (`earlier`); a server from before answers neither. */
+    var keepsHistory = false
     /* What a file's held removal (`while-only`) is answered with instead. */
     var whileOnlyAnswer: (Int, Any)?
     /* The node route 25 names as the family area's top folder (a server's choice): the family's own unless a test names another. */
@@ -2475,6 +2477,18 @@ final class FamilyServer: @unchecked Sendable {
     func putParts(_ uploadId: String) -> [Int: Data] { lock.withLock { parts[uploadId] ?? [:] } }
 
     /* Anything but a read: a write the phone must never send. */
+    /* A file's versions as the server lists them, newest first. The lock is held. */
+    private func listedVersions(of node: NodeView) -> [[String: Any]] {
+        let listed = (node.currentVersion.map { [(version: $0, current: true)] } ?? []) + (earlier[node.id] ?? []).map { (version: $0, current: false) }
+        return listed.map { row in
+            (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(VersionListView(
+                id: row.version.id, objectId: row.version.objectId, contentKeyEnvelope: row.version.contentKeyEnvelope, status: "ready",
+                contentSuite: row.version.contentSuite, contentNonce: row.version.contentNonce, plaintextSize: row.version.plaintextSize,
+                ciphertextSize: row.version.ciphertextSize, current: row.current, supersededAt: row.current ? nil : "2026-10-19T09:00:00.000Z",
+                createdAt: "2026-10-18T10:00:00.000Z", signer: row.version.signer, signature: row.version.signature)))) as? [String: Any] ?? [:]
+        }
+    }
+
     var writes: [String] { lock.withLock { requests.filter { $0.method != "GET" && !$0.path.hasPrefix("/api/auth/settings") && !$0.path.hasSuffix("/self-grant") }.map(\.path) } }
 
     /* The member's settings document, sealed one version above what is stored, holding `pin` for the family. */
@@ -2965,6 +2979,21 @@ final class FamilyServer: @unchecked Sendable {
             // With the file as it is now, as packages/drive's downloadUrl.
             let node = lock.withLock { fileOf[rest[1]].flatMap { tree[$0] } }.flatMap { try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }
             return (200, ["url": "https://store.test/\(rest[1])", "urlExpiresAt": "2026-10-19T11:00:00.000Z"].merging(node.map { ["node": $0] } ?? [:]) { $1 } as [String: Any])
+        case ("GET", let rest) where keepsHistory && rest.count == 3 && rest[0] == "nodes" && rest[2] == "history":
+            return lock.withLock {
+                guard let node = tree[rest[1]], node.workspaceId == workspaceId else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
+                return (200, ["versions": listedVersions(of: node), "pastKeys": [], "nextCursor": NSNull(), "whole": true, "versionChanges": (earlier[node.id] ?? []).count])
+            }
+        case ("DELETE", let rest) where keepsHistory && rest.count == 5 && rest[0] == "nodes" && rest[2] == "history" && rest[3] == "beneath":
+            return lock.withLock {
+                guard let node = tree[rest[1]], node.workspaceId == workspaceId else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
+                let there = earlier[node.id] ?? []
+                guard node.currentVersion?.id == rest[4], (sent["versionChanges"] as? NSNumber)?.intValue == there.count else {
+                    return (409, ["code": "stale", "message": "This item changed since you last saw it."])
+                }
+                earlier[node.id] = nil
+                return (200, ["discarded": there.count])
+            }
         // A server from before past keys: a file with some is served by the tests that give it them.
         case ("GET", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "history",
              ("POST", let rest) where rest.count == 4 && rest[2] == "versions" && rest[3] == "restore":
@@ -2972,14 +3001,7 @@ final class FamilyServer: @unchecked Sendable {
         case ("GET", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "versions":
             return lock.withLock {
                 guard let node = tree[rest[1]], node.workspaceId == workspaceId else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
-                let listed = (node.currentVersion.map { [(version: $0, current: true)] } ?? []) + (earlier[node.id] ?? []).map { (version: $0, current: false) }
-                return (200, ["versions": listed.map { row in
-                    (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(VersionListView(
-                        id: row.version.id, objectId: row.version.objectId, contentKeyEnvelope: row.version.contentKeyEnvelope, status: "ready",
-                        contentSuite: row.version.contentSuite, contentNonce: row.version.contentNonce, plaintextSize: row.version.plaintextSize,
-                        ciphertextSize: row.version.ciphertextSize, current: row.current, supersededAt: row.current ? nil : "2026-10-19T09:00:00.000Z",
-                        createdAt: "2026-10-18T10:00:00.000Z", signer: row.version.signer, signature: row.version.signature)))) ?? [:]
-                }])
+                return (200, ["versions": listedVersions(of: node)])
             }
         case ("POST", let rest) where rest.count == 3 && rest[0] == "versions" && rest[2] == "restore":
             // As the server's restoreVersion: an earlier version becomes current, the one it displaces becomes the earlier one.
@@ -3007,18 +3029,11 @@ final class FamilyServer: @unchecked Sendable {
                 tree[node.id] = nil
                 return (200, ["removed": "deleted"])
             }
-        case ("DELETE", let rest) where (rest.count == 2 || (rest.count == 4 && rest[2] == "beneath")) && rest[0] == "versions":
-            // Only an earlier version is deleted; the current one never. The Versions screen's plain delete
-            // (versions/:id), or Replace and delete's held one (versions/:id/beneath/:currentId).
+        case ("DELETE", let rest) where rest.count == 2 && rest[0] == "versions":
+            // Only an earlier version is deleted; the current one never.
             return lock.withLock {
                 guard let nodeId = earlier.first(where: { $0.value.contains { $0.id == rest[1] } })?.key, tree[nodeId]?.workspaceId == workspaceId else {
                     return (404, ["code": "not-found", "message": "This version no longer exists."])
-                }
-                // Held: only while that version is still the file's current one, in the same step.
-                let whileCurrent = rest.count == 4 ? rest[3] : nil
-                if let whileCurrent, tree[nodeId]?.currentVersion?.id != whileCurrent {
-                    return (409, ["code": "stale", "message": "This version is no longer current.",
-                                  "data": ["currentVersionId": tree[nodeId]?.currentVersion?.id as Any]])
                 }
                 earlier[nodeId]?.removeAll { $0.id == rest[1] }
                 return (200, ["ok": true])

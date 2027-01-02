@@ -385,7 +385,7 @@ Keep on this phone as My files has it (the same sheet rows, mark, panel and On t
 [The rules](../../../docs/families-clients.md#roles-and-the-handover) are shared. Here:
 
 - The member-row menu asks through the web's RoleConfirm words (`RoleAsk`, `RoleKind`, `FamiliesModel.askRole`/`confirmRole`, `RoleConfirmDialog`). Check it's {first} is `personalCheck` (their own words when their account changed).
-    - Tests: `FamilyRolesTest.managingTheFamilyNeedsNoCheckAndSealsTheKeyToThem`, `theHandoverNeedsNoCheckEither`; `FamilyManageModelTest.managingTheFamilyIsConfirmedOnceAndLandsWithoutACheck`.
+    - Tests: `FamilyRolesTest.managingTheFamilyNeedsNoCheckAndSealsTheKeyToThem`, `theHandoverGivesBillingThenLetsGoOfIt`; `FamilyManageModelTest.managingTheFamilyIsConfirmedOnceAndLandsWithoutACheck`.
 - `changeRole` (route 18, PATCH, `roles_body`):
     - Grant seals the key to them.
     - Take carries the succession and seals the new key to every manager who stays.
@@ -654,7 +654,7 @@ Ordered so a crash between them is safe:
     - a demotion that keeps changing keeps the removal;
     - a note goes when a later rebuild reads the document, after a relaunch.
 - `FamilyRemovalModelTest`: a session reset drops the removal and deletion dialogs.
-- `FamilyManageTest.aHeldAdmissionWhosePersonWasTurnedDownNoLongerBlocks`.
+- `FamilyManageTest.aRetiredAdmissionIsStillSaidAfterTheProcessDies`.
 - The admission tests follow the one-kept-call gate: `anUnresolvedKeptAdmissionHoldsNewCallsBack`, `anotherPersonsKeptRoleChangeGoesFirst`.
     - The two model tests of two kept calls set one aside to build an earlier version's outbox.
 - `FamilyFixture` applies 5b calls as the server does: rotation checks, the root re-keyed with its previous key, Maya's grant and self-grant, documents.

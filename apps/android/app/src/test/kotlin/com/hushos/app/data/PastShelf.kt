@@ -30,6 +30,10 @@ class PastShelf {
     /* The lists served, one for each time; and what happens after a page, by its number. */
     @Volatile var lists = 0
     @Volatile var afterPage: (Int) -> Unit = {}
+    /* The first page asked for with each list once comes without them, as if they were signed again meanwhile. */
+    @Volatile var withheld = false
+    /* Whether a file's changes are counted; a server from before that delete of all of them doesn't. */
+    @Volatile var counts = true
     /* The rings taken, in order. */
     val rings = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
 
@@ -123,7 +127,7 @@ class PastShelf {
         val again = node.versions.first().id.takeIf { ++pages < rounds }
         val own = entries[node.id].orEmpty()
         // As packages/db's listHistory: a list an earlier page had is left out, for whoever says it keeps them.
-        val had = if (listsOnce) node.versions.take(node.versions.size - rest.size).mapNotNull { names[it.id]?.first }.toSet() else emptySet()
+        val had = if (listsOnce && after == null && withheld) own.keys else if (listsOnce) node.versions.take(node.versions.size - rest.size).mapNotNull { names[it.id]?.first }.toSet() else emptySet()
         return JSONObject().put("versions", JSONArray(some.map { version ->
             val name = names[version.id]
             row(version).put("keyId", name?.first ?: JSONObject.NULL).put("keyEpoch", name?.second ?: JSONObject.NULL)

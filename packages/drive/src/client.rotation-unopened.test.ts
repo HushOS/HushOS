@@ -803,6 +803,29 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         expect((await row()).trashedAt).toBeNull();
     });
 
+    test('more sent to one through links than was told: it is where it was, and can be answered', async () => {
+        const [planted] = await plant(shared, 1);
+        const { client, hooks } = await looking();
+        expect(await changeKeys(client)).toMatchObject({ rotated: 1 });
+        const row = async () =>
+            (await client.listFolder(shared.id)).children.find((node) => node.id === planted)!;
+        const waiting = [{ linkId: 'link', files: 1, until: '2026-12-30T09:00:00.000001Z' }];
+        hooks.beforePurge = async () => {
+            throw new DriveApiError('More files came in.', 'files-waiting', 409, { waiting });
+        };
+        let back: Parameters<typeof client.deleteShut>[0] | undefined;
+        await expect(
+            client.deleteShut(await row(), [], (node) => (back = node)),
+        ).rejects.toMatchObject({
+            code: 'files-waiting',
+            data: { waiting },
+        });
+        expect((await row()).trashedAt).toBeNull();
+        expect(client.opensNowhere(back!)).toBe(true);
+        hooks.beforePurge = async () => {};
+        expect(await client.deleteShut(back!, waiting)).toBe('deleted');
+    });
+
     test('deletes one forever only as a look in the trash finds it', async () => {
         const planted = await plant(shared, 8);
         const [gone, moved, late, theirs, touched, unread, left, back] = planted as [

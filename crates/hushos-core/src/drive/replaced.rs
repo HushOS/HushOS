@@ -245,6 +245,9 @@ pub enum ReplacedWait {
     Name,
     /// Neither name is what its writer signed.
     Signature,
+    /// Who wrote a name can't be told now: a half of its signature, or an
+    /// answer about somebody, isn't here.
+    Unchecked,
     /// Neither record opens the stored file.
     File,
     /// The stored file couldn't be asked just now.
@@ -265,6 +268,9 @@ pub struct ReplacedNameAnswer {
     pub attested: bool,
     /// The kept one's does.
     pub holds: bool,
+    /// That can't be told now of the one it hangs on.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub unsure: bool,
 }
 
 /// Whose content key opens a version's stored file, the present one tried
@@ -681,7 +687,10 @@ pub fn settle_replaced(ask: &ReplacedAsk, answers: &ReplacedAnswers) -> Replaced
     let mut unsettled = ask.unsettled;
     let mut back: Vec<&ReplacedPartAsk> = vec![];
     let mut name = None;
-    if let Some(asked) = ask.name.as_ref().filter(|_| !answers.name.is_some_and(|name| name.attested)) {
+    if ask.name.is_some() && answers.name.is_some_and(|name| name.unsure) {
+        unsettled = Some(ReplacedWait::Unchecked);
+    } else if let Some(asked) = ask.name.as_ref().filter(|_| !answers.name.is_some_and(|name| name.attested))
+    {
         // One before a name given since is asked about only where nothing opens that, for certain.
         if !asked.part.opens || answers.name.is_some_and(|name| name.holds) {
             name = Some(asked.version);

@@ -1,8 +1,11 @@
 package com.hushos.app.ui.drive
 
+import kotlinx.coroutines.Job
+import com.hushos.app.data.drive.RemovalShown
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -446,6 +449,231 @@ class DriveViewModelTest {
         }
         settle()
         assertEquals("a folder of the account before", false to false, model.state.value.let { (trips in it.folders) to (trips in it.failedFolders) })
+    }
+
+    /*
+     * Remove earlier versions. The last batch lands and its answer is lost: the figures are read again, and nothing is left, so it is
+     * done, and shown so. Then a sign-out while a batch is out: nothing more of it is asked, and nothing said. Fails if a batch is
+     * sent again without an answer, asks for more than the question counted, or goes on after the session. For what didn't fit, it goes
+     * again once none is left, and only then: what waited as it was asked, not what failed since, and nothing into somebody else's drive.
+     */
+    @Test
+    fun removingEarlierVersionsEndsWithThemOrWithTheSession() {
+        val there = java.util.concurrent.atomic.AtomicInteger(3)
+        val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val upTo = "2026-12-01T00:00:00.123456Z"
+        // The server takes no more of them.
+        val stuck = java.util.concurrent.atomic.AtomicBoolean(false)
+        server.extraRoutes = { _, parts, _, body ->
+            when {
+                parts.first() == "drive" && parts.last() == "storage" -> 200 to there.get().let { left ->
+                    org.json.JSONObject().put("trashBytes", "0").put("trashItems", 0).put("supersededBytes", "0").put("supersededVersions", 0)
+                        .put("removableBytes", "${left * 10}").put("removableUpTo", if (left == 0) org.json.JSONObject.NULL else upTo)
+                }
+                parts.last() == "discard-superseded" -> { sent += body.getString("upTo"); 200 to
+                    if (stuck.get()) org.json.JSONObject().put("purged", 0).put("remaining", 0).put("removable", there.get())
+                    else org.json.JSONObject().put("purged", 1).put("remaining", 0).put("removable", there.decrementAndGet()) }
+                else -> null
+            }
+        }
+        server.dropReply = { _, path -> path.endsWith("discard-superseded") && there.get() == 0 }
+        fun remove(forRoom: Set<String>? = null): Job {
+            model.refreshStorage()
+            eventually("the figures") { model.state.value.storage?.removableBytes == there.get() * 10L }
+            val shown = RemovalShown.of(model.state.value.storage, 0, false)!!
+            val run = model.removeEarlierVersions(shown, forRoom)!!
+            // Tapped again meanwhile: nothing of its own.
+            assertEquals(null to true, model.removeEarlierVersions(shown) to model.state.value.removingVersions)
+            return run
+        }
+        val first = remove()
+        eventually("over") { first.isCompleted }
+        assertEquals("Earlier versions removed" to false, model.state.value.let { it.notice?.text to it.removingVersions })
+        assertEquals(List(3) { upTo }, sent.toList())
+        assertEquals(0L, model.state.value.storage?.removableBytes)
+        val again = ArrayList<String>()
+        val waiting = listOf("waiting", "since", "theirs").map { id ->
+            TransferItem(id, "upload", "film.mov", 0f, failed = true, message = com.hushos.app.data.TransferQueue.NO_ROOM, retry = { again += id }, intoShare = id == "theirs")
+        }
+        model.updateState { it.copy(transfers = waiting) }
+        for ((left, sentAgain) in listOf(true to emptyList<String>(), false to listOf("waiting"))) {
+            there.set(3)
+            stuck.set(left)
+            val room = remove(forRoom = setOf("waiting", "theirs"))
+            eventually("over") { room.isCompleted }
+            assertEquals("$left", sentAgain, again.toList())
+        }
+        there.set(3)
+        sent.clear()
+        val (asked, let) = heldBack("discard-superseded")
+        try {
+            val second = remove()
+            eventually("a batch is out") { asked.count == 0L }
+            model.signOut()
+            eventually("signed out") { signOutEnded() && model.state.value.gate == Gate.SIGNED_OUT }
+            let.countDown()
+            eventually("over") { second.isCompleted }
+            settle()
+            assertEquals(1 to false, sent.size to model.state.value.removingVersions)
+            assertEquals(null to null, model.state.value.let { it.notice to it.error })
+        } finally {
+            let.countDown()
+        }
+    }
+
+    /* A screen whose dialogs open: these tests run without the libraries' own strings, and Material's dialog asks for one. */
+    class Wordless : ComponentActivity() {
+        private val none by lazy {
+            val real = super.getResources()
+            @Suppress("DEPRECATION")
+            object : android.content.res.Resources(real.assets, real.displayMetrics, real.configuration) {
+                override fun getText(id: Int): CharSequence = try { super.getText(id) } catch (_: NotFoundException) { "" }
+            }
+        }
+
+        override fun getResources(): android.content.res.Resources = none
+    }
+
+    /* What a page of `activity` and its questions show, each in a window of its own. */
+    private inner class Page(private val activity: ComponentActivity) {
+        fun named(text: String): androidx.compose.ui.semantics.SemanticsNode? {
+            val roots = ArrayList<androidx.compose.ui.node.RootForTest>()
+            fun look(view: android.view.View) {
+                if (view is androidx.compose.ui.node.RootForTest) roots += view
+                if (view is android.view.ViewGroup) repeat(view.childCount) { look(view.getChildAt(it)) }
+            }
+            look(activity.window.decorView)
+            org.robolectric.shadows.ShadowDialog.getShownDialogs().filter { it.isShowing }.forEach { look(it.window!!.decorView) }
+            fun all(node: androidx.compose.ui.semantics.SemanticsNode): List<androidx.compose.ui.semantics.SemanticsNode> = listOf(node) + node.children.flatMap(::all)
+            return roots.flatMap { all(it.semanticsOwner.rootSemanticsNode) }
+                .firstOrNull { node -> node.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }?.any { it.text == text } == true }
+        }
+
+        fun press(text: String) {
+            eventually(text) { named(text)?.config?.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled) == false }
+            named(text)!!.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!.invoke()
+            settle()
+        }
+    }
+
+    /*
+     * Not enough room. Each way asks before it deletes, and Remove takes what its question showed though the figures moved on while
+     * it was open. Fails if a tap on either deletes at once, if what was replaced since goes with the rest, or if removing is offered
+     * where it is known to free nothing.
+     */
+    @Test
+    fun makingRoomAsksBeforeItDeletes() {
+        val shown = "2026-12-01T00:00:00Z"
+        val upTo = java.util.concurrent.atomic.AtomicReference(shown)
+        val frees = java.util.concurrent.atomic.AtomicReference("0")
+        val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
+        server.extraRoutes = { _, parts, _, body ->
+            when {
+                parts.first() == "drive" && parts.last() == "storage" -> 200 to org.json.JSONObject().put("trashBytes", "4096").put("trashItems", 1)
+                    .put("supersededBytes", "0").put("supersededVersions", 0).put("removableBytes", frees.get()).put("removableUpTo", upTo.get())
+                parts == listOf("auth", "storage") -> 200 to org.json.JSONObject().put("storage", org.json.JSONObject().put("quotaBytes", "8192").put("usedBytes", "8192").put("availableBytes", "0"))
+                parts.last() == "discard-superseded" -> { sent += body.getString("upTo"); 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0).put("removable", 0) }
+                parts.takeLast(2) == listOf("trash", "empty") -> { sent += "trash"; 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0) }
+                else -> null
+            }
+        }
+        val waiting = TransferItem("waiting", "upload", "film.mov", 0f, failed = true, message = com.hushos.app.data.TransferQueue.NO_ROOM)
+        val activity = Robolectric.buildActivity(Wordless::class.java).setup().get()
+        activity.setContent {
+            val state by model.state.collectAsState()
+            com.hushos.app.ui.HushOSTheme { com.hushos.app.ui.StorageFull(model, state, listOf(waiting)) {} }
+        }
+        val page = Page(activity)
+        page.press("Empty trash")
+        assertTrue("asked", page.named("Empty the Trash?") != null)
+        page.press("Cancel")
+        eventually("the plan is read") { model.state.value.allowance != null }
+        settle()
+        assertEquals("it frees nothing", null, page.named("Remove earlier versions"))
+        frees.set("2048")
+        model.refreshStorage()
+        page.press("Remove earlier versions")
+        assertTrue("asked", page.named("Remove earlier versions?") != null)
+        assertEquals("deleted before the answer", emptyList<String>(), sent.toList())
+        upTo.set("2026-12-09T00:00:00Z")
+        model.refreshStorage()
+        eventually("the figures moved on") { (model.state.value.storage?.removableUpTo as? com.hushos.app.data.drive.StorageBreakdown.UpTo.Time)?.at == upTo.get() }
+        page.press("Remove")
+        eventually("it went") { sent.isNotEmpty() && !model.state.value.removingVersions }
+        assertEquals(listOf(shown), sent.toList())
+        page.press("Empty trash")
+        page.press("Empty Trash")
+        eventually("emptied") { "trash" in sent }
+    }
+
+    /*
+     * Not enough room, "Empty trash": the question says what the Trash holds and what waits there from links as it opens, not as the
+     * page did. Fails if something trashed on another device since isn't counted, if a list from before is counted once the
+     * server doesn't answer, if a number of waiting files from before is, if it can be answered without one, or if what is listed is
+     * then deleted one by one.
+     */
+    @Test
+    fun emptyingAsksAboutTheTrashAsItIsThen() {
+        val (link, folder) = List(2) { java.util.UUID.randomUUID().toString() }
+        // How many wait from the link to a trashed folder; none: no answer.
+        val waits = java.util.concurrent.atomic.AtomicReference<Int?>(1)
+        val feed = java.util.concurrent.atomic.AtomicBoolean(true)
+        val emptied = java.util.concurrent.atomic.AtomicInteger()
+        server.trash(photo)
+        model.refreshTrash(pulled = true)
+        eventually("in the Trash") { model.state.value.trashes[TrashPlace.Mine]?.let { it.loaded && it.list.rows.size == 1 } == true }
+        server.extraRoutes = { _, parts, _, _ ->
+            when {
+                parts == listOf("drive", "capabilities") -> 200 to org.json.JSONObject().put("addLinks", true)
+                parts.takeLast(2) == listOf("add-links", "waiting") -> waits.get()?.let { count ->
+                    200 to org.json.JSONObject().put("links", org.json.JSONArray().put(org.json.JSONObject().put("id", link).put("workspaceId", server.workspace).put("nodeId", folder)
+                        .put("generation", 1).put("record", "").put("path", org.json.JSONArray().put(folder)).put("trashed", org.json.JSONArray().put(folder))))
+                        .put("files", org.json.JSONArray(List(count) {
+                            org.json.JSONObject().put("id", java.util.UUID.randomUUID().toString()).put("linkId", link).put("objectId", java.util.UUID.randomUUID().toString()).put("keyEnvelope", "").put("body", "")
+                                .put("contentSuite", 2).put("chunkCount", 1).put("contentNonce", "").put("ciphertextSize", "1").put("url", "")
+                        })).put("after", org.json.JSONObject.NULL)
+                } ?: (500 to org.json.JSONObject().put("message", "No."))
+                parts.last() == "changes" && !feed.get() -> 500 to org.json.JSONObject().put("message", "No.")
+                parts.first() == "drive" && parts.last() == "storage" -> 200 to org.json.JSONObject().put("trashBytes", "4096").put("trashItems", 1)
+                    .put("supersededBytes", "0").put("supersededVersions", 0).put("removableBytes", "0").put("removableUpTo", org.json.JSONObject.NULL)
+                parts.takeLast(2) == listOf("trash", "empty") -> { emptied.incrementAndGet(); 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0) }
+                else -> null
+            }
+        }
+        val waiting = TransferItem("waiting", "upload", "film.mov", 0f, failed = true, message = com.hushos.app.data.TransferQueue.NO_ROOM)
+        val activity = Robolectric.buildActivity(Wordless::class.java).setup().get()
+        activity.setContent {
+            val state by model.state.collectAsState()
+            com.hushos.app.ui.HushOSTheme { com.hushos.app.ui.StorageFull(model, state, listOf(waiting)) {} }
+        }
+        val page = Page(activity)
+        val every = "Everything in the Trash is deleted for good. This can’t be undone."
+        val both = "All 2 items are deleted for good. This can’t be undone."
+        fun left(count: Int, through: String = "their links") = com.hushos.app.data.drive.AddLinkWords.lost(count, through)!!
+        eventually("the page is up") { page.named("Empty trash") != null }
+        settle()
+        // On another device, while the page is up.
+        server.trash(server.file(server.root, "Notes.txt", "notes".toByteArray()))
+        waits.set(3)
+        page.press("Empty trash")
+        eventually("as the Trash is now") { page.named(both) != null && page.named(left(3)) != null }
+        page.press("Cancel")
+        waits.set(null)
+        page.press("Empty trash")
+        eventually("what waits isn't known") { page.named("Couldn’t check for files sent through their links.") != null }
+        assertEquals("it can't be answered", true, page.named("Empty Trash")?.config?.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled))
+        waits.set(2)
+        page.press("Try again")
+        eventually("asked anew") { page.named(left(2)) != null && page.named(both) != null }
+        page.press("Cancel")
+        feed.set(false)
+        page.press("Empty trash")
+        eventually("no number without a list of now") { page.named(left(2, "links to what’s in the Trash")) != null && page.named(every) != null }
+        assertEquals("nothing went yet", 0, emptied.get())
+        assertEquals("nothing went yet", emptyList<String>(), server.requests.filter { it.startsWith("DELETE") })
+        page.press("Empty Trash")
+        eventually("emptied") { emptied.get() > 0 && model.state.value.trashes[TrashPlace.Mine]?.emptying == null }
+        assertEquals("the server's batches alone, whatever was listed", emptyList<String>(), server.requests.filter { it.startsWith("DELETE") })
     }
 
     /*
@@ -988,7 +1216,7 @@ class DriveViewModelTest {
         val answers = java.util.concurrent.CountDownLatch(1)
         val asked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         server.beforeAnswer = { _, path -> if (path.startsWith("billing") || path == "auth/devices") { asked.add(path); answers.await(60, java.util.concurrent.TimeUnit.SECONDS) } }
-        val room = model.viewModelScope.launch { model.makeRoom(versions = false) }
+        val room = model.makeRoom(emptySet())
         eventually("the invite is being read") { asked.any { it.endsWith("/referrals") } }
         eventually("there is room") { room.isCompleted }
         answers.countDown()

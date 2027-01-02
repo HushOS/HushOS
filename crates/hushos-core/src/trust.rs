@@ -4,4 +4,6 @@ pub(crate) mod contact_follow;
 pub(crate) mod contact_guard;
 pub(crate) mod contacts;
 pub(crate) mod first_seen;
+pub(crate) mod only_version2;
 pub(crate) mod rollback_marks;
+pub(crate) mod writer_keys;

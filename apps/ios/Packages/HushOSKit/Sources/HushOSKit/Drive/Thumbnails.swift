@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import HushOSCore
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -28,6 +29,15 @@ public enum Thumbnails {
     static func has(name: String, mime: String?) -> Bool {
         let kind = ItemKind.file(name: name, mime: mime)
         return kind == .video || kind == .image || (mime == nil && UTType(filenameExtension: (name as NSString).pathExtension)?.conforms(to: .image) == true)
+    }
+
+    /*
+     * What a file of `size` bytes asks for in room as it is uploaded, sealed: padded, with its tags and all its small picture may
+     * take. At most that, as the picture isn't drawn for it.
+     */
+    public static func room(for size: Int64, name: String, mime: String?) -> Int64 {
+        guard size >= 0, let sealed = try? resultEstimate(plaintextSize: UInt64(size), thumbnail: has(name: name, mime: mime)) else { return size }
+        return Int64(clamping: sealed)
     }
 
     /* The same, for as long as it takes: what it holds is let go of only when it returns. Cancelled, a video's decoder stops; a picture's can't be told to. */

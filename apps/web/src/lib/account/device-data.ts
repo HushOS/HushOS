@@ -78,8 +78,9 @@ export const ACCOUNT_DATA = {
         keys: [
             // The address a sign-up or reset link was sent to (components/auth/email-step.tsx).
             'hushos-link-sent',
-            // A family invitation's token (routes/join/route.tsx).
+            // The token of a family's invitation, and of an affiliate's (lib/auth/mailed-token.ts).
             'hushos.invite',
+            'hushos.affiliate-invite',
             // The account that left for a family's checkout, and when (lib/families/family-checkout.ts).
             'hushos.family-checkout',
         ],
@@ -149,7 +150,14 @@ export const KEPT = {
     // TanStack Router's scroll positions for this tab (`tsr-scroll-restoration-v1_3`): element
     // selectors and offsets under random keys, nothing of the account.
     // That the page is about to reload itself (own-reload.ts): the next load takes it away.
-    session: ['hushos-device-removed', 'tsr-scroll-restoration-v1_3', 'hushos.own-reload'],
+    // How often this tab has tried to load a page whose files were missing, and when last
+    // (load-again.ts): a number and a time, gone once a page is drawn.
+    session: [
+        'hushos-device-removed',
+        'tsr-scroll-restoration-v1_3',
+        'hushos.own-reload',
+        'hushos.load-again',
+    ],
 } as const;
 
 /*
@@ -185,6 +193,7 @@ export const STORAGE_OWNERS: Record<
         cookies: ['hushos-theme', 'hushos-contrast', 'sidebar_state'],
     },
     'apps/web/src/lib/platform/own-reload.ts': { session: ['hushos.own-reload'] },
+    'apps/web/src/lib/platform/load-again.ts': { session: ['hushos.load-again'] },
     'apps/web/src/lib/platform/sounds.ts': { local: ['hushos-sounds'] },
     'apps/web/src/lib/auth/return-to.ts': { local: ['hushos.return'] },
     'apps/web/src/lib/drive/add-page/sender-name.ts': { local: ['hushos.sender-name'] },
@@ -220,7 +229,11 @@ export const STORAGE_OWNERS: Record<
     'apps/web/src/lib/drive/restored.ts': { local: ['hushos.restored:'] },
     'apps/web/src/lib/drive/owed-photos.ts': { local: ['hushos.photo-owed:'] },
     'apps/web/src/lib/billing/invite.ts': { local: ['hushos.invites-seen:'] },
-    'apps/web/src/routes/join/route.tsx': { session: ['hushos.invite'] },
+    'apps/web/src/lib/auth/mailed-token.ts': {
+        // The page that opens the link says which of the two is its own.
+        passThrough: ['session'],
+        session: ['hushos.invite', 'hushos.affiliate-invite'],
+    },
     'apps/web/src/lib/auth/link-sent.ts': { session: ['hushos-link-sent'] },
     'apps/web/src/lib/groups/store.ts': { databases: ['hushos-groups', 'hushos-drive-mirror:'] },
     'apps/web/src/lib/trust/contact-guard.ts': {

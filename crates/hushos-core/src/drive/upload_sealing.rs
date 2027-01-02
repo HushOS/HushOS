@@ -5,11 +5,14 @@
 //! and it works in one of two ways:
 //!
 //! - *once*: each part is sealed a single time, whichever way and whatever comes of it. What the network needs again is
-//!   sent again from the sealed bytes. A part that was lost can't be made again: the file begins anew.
+//!   sent again from the sealed bytes. A part that was lost can't be made again: the file begins anew. After the app ended
+//!   such an upload can be sent and signed, and seals nothing more.
 //! - *recorded* ([`UploadFile::part_hashes`]): the hash of every part of the file is known before the first is sealed, and
-//!   a part is held to its own before anything is sealed of it. So it may be sealed again, also after the app
-//!   ended: [`UploadSealer::keep`] says what to save of the upload, and [`UploadSealer::resume`] goes on from it. A new
-//!   sealer has another key, and is another upload.
+//!   a part is held to its own before anything is sealed of it. So it may be sealed again, also after the app ended.
+//!
+//! What an app saves to go on after it ended: [`UploadSealer::keep`], once, before the upload is begun, and
+//! [`UploadSealer::keep_hashes`], a few parts at a time, before the server is asked for their addresses. Neither ever
+//! changes. [`UploadSealer::resume`] goes on from both. A new sealer has another key, and is another upload.
 //!
 //! And no file is sent that never opens: every part is opened again and compared before it has a hash, and the hash is
 //! made of the very bytes that are sent. For a part that went to a file these are the file's, read back ([`PartCheck`]).
@@ -43,6 +46,10 @@ use zeroize::Zeroizing;
 
 /* As many parts as a file store takes for one object (packages/drive's MAX_PARTS). */
 const MOST_PARTS: u64 = 10_000;
+/// The most parts whose hashes are kept in one piece ([`UploadSealer::keep_hashes`]).
+pub const KEPT_HASHES: usize = 64;
+/* A part's index, its SHA-256 and its MD5. */
+const KEPT_BYTES: usize = 8 + CHUNK_HASH_BYTES + 16;
 /* How much is opened at once to be compared. */
 const PIECE: usize = 64 << 10;
 
@@ -85,6 +92,9 @@ pub fn upload_suite(identity_version: u32, takes: Option<Vec<u32>>) -> CoreResul
     }
 }
 
+fn no_hash() -> CoreError {
+    input("This part isn't sealed yet.")
+}
 /* What was kept is damaged, or another's: of another account, drive or version, or from before the account key changed. */
 fn cannot_go_on() -> CoreError {
     CoreError::Sealed("This upload can’t go on. Upload the file again.".into())
@@ -194,9 +204,28 @@ pub struct UploadSealer {
     layout: ContentLayout,
     /* As it is stored, tag and all. Sealed once, for its hash is in the version's envelope. */
     thumbnail: Vec<u8>,
-    /* A recorded upload's. */
-    part_hashes: Option<Vec<u8>>,
+    seals: Seals,
+    /* The pieces of kept hashes this upload was resumed with. */
+    kept: u32,
     parts: Mutex<Parts>,
+}
+
+/* When a part may be sealed. */
+enum Seals {
+    Once,
+    /* From the bytes with these hashes, however often. */
+    Recorded(Vec<u8>),
+    /* One that seals once, after the app ended: nobody knows any more which parts were begun. */
+    Never,
+}
+
+impl Seals {
+    fn recorded(&self) -> Option<&Vec<u8>> {
+        match self {
+            Seals::Recorded(hashes) => Some(hashes),
+            Seals::Once | Seals::Never => None,
+        }
+    }
 }
 
 /* What `keep` seals behind the file's key. The thumbnail as it is stored, so that it too is never sealed again. */
@@ -208,7 +237,8 @@ struct Kept {
     size: u64,
     thumbnail_bytes: u32,
     thumbnail: String,
-    part_hashes: String,
+    /* None for an upload that seals each part once. */
+    part_hashes: Option<String>,
 }
 
 #[derive(Default)]
@@ -247,8 +277,8 @@ impl UploadSealer {
             stored = signed_thumbnail_encrypt(content.clone(), thumbnail.to_vec())?.sealed;
             Self::hold_thumbnail(&mut content, &stored, Some(&thumbnail))?;
         }
-        let parts = Mutex::default();
-        Ok(Arc::new(UploadSealer { content, layout, thumbnail: stored, part_hashes, parts }))
+        let (seals, parts) = (part_hashes.map_or(Seals::Once, Seals::Recorded), Mutex::default());
+        Ok(Arc::new(UploadSealer { content, layout, thumbnail: stored, seals, kept: 0, parts }))
     }
 
     /* The thumbnail as it is stored gets its hash once it opened, to `plain` where that is still known. */
@@ -288,26 +318,21 @@ impl UploadSealer {
         Ok(layout)
     }
 
-    /// What to save of a *recorded* upload so that it can go on after the app ended ([`UploadSealer::resume`]): sealed for
-    /// this account, and for this version alone. It never changes, so once is enough, and before the upload is begun.
-    /// Beside it the app saves the envelope it begins with ([`UploadVersion::envelope`]).
-    ///
-    /// Refused for an upload that seals each part once: whoever brought it back couldn't know what was sealed already.
+    /// What to save of an upload so that it can go on after the app ended ([`UploadSealer::resume`]): sealed for this
+    /// account, and for this version alone. It never changes, so once is enough, and before the upload is begun. Beside it
+    /// the app saves the envelope it begins with ([`UploadVersion::envelope`]).
     pub fn keep(&self, account_key: Vec<u8>, at: WaitingPlace) -> CoreResult<Vec<u8>> {
         let account_key = Zeroizing::new(account_key);
         let key = WaitingKey::upload(&account_key, &at)?;
-        let Content { workspace_id, object_id, nonce, plaintext_size, thumbnail_bytes, .. } = &self.content;
-        if !workspace_id.eq_ignore_ascii_case(&key.workspace) {
-            return Err(input("This upload is another file's."));
-        }
-        let part_hashes = self.part_hashes.as_ref().ok_or_else(|| input("This upload can't be kept."))?;
+        self.its_drive(&key)?;
+        let Content { object_id, nonce, plaintext_size, thumbnail_bytes, .. } = &self.content;
         let kept = serde_json::to_vec(&Kept {
             object_id: object_id.clone(),
             nonce: encode(nonce),
             size: *plaintext_size,
             thumbnail_bytes: *thumbnail_bytes,
             thumbnail: encode(&self.thumbnail),
-            part_hashes: encode(part_hashes),
+            part_hashes: self.seals.recorded().map(|hashes| encode(hashes)),
         })
         .map_err(|_| input("This upload can't be kept."))?;
         let mut plaintext = Zeroizing::new(Vec::with_capacity(KEY_BYTES + kept.len()));
@@ -316,11 +341,44 @@ impl UploadSealer {
         key.seal(&plaintext)
     }
 
-    /// The upload that [`UploadSealer::keep`] was asked of, with its key, its nonce and the hashes of all of its parts: a
-    /// part sealed again is the same bytes, and other bytes are refused. No part has its hash yet: each that isn't at the
-    /// store, or that is to be signed, is sealed again.
+    /// The hashes of these parts to be saved, at most [`KEPT_HASHES`]: sealed as the `number`th piece of this upload's,
+    /// counted from 0 and from [`UploadSealer::kept_pieces`] after a resume. **Saved before the server is asked for the
+    /// addresses of these parts**: it holds a part to the first hash it was told, and one that was sealed once can't be
+    /// hashed again when its sealed bytes are gone. Refused for a part that has no hash yet.
+    pub fn keep_hashes(
+        &self,
+        account_key: Vec<u8>,
+        at: WaitingPlace,
+        number: u32,
+        indexes: Vec<u64>,
+    ) -> CoreResult<Vec<u8>> {
+        let account_key = Zeroizing::new(account_key);
+        let key = WaitingKey::upload_hashes(&account_key, &at, &self.content.nonce, number)?;
+        self.its_drive(&key)?;
+        if indexes.is_empty() || indexes.len() > KEPT_HASHES {
+            return Err(input("Too many parts at once."));
+        }
+        let parts = self.lock();
+        let mut plaintext = Vec::with_capacity(indexes.len() * KEPT_BYTES);
+        for index in indexes {
+            let PartHashes { sha256, md5 } = parts.sealed.get(&index).ok_or_else(no_hash)?;
+            plaintext.extend_from_slice(&index.to_be_bytes());
+            plaintext.extend_from_slice(sha256);
+            plaintext.extend_from_slice(md5);
+        }
+        key.seal(&plaintext)
+    }
+
+    /// The upload that [`UploadSealer::keep`] was asked of, with the hashes from `pieces`, all that
+    /// [`UploadSealer::keep_hashes`] gave, in their order. A *recorded* one seals the parts it has no hash of again, to the
+    /// same bytes, and refuses others. One that seals each part once **seals nothing more**: where
+    /// [`UploadSealer::unhashed`] names a part, the file begins anew.
     ///
-    /// [`CoreError::Sealed`] where it isn't this version's, is damaged, or is from before the account key changed: the
+    /// The pieces are read up to the first that isn't the next of this upload: one that was lost at the end, or never
+    /// written whole, costs the parts in it. [`UploadSealer::kept_pieces`] says how many held; the app throws the others
+    /// away before it saves another.
+    ///
+    /// [`CoreError::Sealed`] where `kept` isn't this version's, is damaged, or is from before the account key changed: the
     /// file begins anew.
     ///
     /// ```
@@ -337,26 +395,87 @@ impl UploadSealer {
     /// })?;
     /// let kept = upload.keep(account_key.clone(), at.clone())?;
     /// let sent = upload.part(0, b"hello".to_vec())?;
+    /// let hashes = upload.keep_hashes(account_key.clone(), at.clone(), 0, vec![0])?;
+    /// let asked = upload.asks(vec![0])?;
     ///
     /// // The app ended, and is opened again.
-    /// let upload = UploadSealer::resume(account_key, at, kept)?;
+    /// let upload = UploadSealer::resume(account_key.clone(), at.clone(), kept.clone(), vec![hashes])?;
+    /// assert_eq!((upload.unhashed(), upload.kept_pieces()), (vec![], 1));
+    /// assert_eq!(upload.asks(vec![0])?, asked);
+    ///
+    /// // Without the hashes: sealed again, it is the same.
+    /// let upload = UploadSealer::resume(account_key, at, kept, vec![])?;
+    /// assert_eq!(upload.unhashed(), vec![0]);
     /// assert_eq!(upload.part(0, b"hello".to_vec())?, sent);
     /// assert!(matches!(upload.part(0, b"jello".to_vec()), Err(CoreError::Changed(_))));
     /// # Ok::<(), CoreError>(())
     /// ```
-    pub fn resume(account_key: Vec<u8>, at: WaitingPlace, kept: Vec<u8>) -> CoreResult<Arc<UploadSealer>> {
+    pub fn resume(
+        account_key: Vec<u8>,
+        at: WaitingPlace,
+        kept: Vec<u8>,
+        pieces: Vec<Vec<u8>>,
+    ) -> CoreResult<Arc<UploadSealer>> {
         let account_key = Zeroizing::new(account_key);
         let place = WaitingKey::upload(&account_key, &at)?;
         let plaintext = place.open(&kept).ok_or_else(cannot_go_on)?;
-        Self::opened(place.workspace, &plaintext).map_err(|_| cannot_go_on())
+        let mut upload = Self::opened(place.workspace, &plaintext).map_err(|_| cannot_go_on())?;
+        let mut parts = Parts::default();
+        for (number, piece) in (0..).zip(pieces) {
+            let key = WaitingKey::upload_hashes(&account_key, &at, &upload.content.nonce, number)?;
+            let Some(hashes) = key.open(&piece).and_then(|piece| upload.kept_hashes(&piece)) else {
+                break;
+            };
+            parts.sealed.extend(hashes);
+            upload.kept += 1;
+        }
+        upload.parts = Mutex::new(parts);
+        Ok(Arc::new(upload))
     }
 
-    fn opened(workspace_id: String, plaintext: &[u8]) -> CoreResult<Arc<UploadSealer>> {
+    /* A piece of kept hashes, or none where it isn't one of this file's. */
+    fn kept_hashes(&self, piece: &[u8]) -> Option<Vec<(u64, PartHashes)>> {
+        let (parts, rest) = piece.as_chunks::<KEPT_BYTES>();
+        let read = |part: &[u8; KEPT_BYTES]| {
+            let (index, hashes) = part.split_first_chunk::<8>()?;
+            let (sha256, md5) = hashes.split_first_chunk::<CHUNK_HASH_BYTES>()?;
+            let index = u64::from_be_bytes(*index);
+            let hashes = PartHashes { sha256: *sha256, md5: md5.try_into().ok()? };
+            (index < self.layout.chunk_count).then_some((index, hashes))
+        };
+        parts.iter().map(read).collect::<Option<_>>().filter(|_| rest.is_empty())
+    }
+
+    /// How many pieces of [`UploadSealer::keep_hashes`] this upload was resumed with, and so the number of the next.
+    pub fn kept_pieces(&self) -> u32 {
+        self.kept
+    }
+
+    /// The parts that have no hash yet, in order.
+    pub fn unhashed(&self) -> Vec<u64> {
+        let parts = self.lock();
+        (0..self.layout.chunk_count).filter(|index| !parts.sealed.contains_key(index)).collect()
+    }
+
+    /// Whether this upload can still seal the parts it has no hash of. Not after the app ended, for one that seals each
+    /// part once.
+    pub fn seals(&self) -> bool {
+        !matches!(self.seals, Seals::Never)
+    }
+
+    fn its_drive(&self, key: &WaitingKey) -> CoreResult<()> {
+        if self.content.workspace_id.eq_ignore_ascii_case(&key.workspace) {
+            return Ok(());
+        }
+        Err(input("This upload is another file's."))
+    }
+
+    fn opened(workspace_id: String, plaintext: &[u8]) -> CoreResult<UploadSealer> {
         let (key, kept) = plaintext.split_at_checked(KEY_BYTES).ok_or_else(cannot_go_on)?;
         let kept: Kept = serde_json::from_slice(kept).map_err(|_| cannot_go_on())?;
         let nonce = decode("nonce", &kept.nonce, Some(CONTENT_NONCE_BYTES))?;
         let thumbnail = decode("thumbnail", &kept.thumbnail, None)?;
-        let part_hashes = decode("part hashes", &kept.part_hashes, None)?;
+        let part_hashes = kept.part_hashes.map(|hashes| decode("part hashes", &hashes, None)).transpose()?;
         let mut content = Content {
             workspace_id,
             object_id: kept.object_id,
@@ -368,10 +487,10 @@ impl UploadSealer {
             thumbnail_hash: None,
             hashes: None,
         };
-        let layout = Self::layout_of(&content, Some(&part_hashes))?;
+        let layout = Self::layout_of(&content, part_hashes.as_deref())?;
         Self::hold_thumbnail(&mut content, &thumbnail, None)?;
-        let (part_hashes, parts) = (Some(part_hashes), Mutex::default());
-        Ok(Arc::new(UploadSealer { content, layout, thumbnail, part_hashes, parts }))
+        let (seals, parts) = (part_hashes.map_or(Seals::Never, Seals::Recorded), Mutex::default());
+        Ok(UploadSealer { content, layout, thumbnail, seals, kept: 0, parts })
     }
 
     pub fn layout(&self) -> ContentLayout {
@@ -471,7 +590,7 @@ impl UploadSealer {
     /// the file's would be known only after they were given out.
     pub fn part_writer(self: Arc<Self>, index: u64) -> CoreResult<Arc<PartWriter>> {
         self.context(index)?;
-        if self.part_hashes.is_some() {
+        if self.seals.recorded().is_some() {
             return Err(input("The parts of this upload are sealed whole."));
         }
         self.may_seal(index, &[])?;
@@ -493,11 +612,7 @@ impl UploadSealer {
             let PartHashes { sha256, md5 } = parts.sealed.get(&index)?;
             Some(PartAsk { part_number: index + 1, sha256: encode(sha256), md5: encode(md5) })
         };
-        indexes
-            .into_iter()
-            .map(ask)
-            .collect::<Option<_>>()
-            .ok_or_else(|| input("This part isn't sealed yet."))
+        indexes.into_iter().map(ask).collect::<Option<_>>().ok_or_else(no_hash)
     }
 
     /// The version with the root over all of its parts, to be signed. Refused until every part has its hash.
@@ -540,12 +655,12 @@ impl UploadSealer {
 
     /* Asked before the first byte of a part is sealed, and answered yes once, or for the recorded bytes alone. */
     fn may_seal(&self, index: u64, plaintext: &[u8]) -> CoreResult<()> {
-        let Some(hashes) = &self.part_hashes else {
-            return if self.lock().begun.insert(index) {
-                Ok(())
-            } else {
-                Err(input("This part was sealed before. The file has to be uploaded anew."))
-            };
+        let hashes = match &self.seals {
+            Seals::Recorded(hashes) => hashes,
+            Seals::Once if self.lock().begun.insert(index) => return Ok(()),
+            Seals::Once | Seals::Never => {
+                return Err(input("This part was sealed before. The file has to be uploaded anew."));
+            }
         };
         match hashes.as_chunks::<CHUNK_HASH_BYTES>().0.get(index as usize) {
             Some(recorded) if *recorded != hash(plaintext) => Err(source_changed()),
@@ -831,6 +946,13 @@ mod tests {
             object_id: "44444444-4444-4444-8444-444444444444".into(),
         }
     }
+    fn place() -> WaitingPlace {
+        WaitingPlace {
+            user_id: "00000001-abcd-4abc-8abc-abcdefabcdef".into(),
+            workspace_id: at().workspace_id,
+            version_id: at().version_id,
+        }
+    }
     fn file(size: usize, thumbnail: usize) -> UploadFile {
         let VersionContext { workspace_id, object_id, .. } = at();
         let thumbnail = (thumbnail > 0).then(|| random(thumbnail));
@@ -931,11 +1053,6 @@ mod tests {
     /* The app ended half-way: what is at the store already stays good, and what is signed is what was begun. */
     #[test]
     fn a_kept_upload_goes_on_as_the_same_one() {
-        let place = || WaitingPlace {
-            user_id: "00000001-abcd-4abc-8abc-abcdefabcdef".into(),
-            workspace_id: at().workspace_id,
-            version_id: at().version_id,
-        };
         let account_key = vec![9; 32];
         let me = || RecordWriter::Account { user_id: place().user_id, key_version: 1 };
         for (size, thumbnail) in [(2 * CHUNK + 5000, 700), (5 * CHUNK, 0), (0, 0)] {
@@ -950,7 +1067,7 @@ mod tests {
             let asked = upload.asks((0..count).collect()).unwrap();
             drop(upload);
 
-            let again = UploadSealer::resume(account_key.clone(), place(), kept.clone()).unwrap();
+            let again = UploadSealer::resume(account_key.clone(), place(), kept.clone(), vec![]).unwrap();
             assert_eq!((again.layout().chunk_count, again.thumbnail_bytes()), (count, thumbnail as u32));
             let version = again.begun_version(at(), NODE_KEY.to_vec(), begun.envelope()).unwrap();
             assert!(again.record_to_publish(&version).is_err() && again.asks(vec![0]).is_err());
@@ -979,19 +1096,123 @@ mod tests {
                 (account_key.clone(), WaitingPlace { workspace_id: elsewhere.clone(), ..place() }),
                 (account_key.clone(), WaitingPlace { version_id: elsewhere.clone(), ..place() }),
             ] {
-                assert!(matches!(UploadSealer::resume(key, place, kept.clone()), Err(CoreError::Sealed(_))));
+                assert!(matches!(
+                    UploadSealer::resume(key, place, kept.clone(), vec![]),
+                    Err(CoreError::Sealed(_))
+                ));
             }
             for place_of in [0, 1, kept.len() / 2, kept.len() - 1] {
                 let mut damaged = kept.clone();
                 damaged[place_of] ^= 1;
-                let refused = UploadSealer::resume(account_key.clone(), place(), damaged);
+                let refused = UploadSealer::resume(account_key.clone(), place(), damaged, vec![]);
                 assert!(matches!(refused, Err(CoreError::Sealed(_))));
             }
             let elsewhere = WaitingPlace { workspace_id: elsewhere, ..place() };
             assert!(another.keep(account_key.clone(), elsewhere).is_err());
         }
-        // One that seals each part once is never brought back: nobody could say what was sealed of it.
-        assert!(UploadSealer::new(file(5, 0)).unwrap().keep(account_key, place()).is_err());
+    }
+
+    /* The app ended: nobody knows what was sealed since the last note. So what has its hash is sent and signed, and nothing
+     * is sealed any more, whole or in pieces, from the same bytes or others. */
+    #[test]
+    fn an_upload_that_seals_once_seals_nothing_after_the_app_ended() {
+        let plain = random(3 * CHUNK + 5000);
+        let account_key = vec![9; 32];
+        let me = || RecordWriter::Account { user_id: place().user_id, key_version: 1 };
+        let upload = UploadSealer::new(file(plain.len(), 700)).unwrap();
+        let begun = upload.version(at(), NODE_KEY.to_vec()).unwrap();
+        let kept = upload.keep(account_key.clone(), place()).unwrap();
+        let mut pieces = vec![];
+        for (number, indexes) in (0..).zip([vec![3, 0], vec![2], vec![1]]) {
+            for index in &indexes {
+                assert!(upload.keep_hashes(account_key.clone(), place(), number, indexes.clone()).is_err());
+                upload.part(*index, bytes_of(&plain, *index)).unwrap();
+            }
+            pieces.push(upload.keep_hashes(account_key.clone(), place(), number, indexes).unwrap());
+        }
+        let statement =
+            upload.record_to_publish(&begun).unwrap().statement(RecordForm::Written, me()).unwrap();
+        let resume = |pieces: &[Vec<u8>]| {
+            UploadSealer::resume(account_key.clone(), place(), kept.clone(), pieces.to_vec()).unwrap()
+        };
+
+        for (known, missing) in [(3, vec![]), (2, vec![1]), (1, vec![1, 2]), (0, vec![0, 1, 2, 3])] {
+            let again = resume(&pieces[..known]);
+            assert_eq!((again.kept_pieces() as usize, again.unhashed()), (known, missing.clone()));
+            assert!(!again.seals() && upload.seals());
+            for index in 0..4 {
+                assert!(again.part(index, bytes_of(&plain, index)).is_err());
+                assert!(again.clone().part_writer(index).is_err());
+            }
+            assert_eq!(again.unhashed(), missing);
+            let version = again.begun_version(at(), NODE_KEY.to_vec(), begun.envelope()).unwrap();
+            let record = again.record_to_publish(&version);
+            if missing.is_empty() {
+                assert_eq!(record.unwrap().statement(RecordForm::Written, me()).unwrap(), statement);
+                assert_eq!(again.asks(vec![0, 1, 2, 3]).unwrap(), upload.asks(vec![0, 1, 2, 3]).unwrap());
+            } else {
+                assert!(record.is_err() && again.asks(missing).is_err());
+            }
+        }
+        // And kept again from there it stays one that seals nothing.
+        let kept = resume(&pieces).keep(account_key.clone(), place()).unwrap();
+        assert!(!UploadSealer::resume(account_key, place(), kept, vec![]).unwrap().seals());
+    }
+
+    /* A piece in another's place would give parts hashes they don't have, and the file would be signed over them. */
+    #[test]
+    fn kept_hashes_are_read_as_far_as_they_are_this_uploads_and_in_order() {
+        let account_key = vec![9; 32];
+        let plain = random(3 * CHUNK + 5000);
+        let made = |elsewhere: &WaitingPlace| {
+            let upload = recorded(&plain, 0);
+            let kept = upload.keep(account_key.clone(), place()).unwrap();
+            let piece = |index: u64| {
+                upload.part(index, bytes_of(&plain, index)).unwrap();
+                upload.keep_hashes(account_key.clone(), elsewhere.clone(), index as u32, vec![index]).unwrap()
+            };
+            let pieces: Vec<_> = (0..3).map(piece).collect();
+            (upload, kept, pieces)
+        };
+        let (upload, kept, pieces) = made(&place());
+        let [a, b, c] = [0, 1, 2].map(|n: usize| pieces[n].clone());
+        // The same file, account, drive and version, but another upload.
+        let (_, _, foreign) = made(&place());
+        let (_, _, moved) = made(&WaitingPlace { version_id: at().node_id, ..place() });
+        let mut damaged = b.clone();
+        damaged[30] ^= 1;
+        for (pieces, holds) in [
+            (vec![a.clone(), b.clone(), c.clone()], 3),
+            (vec![b.clone(), a.clone(), c.clone()], 0),
+            (vec![a.clone(), c.clone()], 1),
+            (vec![a.clone(), a.clone(), c.clone()], 1),
+            (vec![a.clone(), foreign[1].clone(), c.clone()], 1),
+            (vec![a.clone(), moved[1].clone(), c.clone()], 1),
+            (vec![a.clone(), damaged, c.clone()], 1),
+            (vec![a.clone(), b[..b.len() - 1].to_vec()], 1),
+            (vec![a.clone(), b.clone(), vec![]], 2),
+        ] {
+            let again = UploadSealer::resume(account_key.clone(), place(), kept.clone(), pieces).unwrap();
+            assert_eq!(again.kept_pieces(), holds);
+            assert_eq!(again.unhashed(), (u64::from(holds)..4).collect::<Vec<_>>());
+            // The others are made again, and saved from there on.
+            for index in again.unhashed() {
+                again.part(index, bytes_of(&plain, index)).unwrap();
+            }
+            upload.part(3, bytes_of(&plain, 3)).unwrap();
+            assert_eq!(again.asks(vec![0, 1, 2, 3]).unwrap(), upload.asks(vec![0, 1, 2, 3]).unwrap());
+        }
+        // Sealed in order and place, and no hash of a part of this file.
+        let past = [&4u64.to_be_bytes()[..], &[0; 48]].concat();
+        for text in [past, vec![0; KEPT_BYTES - 1], vec![0; KEPT_BYTES + 1]] {
+            let key = WaitingKey::upload_hashes(&account_key, &place(), &upload.content_nonce(), 0).unwrap();
+            let pieces = vec![key.seal(&text).unwrap()];
+            let again = UploadSealer::resume(account_key.clone(), place(), kept.clone(), pieces).unwrap();
+            assert_eq!((again.kept_pieces(), again.unhashed().len()), (0, 4));
+        }
+        for indexes in [vec![], vec![0; KEPT_HASHES + 1]] {
+            assert!(upload.keep_hashes(account_key.clone(), place(), 3, indexes).is_err());
+        }
     }
 
     /* A picture that never opens would be behind the file for good: nothing compares it again before it is signed. */
@@ -1016,11 +1237,6 @@ mod tests {
         assert!(!hold(stored, Some(&random(700))), "it opens, and to something else");
 
         let account_key = vec![9; 32];
-        let place = || WaitingPlace {
-            user_id: "00000001-abcd-4abc-8abc-abcdefabcdef".into(),
-            workspace_id: at().workspace_id,
-            version_id: at().version_id,
-        };
         // Kept with this for its picture, the key and all else in order.
         let resumed = |upload: &UploadSealer, thumbnail: &[u8]| {
             let key = WaitingKey::upload(&account_key, &place()).unwrap();
@@ -1028,7 +1244,7 @@ mod tests {
             let mut text: serde_json::Value = serde_json::from_slice(&kept[KEY_BYTES..]).unwrap();
             text["thumbnail"] = encode(thumbnail).into();
             let changed = [&kept[..KEY_BYTES], &serde_json::to_vec(&text).unwrap()].concat();
-            UploadSealer::resume(account_key.clone(), place(), key.seal(&changed).unwrap())
+            UploadSealer::resume(account_key.clone(), place(), key.seal(&changed).unwrap(), vec![])
         };
         assert!(resumed(&one, stored).is_ok());
         let flipped = |at: usize| {

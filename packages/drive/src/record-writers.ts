@@ -87,11 +87,17 @@ export function createRecordWriters(ask: DriveApi['writers']) {
             let brought: Map<string, WriterKeys | null>;
             try {
                 const records = { nodeIds: ids('node'), versionIds: ids('version') };
-                const answer = await ask(workspaceId, records);
+                const answer = await ask(
+                    workspaceId,
+                    records,
+                    ...(wait?.signal ? [wait.signal] : []),
+                );
                 brought = new Map(
                     answer.people.map((each) => [each.id.toLowerCase(), keysOf(each)]),
                 );
             } catch {
+                // Called off: whoever else waits for them asks for itself.
+                if (wait?.signal?.aborted) return;
                 // Failed, refused, or not to be read. It is the last: the rest are asked about at the next look too.
                 for (const { held } of left) if (stands(held)) held.failedAt = Date.now();
                 return;
@@ -153,18 +159,23 @@ export function createRecordWriters(ask: DriveApi['writers']) {
                 });
                 asked.push(asking.done);
             }
-            const over = Promise.all(asked);
-            if (!wait) await over;
-            // The next thing a person does asks for itself: what this one gave up on may never come.
-            else if (!(await overWithin(over, wait)))
+            const answers = Promise.all(asked);
+            if (!wait) await answers;
+            // The next thing a person does asks for itself: what this one gave up on may never come. One that was
+            // called off ends by itself, and may have waited for what somebody else asked.
+            else if (!(await overWithin(answers, wait)) && !wait.signal?.aborted)
                 for (const { held } of due.values()) held.asking = null;
         }
         return new Map(
             theirs.map(([id, { held, records }]): [string, KnownKeys] => {
                 const { answer, leftOut } = held;
-                if (answer?.keys) return [id, answer.keys];
                 const nothing = answer || [...records.keys()].every((each) => leftOut.has(each));
-                return [id, nothing ? 'nothing' : 'no answer'];
+                const now = answer?.keys ?? (nothing ? 'nothing' : 'no answer');
+                // An item somebody looked at is judged by what came for it, also once it is no longer held here.
+                const kept = now === 'no answer' ? (wait?.look?.people.get(id) ?? now) : now;
+                wait?.look?.people.set(id, kept);
+                if (kept === 'no answer') wait?.check?.without.add(id);
+                return [id, kept];
             }),
         );
     }

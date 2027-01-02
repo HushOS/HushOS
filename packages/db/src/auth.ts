@@ -27,7 +27,9 @@ import { SIZES } from '@hushos/crypto/sizes';
 import { versionsEnv } from '@hushos/env/versions';
 import { db } from './client';
 import { isUpgradeLink } from './upgraded';
-import { departAllForDeletion, endTakeoversOf } from './groups';
+import { endAddLinks } from './add-links-end';
+import { lockWorkspace } from './drive';
+import { departAllForDeletion, endLinksIfAlone, endTakeoversOf } from './groups';
 import { endAffiliatesOf } from './growth';
 import { dropEndedTakeovers, takesOverIn } from './takeovers';
 import { uuids } from './kept';
@@ -35,12 +37,15 @@ import { ownStorage, poolName, storageFigures } from './pool';
 import { besideVersions } from './version-space';
 import { pgCode } from './readiness';
 import { retireWorkspaceObjects } from './retire-objects';
+import { asked, lookAtDrives, settle, type WaitingTold } from './waiting';
 import {
+    driveAddLinks,
     driveFormerSealers,
     driveLinks,
     driveShares,
     driveUploads,
     folderRegistrations,
+    groupMemberships,
     notificationRegistrations,
     personalWorkspaces,
     workspaceKeys,
@@ -1244,6 +1249,11 @@ export async function deleteAccount(input: {
     sessionTokenHash: Buffer;
     twoStep?: StepProof;
     rehearse?: 'all' | 'checks';
+    /*
+     * What they were told waits, sent through links, in their own drive and the folders of a family that ends with
+     * them: with more there, FilesWaitingError and nothing is deleted. Null asks nothing yet, for a rehearsal alone.
+     */
+    waiting?: WaitingTold[] | null;
 }): Promise<boolean | 'group-holder' | 'busy' | 'pays' | 'unavailable' | TwoStepRefusal> {
     class Holder extends Error {}
     // They pay for a family's plan: a change to it holds its claim, or it renews (payerHold).
@@ -1255,14 +1265,21 @@ export async function deleteAccount(input: {
     try {
         return await db.transaction(async (tx) => {
             if (!(await sessionIsCurrent(tx, input))) return false;
-            const departed = await departAllForDeletion(tx, input.userId);
+            const ask =
+                input.waiting === null && input.rehearse ? null : asked(input.waiting ?? undefined);
+            const departed = await departAllForDeletion(tx, input.userId, ask);
             if (departed.status === 'busy') throw new Busy();
             if (departed.status === 'pays') throw new Pays();
             if (departed.status !== 'ok') throw new Holder();
             const user = await lockForDeletion(tx, input);
             if (!user) throw new Refused();
+            const own = await ownDrive(tx, user.id);
+            if (ask) {
+                if (own) await lookAtDrives(tx, ask, [own]);
+                settle(ask);
+            }
             if (input.rehearse === 'checks') throw new Rehearsed();
-            await deleteAccountRow(tx, user);
+            await deleteAccountRow(tx, user, own);
             if (input.rehearse) throw new Rehearsed();
             return true;
         });
@@ -1317,14 +1334,39 @@ async function lockForDeletion(
     return user;
 }
 
-async function deleteAccountRow(tx: Tx, user: { id: string; normalizedEmail: string }) {
+async function ownDrive(tx: Tx, userId: string) {
     const [personal] = await tx
         .select()
         .from(personalWorkspaces)
-        .where(eq(personalWorkspaces.userId, user.id));
-    if (personal) {
-        await retireWorkspaceObjects(tx, personal.workspaceId);
-        await tx.delete(workspaces).where(eq(workspaces.id, personal.workspaceId));
+        .where(eq(personalWorkspaces.userId, userId));
+    return personal?.workspaceId ?? null;
+}
+/*
+ * Turns off every link that lets people add files where this account's deletion ends what they lead to: its own drive,
+ * and a family it is the last one in (endLinksIfAlone says why).
+ */
+export async function endLinksBeforeDeletion(userId: string) {
+    const families = await db
+        .select({ groupId: groupMemberships.groupId })
+        .from(groupMemberships)
+        .where(and(eq(groupMemberships.userId, userId), eq(groupMemberships.state, 'active')));
+    for (const { groupId } of families) await endLinksIfAlone(groupId, userId);
+    await db.transaction(async (tx) => {
+        const own = await ownDrive(tx, userId);
+        if (!own) return;
+        await lockWorkspace(tx, own);
+        await endAddLinks(tx, eq(driveAddLinks.workspaceId, own));
+    });
+}
+
+async function deleteAccountRow(
+    tx: Tx,
+    user: { id: string; normalizedEmail: string },
+    own: string | null,
+) {
+    if (own) {
+        await retireWorkspaceObjects(tx, own);
+        await tx.delete(workspaces).where(eq(workspaces.id, own));
     }
     await tx
         .delete(accountEnrollments)

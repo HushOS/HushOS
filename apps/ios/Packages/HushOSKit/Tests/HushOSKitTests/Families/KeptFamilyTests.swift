@@ -234,6 +234,44 @@ extension OnFakeDrive {
             #expect(server.name(of: id) == "Later.txt")
         }
 
+        /* `id`'s name signed in version 2 by `who`, as a newer app's: of no use here without its other half. */
+        func inVersionTwo(_ b: Bench, _ id: String, by who: String) throws {
+            let signature = base64urlEncode(bytes: Data([2, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0]) + (try randomBytes(length: 64)))
+            b.server.lock.withLock { b.server.change(id) { ($0["metadataSigner"], $0["metadataSignature"]) = (["id": who], signature) } }
+        }
+
+        /*
+         * A name signed in version 2, whose other half nobody here has, goes back by itself and within a key change, once one that
+         * opens for nobody took its place, whoever is named beside it: a member, or somebody nobody here knows. Fails if either stops at it, as a person's rename does.
+         */
+        @Test(arguments: [true, false], [true, false]) func aNameInVersionTwoGoesBackWhoeverWroteIt(known: Bool, inAChange: Bool) async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, id, ws) = (b.server, b.deep.id, b.family.workspaceId)
+            for folder in [b.family.rootId, b.family.docs.id] { _ = try await b.phone.vault.listChildren(of: folder, in: ws) }
+            try inVersionTwo(b, id, by: known ? b.family.creator.userId : "99999999-9999-4999-8999-999999999999")
+            try renamed(b, id, to: "Theirs.txt", under: try randomBytes(length: 32))
+            if inAChange {
+                guard case .rekeyed = try await b.phone.vault.rekeyFamilyItem(b.family.docs.id, in: ws) else { Issue.record("the change stopped"); return }
+            } else {
+                #expect(await look(b).map(\.ref) == [b.deep.ref])
+            }
+            #expect(server.name(of: id) == "Packing.txt")
+            #expect(!server.running(b.family.docs.id) && !server.running(id))
+            #expect(b.phone.vault.areaLedger.rotateDropAll(workspaceId: ws) == 0)
+        }
+
+        /* A person's rename of the same record is refused. Fails if it goes through as nobody's. */
+        @Test(arguments: [true, false]) func aPersonsRenameOfOneInVersionTwoIsRefused(known: Bool) async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (id, ws) = (b.deep.id, b.family.workspaceId)
+            try inVersionTwo(b, id, by: known ? b.family.creator.userId : "99999999-9999-4999-8999-999999999999")
+            for folder in [b.family.rootId, b.family.docs.id] { _ = try await b.phone.vault.listChildren(of: folder, in: ws) }
+            await #expect(throws: DriveAPIError.self) { try await b.phone.vault.rename(NodeRef(workspaceId: ws, nodeId: id), to: "Mine.txt") }
+            #expect(b.server.name(of: id) == "Packing.txt")
+        }
+
         /*
          * A file's right key and its name go back, and the server answers one of the two with a file of another family, under
          * a key that isn't that file's. Fails if the answer is taken for the file asked about: the other one would be out of

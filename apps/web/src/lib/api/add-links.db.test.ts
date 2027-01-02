@@ -1210,3 +1210,64 @@ test('a family’s document of links is written only in a family’s folder', as
         body: { document: { kind: 'add-links', version: 1 } },
     });
 });
+
+test('whoever deletes for good is told how many wait there, and says so as they delete', async () => {
+    const { f, manager, member } = await relatives();
+    const link = await inFamily(member, { document: documentOver(0) });
+    await sentThrough(member, link);
+    const counts = async (who: Person, of = '') =>
+        (await who.call('GET', `/add-links/waiting/counts${of}`)).body.links;
+    // Not even of their own link: they can't delete the family's folder.
+    expect(await counts(member)).toEqual([]);
+    const [told] = await counts(manager);
+    expect(told).toEqual({
+        linkId: link.link.id,
+        workspaceId: f.areaId,
+        nodeId: f.root.id,
+        path: [f.root.id],
+        trashed: [],
+        files: 1,
+        // To the microsecond, and sent back as it was said.
+        until: expect.stringMatching(/T[\d:]{8}\.\d{6}Z$/),
+    });
+    // Of what emptying that Trash takes: nothing, as the folder isn't in it.
+    expect(await counts(manager, `?trash=${f.areaId}&upTo=4711`)).toEqual([]);
+    const never = `/add-links/waiting/counts?trash=${f.areaId}&upTo=yesterday`;
+    expect((await manager.call('GET', never)).status).toBe(400);
+    await sentThrough(member, link);
+
+    const { linkId, files, until } = told;
+    const leaves = (who: Person, body: object) =>
+        edge.call('POST', `/groups/${f.groupId}/leave`, body, {
+            cookie: who.cookie,
+            api: '/api',
+            headers,
+        });
+    const left = await leaves(member, {});
+    expect(left.status, JSON.stringify(left.body)).toBe(200);
+    // Whoever is the last one there takes the folder with them.
+    const waiting = [{ linkId, files: 2, until: expect.any(String) }];
+    expect(await leaves(manager, {})).toMatchObject({
+        status: 409,
+        body: {
+            code: 'files-waiting',
+            message: '2 files sent through links are waiting here. Update HushOS to delete them.',
+            data: { waiting },
+        },
+    });
+    const refused = await leaves(manager, { waiting: [{ linkId, files, until }] });
+    expect(refused).toMatchObject({
+        status: 409,
+        body: { message: 'More files came in.', data: { waiting } },
+    });
+    // Asked again, the links go off first: with a stale number too, from when on it can't grow.
+    const again = { waiting: [{ linkId, files, until }], endLinks: true };
+    expect(await leaves(manager, again)).toMatchObject({
+        status: 409,
+        body: { data: { waiting } },
+    });
+    expect((await visitor(link.token).open()).status).not.toBe(200);
+    const gone = await leaves(manager, { waiting: refused.body.data.waiting, endLinks: true });
+    expect(gone.status, JSON.stringify(gone.body)).toBe(200);
+    expect(await edge.db.select().from(edge.schema.driveSentFiles)).toEqual([]);
+});

@@ -16,12 +16,13 @@ use crate::primitives::identity_signatures::verify_served_identity;
 use crate::primitives::signatures::MAX_SAFE_INTEGER;
 use crate::trust::contacts::{digest_base64url, key_digest, pin_trust, PinKeys, PinTrust};
 use crate::trust::first_seen::{compare_pin, pin_of_served, PinComparison, ServedContactKeys};
+use crate::trust::only_version2::{only_version2_along, only_version2_with};
 use serde_json::Value;
 
 /// An identity somebody had before the one a pin holds (`replacedKeys` in the
 /// settings): the two keys they signed with, by the key version they had them
 /// under, the ML-DSA key by its hex digest.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReplacedKeys {
     pub key_version: u64,
@@ -85,7 +86,9 @@ pub fn replaced_keys_with(held: Vec<ReplacedKeys>, left: PinKeys) -> Vec<Replace
 ///
 /// `previous_signing_keys` and `replaced_keys` are the pin's; the answer's are
 /// those and every identity the chain passed through. The pin's own is kept
-/// whatever the links say, and the key served now is never a previous one.
+/// whatever the links say, and the key served now is never a previous one. The
+/// answer's pin notes the keys the chain shows never signed version 1 beside
+/// those the pin noted.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn contact_follow(
     user_id: String,
@@ -124,6 +127,7 @@ pub fn contact_follow(
         })
         .collect::<Option<_>>()?;
     let signing = served.signing_public_key.clone();
+    let shown = only_version2_along(pin.clone(), links.clone());
     let next = pin_of_served(served.clone(), pin_trust(pin.clone()) == PinTrust::Verified).ok()?;
     let followed = follow_identity_links(user_id, pinned, served, links)?;
     let mut previous: Vec<String> = Vec::new();
@@ -134,8 +138,9 @@ pub fn contact_follow(
             previous.push(key);
         }
     }
+    let only_version2 = only_version2_with(pin.only_version2.clone(), shown);
     Some(FollowedContact {
-        pin: next,
+        pin: PinKeys { only_version2, ..next },
         replaced: followed.replaced,
         previous_signing_keys: previous,
         replaced_keys: noted(replaced_keys_with(replaced_keys, pin), passed),

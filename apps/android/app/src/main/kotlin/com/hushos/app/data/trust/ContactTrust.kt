@@ -7,6 +7,7 @@ import com.hushos.app.data.families.FAMILY_UNLISTED
 import com.hushos.app.data.families.openedToShareNow
 import com.hushos.app.data.vault.GrantUnrecorded
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.ShareResult
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.GuardEntry
@@ -173,6 +174,8 @@ internal fun Vault.clearChange(contactId: String) { memory.changes.remove(contac
 private fun Vault.readGuard(contactId: String): Pair<GuardEntry?, PendingAct?> = try {
     val record = guard.record()
     record.entries[contactId.lowercase()] to record.pending[contactId.lowercase()]
+} catch (ended: SessionEnded) {
+    throw ended
 } catch (_: Exception) {
     throw GuardUnreadable()
 }
@@ -182,6 +185,8 @@ private fun Vault.commitGuard(contactId: String, entry: GuardEntry, over: ULong,
         guard.commit(contactId, entry, over, keep)
     } catch (raced: GuardRaced) {
         throw raced
+    } catch (ended: SessionEnded) {
+        throw ended
     } catch (_: Exception) {
         throw GuardUnsaved()
     }
@@ -216,6 +221,8 @@ internal fun Vault.guardFor(contactId: String, pin: ContactPin?, at: ULong): Pai
     }
     try {
         guard.dropPending(contactId)
+    } catch (ended: SessionEnded) {
+        throw ended
     } catch (_: Exception) {
         throw GuardUnsaved()
     }
@@ -243,6 +250,8 @@ internal fun Vault.commitTrust(contactId: String, entry: GuardEntry?, target: Co
     val saved = updateSettings(beforeSend = { base ->
         try {
             guard.putPending(contactId, PendingAct(keys, revision, now(), base))
+        } catch (ended: SessionEnded) {
+            throw ended
         } catch (_: Exception) {
             throw GuardUnsaved()
         }
@@ -697,7 +706,7 @@ fun Vault.openWaiting(share: ShareView) {
  */
 internal fun Vault.guardedView(): Pair<Map<String, ContactPin>, Map<String, GuardEntry>> = GuardTurn.run {
     val settings = loadSettings()
-    fun read() = try { guard.record() } catch (_: Exception) { throw GuardUnreadable() }
+    fun read() = try { guard.record() } catch (ended: SessionEnded) { throw ended } catch (_: Exception) { throw GuardUnreadable() }
     var record = read()
     val due = record.pending.keys.toMutableSet()
     for (pin in settings.contacts.values) if (record.entries[pin.userId.lowercase()] == null && pin.held) due.add(pin.userId.lowercase())

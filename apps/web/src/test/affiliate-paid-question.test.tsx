@@ -33,6 +33,7 @@ const Page = (Route as unknown as { component: () => ReactNode }).component;
 const id = '3e8b3a4f-9d7b-4f74-8d76-5e4c7abc2b43';
 const listed = (asOf: string, ready: number, digest: string): AffiliateList => ({
     asOf,
+    invitations: [],
     affiliates: [
         {
             id,

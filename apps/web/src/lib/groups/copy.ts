@@ -222,6 +222,8 @@ export function refusalCopy(
             return 'That person is already in the family.';
         case 'gone':
             return 'This invitation is no longer open. Ask for a new one.';
+        case 'files-waiting':
+            return 'More files came in.';
         case 'too-large':
             return 'That change is too large for this server.';
         case 'rate-limited':

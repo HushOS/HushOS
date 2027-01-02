@@ -1244,7 +1244,7 @@ class FamilySync(
         val name = runCatching { judge(metadataRecord(node), FamilyRecordKind.METADATA, groupId, by.reader, by.writers) }.getOrElse { return versions.map { FamilyVerdict.unchecked } }
         return versions.map { version ->
             val row = version.toRead(node)
-            val read = runCatching { ledger.versionRead(groupId, by.reader, by.writers, row, node.keyEpoch, null) }.getOrNull()
+            val read = runCatching { ledger.versionRead(groupId, by.reader, by.writers, row, node.keyEpoch, null, null) }.getOrNull()
             by.said(listOf(name, judged(read?.takeIf { !version.unsure && it.confirmed && it.content != null }?.verdict, FamilyRecordKind.VERSION, row.version.signer, row.version.rekey?.origin?.signerId)))
         }
     }
@@ -1271,7 +1271,13 @@ class FamilySync(
      */
     fun prior(record: ServedRecord, workspaceId: String): Integrity {
         val (groupId, writers) = judgingWriters(workspaceId)
-        return ledger.copyForm(groupId, reader(), writers, record, null)
+        return ledger.copyForm(groupId, reader(), writers, record, null, null)
+    }
+
+    /* The same of a name that goes back within a key change or after one, which no record holds up (the core's `key_change_prior`). */
+    fun keyChangePrior(record: ServedRecord, workspaceId: String): Integrity {
+        val (groupId, writers) = judgingWriters(workspaceId)
+        return ledger.keyChangePrior(groupId, reader(), writers, record, null, null)
     }
 
     /* The family of a folder, and who may have written what it holds; refused while its members aren't known. */
@@ -1294,7 +1300,7 @@ class FamilySync(
     }
 
     private fun judge(record: ServedRecord, kind: FamilyRecordKind, groupId: String, reader: RecordReader, writers: List<GroupWriter>): FamilyJudged {
-        val verdict = runCatching { ledger.recordVerdict(groupId, reader, writers, record, null) }.getOrNull()
+        val verdict = runCatching { ledger.recordVerdict(groupId, reader, writers, record, null, null) }.getOrNull()
         return judged(verdict, kind, record.signer, record.rekey?.origin?.signerId)
     }
 

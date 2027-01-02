@@ -107,6 +107,7 @@ impl Look<'_> {
             self.page(f),
             false,
             None,
+            None,
         )
     }
 
@@ -323,6 +324,39 @@ fn a_name_stays_only_while_its_writer_signed_it() {
     // The writer's own, and that of one who has left since.
     assert_eq!(answer(2, Some(2), false), ReplacedAnswer::Confirm);
     assert_eq!(answer(3, Some(3), false), ReplacedAnswer::Confirm);
+}
+
+/* `n` with its name's signature in version 2, whose other half isn't here. */
+fn halved(n: RotatingNode) -> RotatingNode {
+    RotatingNode { metadata_signature: Some(without_its_half()), ..n }
+}
+
+#[test]
+fn a_name_nobody_can_check_now_waits() {
+    let f = family();
+    let answer =
+        |before: &RotatingNode, now: &RotatingNode| by_2(&f, look(now, before).answer(&f, &f.ledger(1)));
+    let waits = ReplacedAnswer::Wait { reason: ReplacedWait::Unchecked };
+    let before = file_node(&f, &HAD, 1, 2, Some(2));
+    // Whichever of the two can't be checked, neither is chosen.
+    assert_eq!(answer(&halved(before.clone()), &renamed(&f, "Hers", Some(4))), waits);
+    assert_eq!(answer(&before, &halved(renamed(&f, "Hers", Some(2)))), waits);
+    // Nor where a stranger is named, who may be somebody else once the half is here.
+    let stranger = Some("99999999-9999-4999-8999-999999999999".to_string());
+    let theirs = RotatingNode { metadata_signer: stranger, ..halved(renamed(&f, "Hers", Some(2))) };
+    assert_eq!(answer(&before, &theirs), waits);
+    // Unless the present one is its writer's own.
+    assert_eq!(answer(&halved(before.clone()), &renamed(&f, "Hers", Some(2))), ReplacedAnswer::Confirm);
+    // Where nothing opens the present one, the kept one goes back with its writer's signature. As a new name it would
+    // be signed anew.
+    let unreadable = |metadata_version| RotatingNode {
+        metadata_version,
+        metadata_envelope: vec![7; before.metadata_envelope.len()],
+        ..file_node(&f, &HERS, 2, 2, Some(2))
+    };
+    let kept = halved(before.clone());
+    assert_eq!(answer(&kept, &unreadable(1)), put_back(false, Some(1), &[]));
+    assert_eq!(answer(&kept, &unreadable(2)), waits);
 }
 
 #[test]

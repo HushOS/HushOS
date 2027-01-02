@@ -1,4 +1,4 @@
-import { takeInRepository, type RequestHalves } from '@hushos/db';
+import { takeInRepository, waitingRepository, type RequestHalves } from '@hushos/db';
 import type {
     AddressView,
     ClosedInput,
@@ -6,6 +6,7 @@ import type {
     TakeInInput,
     WaitingFilesView,
     WaitingFileView,
+    WaitingLinkView,
 } from './api';
 import { DOWNLOAD_URL_TTL_SECONDS } from './protocol';
 import { addressesOf, untilFull } from './addresses';
@@ -14,6 +15,7 @@ import {
     audienceChanged,
     b64,
     badSignature,
+    changeNumber,
     decodeEnvelope,
     DriveError,
     envelopes,
@@ -108,6 +110,15 @@ export async function waitingFiles(
         urlExpiresAt,
     }));
     return { links: [...links.values()], files, after: more ? rows.at(-1)!.objectId : null };
+}
+
+/* How many wait, by link: DriveApi's `waitingCounts`. */
+export async function waitingCounts(
+    userId: string,
+    trash?: { workspaceId: string; upTo?: string },
+): Promise<{ links: WaitingLinkView[] }> {
+    const which = trash && { workspaceId: trash.workspaceId, upTo: changeNumber(trash.upTo) };
+    return { links: await waitingRepository.waitingCounts(userId, which) };
 }
 
 type Arriving = Unproven<Omit<TakeInInput, 'node'>, 'versionIdSeed'> & {

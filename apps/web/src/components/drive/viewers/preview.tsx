@@ -1,4 +1,5 @@
 import { lastChanged, type DriveNode } from '@hushos/drive/client';
+import { integrityIssues } from '@hushos/drive/trust';
 import { OFFICE_LIMIT, officeKind } from '@/lib/viewers/office';
 import type { FileReader } from '@hushos/drive/downloads';
 import { useHotkey } from '@tanstack/react-hotkeys';
@@ -31,7 +32,11 @@ import {
 } from 'react';
 import { FileMark } from '@/components/drive/file-mark';
 import { SentLine } from '@/components/drive/sent-line';
-import { SavedFromLinkLine, UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
+import {
+    JudgedMark,
+    SavedFromLinkLine,
+    UnverifiedMark,
+} from '@/components/drive/sharing/unverified-mark';
 import {
     archiveView,
     jsonView,
@@ -40,6 +45,8 @@ import {
     pdfViewer,
     richText,
 } from '@/components/drive/viewers/late';
+import { isLookedAt, withLook, type VersionRow } from '@/lib/trust/looked-at';
+import { useLook, useLookAt } from '@/lib/trust/use-looked-at';
 import { headerRow, nextRead, type EditorRead } from '@/lib/editor/editor-marks';
 import {
     LargeFile,
@@ -137,6 +144,8 @@ function useTold(shown = true) {
 }
 /* A video says nothing of it, and of a picture it is only a last way out. */
 const DRAWN_MS = { video: 1_500, picture: 20_000 };
+/* While it isn't shown yet, a film or a sound doesn't begin either. */
+const Unjudged = createContext(false);
 const SniffedText = createContext<((versionId: string) => void) | null>(null);
 
 /* An editing session: the file Edit was pressed on, and the one being written now. */
@@ -181,6 +190,8 @@ function useStepKey(
 
 /* An earlier version open in the viewer: when it was replaced, how long it stays, and Restore. */
 export type ViewerVersion = {
+    /* As the file's versions list it. */
+    row: VersionRow;
     meta: string;
     banner: string;
     restoring: boolean;
@@ -296,7 +307,21 @@ export function Preview({
     const slideTo = (node: DriveNode | null) =>
         setPassed(node && current ? { node, from: current.id } : null);
     // The marks while editing: of the version the editor holds, never a newer one the listing shows.
-    const marked = slid ? null : headerRow(shown, current, editing);
+    const held = headerRow(shown, current, editing);
+    const looked = visiting ? null : editing ? held : current;
+    const { waiting } = useLookAt(looked, { version: version?.row });
+    // Said by what a look found of it, in the row as here; a draft of another text by nothing that is found.
+    const look = useLook(slid ? null : held);
+    const marked = slid ? null : headerRow(shown, current, editing, (row) => withLook(row, look));
+    /*
+     * A file signed in version 2 is checked before it is shown, for ten seconds at most, while it loads all the same.
+     * One that is on screen stays there, whatever is asked about it later.
+     */
+    const body = current ? (current.currentVersion?.id ?? current.id) : null;
+    const [onScreen, setOnScreen] = useState<string | null>(null);
+    if (!waiting && !editing && onScreen !== body) setOnScreen(body);
+    const unjudged = waiting && !editing && onScreen !== body;
+    const unsure = marked !== null && integrityIssues(marked)[0]?.integrity === 'unchecked';
     const sent = marked && sentOf(marked);
     const index = current ? files.findIndex((file) => file.id === current.id) : -1;
     /* The open one's place, or that of the one in the row's middle. */
@@ -554,8 +579,17 @@ export function Preview({
                                         {/* The name and its mark from one row: while editing, the version the text is. */}
                                         <MiddleName name={(slid ?? marked ?? shown).name} />
                                     </DialogTitle>
-                                    {/* An earlier version is marked in the versions list, not here. */}
-                                    {!version && marked && <UnverifiedMark node={marked} />}
+                                    {/* Asked about again, one that couldn't be checked says nothing until it was. */}
+                                    {!version && marked && !(unjudged && unsure) && (
+                                        <JudgedMark node={marked} />
+                                    )}
+                                    {/* The versions list marks an earlier one; what was asked as it opened is said here. */}
+                                    {version &&
+                                        current &&
+                                        isLookedAt(current, version.row) &&
+                                        !unjudged && (
+                                            <UnverifiedMark node={current} version={version.row} />
+                                        )}
                                 </div>
                                 <DialogDescription className="truncate text-[13px] text-muted-foreground tabular-nums">
                                     {version
@@ -634,7 +668,7 @@ export function Preview({
                                     <Button
                                         variant="outline"
                                         aria-label="Edit"
-                                        disabled={slid !== null}
+                                        disabled={slid !== null || unjudged}
                                         className="max-sm:size-9 max-sm:px-0 max-sm:pointer-coarse:size-11"
                                         // The text editor's chunk early on a hover; the image editor's
                                         // only once Edit is pressed (it says an image is being edited).
@@ -797,26 +831,39 @@ export function Preview({
                                 <div
                                     ref={swipeSurface}
                                     data-viewer-swipe
-                                    className="flex min-h-0 flex-1 flex-col"
+                                    className="relative flex min-h-0 flex-1 flex-col"
                                 >
-                                    <div className="flex min-h-0 flex-1 flex-col *:min-w-0">
+                                    {unjudged && (
+                                        <div className="absolute inset-0 flex">
+                                            <Opening />
+                                        </div>
+                                    )}
+                                    <div
+                                        inert={unjudged}
+                                        className={cn(
+                                            'flex min-h-0 flex-1 flex-col *:min-w-0',
+                                            unjudged && 'invisible',
+                                        )}
+                                    >
                                         <SourceSwitch.Provider value={switchValue}>
                                             <SniffedText.Provider value={setSniffed}>
-                                                <Drawn.Provider value={onDrawn}>
-                                                    {slid ? (
-                                                        <SlidOver node={slid} small={small} />
-                                                    ) : (
-                                                        <PreviewBody
-                                                            key={
-                                                                current.currentVersion?.id ??
-                                                                current.id
-                                                            }
-                                                            node={current}
-                                                            onDownload={onDownload}
-                                                            unasked={unasked}
-                                                        />
-                                                    )}
-                                                </Drawn.Provider>
+                                                <Unjudged.Provider value={unjudged}>
+                                                    <Drawn.Provider value={onDrawn}>
+                                                        {slid ? (
+                                                            <SlidOver node={slid} small={small} />
+                                                        ) : (
+                                                            <PreviewBody
+                                                                key={
+                                                                    current.currentVersion?.id ??
+                                                                    current.id
+                                                                }
+                                                                node={current}
+                                                                onDownload={onDownload}
+                                                                unasked={unasked}
+                                                            />
+                                                        )}
+                                                    </Drawn.Provider>
+                                                </Unjudged.Provider>
                                             </SniffedText.Provider>
                                         </SourceSwitch.Provider>
                                     </div>
@@ -1661,6 +1708,7 @@ function MediaPreview({
         { via: 'worker' | 'blob'; url: string } | { via: 'none' } | null
     >(null);
     const [error, setError] = useState<string | null>(null);
+    const unjudged = useContext(Unjudged);
     useEffect(() => {
         let active = true;
         let release: (() => void) | null = null;
@@ -1718,7 +1766,7 @@ function MediaPreview({
         };
     }, [reader, node.name, mime, kind, versionId]);
     if (error) return <Failed message={error} onDownload={onDownload} />;
-    if (!source) return <Opening name={node.name} progress={progress} />;
+    if (!source || unjudged) return <Opening name={node.name} progress={progress} />;
     if (source.via === 'none') return <TooLarge node={node} onDownload={onDownload} />;
     if (source.via === 'worker')
         return (
@@ -1733,6 +1781,7 @@ function MediaPreview({
 }
 
 function MediaFrame({ url, kind }: { url: string; kind: 'video' | 'audio' }) {
+    if (useContext(Unjudged)) return <Opening />;
     return (
         <div
             className={cn(
