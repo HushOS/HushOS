@@ -2,11 +2,13 @@ import { DriveApiError, type WaitingTold } from '@hushos/drive/api';
 import type { DriveNode, TrashItem } from '@hushos/drive/client';
 import { ROW_UNSETTLED } from '@hushos/drive/write-gate';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, renderHook, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { createSpaceRegistry, FAMILY_NOT_ACCEPTED } from '@/lib/drive/space-registry';
-import { drainTrash, trashRun, type TrashPlace } from '@/lib/drive/trash-place';
+import { useMyTrash } from '@/lib/drive/trash';
+import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 
 /*
@@ -26,6 +28,11 @@ vi.mock('@/lib/viewers/thumbnails', () => ({ useThumbnail: () => null }));
 const waits = vi.hoisted(() => ({
     counts: async (): Promise<unknown[]> => [],
 }));
+const mine = vi.hoisted(() => ({
+    emptyTrash: async (): Promise<{ purged: number; remaining: number }> => {
+        throw new Error('never emptied here');
+    },
+}));
 vi.mock('@/lib/drive/open-node', () => ({ useOpenNode: () => ({ folderLink: () => ({}) }) }));
 vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => true }));
 vi.mock('@/lib/auth/auth-client', () => ({
@@ -37,7 +44,10 @@ vi.mock('@/lib/drive/kept-items', () => ({ tryAgain: async () => 'shut' }));
 const refetch = vi.hoisted(() => ({ now: async (_client: unknown) => {} }));
 vi.mock('@/lib/drive/drive', () => ({
     driveKeys: { all: ['drive'], trash: ['trash'] },
-    driveClient: { waitingCounts: () => waits.counts() },
+    driveClient: { waitingCounts: () => waits.counts(), emptyTrash: () => mine.emptyTrash() },
+    trashQueryOptions: {},
+    beginTrash: () => {},
+    refreshFolders: async () => {},
     driveOpenQueryOptions: () => ({
         queryKey: ['open'],
         queryFn: async () => ({ workspaceId: 'mine' }),
@@ -381,31 +391,29 @@ test('her own Trash, emptied in several requests, says how many went before one 
     summer.node.kind = 'folder';
     const waiting = [{ linkId: 'b', files: 1, until: '2026-12-30T09:00:04.000001Z' }];
     let requests = 0;
+    mine.emptyTrash = async () => {
+        if (++requests === 4)
+            throw new DriveApiError('More files came in.', 'files-waiting', 409, { waiting });
+        return { purged: 1, remaining: 1 };
+    };
+    const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
+    );
+    const hook = renderHook(() => useMyTrash({ userId: 'me', rootId: 'root' }, false), { wrapper });
+    const { empty } = hook.result.current;
     const user = await show([row('a', 'mine', 'Lease.pdf'), summer], {
         kind: 'mine',
         refused: () => null,
-        empty: async (run, _going, onGone) => {
-            await drainTrash(
-                async () => {
-                    if (++requests === 3)
-                        throw new DriveApiError('More files came in.', 'files-waiting', 409, {
-                            waiting,
-                        });
-                    return { purged: 1, remaining: 1 };
-                },
-                run.stands,
-                onGone,
-            );
-            return { gone: 0, error: null };
-        },
+        empty,
     });
     await user.click(screen.getByRole('button', { name: 'Empty Trash' }));
     const question = await screen.findByRole('alertdialog');
     const yes = within(question).getByRole('button', { name: 'Empty Trash' });
     await vi.waitFor(() => expect(yes).toBeEnabled());
     await user.click(yes);
-    expect(await screen.findByText(/^1 file sent .*2 items are already deleted\.$/)).toBeVisible();
-    expect([requests, toasts]).toEqual([3, []]);
+    // One of them came into it since the list was read.
+    expect(await screen.findByText(/^1 file sent .*3 items are already deleted\.$/)).toBeVisible();
+    expect([requests, toasts]).toEqual([4, []]);
 });
 
 test('a family folder that goes takes a question about what was in it along', async () => {

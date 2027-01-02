@@ -455,7 +455,7 @@ export function TrashView({
                 plan.going,
                 (done) => {
                     sofar = done;
-                    setEmptying({ gone: done, total });
+                    setEmptying({ gone: Math.min(done, total), total });
                 },
                 told,
             );

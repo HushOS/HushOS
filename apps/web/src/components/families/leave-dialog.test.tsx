@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { expect, test, vi } from 'vitest';
+import { beforeEach, expect, test, vi } from 'vitest';
 import { GroupApiError } from '@/lib/groups/api';
 
 /*
@@ -10,6 +10,7 @@ import { GroupApiError } from '@/lib/groups/api';
  */
 const server = vi.hoisted(() => ({
     lapsed: true,
+    billing: true,
     asked: [] as unknown[],
     leave: async (): Promise<{ wiped: boolean }> => ({ wiped: true }),
 }));
@@ -19,13 +20,16 @@ vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
 vi.mock('@/lib/auth/auth-client', () => ({ authClient: {} }));
 vi.mock('@/lib/billing/billing-api', () => ({
     groupBillingApi: {
-        summary: async () => ({
-            enabled: true,
-            view: 'member',
-            lapsedPlan: server.lapsed
-                ? { productName: 'Family Pro', standing: 'paused', youPay: true, ids: ['sub'] }
-                : null,
-        }),
+        summary: async () => {
+            if (!server.billing) throw new Error('No answer.');
+            return {
+                enabled: true,
+                view: 'member',
+                lapsedPlan: server.lapsed
+                    ? { productName: 'Family Pro', standing: 'paused', youPay: true, ids: ['sub'] }
+                    : null,
+            };
+        },
     },
 }));
 vi.mock('@/lib/billing/queries', () => ({
@@ -58,38 +62,49 @@ vi.mock('@/lib/groups/sync', () => ({
 }));
 const { LeaveDialog } = await import('./leave-dialog');
 
-test('files that came once their plan had ended: that is said, and the next press ends no plan', async () => {
-    const user = userEvent.setup();
-    render(
-        <QueryClientProvider client={new QueryClient()}>
-            <LeaveDialog
-                userId="maya"
-                groupId="lees"
-                family="Lee family"
-                alone
-                open
-                onOpenChange={() => {}}
-            />
-        </QueryClientProvider>,
-    );
-    expect(await screen.findByText(/^The Family Pro plan for Lee family/)).toBeVisible();
-    const said = 'Your plan was stopped, but you didn’t leave the family: more files came in.';
-    const waiting = [{ linkId: 'link', files: 2, until: '2026-12-31T09:00:00.000001Z' }];
-    server.leave = async () => {
-        server.lapsed = false;
-        const data = { waiting, planStopped: true };
-        throw new GroupApiError(said, 409, 'files-waiting', data);
-    };
-    const leave = screen.getByRole('button', { name: 'Leave family' });
-    await waitFor(() => expect(leave).toBeEnabled());
-    await user.click(leave);
-    expect(await screen.findByText(said)).toBeVisible();
-    expect(screen.getByText(/^2 files sent through links/)).toBeVisible();
-    expect(screen.queryByText(/^The Family Pro plan for Lee family/)).toBeNull();
+beforeEach(() => {
+    Object.assign(server, { lapsed: true, billing: true, asked: [] });
     server.leave = async () => ({ wiped: true });
-    await user.click(screen.getByRole('button', { name: 'Turn off links and leave' }));
-    expect(server.asked).toEqual([
-        { endsLapsed: ['sub'], waiting: [] },
-        { endsLapsed: [], waiting, endLinks: true },
-    ]);
 });
+
+test.each([
+    ['read again', true],
+    ['not to be read again', false],
+])(
+    'files that came once their plan had ended, %s: the next press ends no plan',
+    async (_, billing) => {
+        const user = userEvent.setup();
+        render(
+            <QueryClientProvider client={new QueryClient()}>
+                <LeaveDialog
+                    userId="maya"
+                    groupId="lees"
+                    family="Lee family"
+                    alone
+                    open
+                    onOpenChange={() => {}}
+                />
+            </QueryClientProvider>,
+        );
+        expect(await screen.findByText(/^The Family Pro plan for Lee family/)).toBeVisible();
+        const said = 'Your plan was stopped, but you didn’t leave the family: more files came in.';
+        const waiting = [{ linkId: 'link', files: 2, until: '2026-12-31T09:00:00.000001Z' }];
+        server.leave = async () => {
+            Object.assign(server, { lapsed: false, billing });
+            const data = { waiting, planStopped: true };
+            throw new GroupApiError(said, 409, 'files-waiting', data);
+        };
+        const leave = screen.getByRole('button', { name: 'Leave family' });
+        await waitFor(() => expect(leave).toBeEnabled());
+        await user.click(leave);
+        expect(await screen.findByText(said)).toBeVisible();
+        expect(screen.getByText(/^2 files sent through links/)).toBeVisible();
+        expect(screen.queryByText(/^The Family Pro plan for Lee family/)).toBeNull();
+        server.leave = async () => ({ wiped: true });
+        await user.click(screen.getByRole('button', { name: 'Turn off links and leave' }));
+        expect(server.asked).toEqual([
+            { endsLapsed: ['sub'], waiting: [] },
+            { endsLapsed: [], waiting, endLinks: true },
+        ]);
+    },
+);

@@ -475,4 +475,15 @@ test('a drive takes links while fewer than 500 are on or have files that wait, s
     expect((await another()).status).toBe('ok');
     expect(await another()).toEqual({ status: 'too-many-in-drive' });
     expect((await (await driveWithInbox()).link()).id).toBeTruthy();
+    // One that has only just ended still counts: a server whose clock is behind takes files through it.
+    const { id } = rows[1]!;
+    const ends = (minutesAgo: number) =>
+        db
+            .update(driveAddLinks)
+            .set({ expiresAt: new Date(Date.now() - minutesAgo * 60_000) })
+            .where(eq(driveAddLinks.id, id));
+    await ends(50);
+    expect(await another()).toEqual({ status: 'too-many-in-drive' });
+    await ends(70);
+    expect((await another()).status).toBe('ok');
 });

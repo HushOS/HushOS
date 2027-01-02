@@ -163,7 +163,7 @@ export async function createAddLink(
         case 'too-many-in-drive':
             throw new DriveError(
                 'too-many-links',
-                `This drive has ${PER_DRIVE} links that are on or have files waiting. Add or delete those files first.`,
+                `This drive has ${PER_DRIVE} links. Turn one off and add or delete its waiting files.`,
                 409,
             );
         case 'conflict':

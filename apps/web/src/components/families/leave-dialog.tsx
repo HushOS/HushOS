@@ -83,7 +83,13 @@ export function LeaveDialog({
     const endLinks = lost.state === 'known' && lost.again !== undefined;
     const { queryKey: billingKey } = familyBillingQueryOptions(userId, groupId);
     const billing = useQuery(familyBillingQueryOptions(userId, groupId));
-    const planShown = lapsedPlanShown(billing.data, { userId, you: true });
+    // The answer that was here when the server said it had stopped their plan: it names that plan still, and
+    // stays if it can't be read again.
+    const [outdated, setOutdated] = useState<number | null>(null);
+    const planShown =
+        billing.dataUpdatedAt === outdated
+            ? null
+            : lapsedPlanShown(billing.data, { userId, you: true });
     // The plans the server named when the leave asked (`ends-lapsed`): said, and confirmed by id.
     const [asked, setAsked] = useState<{ line: string; ids: string[] } | null>(null);
     const planLine =
@@ -137,15 +143,17 @@ export function LeaveDialog({
                 });
                 return;
             }
+            const { data, message } = cause as GroupApiError & { data?: Partial<WaitingNow> };
+            const stopped = waitingNow(cause) !== null && data?.planStopped === true;
+            if (stopped) {
+                setAsked(null);
+                setOutdated(queryClient.getQueryState(billingKey)?.dataUpdatedAt ?? null);
+            }
             // Its plan may have ended before the refusal: what is said of it is read again too.
             if (waitingNow(cause)) await queryClient.invalidateQueries({ queryKey: billingKey });
             if (await refused(cause)) {
                 setLast(true);
-                const { data, message } = cause as GroupApiError & { data?: WaitingNow };
-                if (data?.planStopped) {
-                    setAsked(null);
-                    setError(message);
-                }
+                if (stopped) setError(message);
                 return;
             }
             cue('error');

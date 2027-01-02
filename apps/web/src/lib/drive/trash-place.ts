@@ -49,7 +49,8 @@ export type TrashPlace = {
     begin: () => TrashRun;
     /*
      * Empties what is listed; resolves to how many of `going` went, with why the first that stayed
-     * did, and hears of them as they go. `told` as TrashRun's `purge`.
+     * did, and hears how many have gone as they go, which may be more than `going`. `told` as
+     * TrashRun's `purge`.
      */
     empty: (
         run: TrashRun,

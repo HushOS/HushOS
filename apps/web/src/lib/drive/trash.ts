@@ -67,16 +67,10 @@ export function useMyTrash(
         refused: () => (folderCapabilities({ kind: 'mine' }).restore ? null : 'read-only'),
         top: () => ({ id: rootId, name: 'My files' }),
         begin: () => beginTrash(null),
-        // The server empties it whole, a step at a time: a folder's contents go with it, so it can
-        // count more than the rows listed.
+        // The server empties it whole, a step at a time: what came into it since the list was read
+        // goes too, so it can count more than the rows listed.
         empty: async (run, going, onGone, told) => {
-            await emptyTrashAll(
-                queryClient,
-                userId,
-                told,
-                (purged) => onGone(Math.min(purged, going.length)),
-                run.stands,
-            );
+            await emptyTrashAll(queryClient, userId, told, onGone, run.stands);
             return { gone: going.length, error: null };
         },
         words: myTrashWords(tabs),
