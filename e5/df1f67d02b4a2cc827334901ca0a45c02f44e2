@@ -1,0 +1,31 @@
+apps/web/src/components/drive/sharing/add-link.tsx
+  s_4677cab5ae2f49::t_368ba60dd8785d 218-219,516
+apps/web/src/components/drive/sharing/new-address.tsx
+  s_4677cab5ae2f49::t_f0bbfa51e010ec 4,55
+apps/web/src/components/families/family-links.tsx
+  s_4677cab5ae2f49::t_a877e9bb20bb70 546
+apps/web/src/lib/families/family-links.db.test.ts
+  s_4677cab5ae2f49::t_4af2a56c4d8705 155-186
+apps/web/src/lib/families/family-links.ts
+  s_4677cab5ae2f49::t_578143d9e4410c 239-244
+packages/crypto/src/drive/session-add-links.ts
+  s_4677cab5ae2f49::t_aef2911801767b 162
+packages/db/src/family-add-links.test.ts
+  s_4677cab5ae2f49::t_a648c6306983a3 821-823,825,834-835
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e5df1f67d02b4a2cc827334901ca0a45c02f44e2",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
