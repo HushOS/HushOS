@@ -24,6 +24,7 @@ describe('analytics', () => {
             '/register/complete',
             '/setup/recovery-key',
             '/recover',
+            '/join',
             '/affiliate-invite',
             '/s/abcdef',
             '/add/abcdef',
