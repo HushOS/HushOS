@@ -1,0 +1,33 @@
+crates/hushos-core/src/drive.rs
+  s_01f69efdba56ca::t_466e2f67d6f3e1 52
+crates/hushos-core/src/drive/upload_sealing.rs
+  s_4ae54c57250ce2::t_429af805040b0a 34,39,126-127,632,645-689,972,999-1031
+crates/hushos-core/src/drive/upload_steps.rs
+  s_01f69efdba56ca::t_7ce4b670a70c8f 1-962
+crates/hushos-core/src/lib.rs
+  s_01f69efdba56ca::t_e1eadebee3c108 83
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "87897c3c669ffa2ff22bf3e4182cab21cbb48f4a",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4ae54c57250ce2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c88f-66cc-7450-823c-681fb4f45783",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
