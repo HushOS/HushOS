@@ -4669,6 +4669,18 @@ extension OnFakeDrive {
         #expect(try await here.run().ends == .through)
         #expect(try list.asked(at: at, of: ["the phone"]) == [asked])
         #expect(try list.seen(at: at, of: "the phone")?.says() == .partly(done: 0, photos: 1), "a question waits")
+        // Nor what was asked of the video beside a picture, or answered, or held back for it.
+        let film = AskedPhoto(photo: PhotoRef(id: "2", role: PhotoRef.video), print: "its video's bytes")
+        _ = try list.mayBeThere([film], clear: [], at: at, of: "the phone")
+        try list.anyway([film], at: at)
+        var held = HeldPhoto(era: "", source: "the phone", files: [], unread: false)
+        held.anyway = true
+        try list.holdBack("2", at: at, held)
+        #expect(try await here.run().ends == .through)
+        #expect(try list.mirror.photosAsked(at: at, of: "the phone")[film] == true, "the yes to the video")
+        #expect(try list.held("2", at: at) == held, "the yes to the two together")
+        try list.notAsked([film.photo], at: at)
+        try list.notHeld("2", at: at)
         // An original it may have, or not, isn't counted.
         try list.keepOlder(Its.names(of: "3"), off: false, at: at)
         here.gallery.unnamed = ["1"] + Its.names(of: "3").map(\.id)

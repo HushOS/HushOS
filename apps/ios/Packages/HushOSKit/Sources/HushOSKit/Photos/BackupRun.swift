@@ -326,8 +326,10 @@ public actor BackupRun {
             for photo in stands.keys where !listed.contains(photo) { stand(photo, nil) }
             // Of another picked folder nothing is known here.
             let source = await library.source
-            // There, and not to be listed just now: nothing of theirs is over.
-            let here = await Set(all.flatMap(\.files)).union(library.unlisted())
+            // There, and not to be listed just now: nothing of theirs is over. Nor of a video beside one: whether it still has that,
+            // Photos can't say yet.
+            let apart = await library.unlisted().filter { !listed.contains(PhotoRef(id: $0.id)) }
+            let here = Set(all.flatMap(\.files)).union(apart.flatMap { [$0, PhotoRef(id: $0.id, role: PhotoRef.video)] })
             try await list().only(here, at: target, of: source)
             let without = try !videosToo()
             for one in try await waiting() where isHere(one) && one.large.map({ $0.source == source && (without || !here.contains($0.photo)) }) == true { try await drop(one) }
