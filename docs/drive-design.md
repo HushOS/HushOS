@@ -136,16 +136,16 @@ The code lives in `packages/drive`, `packages/db/src/drive.ts` and `packages/cry
 
 ### Worker jobs as they run
 
-| Job                    | Schedule and behaviour                                                                                                                                                                                                                                                                                                                       |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `drive.expire-uploads` | As designed                                                                                                                                                                                                                                                                                                                                  |
-| `drive.delete-objects` | As designed                                                                                                                                                                                                                                                                                                                                  |
-| `drive.replicate`      | Every five minutes, and `drive.replicate-large` every minute beside it for objects over 64 MiB. A copy that was cut off goes on where it stopped; see [Backups](#backups)                                                                                                                                                                    |
-| `drive.purge`          | Trash and superseded versions past 30 days, tombstones past 90                                                                                                                                                                                                                                                                               |
-| `drive.audit-usage`    | As designed                                                                                                                                                                                                                                                                                                                                  |
-| `drive.audit-objects`  | Nightly, least recently confirmed first; `drive.audit-replica` weekly when a replica is configured. A primary copy the replica still holds is copied back rather than reported                                                                                                                                                               |
-| `drive.orphan-sweep`   | A bounded page of the bucket nightly, continuing from a stored cursor; paused by `DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL` after a restore. Then the copies begun at the replica and never finished: ended after a day once nothing owes them, after a week in any case. Then a count of what the replica holds that nothing names (`leftAtReplica`) |
-| `drive.tier`           | A no-op unless `STORAGE_COLD_CLASS` names the provider's class; a read warms an object back on the next nightly pass, not on the request                                                                                                                                                                                                     |
+| Job                    | Schedule and behaviour                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `drive.expire-uploads` | As designed                                                                                                                                                                                                                                                                                                                                                            |
+| `drive.delete-objects` | As designed                                                                                                                                                                                                                                                                                                                                                            |
+| `drive.replicate`      | Every five minutes, and `drive.replicate-large` every minute beside it for objects over 64 MiB. A copy that was cut off goes on where it stopped; see [Backups](#backups)                                                                                                                                                                                              |
+| `drive.purge`          | Trash and superseded versions past 30 days, tombstones past 90                                                                                                                                                                                                                                                                                                         |
+| `drive.audit-usage`    | As designed                                                                                                                                                                                                                                                                                                                                                            |
+| `drive.audit-objects`  | Nightly, least recently confirmed first; `drive.audit-replica` weekly when a replica is configured. A primary copy the replica still holds is copied back rather than reported, also over one of the wrong size, unless a report holds that. In content suite 4 only as [Backups](#backups) says, and `drive.repair-objects` puts damaged ones right, nightly after it |
+| `drive.orphan-sweep`   | A bounded page of the bucket nightly, continuing from a stored cursor; paused by `DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL` after a restore. Then the copies begun at the replica and never finished: ended after a day once nothing owes them, after a week in any case. Then a count of what the replica holds that nothing names (`leftAtReplica`)                           |
+| `drive.tier`           | A no-op unless `STORAGE_COLD_CLASS` names the provider's class; a read warms an object back on the next nightly pass, not on the request                                                                                                                                                                                                                               |
 
 ### Goals for the first release
 
@@ -547,6 +547,8 @@ drive_objects
   storage_class   'standard' | 'cold'
   replicated_at   timestamptz null  set by drive.replicate; gates primary deletion
   copy_begun      boolean           set before a copy's first byte, never cleared: the replica may hold one
+  damaged_at      timestamptz null  suite 4: when the primary copy was found not to be what its writer signed
+  copy_fits       boolean null      suite 4: whether the replica's is, as a compared copy found it; null when none did
   last_read_at    timestamptz null  set when a download URL is issued, at most hourly
   created_at, ready_at timestamptz
 
@@ -585,6 +587,7 @@ drive_object_deletions            the outbox every object deletion goes through
   published       boolean           false for an object that never became ready
   replicated      boolean           true once the replica holds it; drive.replicate updates this row too
   copy_begun      boolean null      whether the replica may hold a copy: false when it never became ready, null when not known
+  content_suite   smallint null     null on a row from before the column, which is of no suite after 3
   ciphertext_size bigint null       which copy job it is for; null on a row from before the column
   primary_deleted_at timestamptz null
   delete_replica_after timestamptz null   primary deletion + 30 days; null when no copy can be there
@@ -1226,7 +1229,8 @@ A phone's backup finishes with nobody watching, so it sends its uploads through 
 - One account may have 10 GiB waiting so, over every drive. Past that the oldest are let go. The newest stays, however large.
 - A folder deleted for good, or access that ended, releases it as before.
 - What waits counts against whoever owns the folder's space, for all that time. So a person a manager has paused still takes up to 10 GiB of a family's storage (or one larger upload) until their time is up.
-- The expiry job leaves one alone until its time is up, also when the job itself was the one that found it refused.
+- The expiry job leaves one alone until its time is up, also when it was the worker that found it refused.
+- In content suite 4 it is kept for a week instead, also without an audience, as the worker may have finished it with nobody there. Such ones don't count towards the 10 GiB: their space is reserved. A move between drives keeps the time it began with, as its original is still there.
 
 A large file may take longer than a day. Whenever whoever began an upload asks for more part addresses (`GET /uploads/:id/parts`), it has 24 hours again, but never past 7 days after it began. An upload begun in a batch has 60 hours each time instead of 24: its phone sends it in several lots, when the system likes. During a pause, or once their access ended, they get no more time, and a move between drives keeps the 24 hours it began with. The answer says until when (`uploadExpiresAt`; an older server leaves it out and gives no more time). The store drops unfinished ones after 8 days, and ours must be over before that. One that is never finished holds its reservation until its time is up, for up to 7 days if its sender keeps asking. A server from before the batch routes answers them with 501.
 
@@ -1251,9 +1255,16 @@ Whoever began an upload may abort it while it is open or conflicted, even after 
 Then:
 
 - An aborted `conflicted` upload's object goes into the deletion outbox as never published, so it is deleted at once and waits for no replica.
-- The expiry job resolves a `completing` upload older than an hour by asking the store:
-    - an object present at the recorded size is finalised as step three above;
-    - anything else is aborted.
+- `drive.finish-uploads` finishes, every ten minutes, what nobody else will (`packages/drive/src/finish-uploads.ts`):
+    - an upload that has been `completing` for an hour: its device had said that everything was sent. In suites 1 to 3 only if the store has made it one object already. The parts it lists aren't put together there: only the device knew which were its own, and the store may have refused them;
+    - in content suite 4, one that is signed and past its time. The signature is over every part, so nothing more is needed of the device. Not a move, nor one with an audience: those only once their device had asked;
+    - a move in content suite 4 only if the store compared its parts as they came (`part_check` of the upload). Else only their lengths are known, and finishing it would delete the original. It is left to its device, and let go of when its time is over.
+- It takes those begun first before the others, a few at a time, and in content suite 4 asks the store for the parts of each:
+    - all there, each of its length: they are put together, and it goes on as step three above. So does one the store had put together already;
+    - no upload and no object there any more: it is let go of, and counted;
+    - no answer: nothing changes, and it is asked about again in an hour.
+- One that isn't whole is let go of. Only one of a phone's backup (it has an audience) stays `completing` and keeps its parts, as long as its own `expires_at` is ahead and its uploader is still a member: the phone asks again. Not one that was kept after a refusal.
+- Taking one writes down when (`completing_at`), always later than what was there, and so does a device that asks again. What the store says counts only while that still stands, so a device that comes back in between goes on as if there were no worker, and two workers never finish the same one.
 
 ### Sizes and limits
 
@@ -2025,6 +2036,7 @@ A native client cannot be redeployed. A File Provider extension or a CLI that so
 | Job                                        | Runs                                                                                                                                                                                                  |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `drive.expire-uploads`                     | Hourly                                                                                                                                                                                                |
+| `drive.finish-uploads`                     | Every ten minutes: uploads left unfinished (section 5, Abort)                                                                                                                                         |
 | `drive.purge`                              | Daily, for trash and superseded versions past 30 days and for tombstones past 90                                                                                                                      |
 | `drive.purge-subtree`                      | The fan-out queue a purge request pushes its node onto                                                                                                                                                |
 | `drive.empty-trash`                        | A workspace's trash roots in batches                                                                                                                                                                  |
@@ -2032,6 +2044,7 @@ A native client cannot be redeployed. A File Provider extension or a CLI that so
 | `drive.delete-objects`                     | Drains `drive_object_deletions`, deleting the primary copy only for rows whose object is on the replica, or at once when no replica is configured, and the replica copy 30 days after the primary     |
 | `drive.audit-usage`                        | Nightly                                                                                                                                                                                               |
 | `drive.audit-objects`                      | Nightly, sampling the replica weekly                                                                                                                                                                  |
+| `drive.repair-objects`                     | Nightly, with a replica: puts it in the place of a damaged primary copy                                                                                                                               |
 | `drive.tier`                               | Nightly                                                                                                                                                                                               |
 | `drive.clean-halves`                       | Weekly                                                                                                                                                                                                |
 | `drive.orphan-sweep`                       | Weekly                                                                                                                                                                                                |
@@ -2098,6 +2111,7 @@ The store is the only copy of every file, and the ciphertext cannot be regenerat
 The worker is the first:
 
 - `drive.expire-uploads` aborts multipart uploads past their expiry, 24 hours, or 60 for a batch's, up to 7 days for one sent in lots;
+- `drive.finish-uploads` finishes the ones whose device is gone, or lets go of them;
 - `drive.purge` removes trash and superseded versions past 30 days;
 - `drive.delete-objects` drains the deletion queue with retries.
 
@@ -2190,6 +2204,16 @@ The two are different things: file versions are rows in `file_versions`, and the
 - Without a configured replica the primary is deleted at once, and the worker has said so at start.
 - `drive.audit-objects` samples the primary nightly and the replica weekly, and re-enqueues the copy for any miss on the replica.
     - A lost primary copy is brought back in the same way as a copy is made, and goes on after a restart too. When its file is deleted meanwhile, it is deleted again.
+- **In content suite 4 the bytes are held to their writer's signature** wherever they are read for another reason. No stored file is ever read only to check it.
+    - Each part that is copied, either way, is first compared with the list of hashes the signature is over. That takes the place of the comparison of names above, so one that is found whole at the replica and isn't written down is made anew. A part that doesn't fit is read once more, one part of an object in a run, as it may have been damaged on its way.
+    - A primary copy that doesn't fit is marked (`damaged_at`), and so is one of another size, once the store said so twice in one run. From then on every job but one leaves it alone: it isn't copied, nor moved to another storage class, its deletion waits for no copy, and an operator sees it. A reader's app refuses the damaged part by itself.
+    - `drive.repair-objects` puts the replica's copy in its place, nightly, unless that one is known not to be good (`copy_fits` is false). It asks also where no copy is written down, as a restored database doesn't know of the later ones. Each part is compared before it is sent, and the primary's is replaced whole and at once, as the last step. Right before it the row must still be as it was listed, and no report may hold the object. The mark goes in the same update as the rest, and only if the row is still the same. The audit, too, writes a miss or a recovery only then.
+    - A replica copy that doesn't fit, or has another size, said twice in one run, is `copy_fits = false` and isn't read again. One that is gone is no copy any more. Where the store refuses to say, or gives no answer, nothing is noted.
+    - `copy_fits` is a fact of its own: what a copy that compared every part found the replica's to be, null where none did.
+    - A lost primary copy is brought back only where nothing is in its place and each part fits. If one doesn't, that is `copy_fits = false`, and the replica isn't asked for it again.
+    - Evidence is copied as it is found, damaged or not, and marks the object if it is.
+    - A list is lost when it is gone, or isn't the one that was signed. Such a file is never copied nor brought back, and its deletion waits for no copy. Readers are told that there is no list, and make it from the whole file. Only an operator puts one back, from a backup of the database. The events (`listsLost`) and the admin page count them. One of the right length that isn't the signed one only the events do, which name the first few (`lostLists`): the database can't tell it.
+    - The copy of a deleted file is compared with the list alone, as the row with the root is gone. If it doesn't fit, its deletion waits for no copy.
     - Evidence copies (`reports.evidence`) are still made one part at a time, and begin anew when they are cut off.
 
 This works the same on R2, B2, AWS and Garage and never lists a bucket.

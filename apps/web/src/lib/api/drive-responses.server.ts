@@ -391,7 +391,9 @@ export const historyResponse = t.Object({
     nextCursor: t.Nullable(t.String()),
     whole: t.Boolean(),
     versionChanges: t.Nullable(t.Integer()),
-    earlier: t.Optional(t.Object({ versions: t.Integer(), mayDelete: t.Boolean() })),
+    earlier: t.Optional(
+        t.Object({ versions: t.Integer(), mayDelete: t.Boolean(), currentVersionId: t.String() }),
+    ),
 });
 
 /* GET /drive/nodes/:id/shares. */
@@ -838,6 +840,7 @@ export const capabilitiesResponse = t.Object({
     editLinks: t.Optional(t.Literal(true)),
     photos: t.Optional(t.Literal(true)),
     keepVersions: t.Optional(t.Literal(true)),
+    partMd5: t.Optional(t.Literal(true)),
 });
 
 /* POST /drive/workspaces/:id/epochs: the epochs reserved, both ends included. */
@@ -999,10 +1002,24 @@ const upload = t.Object({
     chunkCount: t.Integer(),
     ciphertextSize: t.String(),
     expiresAt: t.String(),
+    // In suite 4 alone, and only where its store checks parts that way.
+    partMd5: t.Optional(t.Literal(true)),
 });
 /* Presigned part URLs, each with the exact length its part must have. */
+const partUrl = { partNumber: t.Integer(), length: t.Integer(), url: t.String() };
+const partHeaders = t.Array(
+    t.Object({
+        name: t.Union([
+            t.Literal('x-amz-checksum-sha256'),
+            t.Literal('x-amz-content-sha256'),
+            t.Literal('content-md5'),
+        ]),
+        value: t.String(),
+    }),
+);
 const partUrlsFields = {
-    parts: t.Array(t.Object({ partNumber: t.Integer(), length: t.Integer(), url: t.String() })),
+    // `headers` in suite 4 alone.
+    parts: t.Array(t.Object({ ...partUrl, headers: t.Optional(partHeaders) })),
     urlExpiresAt: t.String(),
 };
 
@@ -1015,10 +1032,22 @@ export const partUrlsResponse = t.Object({
     uploadExpiresAt: t.Optional(t.String()),
 });
 
+/* POST /drive/uploads/:id/parts. `signed`: the version's signature was there already, or came with these. */
+export const partAddressesResponse = t.Object({
+    parts: t.Array(t.Object({ ...partUrl, headers: partHeaders })),
+    urlExpiresAt: t.String(),
+    uploadExpiresAt: t.String(),
+    signed: t.Boolean(),
+});
+
 /* GET /drive/uploads/:id: the upload and the parts the store holds (none unless it is open). */
 export const uploadStateResponse = t.Object({
     upload,
     parts: t.Array(t.Object({ partNumber: t.Integer(), etag: t.String(), size: t.Integer() })),
+    // In suite 4 alone; the last two only while it is open.
+    contentSuite: t.Optional(t.Integer()),
+    signed: t.Optional(t.Boolean()),
+    hashes: t.Optional(t.Array(t.Object({ from: t.Integer(), hashes: t.String() }))),
 });
 
 /*
@@ -1045,6 +1074,10 @@ const uploadRefused = t.Object({
             freeBytes: t.Optional(t.String()),
             retryInSeconds: t.Optional(t.Integer()),
             identity: t.Optional(t.Literal('upgraded')),
+            // Suite 4's, as a single upload's error has them.
+            parts: t.Optional(t.Array(t.Integer())),
+            count: t.Optional(t.Integer()),
+            contentRoot: t.Optional(t.String()),
         }),
     ),
 });

@@ -131,6 +131,9 @@ const outsideEditor = () =>
         shareEnvelope: randomBytes(drive.SHARE_ENVELOPE_BYTES),
     });
 
+/* A file as it is while its parts still come. */
+const OPEN = { status: 'open', completingAt: null, keyEnvelope: null, body: null } as const;
+
 describe('a link whose maker goes', () => {
     test('goes on when they leave, and still when their account is deleted, with a password too', async () => {
         const [link, plain, others] = [
@@ -224,7 +227,7 @@ describe('a link whose maker goes', () => {
     test('is let go of by the clean-up with what was on its way when it was shut', async () => {
         const link = await to.made(f.member);
         const { input } = await to.sending(link);
-        await db.update(driveSentFiles).set({ status: 'open', completingAt: null });
+        await db.update(driveSentFiles).set(OPEN);
         expect(await listUnfinishedSentFiles(10)).toEqual([]);
         await removed();
         const [found, ...more] = await listUnfinishedSentFiles(10);
@@ -246,14 +249,18 @@ describe('a link whose maker goes', () => {
         const others = [await to.sending(kept), await to.sending(kept)];
         // Of each two, one the store is at work on, and one whose parts still come.
         const parts = [second.input.id, others[1]!.input.id];
-        await db
-            .update(driveSentFiles)
-            .set({ status: 'open', completingAt: null })
-            .where(inArray(driveSentFiles.id, parts));
+        await db.update(driveSentFiles).set(OPEN).where(inArray(driveSentFiles.id, parts));
         await removed({ keep: [kept.id] });
         expect((await keep(f.creator, link.id)).status).toBe('ok');
 
-        expect(await startReceiving(second.input.visit, second.input.id)).toEqual({
+        expect(
+            await startReceiving(
+                second.input.visit,
+                second.input.id,
+                second.input.object.id,
+                second.input.box,
+            ),
+        ).toEqual({
             status: 'not-found',
         });
         // It is the worker's to let go of, and to close at the store.
@@ -266,7 +273,9 @@ describe('a link whose maker goes', () => {
 
         // Kept in the removal itself, the other was never shut.
         for (const { input } of others)
-            expect((await startReceiving(input.visit, input.id)).status).toBe('ok');
+            expect(
+                (await startReceiving(input.visit, input.id, input.object.id, input.box)).status,
+            ).toBe('ok');
         for (const { finish } of others) expect(await finish()).toEqual({ status: 'received' });
     });
 

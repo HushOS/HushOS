@@ -5,7 +5,9 @@ name: Fuzz
 # See CONTRIBUTING.md (Fuzzing). The fast-check property tests run with the rest of
 # `bun run test` in CI.
 on:
+    # Not on a draft: marking it ready starts the run.
     pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
         paths:
             - packages/crypto/**
             - crates/**
@@ -42,8 +44,9 @@ env:
     CARGO_BUILD_JOBS: 8
     CARGO_FUZZ_VERSION: 0.13.2
 
+# A draft's run, which does nothing, has a group of its own: one that comes late stops no other.
 concurrency:
-    group: ${{ github.workflow }}-${{ github.ref }}
+    group: ${{ github.workflow }}-${{ github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -53,7 +56,7 @@ jobs:
     # merge; the nightly fuzzes main's code.
     changes:
         name: Changed paths
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft != true
         runs-on: ubuntu-latest
         outputs:
             fuzz: ${{ steps.paths.outputs.fuzz }}
@@ -105,6 +108,9 @@ jobs:
             # Both engines: the js one builds the core's verdicts for the archive and tar targets' web side.
             - uses: Swatinem/rust-cache@v2
               with:
+                  # The nightly's, which builds all this job does. It saves it, on main.
+                  shared-key: nightly
+                  save-if: false
                   workspaces: crates/hushos-core/fuzz -> target
             # The nightly pinned in crates/hushos-core/fuzz/rust-toolchain.toml and the fuzz
             # crate's lockfile as committed, for both; a pinned cargo-fuzz (kept by the cache
@@ -155,6 +161,9 @@ jobs:
                   node-version: 24
             - uses: Swatinem/rust-cache@v2
               with:
+                  # The nightly's, which builds all this job does. It saves it, on main.
+                  shared-key: nightly
+                  save-if: false
                   workspaces: crates/hushos-core/fuzz -> target
             - run: bun run fuzz:diff
               env:
@@ -204,6 +213,7 @@ jobs:
                     - photo_index
                     - add_links_document
                     - drop_details
+                    - sent_box
                     - chunk
                     - look
                     - replaced
@@ -234,8 +244,11 @@ jobs:
                   bun-version: 1.4.5
             - run: bun scripts/ci-install.ts
               timeout-minutes: 5
+            # One cache for every target here, and for the pull requests' jobs above.
             - uses: Swatinem/rust-cache@v2
               with:
+                  shared-key: nightly
+                  save-if: ${{ github.ref == 'refs/heads/main' }}
                   workspaces: crates/hushos-core/fuzz -> target
             - name: Pinned nightly, cargo-fuzz and dependencies
               working-directory: crates/hushos-core/fuzz

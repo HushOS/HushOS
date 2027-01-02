@@ -206,7 +206,11 @@ final class TransferNotices: NSObject, UNUserNotificationCenterDelegate {
         let content = notification.request.content
         guard content.categoryIdentifier == Self.pushCategory || content.userInfo["aps"] != nil else { return [] }
         // A push that arrived with the app in front may be another device asking this one to confirm it's you: looked for now.
-        Task { @MainActor in await ApprovalInbox.shared.load() }
+        let about = PushOpening(userInfo: content.userInfo)
+        Task { @MainActor in
+            if case .family(let groupId) = about { Here.shared.news(of: groupId) }
+            await ApprovalInbox.shared.load()
+        }
         return content.sound == nil ? [.banner, .list] : [.banner, .list, .sound]
     }
 }

@@ -59,6 +59,7 @@ import {
     nodeSharesResponse,
     objectUrlsResponse,
     openLinkResponse,
+    partAddressesResponse,
     partUrlsResponse,
     purgeBatchResponse,
     purgedResponse,
@@ -102,6 +103,7 @@ import type { personalSpace as personalSpaceOf } from '@/lib/api/drive-responses
  */
 
 // The views live in the server module, which reads its environment on import.
+vi.stubEnv('APP_ORIGIN', 'http://localhost:5173');
 vi.stubEnv('DATABASE_URL', 'postgresql://test:test@127.0.0.1:1/test');
 vi.stubEnv('STORAGE_ACCESS_KEY_ID', 'test');
 vi.stubEnv('STORAGE_BUCKET', 'test');
@@ -565,6 +567,17 @@ const partUrls = {
     ],
     urlExpiresAt: iso(10),
 };
+/* In suite 4: with what each PUT has to say, under every name there is for it. */
+const addresses = {
+    ...partUrls,
+    parts: (['x-amz-checksum-sha256', 'x-amz-content-sha256', 'content-md5'] as const).map(
+        (name, at) => ({
+            ...partUrls.parts[0]!,
+            partNumber: at + 1,
+            headers: [{ name, value: 'a' }],
+        }),
+    ),
+};
 
 type SpacesReply = {
     spaces: (ReturnType<typeof personalSpaceOf> | Reply<typeof groups.spaces>[number])[];
@@ -939,7 +952,7 @@ const cases: Record<string, Case> = {
                 nextCursor: shareId,
                 whole: true,
                 versionChanges: 3,
-                earlier: { versions: 2, mayDelete: false },
+                earlier: { versions: 2, mayDelete: false, currentVersionId: 'v1' },
             } satisfies Reply<typeof drive.listHistory>,
         },
         stray: (v) =>
@@ -1634,8 +1647,9 @@ const cases: Record<string, Case> = {
         schema: beginUploadResponse,
         samples: {
             begun: { upload: openUpload, ...partUrls } satisfies Reply<typeof drive.beginUpload>,
+            'begun in suite 4': { upload: openUpload, ...addresses },
         },
-        stray: (v) => [v.upload, ...v.parts],
+        stray: (v) => [v.upload, ...v.parts, ...v.parts.flatMap((part: any) => part.headers ?? [])],
         required: ['begun', (v) => delete v.parts[1].length],
     },
     'GET /drive/uploads/:id': {
@@ -1648,6 +1662,17 @@ const cases: Record<string, Case> = {
                 ],
             } satisfies Reply<typeof drive.getUploadState>,
             aborted: { upload: abortedUpload, parts: [] } satisfies Reply<
+                typeof drive.getUploadState
+            >,
+            // Suite 4: what a device goes on from, and once it is over its suite alone.
+            signed: {
+                upload: { ...openUpload, partMd5: true },
+                parts: [],
+                contentSuite: 4,
+                signed: false,
+                hashes: [{ from: 1, hashes: 'A'.repeat(43) }],
+            } satisfies Reply<typeof drive.getUploadState>,
+            signedOver: { upload: abortedUpload, parts: [], contentSuite: 4 } satisfies Reply<
                 typeof drive.getUploadState
             >,
         },
@@ -1665,6 +1690,18 @@ const cases: Record<string, Case> = {
         },
         stray: (v) => v.parts,
         required: ['parts', (v) => delete v.urlExpiresAt],
+    },
+    'POST /drive/uploads/:id/parts': {
+        schema: partAddressesResponse,
+        samples: {
+            addresses: {
+                ...addresses,
+                uploadExpiresAt: iso(60),
+                signed: false,
+            } satisfies Reply<typeof drive.uploadParts>,
+        },
+        stray: (v) => v.parts.flatMap((part: any) => [part, ...part.headers]),
+        required: ['addresses', (v) => delete v.parts[0].headers],
     },
     'POST /drive/uploads/:id/{complete,attach}': {
         schema: completedUploadResponse,
@@ -1692,6 +1729,21 @@ const cases: Record<string, Case> = {
                         code: 'over-quota',
                         message: 'Not enough storage.',
                         data: { freeBytes: '12' },
+                    },
+                    // Suite 4's, each with what its app goes on by.
+                    {
+                        id: shareId,
+                        status: 'refused',
+                        code: 'parts-due',
+                        message: 'Some of this file hasn’t arrived yet.',
+                        data: { parts: [2, 3], count: 2 },
+                    },
+                    {
+                        id: shareId,
+                        status: 'refused',
+                        code: 'bad-signature',
+                        message: 'The signature doesn’t fit.',
+                        data: { contentRoot: 'A'.repeat(43) },
                     },
                 ],
             } satisfies Reply<typeof drive.beginUploads>,
@@ -2197,6 +2249,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/uploads': beginUploadResponse,
     'GET /api/drive/uploads/:id': uploadStateResponse,
     'GET /api/drive/uploads/:id/parts': partUrlsResponse,
+    'POST /api/drive/uploads/:id/parts': partAddressesResponse,
     'POST /api/drive/uploads/:id/complete': completedUploadResponse,
     'POST /api/drive/uploads/:id/attach': completedUploadResponse,
     'POST /api/drive/uploads/:id/abort': abortedUploadResponse,

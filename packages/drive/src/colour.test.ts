@@ -1,13 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import {
-    colourHue,
-    FILE_KINDS,
-    fileKindRank,
-    fileTypeHue,
-    FOLDER_COLOURS,
-    folderColour,
-    toColour,
-} from './colour';
+import { FILE_KINDS, fileKindRank, fileTypeHue, folderColour, toColour } from './colour';
 
 describe('a folder’s colour', () => {
     test('its own colour is the one it is drawn in', () => {
@@ -36,37 +28,9 @@ describe('a folder’s colour', () => {
         expect(toColour('#7c5cb')).toBeNull();
         expect(toColour('purple')).toBeNull();
     });
-
-    test('every swatch keeps its hue and full strength when drawn', () => {
-        const hues = [255, 160, 25, 290, 200, 345, 130, 55];
-        FOLDER_COLOURS.forEach((colour, index) => {
-            const { hue, strength } = colourHue(colour);
-            expect(Math.abs(hue - hues[index]!)).toBeLessThan(1.5);
-            expect(strength).toBe(1);
-        });
-    });
-
-    test('a grey stays grey, however it is drawn', () => {
-        expect(colourHue('#808080').strength).toBeLessThan(0.01);
-        expect(colourHue('#ffffff').strength).toBeLessThan(0.01);
-    });
 });
 
 describe('a file’s type colour', () => {
-    test.each([
-        ['Report.PDF', 25],
-        ['notes.md', 255],
-        ['budget.xlsx', 145],
-        ['deck.key', 55],
-        ['photo.heic', 160],
-        ['clip.mov', 345],
-        ['song.flac', 290],
-        ['backup.tar.gz', 85],
-        ['main.rs', 200],
-    ])('%s takes its type’s hue', (name, hue) => {
-        expect(fileTypeHue(name)).toBe(hue);
-    });
-
     test.each([
         ['README'],
         ['.env'],

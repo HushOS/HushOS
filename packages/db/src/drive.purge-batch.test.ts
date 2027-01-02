@@ -2,13 +2,14 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { CREATED_METADATA_VERSION, madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import pg from 'pg';
-import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import {
     addLinkInput,
     closeDatabase,
     createTestAccount,
     createTestFamily,
     createTestIdentity,
+    reading,
     resetDatabase,
     sentFileInput,
     statements,
@@ -352,6 +353,26 @@ describe('deleting a selection forever', () => {
     });
 
     test('takes at most 200 items, each named once; 200 files split by the lock’s budget, the rest sent again until all are gone', async () => {
+        // A database that takes 5 ms a statement, by the clock the batch reads: where it stops follows
+        // from what it asks, not from how busy this machine is.
+        let now = performance.now();
+        const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+        onTestFinished(() => clock.mockRestore());
+        const purgeIn = async (nodeIds: string[], budgetMs?: number) => {
+            let outcomes: drive.PurgeOutcome[] = [];
+            await reading(
+                () => (now += 5),
+                async () => {
+                    outcomes = await drive.purgeNodes({
+                        workspaceId: owner.workspaceId,
+                        nodeIds,
+                        writer: owner.userId,
+                        budgetMs,
+                    });
+                },
+            );
+            return outcomes;
+        };
         const many: Awaited<ReturnType<typeof file>>[] = [];
         for (let i = 0; i < 200; i++) many.push(await file(root));
         const ids = many.map((entry) => entry.id);
@@ -367,15 +388,9 @@ describe('deleting a selection forever', () => {
         const before = await used();
         const isBusy = (outcome: drive.PurgeOutcome) =>
             outcome.status === 'refused' && outcome.reason === 'busy';
-        // A budget no database purges 200 files in: the split is certain, not the machine's luck.
-        const first = await drive.purgeNodes({
-            workspaceId: owner.workspaceId,
-            nodeIds: ids,
-            writer: owner.userId,
-            budgetMs: 50,
-        });
+        const first = await purgeIn(ids, 500);
         const purged = first.filter((outcome) => outcome.status === 'purged').length;
-        expect(purged).toBeGreaterThan(0);
+        expect(purged).toBeGreaterThan(1);
         expect(purged).toBeLessThan(200);
         // In the order given: what went is the front, every one after it waits.
         expect(first.map((outcome) => outcome.status)).toEqual([
@@ -392,7 +407,7 @@ describe('deleting a selection forever', () => {
         let left = first.filter(isBusy).map((outcome) => outcome.id);
         while (left.length) {
             const started = performance.now();
-            const outcomes = await purgeAll(left);
+            const outcomes = await purgeIn(left);
             took.push(performance.now() - started);
             expect(
                 outcomes.every((outcome) => outcome.status === 'purged' || isBusy(outcome)),
@@ -405,7 +420,9 @@ describe('deleting a selection forever', () => {
         expect(await purgedCount()).toBe(200);
         expect((await inOutbox(many.map((entry) => entry.objectId))).size).toBe(200);
         expect(await used()).toBe(before - 200n * many[0]!.ciphertext);
-        // The budget keeps each request inside the lock's limit, so none rolls back.
+        // The budget, not the end of the list, stopped the requests, each inside the lock's limit: none
+        // rolls back.
+        expect(took.length).toBeGreaterThan(1);
         for (const ms of took) expect(ms).toBeLessThan(drive.BATCH_HOLD_MS);
     }, 120_000);
 
@@ -628,7 +645,7 @@ describe('deleting what was made, and nothing else', () => {
                 await ok(createAddLink(on));
                 const sent = sentFileInput(on);
                 await ok(beginSentFile(sent));
-                const begun = await startReceiving(sent.visit, sent.id);
+                const begun = await startReceiving(sent.visit, sent.id, sent.object.id, sent.box);
                 if (begun.status !== 'ok') throw new Error(begun.status);
                 await finishReceiving(begun.row, begun.row.ciphertextSize);
                 expect(await stopAddLink(owner.workspaceId, on.id, owner.userId)).toBe('ok');

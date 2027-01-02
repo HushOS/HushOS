@@ -39,6 +39,7 @@ import {
     FAMILY_POOL_LINE,
     personalPairs,
     personalPlanEnding,
+    planRoomWords,
     priceOf,
     tiersOf,
     twoMonthsFree,
@@ -415,7 +416,11 @@ function BillingPage() {
         .sort((a, b) => (BigInt(a.quotaBytes) < BigInt(b.quotaBytes) ? -1 : 1));
     const [creating, setCreating] = useState<FamilyPlan | null>(null);
     // Their own files, to say which tiers can't hold them before a family is made.
-    const ownStorage = useQuery({ ...storageQueryOptions, enabled: offerFamilies });
+    const ownStorage = useQuery({
+        ...storageQueryOptions,
+        enabled: offerFamilies || (switching !== null && live !== null),
+    });
+    const roomWords = live && switching && planRoomWords(ownStorage.data, live, switching);
     // A family's keys are made on this device, which needs the account unlocked. Plans is
     // outside the drive (which asks for it), so a locked device goes to Account → Family,
     // which unlocks first, with the tier it chose.
@@ -829,6 +834,11 @@ function BillingPage() {
                                     {formatQuota(switching.quotaBytes)} for{' '}
                                     {priceLine(switching, currency)}. It starts now. The difference
                                     for this period is charged to your card, or credited.
+                                    {roomWords && (
+                                        <span className="mt-2 block text-foreground">
+                                            {roomWords}
+                                        </span>
+                                    )}
                                 </DialogDescription>
                             </DialogHeader>
                             <DialogFooter>

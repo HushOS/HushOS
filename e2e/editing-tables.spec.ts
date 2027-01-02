@@ -7,9 +7,9 @@ import {
     editingAccount,
     editor,
     grid,
+    holdListings,
     openEditor,
     row,
-    slowListings,
 } from './editing';
 import { cell, choose, letterOf, menu, numberOf, save, tab, typeInto } from './editing-table';
 
@@ -148,17 +148,17 @@ test('a value still being typed is saved with the rest, and Shift+Enter breaks t
 test('a cell typed while a save is on its way is asked about when Back lands after it', async () => {
     await openEditor(page, 'held.csv');
     await typeInto(page, 1, 1, 'kept');
-    const restore = await slowListings(page, 4_000);
+    const release = await holdListings(page);
     await dialog(page).getByRole('button', { name: 'Save', exact: true }).click();
     // Typed into another cell, not yet kept, while the save is on its way; then Back.
     await cell(page, 2, 1).click();
     await page.keyboard.type('typed');
     await expect(page.getByRole('textbox', { name: 'Cell value' })).toHaveValue('typed');
     await page.goBack();
+    expect(await release()).toBeGreaterThan(0);
     // The save lands; the cell being typed is still unsaved, so the move asks instead of leaving.
     const ask = page.getByRole('alertdialog');
     await expect(ask).toContainText('Discard your changes?', { timeout: 60_000 });
-    await restore();
     await ask.getByRole('button', { name: 'Keep editing' }).click();
     await save(page);
     await close(page);

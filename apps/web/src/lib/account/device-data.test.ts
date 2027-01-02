@@ -349,6 +349,8 @@ const NOT_STORAGE = new Set([
     'hushos.logging.stripped',
     // The server's registry of Postgres pools, a Symbol.for key (packages/db/src/client.ts).
     'hushos.db.pools',
+    // How the server's store checks parts, a Symbol.for key (packages/drive/src/part-check-watch.ts).
+    'hushos.drive.part-check',
     // The server's work still running after a reply, a Symbol.for key (packages/auth/src/after-reply.ts).
     'hushos.auth.after-reply',
     'hushos-1-0',

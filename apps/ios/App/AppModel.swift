@@ -151,7 +151,7 @@ final class AppModel {
     /* `session` as the server just said it is: its drive. False, and nothing done, when it isn't the stored one in use any more. */
     private func enter(_ session: SharedKeychain.Session, _ user: SessionUser, _ device: SessionDevice?) -> Bool {
         guard SharedKeychain.sessionInUse == session else { return false }
-        guard signedIn(user) else { return false }
+        guard signedIn(user, byHand: false) else { return false }
         // A session from before devices describes this phone and gets its key.
         if let device { Task { try? await Auth.registerDevice(if: device, as: session, email: user.email) } }
         return true
@@ -345,8 +345,10 @@ final class AppModel {
 
     /* False when the stored session isn't one in use (refused since it was made): the launch looks again, or sign-in stays. */
     @discardableResult
-    private func signedIn(_ user: SessionUser) -> Bool {
+    private func signedIn(_ user: SessionUser, byHand: Bool = true) -> Bool {
         guard openDrive(as: user) else { return false }
+        // A session the server only just confirmed opens the drive too, with nobody there.
+        if byHand { Here.personCame() }
         // Words checked with no session to say so (a rotation's, a reset's): recorded now, if they were this sign-in's.
         // Best effort: unrecorded, they are only asked about again. The server refuses any version but the current one.
         if let session = vault?.api.session, let version = ownChange.signedIn(under: session) {
@@ -503,6 +505,7 @@ final class AppModel {
     /* The app lock's (AppLock): told of each change, and looked at as the app comes back. */
     func lockSays(_ lock: AppLock.State) {
         shut = ![.off, .open].contains(lock)
+        if shut { Here.shared.ended() }
         switch lock {
         case .locked: lockedAway()
         case .open, .off:
@@ -561,6 +564,7 @@ final class AppModel {
         PhotoBackup.use(nil)
         // Before the vault goes: no download of the session, family or personal, writes again (TemporaryCopies.endAccount).
         TemporaryCopies.endAccount(locked: locked)
+        Here.shared.ended()
         // Every zip open in a viewer closes with the session, its downloads and reads stopped and its password wiped:
         // a 401 that keeps the account's files on the phone (no wipe) still leaves nothing of the archive running.
         ArchiveSessions.closeAll()

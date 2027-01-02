@@ -65,6 +65,7 @@ import {
 } from '@/lib/drive/everywhere';
 import { sayWaiting } from '@/lib/drive/wait-notice';
 import { isNetworkFailure, OFFLINE_WORDS } from '@/lib/platform/network';
+import { goesWhenRefused } from '@/lib/platform/no-answer';
 
 /*
  * The browser's Drive client and its query layer. Folder listings live in the
@@ -190,6 +191,16 @@ export function writableClientFor(workspaceId: string) {
     if (refused) throw new Error(refused);
     return spaces.clientFor(workspaceId);
 }
+/*
+ * Asked where a request really leaves, which may be a while after it was pressed (a key change, news on its way): the
+ * session it began in still stands, and changes are still taken there. Closing the dialog it was pressed in takes
+ * nothing back: it goes on, and a toast says how it went, a failure too.
+ */
+export const stillWanted = (stands: () => boolean, workspaceId: string) => () => {
+    if (!stands()) throw new Error('Unlock your account first.');
+    const refused = spaces.refuseChange(workspaceId);
+    if (refused) throw new Error(refused);
+};
 /* Whether that refusal is only a family folder's key change still on its way to `folder`: adds wait. */
 export const waitsForKeyChange = spaces.waitsForKeyChange;
 /* A family folder's family synced again while an upload waits out its key change. */
@@ -229,7 +240,16 @@ export const driveKeys = {
     folder: folderKey,
     trash: ['drive', 'trash'] as const,
     versions: (nodeId: string) => ['drive', 'versions', nodeId] as const,
+    versionTime: (workspaceId: string) => ['drive', 'version-time', workspaceId] as const,
 };
+
+/* How long a drive keeps earlier versions. Whose drive it isn't isn't told. */
+export const versionTimeQueryOptions = (workspaceId: string) =>
+    queryOptions({
+        queryKey: driveKeys.versionTime(workspaceId),
+        queryFn: () => driveApi.versionTime(workspaceId),
+        ...goesWhenRefused,
+    });
 
 /*
  * Opens the workspace in the worker for drawing: from the copy this device kept when it has one,
@@ -595,7 +615,7 @@ export const fileNow = (node: DriveNode) =>
 
 /*
  * Copies `nodes` into `destination`, each under a name free in that folder, and
- * refreshes the folders that changed. Reports items made so far. `rowOf`: which
+ * refreshes the folders that changed. Reports items made so far, and 0 right before the first. `rowOf`: which
  * version of each goes in, asked right before it does; as a rule the one there is now. `checked`: they were, with
  * others of the same act (checkedAhead), as `rowOf` has them.
  */
@@ -624,7 +644,7 @@ export async function copyInto(
     const rows: DriveNode[] = [];
     if (checked) rows.push(...nodes);
     else for (const node of nodes) rows.push(await rowOf(node));
-    const ahead = checked ?? (await client.checkAhead(rows));
+    const ahead = checked ?? (await client.checkAhead(rows, undefined, () => notCancelled(room)));
     const waits = room && {
         ...room,
         async still() {
@@ -635,6 +655,7 @@ export async function copyInto(
     };
     let done = 0;
     try {
+        if (!checked) onProgress?.(0);
         for (const [at, node] of rows.entries()) {
             const before = done;
             notCancelled(room);

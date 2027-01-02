@@ -1,3 +1,4 @@
+import type { StorageAllowance } from '@hushos/auth/api';
 import { cn } from 'cn';
 import { Brand } from '@/components/marks/brand';
 import { Spinner } from '@/components/shared/motion';
@@ -22,11 +23,12 @@ import {
 import {
     billingQueryOptions,
     catalogueQueryOptions,
-    formatQuota,
     formatSpace,
     storageQueryOptions,
     useBillingEnabled,
+    roomTaken,
 } from '@/lib/billing/queries';
+import { useIsAffiliate } from '@/lib/billing/own-affiliate';
 import { lapsedPlan, livePlan, planStanding } from '@hushos/billing/protocol';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useRouter } from '@tanstack/react-router';
@@ -66,6 +68,7 @@ export type NavItem = {
         | '/app/trash'
         | '/app/shared'
         | '/app/contacts'
+        | '/app/affiliate'
         | '/app/tags'
         | '/app/settings'
         | '/app/settings/storage'
@@ -134,7 +137,7 @@ export function useWorkspacePlaces() {
         after: workspace.slice(FAMILY_SLOT),
     };
 }
-export const operator: NavItem[] = [
+const operator: NavItem[] = [
     {
         to: '/app/admin',
         label: 'Management',
@@ -155,6 +158,23 @@ export const operator: NavItem[] = [
         billing: true,
     },
 ];
+const affiliate: NavItem = {
+    to: '/app/affiliate',
+    label: 'Affiliate',
+    icon: PercentIcon,
+    active: under('/app/affiliate'),
+};
+/*
+ * The places under the line: an operator's, and an affiliate's own page. That one comes last, so
+ * nothing moves when the server has said who is one, and never reads like the operators' Affiliates.
+ */
+export function usePlacesBelow(isOperator: boolean): NavItem[] {
+    const billing = useBillingEnabled();
+    const isAffiliate = useIsAffiliate();
+    const theirs = isOperator ? operator.filter((entry) => !entry.billing || billing) : [];
+    if (!isAffiliate) return theirs;
+    return [...theirs, isOperator ? { ...affiliate, label: 'My affiliate page' } : affiliate];
+}
 
 /*
  * The catalogue build, while it runs: one plain line, no counts of what was pulled or
@@ -191,22 +211,19 @@ function StorageMeter({ userId }: { userId: string }) {
     return <OwnMeter label={family ? 'My files' : null} />;
 }
 
+const usedOf = (storage: StorageAllowance) =>
+    `${formatSpace(roomTaken(storage).toString())} of ${formatSpace(storage.quotaBytes)} used`;
+
 /*
  * The family's pool, as the server counts it for a member (each part in whole GB): what is
  * stored, what is free, and when nothing is, that the family's storage is full. Uploads stop
  * for everyone then, in My files and the family folders alike; nothing is deleted.
  */
-function PoolMeter({
-    family,
-    storage,
-}: {
-    family: string;
-    storage: { usedBytes: string; quotaBytes: string; availableBytes: string };
-}) {
+function PoolMeter({ family, storage }: { family: string; storage: StorageAllowance }) {
     const quota = Number(storage.quotaBytes);
-    const used = quota > 0 ? Math.min(1, Math.max(0, Number(storage.usedBytes) / quota)) : 1;
+    const used = quota > 0 ? Math.min(1, Math.max(0, Number(roomTaken(storage)) / quota)) : 1;
     const full = BigInt(storage.availableBytes) <= 0n;
-    const usedLine = `${formatSpace(storage.usedBytes)} of ${formatQuota(storage.quotaBytes)} used`;
+    const usedLine = usedOf(storage);
     const line = full
         ? 'The family’s storage is full'
         : `${formatSpace(storage.availableBytes)} free`;
@@ -230,7 +247,7 @@ function OwnMeter({ label }: { label: string | null }) {
     const billing = useBillingEnabled();
     const { data: catalogue } = useQuery({ ...catalogueQueryOptions, enabled: billing });
     const { data: summary } = useQuery({ ...billingQueryOptions, enabled: billing });
-    const used = storage ? Number(storage.usedBytes) / Number(storage.quotaBytes) : 0;
+    const used = storage ? Number(roomTaken(storage)) / Number(storage.quotaBytes) : 0;
     // "Get more room" only while a plan with more room than the current one is on sale.
     const current = livePlan(summary?.subscription);
     const lapsed = lapsedPlan(summary?.subscription);
@@ -247,9 +264,7 @@ function OwnMeter({ label }: { label: string | null }) {
           ? `${familyTierName({ name: lapsed.productName })}${planStanding(lapsed) === 'paused' ? ' is paused' : '’s payment failed'}`
           : null;
     const free = storage ? `${formatSpace(storage.availableBytes)} free` : null;
-    const usedLine = storage
-        ? `${label ? `${label}: ` : ''}${formatSpace(storage.usedBytes)} of ${formatQuota(storage.quotaBytes)} used`
-        : null;
+    const usedLine = storage ? `${label ? `${label}: ` : ''}${usedOf(storage)}` : null;
     return (
         <Meter
             kind="own"
@@ -491,8 +506,9 @@ export function AppSidebar({
     const { state, isMobile, setOpenMobile } = useSidebar();
     const rail = state === 'collapsed' && !isMobile;
     const router = useRouter();
-    const billing = useBillingEnabled();
     const places = useWorkspacePlaces();
+    const isOperator = user.role === 'admin';
+    const below = usePlacesBelow(isOperator);
     useEffect(
         () => router.subscribe('onBeforeNavigate', () => setOpenMobile(false)),
         [router, setOpenMobile],
@@ -532,16 +548,15 @@ export function AppSidebar({
                         </SidebarMenu>
                     </SidebarGroupContent>
                 </SidebarGroup>
-                {user.role === 'admin' && (
-                    // The rule sets the operator's pages apart; the name is for assistive tech only.
+                {below.length > 0 && (
+                    // The rule sets these apart; the name is for assistive tech only.
                     <SidebarGroup className="border-t border-rule p-0 pt-4">
-                        <SidebarGroupLabel className="sr-only">Operator</SidebarGroupLabel>
+                        {isOperator && (
+                            <SidebarGroupLabel className="sr-only">Operator</SidebarGroupLabel>
+                        )}
                         <SidebarGroupContent>
                             <SidebarMenu className="gap-0.5">
-                                <NavItems
-                                    items={operator.filter((entry) => !entry.billing || billing)}
-                                    pathname={pathname}
-                                />
+                                <NavItems items={below} pathname={pathname} />
                             </SidebarMenu>
                         </SidebarGroupContent>
                     </SidebarGroup>

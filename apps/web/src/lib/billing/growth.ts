@@ -116,11 +116,6 @@ export function describeDiscount(
     return `${what} ${whose} first ${months === 1 ? 'month' : `${months} months`}`;
 }
 
-/* Commission in words, from basis points. */
-export function describeCommission(bps: number) {
-    return `${(bps / 100).toLocaleString('en-GB', { maximumFractionDigits: 2 })}%`;
-}
-
 /* A price after the offer, or null for a fixed amount in another currency, which only the checkout can convert. */
 export function discounted(amount: number, currency: string, terms: DiscountTerms) {
     if (terms.type === 'percentage')

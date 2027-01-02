@@ -114,7 +114,8 @@ The worker runs background jobs with [pg-boss](https://pgboss.io). pg-boss keeps
 | Refunds of orders      | Daily                                          | Reads every refund and dispute from Polar, for the commissions on their orders. Only with billing on. See [Refunded and disputed orders](#refunded-and-disputed-orders)                                                                                      |
 | Dissolved family plans | When queued                                    | Sets a dissolved family's plan that can still charge, or a renewing plan whose payer is no longer in the family, to end at its period's end, with no refund. See [Dissolved families](#dissolved-families)                                                   |
 | End personal plans     | When queued                                    | Ends a family member's own personal plan at Polar once their files draw from the family's pool, and refunds the unused days. See [Members who pay for a personal plan](#members-who-pay-for-a-personal-plan)                                                 |
-| Expire uploads         | Hourly                                         | Aborts uploads past their expiry. Finishes ones that stalled while completing when the store holds the object                                                                                                                                                |
+| Expire uploads         | Hourly                                         | Aborts uploads past their expiry                                                                                                                                                                                                                             |
+| Finish uploads         | Every ten minutes                              | Finishes uploads whose device is gone, where the store has all of it, and lets go of the others                                                                                                                                                              |
 | Deletion outbox        | Every five minutes                             | Drains the object deletion outbox                                                                                                                                                                                                                            |
 | Replication            | Every five minutes; large objects every minute | Copies every completed object to the replica bucket, when one is configured. See the notes below                                                                                                                                                             |
 | Purge                  | Every fifteen minutes                          | Purges trash and superseded versions past 30 days, and deletes tombstones past 90 days. See the notes below                                                                                                                                                  |
@@ -124,6 +125,7 @@ The worker runs background jobs with [pg-boss](https://pgboss.io). pg-boss keeps
 | Accounting audit       | Nightly                                        | Logs any drift between `used_bytes` and the objects                                                                                                                                                                                                          |
 | Object audit           | Nightly                                        | Confirms a page of objects at the store, least recently confirmed first. See the notes below                                                                                                                                                                 |
 | Replica audit          | Weekly                                         | Audits the replica the same way; a miss re-queues the copy                                                                                                                                                                                                   |
+| Repair                 | Nightly                                        | Copies the replica's copy back over a damaged one. See [Damaged objects](#damaged-objects)                                                                                                                                                                   |
 | Tiering                | Nightly                                        | A no-op unless `STORAGE_COLD_CLASS` is set                                                                                                                                                                                                                   |
 | Evidence copies        | Every five minutes                             | Copies reported objects to the evidence bucket, when one is configured                                                                                                                                                                                       |
 | Orphan sweep           | Nightly                                        | Lists a bounded page of the bucket and deletes objects older than seven days that neither the object table nor an open row of the deletion outbox names. Continues from where it stopped. Also ends copies to the replica that were begun and never finished |
@@ -139,7 +141,8 @@ More on some jobs:
 - **Orphan sweep** also deletes what a store that keeps versions only hid. See [Buckets that keep versions](#buckets-that-keep-versions).
 - **Orphan sweep** also counts what the replica holds that no row names, older than a week, and deletes none of it. Its event says how many objects and bytes under `leftAtReplica`, of how many `listed`. `tooYoung` are those that no row names but that aren't a week old there yet. If `listed` is 0 though files were copied, check the bucket's name. A large replica takes several nights: add them up to the one that says `completed`.
 - **Replication** and the **Deletion outbox** end a run after five failures in a row, each on another object: the store is away or refuses everything. The queue tries again within minutes, and comes first to what hasn't failed yet, so a few bad objects never hold up the rest.
-- **Object audit** marks a lost object `missing`, so the app says the file is unavailable rather than failing to decrypt. With a replica, a primary copy the replica still holds is copied back instead.
+- **Object audit** marks a lost object `missing`, so the app says the file is unavailable rather than failing to decrypt. With a replica, a primary copy that is gone or has the wrong size is copied back from there instead. One of the wrong size that a report holds stays as it is until the report lets go.
+- **Replication**, the **Object audit** and evidence copies hold a file whose stored bytes are signed to that signature, wherever they read it anyway. See [Damaged objects](#damaged-objects).
 
 ### Settings
 
@@ -664,6 +667,7 @@ Operators see a Management entry in the sidebar and `/app/admin`, which shows:
 - counts of accounts, workspaces, stored bytes and objects;
 - the deletion and replication backlogs, without deletions that only wait out the replica's 30 days, and with those the replica is late with. Deletions that a store refused, or didn't answer, are counted on their own as well;
 - when the store audit last ran, and every object the audit could not find at the store;
+- objects whose primary copy turned out damaged, and how many files are without their list of hashes. See [Damaged objects](#damaged-objects);
 - how many reports are open.
 
 What operators never see there:
@@ -761,12 +765,13 @@ Optionally, the worker also copies every reported object to a separate evidence 
 
 - within five minutes of the report;
 - under `reports/<reportId>/<objectId>`;
-- and deletes the copies of every released report, however it closed.
+- and deletes the copies of every released report, however it closed, unfinished ones too.
 
 A report released before the worker reached it is never copied.
 
 - Give that bucket its own credentials and set them on the worker only, so a compromised web container cannot reach it.
 - Turn on object lock or a retention rule there where the provider offers one.
+- If its credentials may not list unfinished uploads, add a rule to the bucket that ends them after a day: a worker that is stopped in the middle of a copy leaves its parts.
 - Without these settings, every report shows "no evidence store configured" and the hold is the only preservation.
 
 The operator reads the evidence copy from the report page ("Fetch from the evidence store"):
@@ -844,7 +849,7 @@ Commissions:
 
 An affiliate can be placed below another one, three levels deep. An order then pays everyone from the seller up out of the top one's commission, never more than that. The menu of each affiliate at `/app/admin/affiliates` has **Add below** and **Move**, and their page shows their orders and every change made to them. The discount of somebody added below is that of the one at the top unless another is given.
 
-A creator whose HushOS account is linked sees their code and earnings on their own Invite friends page.
+An affiliate whose HushOS account is linked has a page of their own, **Affiliate** in the sidebar, with their link, their earnings and whoever is below them. There they change the commission and code of those directly below, pause and remove them, and say who may add people. What an operator turned off, only an operator turns on again.
 
 - The operator links the account by email.
 - An email with no account yet is kept, and linked once an account signs up with it.
@@ -1769,7 +1774,7 @@ Drive keeps file bytes in an S3-compatible bucket and the folder tree in Postgre
 Browsers upload to and download from the bucket directly, through presigned URLs. So:
 
 - the bucket's endpoint must be reachable from every browser, not only from the containers;
-- it needs a CORS rule allowing `PUT` and `GET` (with the `Range` header) from `APP_ORIGIN` and exposing `ETag`.
+- it needs a CORS rule allowing `PUT` and `GET` (with the `Range` header) from `APP_ORIGIN` and exposing `ETag`. Allow the headers `x-amz-checksum-sha256`, `x-amz-content-sha256` and `content-md5` as well, for [what is to come](#checking-uploads-at-the-store).
 
 ### The download service worker
 
@@ -1788,6 +1793,7 @@ Browsers upload to and download from the bucket directly, through presigned URLs
 | `STORAGE_BUCKET`                                                                                                                                                                         | One bucket per instance                                                                                                                                                                                               |
 | `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`                                                                                                                                     | Credentials scoped to that bucket                                                                                                                                                                                     |
 | `STORAGE_FORCE_PATH_STYLE`                                                                                                                                                               | `true` for Garage and most self-hosted stores, `false` for R2, B2 and S3                                                                                                                                              |
+| `STORAGE_PART_CHECK`                                                                                                                                                                     | Optional, `auto` by default. How the store checks what it is sent. See [Checking uploads at the store](#checking-uploads-at-the-store).                                                                               |
 | `DRIVE_MAX_FILE_BYTES`                                                                                                                                                                   | Per-file upload limit; default 32 GiB, at most just under 78 GiB                                                                                                                                                      |
 | `DRIVE_CLIENT_MINIMUMS`                                                                                                                                                                  | Optional. The oldest client version the Drive API still serves, per client name, as product versions. See [Client minimums](#client-minimums).                                                                        |
 | `DRIVE_PAST_KEYS_ENABLED`                                                                                                                                                                | Optional, off by default. Leave it off: not every app is ready for it, and it stays on once it was on. See [Earlier versions in a key change](#earlier-versions-in-a-key-change).                                     |
@@ -1826,6 +1832,67 @@ Without the settings nothing is copied any more, and new deletions only reach th
 update drive_object_deletions set done_at = now()
 where done_at is null and primary_deleted_at is not null;
 ```
+
+#### Damaged objects
+
+The writer of a file in the new form signs its stored bytes. The worker compares them whenever it copies such a file: to the replica, back from it, or for a report. It never reads a file only to check it, so damage in a file that is already copied shows when somebody opens it, not here.
+
+A file whose primary copy doesn't fit, or has another size, is marked, and listed under **Damaged objects** on the admin page:
+
+- Every night, **Repair** (`drive.repair-objects`) copies the replica's copy back over it, if each part there is what the writer signed. The file then leaves the list, and the event names the first few in `repairedObjects`.
+- One that a report holds stays as it is until the report lets go.
+- No other job copies it, writes over it or changes its storage class, and deleting it waits for no copy.
+- **Replica** says what is known of the other copy: `good` was compared when it was made, `present` never was, `damaged` was compared and doesn't fit, `absent` is none that HushOS knows of. **Repair** never reads a `damaged` one again.
+
+What is left after a night is yours. To put such a file right, stop the worker and copy a good object from a backup to the primary bucket. It has the same key and the same size everywhere:
+
+```sql
+select object_key, ciphertext_size from drive_objects where id = '<object id>';
+```
+
+Compare the size of the object with that. Then say that the file is there again, take the mark off, and start the worker. It compares each part as it copies the file to the replica, and marks it again if it still doesn't fit:
+
+```sql
+update drive_objects set status = 'ready', damaged_at = null, replicated_at = null, copy_fits = null
+where id = '<object id>';
+```
+
+A file whose primary copy is gone comes back from the replica in the nightly audit, compared in the same way. If the replica's doesn't fit, it stays under **Missing objects** with `damaged`. Put a good object in the replica bucket, and have the worker try it again. This goes for a file under **Damaged objects** as well:
+
+```sql
+update drive_objects set copy_fits = null where id = '<object id>';
+```
+
+**Without their list of hashes** counts files whose list is gone from the database, so nothing can be compared. They still open, but the apps fetch such a file whole first. The worker doesn't copy them to the replica, and doesn't bring one back from it. More than a few of them point to a database that lost rows. A list of the right length with other content isn't in that number: its file stays under **Awaiting replica**, and the events of `drive.replicate` and `drive.audit-objects` name the first few in `lostLists`. This names the others:
+
+```sql
+select o.id from drive_objects o left join drive_object_hashes h on h.object_id = o.id
+where o.content_root is not null and octet_length(h.hashes) is distinct from 32 * o.chunk_count;
+```
+
+Put their rows of `drive_object_hashes` back from a backup of the database. A list never changes, so any backup since the file was uploaded has the right one. The worker does the rest by itself: a file that wasn't copied yet is copied in its next run, and one that is missing comes back in the next audit.
+
+#### Checking uploads at the store
+
+An app sends a file in parts, straight to the store. For a file whose stored bytes are signed, it gives the server the hash of each part first, and the address it gets is good for a part with that hash alone: the hash is a header that is signed into the address, and a store that looks at it refuses any other bytes. A part that was damaged on its way is then sent again at once, instead of being found when somebody opens the file. The apps refuse such a file in any case.
+
+Nothing uploads this way yet, so this has no effect until a later version says so in its release notes. You can prepare the bucket's CORS rule before that.
+
+| `STORAGE_PART_CHECK` | The header that carries the hash                   |
+| -------------------- | -------------------------------------------------- |
+| `sha256-checksum`    | `x-amz-checksum-sha256`                            |
+| `sha256-payload`     | `x-amz-content-sha256`                             |
+| `md5`                | `content-md5`                                      |
+| `auto` (default)     | The first of these that the store is seen to check |
+| `off`                | None: the store takes whatever arrives             |
+
+- Stores differ in which header they look at, and some take one they never compare with the bytes. So the web server tries it when it starts, and once a day: it sends a few parts of 1 KB, right and wrong ones, to objects under `part-check/`, and deletes them again. What a stopped server leaves there, the worker deletes later.
+- The bundled Garage checks `sha256-checksum` and `md5`. Cloudflare R2 checks `sha256-payload` and `md5`. Other stores haven't been tried; `auto` finds out.
+- With a form set by hand, no other is used. If the store doesn't check it, the log says so as an error, and uploads go on without a check.
+- If the store checks none of them, uploads go on too, and the log says so at every start.
+- Until the store has answered once, such an upload is told to try again in a minute. After that, a store that can't be asked changes nothing. The log says each time why it gave no answer; if it never does, set a form by hand or `off`.
+- The bucket's CORS rule must allow the header, or uploads from the web fail; the log says so if it doesn't. The bundled Garage allows every header.
+- The web service's credentials need the same rights as for uploads, and no more.
 
 #### Client minimums
 
@@ -2837,6 +2904,24 @@ To roll back to the previous release:
 - `groups` and `drive_version_settings` are locked, reads included, and writes of `workspace_storage` wait, until the migration commits: milliseconds. It takes the three locks together or not at all and tries again for 30 seconds. Where something still reads or writes `groups`, requests that need that table wait behind each try, up to five seconds. Not had in time, the migration fails with nothing applied. Run it again.
 - Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
 
+#### Damaged stored files (`20261230175243_damaged_objects`)
+
+- Adds the columns `damaged_at` and `copy_fits` to `drive_objects`, with an index over the rows that have the first, and `content_suite` to `drive_object_deletions`. See [Damaged objects](#damaged-objects). They are for files in the new form only, so they stay empty for now.
+- No row is rewritten. Both tables are locked together, reads included, while `drive_objects` is read once for the index. The migration tries for the locks for 30 seconds without making requests wait behind it. An autovacuum of either is ended and starts again later. Not had by then, it fails with nothing applied. Run it again.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+
+#### A file sent through a link says what form it is in (`20261230160605_sent_file_box`)
+
+- Lets the sealed details of a file on its way in come with the end of its upload: `key_envelope` and `body` of `drive_sent_files` may be empty while a file is still being sent, and are emptied for those. The table is locked, reads included, for milliseconds. Nothing reads or writes it unless `DRIVE_ADD_LINKS_ENABLED=true`.
+- With that setting on, files sent before this and still waiting can't be opened after it: take them in first. One that is left shows in the folder as damaged, takes up its space, and can only be deleted. Pages for adding files that are open need a reload, and a file under way starts over. No release had the setting.
+- Rolling back can leave the schema, with `DRIVE_ADD_LINKS_ENABLED` unset: the previous release and this one can't open each other's sent files.
+
+#### Uploads in the new form of stored files (`20261230151224_upload_hashes`)
+
+- Adds the table `drive_upload_hashes` and the columns `part_check` and `hashed_parts` to `drive_uploads`, for uploads in the form that [the migration before it](#room-for-a-new-form-of-stored-files-20261230034905_content_suite_4) made room for. The server doesn't take them yet, so all of it stays empty.
+- No row is rewritten. `drive_uploads` alone is locked, reads included, while it is read once: 0.1 s with a million uploads, measured on a laptop. The migration waits at most five seconds for the lock (`lock_timeout`), and requests that need the table wait behind it. Not had by then, it fails with nothing applied. Run it again.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+
 #### Room for a new form of stored files (`20261230034905_content_suite_4`)
 
 - Lets the database hold files in a form whose writer signs the stored bytes as well. It adds the table `drive_object_hashes` and a column `content_root` to `drive_objects`, `drive_origin_drops` and `drive_report_items`. No app writes that form yet and the server takes no upload of it, so all of it stays empty.
@@ -3197,3 +3282,13 @@ SQL
 - The worker reads every refund and dispute there ever was on its first start. Commissions on orders refunded before are corrected then: look at the affiliates' pages before the next payout. A commission that an earlier version logged as paid out on an order refunded whole, for you to settle, counts as settled (`order_refunded_at`): nothing more comes off for it.
 - With a split-role setup, the default privileges cover the new table.
 - **Mark as paid** in a container of the previous release marks commissions whole, whatever was refunded. What is too much comes off the next payout. Don't use it during the rollout.
+
+#### Affiliates' own page release (`20261230151302_affiliate_own_page`)
+
+- Creates two tables; both start empty, and nothing is rewritten.
+    - `affiliate_former_handles`: the slugs and codes affiliates have given up, as hashes without a key. Codes are public while they are in use, and no account is named.
+    - `affiliate_invitations`: the open invitations affiliates have sent, with the address each went to. A row goes when it is answered or taken back, and the cleanup job deletes one 14 days after it was sent.
+- It holds `users` and `affiliates` against writes, trying for up to 5 seconds, until drizzle's transaction commits: milliseconds.
+- With a split-role setup, the default privileges cover the new tables.
+- A code changed through a container of the previous release isn't kept there, but it is in the record of changes, which is asked too. Such a container doesn't know that an open invitation holds a code: if an operator gives it to somebody there, whoever was invited needs a new invitation.
+- Without `OPAQUE_SERVER_SETUP`, the limits on invitations, and that nobody is invited again by the same person for a year after saying no, start over when the server restarts, as every rate limit does.

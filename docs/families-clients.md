@@ -19,7 +19,7 @@ A change to a rule here changes it on every client, in the same pull request. Th
 - The families' list (route 2) goes by the same rule on the phones. Refused, it closes every family open there, in the refusal's words; the phone goes on asking, and the next list has each family checked, which opens it again. Until one comes, a check of a family alone doesn't: every Try again there, an open editor's too, asks for the list. A 404 without a code means that the server has no families only where the session never heard of one.
 - Only a 404 `not-member` wipes a family.
 - A 401 is the lost session, wherever it comes.
-- Every group request carries `HushOS-Group-Write: 3`. The server refuses an admission whose signed invitation gives roles from an older client with 426 `unsupported`, said as "Update HushOS to do this." and never sent again.
+- Every group request carries `HushOS-Group-Write: 5`: from 5 on, a client says "I'm here" (below). The number and that call go together. The server refuses an admission whose signed invitation gives roles from an older client with 426 `unsupported`, said as "Update HushOS to do this." and never sent again.
 - A phone never buys a family place. The server decides that from `HushOS-Client`, which every resend carries.
 
 ## The family guard
@@ -137,6 +137,25 @@ Making someone else the organizer is two calls: billing to them, then this accou
 - The next open finishes one stopped between its two calls. A failed sync is never read as done.
 - A step down refused for good retires it. Both are organizers then, and Finish handing over to {first} is the person's to press.
 - Every attempt judges the freshly synced member list. Billing is given only while this account holds it and no other handover is half done; the step down goes only while the person it was handed to holds billing.
+
+## The stand-in
+
+`docs/groups-design.md` 3.7 is the design.
+
+- **"I'm here" ends a take-over** (route 32), and only what a person does sends it: HushOS on screen again after it was away, unlocked by hand, signed in to by hand, a notice tapped. Nothing in the background does.
+- An act is noted when it happens, for the account signed in then. The drive may open seconds later: were it another account's by then, it says nothing, also through the last account's families while those are still read.
+- It goes by the newest list of families (route 2), whoever in the app read it, never by what is on screen. No timer starts anything.
+- The first list after an act settles which families it is about. One that names a take-over may be up to five minutes old. One that names none counts only if it was asked for since the act, as one could have begun after an earlier one.
+- So a phone asks for the list anew each time it comes back on screen, also within the minute an earlier one is otherwise reused. On the iPhone the notice came to the extension, and the app never hears of it. The Mac asks each minute. The minute between two passes over every family is the passes' own: such a list alone doesn't put the next one off.
+- It holds ten minutes, and ends with the app leaving the screen, a lock and a sign-out.
+- Before each stop, and after every wait, it asks again whether HushOS is still on screen and unlocked, in the same session and account.
+- A stop that got no answer is owed: it goes again with the next new list or finished check, then with the next act. One refused because the session is over ends the session, as any other request does.
+- An answered stop, and news of a take-over, outdate every list asked for so far, whenever its answer comes, on screen or not. Only on screen are the list and the family read again. They say themselves what is so.
+- Whether this account can still sign there is one answer (`ownKeys`) for the app and for the page's Stop the takeover: held, none, or not known yet. Not known sends nothing and stays owed. A family this phone refuses, or was shown differently, counts as held. The page asks it for the take-over it shows, which is route 3's.
+- The badge Stand-in comes from the signed list. Who is taking over, and from which day, is the server's word.
+- Route 6 gives `listedKemPublicKey` where a member's entry still names an earlier identity's ML-KEM key. Only a take-over seals to it; every other call goes on using `identity`'s.
+- **Notices** are the core's words (`push_takeover_notice`), from the family as route 3 has it now, over the session the event was read over: no vault opened, no list accepted. With App lock on they name nobody, and only what a manager has to act on is said. Without an answer it is the general line. Reading takes a while, so right before one is posted, and before it takes an earlier one's place, the app looks again: with that session or its notifications gone, or App lock switched meanwhile, no words read before are shown. A later one about a family takes the earlier one's place, and a tap opens that family's page.
+- Tests: `HereTests`, `HereTest` (the same cases on both phones), and a notice's way to its page in `PushOpeningTests`, `PushOpeningTest`. Whom a notice's words are for is in `PushRegistrarTests` and `PushOpeningTest`.
 
 ## Leaving
 

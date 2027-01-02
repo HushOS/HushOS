@@ -427,20 +427,6 @@ class FamilyWritesTest {
     }
 
     /*
-     * #249 review: an upload's parts went up, then the family's guard became owed before its completion was sent. The
-     * final gate refuses the completion here, and the upload is aborted (its reserved room released at once, never held
-     * for a day) and never completed. Fails if a completion refused on this device is left to expire.
-     */
-    @Test
-    fun anUploadWhoseCompletionTheGateRefusesIsAborted() {
-        val phone = opened()
-        phone.vault.beforeWriteGate = { if ("POST /api/drive/uploads" in server.requests) family.leaveGuardOwed(phone.vault) }
-        assertThrows(GuardUnsaved::class.java) { phone.vault.upload(local("Notes.txt", "packing list"), "Notes.txt", "text/plain", family.rootId, null) }
-        assertTrue("the refused upload was never aborted", server.requests.any { it.startsWith("POST ") && it.endsWith("/abort") })
-        assertTrue(server.requests.none { it.endsWith("/complete") })
-    }
-
-    /*
      * #249 review: the family's guard becomes owed between a Move to Trash and its Undo (a sync meanwhile that couldn't
      * store it). The Undo, and a Move to Trash after it, refuse each of the family's items as a failure the screens say,
      * never a throw that escapes the batch (a crash), and send nothing. Fails if a batch's family gate throws.

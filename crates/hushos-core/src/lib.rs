@@ -79,6 +79,8 @@ pub use drive::shares_v3::*;
 pub use drive::signed_records::*;
 pub use drive::stored_file::*;
 pub use drive::stored_pieces::*;
+pub use drive::upload_sealing::*;
+pub use drive::upload_times::*;
 pub use drive::walk_looks::*;
 pub use groups::area_batch::*;
 pub use groups::area_ledger::*;
@@ -300,6 +302,15 @@ pub mod fuzzing {
         crate::version_open(ctx, 4, vec![7; 32], envelope, None).ok()
     }
 
+    /// An upload under a key and a nonce of the target's (upload_sealing.rs), which no app can choose.
+    pub fn upload_sealer(
+        key: Vec<u8>,
+        nonce: Vec<u8>,
+        file: crate::UploadFile,
+    ) -> crate::CoreResult<std::sync::Arc<crate::UploadSealer>> {
+        crate::UploadSealer::under(key, nonce, file)
+    }
+
     /// What a photo index's bytes say, or none for one that is thrown away (photo_index.rs).
     pub fn photo_index(body: &[u8]) -> Option<Value> {
         crate::drive::photo_index::read_for_fuzzing(body)
@@ -327,6 +338,11 @@ pub mod fuzzing {
     /// What a sender's device said of a file, as opened, or none.
     pub fn drop_details(bytes: &[u8]) -> Option<crate::DropDetails> {
         crate::drive::add_files::read_details(bytes)
+    }
+
+    /// What a link's maker reads of a box that holds these bytes, sealed as a visitor's page could (add_files.rs).
+    pub fn sent_box(plain: &[u8], content_suite: u32) -> crate::CoreResult<crate::OpenedDrop> {
+        crate::drive::add_files::open_for_fuzzing(plain, content_suite)
     }
 
     /// A `photo` value's body, or none when it doesn't open or is a later app's.
@@ -357,3 +373,8 @@ pub mod fuzzing {
 
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
+
+/* Only crates/uniffi-core-patched has `write_vec`: without it a file's bytes would cross to the apps one by one, and
+cargo only warns when a patch isn't used. A UniFFI upgrade stops here; PATCH.md in that folder says what to do. */
+#[cfg(feature = "uniffi")]
+const _: fn(Vec<u8>, &mut Vec<u8>) = <u8 as uniffi::Lower<()>>::write_vec;

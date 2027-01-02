@@ -115,7 +115,9 @@ final class LockGate {
             defer { asking = false }
             guard let id = AppLock.shared.lockId else { return LockWindow.look() }
             switch await LockKeychain.read(id, reason: "Unlock HushOS") {
-            case .key(let key): gone = !AppLock.shared.unlock(id: id, key: key)
+            case .key(let key):
+                gone = !AppLock.shared.unlock(id: id, key: key)
+                Here.personCame()
             case .gone: gone = true
             case .refused: gone = false
             }

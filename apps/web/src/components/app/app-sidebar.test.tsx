@@ -28,10 +28,12 @@ vi.mock('@/lib/billing/queries', () => ({
     billingQueryOptions: { queryKey: ['billing'], enabled: false },
     catalogueQueryOptions: { queryKey: ['catalogue'], enabled: false },
     storageQueryOptions: { queryKey: ['storage'], enabled: false },
-    useBillingEnabled: () => false,
+    useBillingEnabled: () => true,
     formatQuota: String,
     formatSpace: String,
 }));
+const server = vi.hoisted(() => ({ affiliate: false }));
+vi.mock('@/lib/billing/own-affiliate', () => ({ useIsAffiliate: () => server.affiliate }));
 vi.mock('@/lib/families/families-shell', () => ({
     activeFamily: () => undefined,
     canManage: () => false,
@@ -51,47 +53,68 @@ const { AppSidebar } = await import('./app-sidebar');
 const { SidebarProvider } = await import('@/components/ui/sidebar');
 const { folderQueryOptions } = await import('@/lib/drive/drive');
 
-test.each([
-    ['/app/photos', 'Photos', true],
+type Who = { photos?: boolean; affiliate?: boolean; role?: 'member' | 'admin' };
+async function drawn(path: string, { photos, affiliate = false, role = 'member' }: Who) {
+    server.affiliate = affiliate;
+    const client = new QueryClient();
+    client.setQueryData(['capabilities'], { photos });
+    // The folder's page has listed it; the sidebar only reads that.
+    for (const id of ['mine', 'theirs']) await client.fetchQuery(folderQueryOptions(id));
+    const root = createRootRoute({
+        component: () => (
+            <SidebarProvider>
+                <AppSidebar user={{ id: 'me', name: 'Sam', email: 's@example.com', role }} />
+                <Outlet />
+            </SidebarProvider>
+        ),
+    });
+    const router = createRouter({
+        routeTree: root.addChildren([createRoute({ getParentRoute: () => root, path: '$' })]),
+        history: createMemoryHistory({ initialEntries: [path] }),
+    });
+    render(
+        <QueryClientProvider client={client}>
+            <RouterProvider router={router as never} />
+        </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Trash' })).toBeInTheDocument());
+    const links = screen.getAllByRole('link');
+    return (marked: (link: HTMLElement) => boolean) =>
+        links.filter(marked).map((link) => link.textContent);
+}
+
+test.each<[string, string, Who?]>([
+    ['/app/photos', 'Photos', { photos: true }],
     ['/app', 'Home'],
     ['/app/drive', 'My files'],
     ['/app/drive/f/mine', 'My files'],
     ['/app/drive/f/theirs', 'Shared'],
     ['/app/shared', 'Shared'],
     ['/app/trash', 'Trash'],
-])(
-    '%s marks %s, and only it, to the eye and to a screen reader',
-    async (path, place, offered = false) => {
-        const client = new QueryClient();
-        client.setQueryData(['capabilities'], { photos: offered || undefined });
-        // The folder's page has listed it; the sidebar only reads that.
-        for (const id of ['mine', 'theirs']) await client.fetchQuery(folderQueryOptions(id));
-        const root = createRootRoute({
-            component: () => (
-                <SidebarProvider>
-                    <AppSidebar user={{ id: 'me', name: 'Sam', email: 's@example.com' }} />
-                    <Outlet />
-                </SidebarProvider>
-            ),
-        });
-        const router = createRouter({
-            routeTree: root.addChildren([createRoute({ getParentRoute: () => root, path: '$' })]),
-            history: createMemoryHistory({ initialEntries: [path] }),
-        });
-        render(
-            <QueryClientProvider client={client}>
-                <RouterProvider router={router as never} />
-            </QueryClientProvider>,
-        );
-        await waitFor(() =>
-            expect(screen.getByRole('link', { name: 'Trash' })).toBeInTheDocument(),
-        );
-        const links = screen.getAllByRole('link');
-        const names = (marked: (link: HTMLElement) => boolean) =>
-            links.filter(marked).map((link) => link.textContent);
-        // Only where the server offers it.
-        expect(names((link) => link.textContent === 'Photos')).toHaveLength(offered ? 1 : 0);
-        expect(names((link) => link.hasAttribute('data-active'))).toEqual([place]);
-        expect(names((link) => link.getAttribute('aria-current') === 'page')).toEqual([place]);
-    },
-);
+    ['/app/affiliate', 'Affiliate', { affiliate: true }],
+    ['/app/affiliate/ben', 'Affiliate', { affiliate: true }],
+    // Not the operators' own list of them, which is one letter away.
+    ['/app/affiliate', 'My affiliate page', { affiliate: true, role: 'admin' }],
+    ['/app/admin/affiliates', 'Affiliates', { affiliate: true, role: 'admin' }],
+])('%s marks %s, and only it, to the eye and to a screen reader', async (path, place, who = {}) => {
+    const names = await drawn(path, who);
+    // Only where the server offers it.
+    expect(names((link) => link.textContent === 'Photos')).toHaveLength(who.photos ? 1 : 0);
+    expect(names((link) => link.hasAttribute('data-active'))).toEqual([place]);
+    expect(names((link) => link.getAttribute('aria-current') === 'page')).toEqual([place]);
+});
+
+test.each<[string, Who, string[]]>([
+    ['nobody else', {}, []],
+    ['an operator', { role: 'admin' }, ['Management', 'Reports', 'Affiliates']],
+    ['an affiliate', { affiliate: true }, ['Affiliate']],
+    [
+        'an operator who is one, last',
+        { role: 'admin', affiliate: true },
+        ['Management', 'Reports', 'Affiliates', 'My affiliate page'],
+    ],
+])('under the line stands what is for %s', async (_, who, places) => {
+    const names = await drawn('/app', who);
+    const below = /^\/app\/(admin|affiliate)/;
+    expect(names((link) => below.test(link.getAttribute('href')!))).toEqual(places);
+});

@@ -5,6 +5,7 @@ import {
     familyOffers,
     familyPairs,
     personalPairs,
+    planRoomWords,
     twoMonthsFree,
     priceOf,
     pricingLede,
@@ -456,5 +457,40 @@ describe('yearlyFamilies', () => {
             yearlyFamilies([family('plus', 'month'), yearly, rupees]).map(({ plan }) => plan.id),
         ).toEqual(['plus-year']);
         expect(yearlyFamilies([family('max', 'month')])).toEqual([]);
+    });
+});
+
+describe('planRoomWords', () => {
+    const GIB = 1024n ** 3n;
+    const of = (gib: bigint, more = 0n) => String(gib * GIB + more);
+    // 1 GB of the account's own beside the 500 GB of the plan it has.
+    const stored = (files: string, used = files) => ({
+        workspaceId: 'w',
+        quotaBytes: of(501n),
+        usedBytes: used,
+        filesBytes: files,
+        versionsMakeRoom: true,
+        reservedBytes: '0',
+        availableBytes: '0',
+        pool: null,
+        own: null,
+    });
+    const [live, next] = [{ quotaBytes: of(500n) }, { quotaBytes: of(200n) }];
+
+    test('warns of files that are a byte more than the next plan holds with what the account has beside it', () => {
+        expect(planRoomWords(stored(of(201n)), live, next)).toBeNull();
+        expect(planRoomWords(stored(of(201n, 1n)), live, next)).toContain('You can’t upload');
+        expect(planRoomWords(stored(of(310n)), live, next)).toBe(
+            'Your files take 310 GB. You can’t upload until you make room.',
+        );
+    });
+    test('never says so of earlier versions, which make room there', () => {
+        const words = planRoomWords(stored(of(201n), of(201n, 1n)), live, next);
+        expect(words).toBe('Earlier versions make room when space is needed.');
+    });
+    test('says nothing where the server keeps one version, or the figures aren’t known', () => {
+        const { filesBytes: _, versionsMakeRoom: __, ...before } = stored(of(310n));
+        expect(planRoomWords(before, live, next)).toBeNull();
+        expect(planRoomWords(undefined, live, next)).toBeNull();
     });
 });

@@ -436,7 +436,7 @@ private fun Main(model: DriveViewModel, state: DriveState) {
             request.startsWith("link:") || request.startsWith("shared:") -> tab = Tab.SHARED
             // A folder or a file, waited for there while it is looked for, or the family's folders (an invitation joined).
             request.startsWith("files:") || request.startsWith("node:") || request.startsWith("family:") -> tab = Tab.FILES
-            request == "trash" || request == "words" || request.startsWith("letin:") || request == "devices" || request == "photo-backup" -> showSettings()
+            request == "trash" || request == "words" || request.startsWith("letin:") || request.startsWith("familypage:") || request == "devices" || request == "photo-backup" -> showSettings()
             // A tapped families or two-step notice: Settings, where the families and sign-in settings are.
             request == "families" || request == "account" -> { showSettings(); model.clearRequest() }
             else -> model.clearRequest()

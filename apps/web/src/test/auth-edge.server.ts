@@ -472,6 +472,64 @@ export async function loadEdge(
         return { deviceId, seed };
     }
 
+    /* A new account, signed in with its password. */
+    async function signedIn() {
+        const who = await account();
+        const first = await signIn(who);
+        if (first.status !== 200) throw new Error(`The sign-in answered ${first.status}.`);
+        return { who, cookie: first.session!, deviceId: first.body.device.id as string };
+    }
+
+    /* A sign-in through the step with `proof`: the reply to the answer. */
+    async function signInWith(who: Account, proof: Record<string, string>) {
+        const asked = await signIn(who, { twoStep: true });
+        if (!asked.body.twoStep) throw new Error(`No step: the sign-in answered ${asked.status}.`);
+        return call('POST', '/login/two-step', { token: asked.body.twoStep.token, proof });
+    }
+
+    /* A password change as the client sends it: the old password proved, a record for the new one. */
+    async function changePassword(
+        cookie: string,
+        to: string,
+        twoStep?: unknown,
+        extra: Record<string, unknown> = {},
+    ): Promise<Reply> {
+        const registration = client.startRegistration({ password: to });
+        const { challenge, proof } = await passwordProof(
+            '/security/start',
+            { action: 'password', registrationRequest: registration.registrationRequest },
+            { cookie },
+        );
+        const { registrationRecord } = client.finishRegistration({
+            password: to,
+            clientRegistrationState: registration.clientRegistrationState,
+            registrationResponse: challenge.registrationResponse,
+            identifiers: OPAQUE_IDENTIFIERS,
+            keyStretching: KEY_STRETCHING,
+        });
+        const b64 = (bytes: number) => randomBytes(bytes).toString('base64url');
+        return call(
+            'POST',
+            '/security/finish',
+            {
+                action: 'password',
+                ...proof,
+                registrationRecord,
+                envelope: {
+                    envelopeVersion: 1,
+                    keyVersion: challenge.envelope.keyVersion,
+                    credentialVersion: challenge.envelope.credentialVersion + 1,
+                    wrappingSalt: b64(32),
+                    wrappingNonce: b64(24),
+                    encryptedKey: b64(48),
+                },
+                ...(twoStep ? { twoStep } : {}),
+                ...extra,
+            },
+            { cookie },
+        );
+    }
+
     /*
      * Turns the step on for an account past the routes, with its app's secret sealed and its
      * codes hashed under `key`: rows as a server holding that key wrote them. For what the
@@ -530,6 +588,9 @@ export async function loadEdge(
         reset,
         phraseProof,
         giveDeviceKey,
+        signedIn,
+        signInWith,
+        changePassword,
         stepUnder,
         notices,
         quiet,

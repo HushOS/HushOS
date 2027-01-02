@@ -192,11 +192,11 @@ test('while it waits to be taken in, in a key change, and in what is kept of it'
     expect((await links.createAddLink(made)).status).toBe('ok');
     const input = helpers.sentFileInput(made);
     await sent.beginSentFile(input);
-    const started = await sent.startReceiving(input.visit, input.id);
+    const started = await sent.startReceiving(input.visit, input.id, input.object.id, input.box);
     if (started.status !== 'ok') throw new Error(started.status);
     await sent.finishReceiving(started.row, input.object.ciphertextSize);
     expect(await get('/drive/add-links/waiting')).toMatchInlineSnapshot(
-        `"{"links":[{"id":"an id","workspaceId":"an id","nodeId":"an id","generation":1,"record":"200 bytes","ended":false,"path":["an id","an id"],"trashed":[]}],"files":[{"id":"an id","linkId":"an id","objectId":"an id","keyEnvelope":"1704 bytes","body":"340 bytes","contentSuite":3,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","ciphertextSize":"1048576","receivedAt":"a time","url":"https://store.test/get?for=3600","urlExpiresAt":"a time"}],"after":null}"`,
+        `"{"links":[{"id":"an id","workspaceId":"an id","nodeId":"an id","generation":1,"record":"200 bytes","ended":false,"path":["an id","an id"],"trashed":[]}],"files":[{"id":"an id","linkId":"an id","objectId":"an id","keyEnvelope":"1704 bytes","body":"296 bytes","contentSuite":3,"chunkSize":8388608,"chunkCount":1,"contentNonce":"16 bytes","ciphertextSize":"1048576","receivedAt":"a time","url":"https://store.test/get?for=3600","urlExpiresAt":"a time"}],"after":null}"`,
     );
 
     const { nodes } = (

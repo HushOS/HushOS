@@ -226,6 +226,9 @@ struct MainView: View {
                     case let .letIn(groupId, waiting):
                         PhonePush.shared.opening = nil
                         store.whenEditorAllows { showSettings(); store.openLetIn(groupId, waiting: waiting) }
+                    case let .family(groupId):
+                        PhonePush.shared.opening = nil
+                        store.whenEditorAllows { showSettings(); store.openFamilyPage(groupId) }
                     case let .folder(id): PhonePush.shared.opening = nil; store.route = .node(id: id)
                     case .app: PhonePush.shared.opening = nil
                     case nil: break

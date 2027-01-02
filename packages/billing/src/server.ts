@@ -30,8 +30,10 @@ import {
     offeredFamilies,
     polar,
     polarErrorName,
+    polarTimeLeft,
     statusOf,
     unavailable,
+    withPolarDeadline,
     type BillingUser,
     type CatalogueProduct,
     type FamilyCatalogueProduct,
@@ -496,9 +498,9 @@ export async function askProviderDiscount(
         if (!(await authRepository.consumeRateLimit(bucket, count, windowMs)))
             throw new BillingError('Too many tries. Wait a few minutes, then try again.', 429);
     }
-    let page: { items: PolarDiscount[] };
+    let match: PolarDiscount | undefined;
     try {
-        page = await polar().discounts.list({ query: code, limit: 100 });
+        match = await discountWithCode(code);
     } catch (error) {
         // Most often a token without `discounts:read`: the page is missing and the checkout carries nothing.
         log.warn({
@@ -508,7 +510,6 @@ export async function askProviderDiscount(
         return 'unreachable';
     }
     const now = Date.now();
-    const match = page.items.find((discount) => discount.code?.toUpperCase() === code);
     const live =
         match &&
         (!match.starts_at || Date.parse(match.starts_at) <= now) &&
@@ -517,38 +518,86 @@ export async function askProviderDiscount(
         // An affiliate's own is only ever offered through them. Found here under a code they had
         // before, as a deleted account's is until Polar has the neutral one.
         !(await growthRepository.findAffiliateByDiscount(match.id));
-    const value: ProviderDiscount | null = live
-        ? {
-              id: match.id,
-              code,
-              name: match.name,
-              terms:
-                  'basis_points' in match
-                      ? {
-                            type: 'percentage',
-                            percentOff: match.basis_points / 100,
-                            duration: match.duration,
-                            durationMonths:
-                                'duration_in_months' in match
-                                    ? (match.duration_in_months ?? null)
-                                    : null,
-                        }
-                      : {
-                            type: 'fixed',
-                            amount: match.amount,
-                            currency: match.currency,
-                            duration: match.duration,
-                            durationMonths:
-                                'duration_in_months' in match
-                                    ? (match.duration_in_months ?? null)
-                                    : null,
-                        },
-              endsAt: match.ends_at,
-              productIds: (match.products ?? []).map((product) => product.id),
-          }
-        : null;
+    const value: ProviderDiscount | null =
+        match && live
+            ? {
+                  id: match.id,
+                  code,
+                  name: match.name,
+                  terms:
+                      'basis_points' in match
+                          ? {
+                                type: 'percentage',
+                                percentOff: match.basis_points / 100,
+                                duration: match.duration,
+                                durationMonths:
+                                    'duration_in_months' in match
+                                        ? (match.duration_in_months ?? null)
+                                        : null,
+                            }
+                          : {
+                                type: 'fixed',
+                                amount: match.amount,
+                                currency: match.currency,
+                                duration: match.duration,
+                                durationMonths:
+                                    'duration_in_months' in match
+                                        ? (match.duration_in_months ?? null)
+                                        : null,
+                            },
+                  endsAt: match.ends_at,
+                  productIds: (match.products ?? []).map((product) => product.id),
+              }
+            : null;
     rememberDiscount(code, value);
     return value;
+}
+
+/*
+ * How long a search for a code may take, all its pages together: what one call is given, so whatever
+ * follows it (a checkout) still answers before the browser gives up. Where a change to the provider
+ * follows, which has to have its full time too, it is less.
+ */
+export const DISCOUNT_SEARCH_MS = 15_000;
+const TAKEN_SEARCH_MS = 8_000;
+
+/*
+ * The provider's discount with exactly this code. Its search finds every code and name with this one
+ * in it, a page at a time: after ten of them, or once the time is up, it can't be told, which isn't
+ * that there is none.
+ */
+function discountWithCode(code: string, withinMs = DISCOUNT_SEARCH_MS) {
+    return withPolarDeadline(withinMs, async () => {
+        for (let page = 1; page <= 10; page += 1) {
+            if (page > 1 && polarTimeLeft() <= 0)
+                throw new Error('Polar took too long to search its discounts.');
+            const { items, pagination } = await polar().discounts.list({
+                query: code,
+                limit: 100,
+                page,
+            });
+            const match = items.find((discount) => discount.code?.toUpperCase() === code);
+            if (match || page >= pagination.max_page) return match;
+        }
+        throw new Error('Too many discounts at Polar have this code in theirs.');
+    });
+}
+
+/*
+ * Whether the provider has a discount with this code, whatever became of it: one that has ended keeps
+ * its code from another. `own` is not counted: the one of whoever gets the code, which has it already
+ * where the provider took a change that was then not saved. Not an answer is not a no.
+ */
+export async function discountCodeTaken(raw: string, own: string | null = null) {
+    const code = raw.toUpperCase();
+    // No offer is ever looked for under anything else.
+    if (!billingEnabled() || !DISCOUNT_CODE.test(code)) return false;
+    try {
+        const found = await discountWithCode(code, TAKEN_SEARCH_MS);
+        return found !== undefined && found.id !== own;
+    } catch (error) {
+        throw unavailable(error);
+    }
 }
 
 /*

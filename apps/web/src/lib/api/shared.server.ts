@@ -19,6 +19,8 @@ import {
     LINK_TOKEN_HEADER,
     MAX_KEPT_CONFIRM,
     MAX_COPIES_CHECK,
+    BATCH_PART_URLS,
+    MAX_PART_URLS_PER_REQUEST,
     MAX_SIGNATURE_BATCHES,
     MAX_TRASH_BATCH,
     MAX_UPLOAD_BATCH,
@@ -502,6 +504,11 @@ export const shareEnvelopeSchema = t.Union([
 export const askedForHashes = t.Optional(t.Literal('1'));
 /* A version envelope of suites 2 and 3: the content key sealed with the sizes. */
 export const versionEnvelopeSchema = bytesSchema(SIZES.versionEnvelope[3]);
+/* One of a suite that uploads are taken in: suite 4's is longer, and the domain holds each to its own. */
+export const sealedVersionSchema = t.Union([
+    versionEnvelopeSchema,
+    bytesSchema(SIZES.versionEnvelopeV4),
+]);
 /* A version envelope of any suite; the domain holds it to the object's. */
 export const anyVersionEnvelopeSchema = t.String({
     minLength: base64urlLength(SIZES.versionEnvelope[1]),
@@ -645,6 +652,24 @@ export const uploadFieldsSchema = {
     chunkCount: t.Integer({ minimum: 1, maximum: 2147483647 }),
     ciphertextSize: t.String({ pattern: '^[0-9]{1,16}$' }),
 };
+/* In suite 4: a part, by the hash of its bytes as they will be sent (HashedPart in packages/drive/src/api.ts). */
+export const hashedPartSchema = t.Object({
+    partNumber: t.Integer({ minimum: 1, maximum: 10_000 }),
+    sha256: bytesSchema(32),
+    md5: t.Optional(bytesSchema(16)),
+});
+/* A begin in any suite that is taken: the domain holds it to its own. */
+export const beginFieldsSchema = {
+    ...uploadFieldsSchema,
+    contentKeyEnvelope: sealedVersionSchema,
+    versionSignature: t.Optional(recordSignatureSchema),
+    parts: t.Optional(t.Array(hashedPartSchema, { maxItems: MAX_PART_URLS_PER_REQUEST })),
+};
+/* The same in a batch, with fewer parts of each file. */
+export const batchFieldsSchema = {
+    ...beginFieldsSchema,
+    parts: t.Optional(t.Array(hashedPartSchema, { maxItems: BATCH_PART_URLS })),
+};
 /* A file of a batch: the folder is the batch's, and nothing of an editor's save is taken. */
 export const batchNodeSchema = t.Union([
     t.Object({
@@ -675,7 +700,7 @@ export const uploadAttachSchema = t.Union([
     t.Object({
         mode: t.Literal('same-node'),
         keyEpoch: epochSchema,
-        contentKeyEnvelope: versionEnvelopeSchema,
+        contentKeyEnvelope: sealedVersionSchema,
         keyId: t.Optional(keyNameSchema),
         versionSignature: recordSignatureSchema,
     }),
@@ -687,7 +712,7 @@ export const uploadAttachSchema = t.Union([
             parentId: uuidSchema,
             ...nodeEnvelopesSchema,
         }),
-        contentKeyEnvelope: versionEnvelopeSchema,
+        contentKeyEnvelope: sealedVersionSchema,
         keyId: t.Optional(keyNameSchema),
         versionSignature: recordSignatureSchema,
     }),

@@ -27,7 +27,8 @@ for slice in "$@"; do
     LIBRARIES+=("target/$target/release/libhushos_native.a")
 done
 GENERATED=$(mktemp -d)
-cargo run -q -p hushos-bindgen -- generate --library "${LIBRARIES[0]}" --language swift --out-dir "$GENERATED"
+# The tool and its crates unoptimised: it runs for seconds, and optimising it took minutes of every first build.
+cargo run -q --config 'profile.dev.package."*".opt-level=0' -p hushos-bindgen -- generate --library "${LIBRARIES[0]}" --language swift --out-dir "$GENERATED"
 mkdir -p "$GENERATED/include"
 for module in HushOSCore HushOSClient; do
     mkdir -p "$GENERATED/Sources/$module"

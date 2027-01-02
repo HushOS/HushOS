@@ -207,6 +207,8 @@ export const imageEditorWords = {
     replaceButton: 'Replace and delete',
     purged: 'Saved. Earlier versions deleted.',
     purgeLeft: 'Saved, but earlier versions are still there. Delete them in Versions.',
+    /* For whoever may not delete them there either. */
+    purgeNotYours: 'Saved, but earlier versions are still there.',
     purgeLeftTitle: 'The original is still in this file’s history',
     purgeUnsupported: 'Saved, but earlier versions are still there. Delete them in Versions.',
     ok: 'OK',
@@ -895,7 +897,7 @@ export function ImageEditor({
      * Render and save. `mode`: a new version (from `onTopOf`, Save on top's, or the version the
      * session is at), a new file beside the source (`mark` names why) or in the person's own files
      * (`mine`: what the button pressed said), or a new version and then
-     * every earlier one deleted (`replace`, once confirmed).
+     * every earlier one deleted (`replace`, once confirmed; `counted` as its question had it).
      */
     const save = useCallback(
         async (
@@ -907,7 +909,12 @@ export function ImageEditor({
                       asCopy?: boolean;
                       mine?: boolean;
                   }
-                | { mode: 'replace'; mark: 'redacted' | 'no-location'; onTopOf?: string }
+                | {
+                      mode: 'replace';
+                      mark: 'redacted' | 'no-location';
+                      onTopOf?: string;
+                      counted: number | null;
+                  }
             ) & { edit: Edit; begun?: boolean },
         ) => {
             const current = opened;
@@ -1037,17 +1044,14 @@ export function ImageEditor({
                 const purged = result.versionId
                     ? await purgeEarlierVersions(
                           {
-                              versionsNow: (file) => clientFor(file.workspaceId).versionsNow(file),
-                              discardVersion: (file, versionId, whileCurrent) =>
-                                  clientFor(file.workspaceId).discardVersion(
-                                      file,
-                                      versionId,
-                                      whileCurrent,
-                                  ),
+                              historyNow: (file) => clientFor(file.workspaceId).historyNow(file),
+                              discardHistory: (file, ...asked) =>
+                                  clientFor(file.workspaceId).discardHistory(file, ...asked),
                               admitQueued: placeTakesWrites,
                           },
                           listed,
                           result.versionId,
+                          how.counted,
                           stands,
                       ).catch(() => null)
                     : null;
@@ -1060,7 +1064,9 @@ export function ImageEditor({
                     const words =
                         purged?.status === 'unsupported'
                             ? imageEditorWords.purgeUnsupported
-                            : imageEditorWords.purgeLeft;
+                            : purged?.status === 'not-yours' || purged?.status === 'unknown'
+                              ? imageEditorWords.purgeNotYours
+                              : imageEditorWords.purgeLeft;
                     tell({ status: words, purgeNote: words });
                 }
             } catch (error) {
@@ -1143,6 +1149,8 @@ export function ImageEditor({
                         apart && startedFrom
                             ? [{ id: startedFrom, mayDelete: false }]
                             : orUnknown(clientFor(file.workspaceId).versionsNow(file)),
+                        // What Replace and delete may delete: the versions there as it is asked, none since.
+                        apart ? null : orUnknown(clientFor(file.workspaceId).historyNow(file)),
                     ]),
                 )
                 .catch((refusal: unknown) => ({ refusal }));
@@ -1156,14 +1164,15 @@ export function ImageEditor({
                 void queryClient.refetchQueries({ queryKey: sessionKeys.user });
                 return;
             }
-            const [who, listed] = told ?? [null, null];
+            const [who, listed, history] = told ?? [null, null, null];
             const decided = plan(behind(known.current, listed, onTopOf ?? startedFrom), who);
             const mayReplace = !apart && mayReplaceOriginal(listed);
             const next = nextStep(decided, retry?.attempt ?? null, mayReplace);
             if (next.do === 'save') return go(decided);
             askingNow.current = true;
             endSaving(false);
-            const asked = { reason: next.reason, onTopOf, edit, who, mayReplace };
+            const counted = history?.versionChanges ?? null;
+            const asked = { reason: next.reason, onTopOf, edit, who, mayReplace, counted };
             if (next.do === 'confirm') setConfirming(asked);
             else setQuestion(asked);
         },
@@ -1869,6 +1878,7 @@ export function ImageEditor({
                                     mode: 'replace',
                                     mark,
                                     onTopOf: confirming.onTopOf,
+                                    counted: confirming.counted,
                                     edit: confirming.edit,
                                 });
                             }}
@@ -1985,4 +1995,6 @@ type Asked = {
     edit: Edit;
     who: WhoCanOpen | null;
     mayReplace: boolean;
+    /* The file's changes as it was asked (`historyNow`); null where they couldn't be told. */
+    counted: number | null;
 };

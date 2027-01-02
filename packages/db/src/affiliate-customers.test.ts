@@ -70,7 +70,10 @@ test('an affiliate with a customer has been used, for as long as that customerâ€
     expect(await growth.hasBooks(ada.id)).toBe(true);
     // Not somebody who signed up through them: nothing is offered for it at a later checkout.
     expect(await growth.findAffiliateForCustomer(userId)).toBeNull();
-    expect(await growth.affiliateStats(ada.id)).toMatchObject({ signups: 0, orders: 0 });
+    // For an operator they came through Ada all the same, once, however they came.
+    expect(await growth.affiliateStats(ada.id)).toMatchObject({ signups: 1, orders: 0 });
+    await growth.attributeSignup({ userId, code: 'ada' });
+    expect(await growth.affiliateStats(ada.id)).toMatchObject({ signups: 1 });
     await db.delete(users).where(eq(users.id, userId));
     expect(await db.$count(affiliateCustomers)).toBe(0);
     expect(await growth.hasBooks(ada.id)).toBe(false);

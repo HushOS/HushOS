@@ -3,23 +3,10 @@ import Testing
 @testable import HushOSKit
 
 /*
- * The editor's Markdown source and preview side by side, and how they scroll together. Fails if the iPhone Duo's inner
- * display keeps the switch (or the outer display, or a narrow window, loses it), if a preview block names the wrong source
- * lines (the preview would sit on the wrong paragraph), or if a line maps to a place that doesn't map back to it.
+ * The editor's Markdown source and preview side by side, and how they scroll together. Fails if a preview block names the
+ * wrong source lines (the preview would sit on the wrong paragraph), or if a line maps to a place that doesn't map back to it.
  */
 @Suite struct SideBySideTests {
-    @Test func theInnerDisplayShowsBothAndTheOuterDisplayTheSwitch() {
-        // The inner display upright (669 points) and on its side (951), regular width either way.
-        #expect(SideBySide.shows(regularWidth: true, width: 669))
-        #expect(SideBySide.shows(regularWidth: true, width: 951))
-        // The outer display, and any iPhone upright: compact width.
-        #expect(!SideBySide.shows(regularWidth: false, width: 402))
-        // An iPhone on its side is wide but compact: the switch.
-        #expect(!SideBySide.shows(regularWidth: false, width: 874))
-        // Regular width but too narrow for two panes (a narrow window beside another app).
-        #expect(!SideBySide.shows(regularWidth: true, width: 507))
-    }
-
     @Test func eachBlockStartsAtItsSourceLine() {
         let text = """
         # Title

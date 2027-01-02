@@ -172,6 +172,99 @@ test('who can’t be told holds nothing up, and nothing is agreed', async () => 
     expect(moved).not.toHaveBeenCalled();
 });
 
+const anna: Seer = {
+    kind: 'person',
+    contact: null,
+    email: 'anna@example.com',
+    who: 'person:anna',
+    shares: ['s2'],
+};
+const link: Seer = { kind: 'link', who: 'link:l1', shares: [] };
+
+test.each([
+    ['a person', [sam], [sam, anna], /Sam and anna@example.com will see/],
+    ['anybody, where nobody could', [], [link], /Anyone with the link will see/],
+])('%s let in since: named, and nothing moves until Move is pressed again', async (...at) => {
+    const [, before, now, named] = at;
+    seersOf.mockReset().mockResolvedValueOnce(before).mockResolvedValue(now);
+    const user = show();
+    await toTrips(user);
+    await waitFor(() => expect(button()).toBeEnabled());
+    expect(screen.queryByText(named)).toBeNull();
+    await user.click(button());
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Who can see this folder has just changed. Check it and try again.',
+    );
+    expect(screen.getByText(named)).toBeVisible();
+    expect(move).not.toHaveBeenCalled();
+    expect(moved).not.toHaveBeenCalled();
+    await user.click(button());
+    await waitFor(() => expect(moved).toHaveBeenCalledWith([], SAID, now));
+    expect(move).toHaveBeenCalledTimes(1);
+});
+
+test('another link made since stops it too, though the names stay as they are', async () => {
+    const both: Seer[] = [link, { ...link, who: 'link:l2' }];
+    seersOf.mockReset().mockResolvedValueOnce([link]).mockResolvedValue(both);
+    const user = show();
+    await toTrips(user);
+    await screen.findByText(/Anyone with the link will see/);
+    await user.click(button());
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+        'There’s a new link to this folder. Try again to move it anyway.',
+    );
+    expect(move).not.toHaveBeenCalled();
+    expect(moved).not.toHaveBeenCalled();
+    await user.click(button());
+    await waitFor(() => expect(moved).toHaveBeenCalledWith([], SAID, both));
+    expect(move).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+    ['somebody', [sam, anna], [{ ...sam, shares: ['s9'] }], /Sam and anna@example.com will see/],
+    ['a link', [link], [], /Anyone with the link will see/],
+])('%s gone since stops nothing, and the yes is for what there is now', async (...at) => {
+    const [, before, now, named] = at;
+    seersOf.mockReset().mockResolvedValueOnce(before).mockResolvedValue(now);
+    const user = show();
+    await toTrips(user);
+    await screen.findByText(named);
+    await user.click(button());
+    await waitFor(() => expect(move).toHaveBeenCalledTimes(1));
+    if (now.length) await waitFor(() => expect(moved).toHaveBeenCalledWith([], SAID, now));
+    else expect(moved).not.toHaveBeenCalled();
+});
+
+test('names that can’t be confirmed at the press move nothing', async () => {
+    seersOf.mockReset().mockResolvedValueOnce([sam]).mockRejectedValue(new Error('Can’t be told.'));
+    const user = show();
+    await toTrips(user);
+    await screen.findByText(/Sam will see/);
+    await user.click(button());
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Couldn’t check who can open Trips. Try again in a moment.',
+    );
+    expect(move).not.toHaveBeenCalled();
+});
+
+test('a record that gave no answer at first is asked for again at the press', async () => {
+    said.mockReset().mockRejectedValueOnce(new Error('Open Drive first.')).mockResolvedValue(SAID);
+    const user = show();
+    await toTrips(user);
+    await waitFor(() => expect(button()).toBeEnabled());
+    expect(seersOf).not.toHaveBeenCalled();
+    await user.click(button());
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Check who can see this folder and try again.',
+    );
+    expect(
+        screen.getByText('Maya’s iPhone backs up here. Sam will see its photos, and new ones.'),
+    ).toBeVisible();
+    expect(move).not.toHaveBeenCalled();
+    await user.click(button());
+    await waitFor(() => expect(moved).toHaveBeenCalledWith([], SAID, [sam]));
+});
+
 test('a move that stopped partway is no yes for the folders that stayed', async () => {
     move.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Offline.'));
     const user = show([winter, summer]);

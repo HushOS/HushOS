@@ -101,6 +101,12 @@ test('an upload that does not fit offers the ways out, and emptying the trash fi
     const empty = dialog(page).getByRole('button', { name: /^Empty trash/ });
     await expect(empty).toContainText('Frees');
     await empty.click();
+    // It asks first, and Cancel leaves the ways out as they were.
+    const question = page.getByRole('alertdialog');
+    await question.getByRole('button', { name: 'Cancel' }).click();
+    await expect(empty).toContainText('Frees');
+    await empty.click();
+    await question.getByRole('button', { name: 'Empty Trash' }).click();
     // The trash is gone and the refused upload goes again, this time through.
     await expect(page.getByText('Trash emptied')).toBeVisible({ timeout: 60_000 });
     await expect(row(page, 'big plan.txt')).toBeVisible({ timeout: 60_000 });

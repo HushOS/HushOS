@@ -124,7 +124,7 @@ Finder loads only a signed extension. See `apps/macos/AGENTS.md`.
 | `bun run dev`       | Run the app and the worker with live reload              |
 | `bun run build`     | Build the production app                                 |
 | `bun run start`     | Run the built app on Bun                                 |
-| `bun run verify`    | What a change needs before a push (see Tests)            |
+| `bun run verify`    | The tests a change reaches, here (see Tests)             |
 | `bun run check`     | Lint, format check and typecheck                         |
 | `bun run typecheck` | Typecheck the root and every package                     |
 | `bun run lint`      | Lint with Oxlint, failing on warnings                    |
@@ -583,7 +583,7 @@ Tests are required where a mistake costs money or data: billing, crypto, and tra
 ### Database tests
 
 - They run against throwaway databases: `DATABASE_URL`'s name with `_test_<package>` appended. Set `TEST_DATABASE_URL` (in the shell or `.env`) to start from another name.
-- The tests of the copies to the replica (`packages/drive/src/replicate.store.test.ts`) also need the local Garage (`bun run infra:up`). They make two buckets of their own there and remove them.
+- The tests of the copies to the replica (`packages/drive/src/replicate*.store.test.ts`) also need the local Garage (`bun run infra:up`). They make two buckets of their own there and remove them.
 - `packages/db/test/global-setup.ts` creates and migrates that database on each run, then copies it once for each worker, because files run side by side. The copies' names carry the run and the worker (`<name>_test_db` + `r4k2zqw1`), and are dropped when the run ends, or by the next one if it was killed.
 - A test may assume nobody else is in its database, but not on its server: filter `pg_locks` and `pg_stat_activity` by the current database, and give roles random names.
 - `resetDatabase` empties the app's tables; most files call it before every test. The development database is never touched.
@@ -605,6 +605,8 @@ docker compose exec -T db psql -U hushos -d postgres -c "create database hushos_
 Drop it and its `_test_*` databases when you remove the worktree.
 
 ### Before you submit
+
+Run `bun run format`, `bun run check` and the tests of what you changed. GitHub runs the suites the change can reach once the pull request is no draft. For work that can't be pushed yet, `verify` runs them here:
 
 ```sh
 bun run infra:up   # Postgres, Mailpit and Garage, if they are not running
@@ -665,6 +667,8 @@ Traces of failures land in `test-results/`. Open one with:
 bunx playwright show-trace <trace.zip>
 ```
 
+It holds the page before and after every step, its requests and its console. It has no film of the page between steps: making one took up to a third of the suite's time. Beside it is a picture of each open page as the test failed.
+
 ### WebKit
 
 WebKit is the engine behind Safari.
@@ -678,18 +682,19 @@ bun run e2e -- --project=webkit
 
 ### On every pull request and push to `main`
 
+- A draft pull request runs nothing. Marking it ready starts the run, and every push after that starts another, so push finished work.
 - `bun run check` (lint, format and typecheck) and `bun run build`, each in its own job.
 - `bun run test` in six jobs side by side (web, the web app's database tests, crypto, db, drive, the rest), each with its own Postgres. A job that ran no test fails.
 - The Chromium suite (projects `chromium` and `mobile`), with families on, against that one production build (`bun run start`, web and jobs worker), and two small jobs: a server with families off, and one that sells plans, with a stand-in for Polar. A test skipped in every job fails `Every browser test ran`.
 - The Chromium suite is split into ten shards by measured time: `scripts/e2e-shard.ts` reads `e2e/durations.json` (see [e2e/README.md](e2e/README.md#shards)).
 - A pull request that touches only Markdown, `docs/`, the phone apps (`apps/ios/`, `apps/android/`) or the release workflows and scripts runs lint, format and typecheck, and for a change that reaches the Android app its own job (`Android`): no web unit tests, build or browser suites. Deleting or renaming a doc still runs the unit tests (the roadmap's links are checked). MDX pages and `DESIGN.md` render in the app, so they do not count. A push to `main` runs every suite except one a pull request run already passed on the same files and parent. `Android` runs again there whenever the change reaches the app, since its caches are saved from `main`.
-- The push relay's image is built on a pull request only when `crates/hushos-push`, the Rust workspace's manifests or lockfile, the Rust toolchain, `.dockerignore` or `ci.yml` changes, or the pull request has the `full-ci` label. A push to `main` builds and publishes it.
+- The push relay's image is built on a pull request only when `crates/hushos-push`, the Rust workspace's manifests or lockfile, the Rust toolchain, `.dockerignore` or `ci.yml` changes, or the pull request has the `full-ci` label. A push to `main` builds it too, and publishes it once the Rust tests have passed.
 - `full-ci` runs every suite and builds the images, whatever a pull request touches, except that `Android` runs only where the change can reach it, as on `main`. The Mac suites have labels of their own (below).
 - The label can come with the pull request or later. CI's first job reads the labels, and `again.yml` starts the run again if it read them before this one was there. That run tests the merge it tested before: update the branch to test against today's `main`.
 - A push to `main` stops the older runs on `main` that are still testing, since it contains their commits: they publish nothing more and don't deploy. The oldest of them goes on, as does a run that has begun to move `latest`, and a release's own. If the newest run fails, its commit doesn't deploy until it is run again or fixed.
 - Jobs install packages with `bun scripts/ci-install.ts`, which tries `bun install --frozen-lockfile` again when a download stalls. Use it in a new job too.
 - `bun scripts/ci-images.ts <services>` does the same for the images `docker compose up` needs: only their download is tried again.
-- A few tests that take a minute or more check less there, and run at their full size every night on `main` (`long-tests.yml`): 2,000 kept moves rather than 450, and a 5 GiB zip read whole rather than its first 64 MiB. A pull request that touches the web's zip code reads it whole too. A failing night opens the issue "Long tests failed on main". Here: `LONG_TESTS=1 bunx vitest run <file>`.
+- A few tests that take a minute or more check less there, and run at their full size every night on `main` (`long-tests.yml`): 2,000 kept moves rather than 450, 200 rounds of a family's simultaneous writes rather than 40, and a 5 GiB zip read whole rather than its first 64 MiB. A pull request that touches the web's zip code reads it whole too. A failing night opens the issue "Long tests failed on main". Here: `LONG_TESTS=1 bunx vitest run <file>`.
 - `CI ok` passes when every job that ran passed. It is the one check to require. No job in CI needs a Mac.
 
 ### Images and deploys
@@ -703,18 +708,25 @@ bun run e2e -- --project=webkit
 GitHub is short of Macs. It cancels a job none took after about a quarter of an hour, and marks the run failed. So the two suites that need one are workflows of their own, HushOSKit and WebKit, and neither pull requests nor deploys wait for them.
 
 - `again.yml` starts a run again when no Mac came for it, and only then: a job that began is never started again. After 48 tries (twelve hours) the commit gets a grey `HushOSKit not run` or `WebKit not run`, and the run ends without its Mac jobs.
-- Before a merge, run them on your own Mac when the change reaches them: HushOSKit as in `apps/ios/AGENTS.md` (Testing), WebKit as [above](#webkit).
+- Before a merge, run the tests the change reaches on your own Mac: HushOSKit's as in `apps/ios/AGENTS.md` (Testing), WebKit's as [above](#webkit).
 - Before a release, both must be green on the commit being released ([docs/release](docs/release/README.md#each-release)).
 
-`.github/workflows/kit.yml` compiles and tests HushOSKit on a Mac. Beside it, in a job of its own, it compiles the iPhone app and the Mac app, unsigned and without tests, so a build of either on your own Mac isn’t needed before a merge.
+`.github/workflows/kit.yml` compiles and tests HushOSKit on two Macs that share its tests. Beside them it compiles the iPhone app and the Mac app, each on a Mac of its own, unsigned and without tests, so a build of either on your own Mac isn’t needed before a merge. That is four Macs, of the five GitHub gives the repository at a time.
 
 - It runs on `main` when a push can change the outcome, for the newest such commit: an older run still waiting for a Mac gives way.
-- It also runs by hand (Actions, HushOSKit, Run workflow, with an optional ref), and on a pull request labelled `mac`.
+- It also runs by hand (Actions, HushOSKit, Run workflow, with an optional ref), and on a pull request labelled `mac` that is no draft.
+- Each Mac runs several test processes side by side. The step `Test HushOSKit` lists them: a test belongs to the first whose pattern finds its name, and the last takes all that are left, so a new suite runs without being listed.
+- On `main` and on pull requests, HushOSKit is compiled on top of what `main` compiled last (`apps/ios/scripts/kit-build.sh`), and from nothing when that doesn't fit, unpack or compile. No such build goes back more than a day: every day but Sunday, if there was a change, a run on `main` compiles from nothing for the next ones. Only `main` keeps one, after its tests passed. Releases read none.
+- HushOSKit is tested on the Rust core the Mac app's job built and kept, without the last, slow step of a release build. Every Sunday, and when run by hand, it is tested on the core as a release builds it, which takes about ten minutes more.
+- How long each Mac takes, about:
+    - An app: four to eight minutes, and ten when the Rust core has to be built.
+    - HushOSKit after a small change: seven to ten minutes. After one that has most of it compiled again, and in the daily run: 10 to 13.
+    - HushOSKit after a change to the crates, after a new Xcode or Rust, or once GitHub has dropped the caches: 13 to 18.
 - A failure on `main` opens or updates a `HushOSKit failed on main` issue.
 - On a pull request from a branch of this repository it keeps the simulator app for three days, among the run's artifacts, and `ci.yml` does the same with the Android debug app (arm64). Each is named after the pull request's head commit, and built from it merged with its base.
 
-- `.github/workflows/webkit.yml` builds on macOS and runs the suite in seven shards, split the same way.
-- It runs every night against `main`, by hand (Actions, WebKit, Run workflow, with an optional ref), and on a pull request labelled `webkit`. `full-ci` doesn't start it.
+- `.github/workflows/webkit.yml` builds on macOS and runs the suite in five shards, split the same way: GitHub gives us five Macs at a time.
+- It runs every night against `main`, by hand (Actions, WebKit, Run workflow, with an optional ref), and on a pull request labelled `webkit` that is no draft. `full-ci` doesn't start it.
 - Add `webkit` to a change to on-device storage, device keys or the file viewer, where WebKit has differed.
 - A failed nightly or manual run on `main` opens or updates a `WebKit failed on main` issue.
 - Linux has only WebKitGTK, which behaves unlike Safari, so it runs on macOS.
@@ -815,7 +827,8 @@ A crash lands in `crates/hushos-core/fuzz/artifacts/<target>/` or `packages/cryp
 - Crash and diverging inputs are uploaded as artifacts. A failing night, or one cut off by its time limit, opens a draft security advisory, "Nightly fuzzing failed on main", seen only by maintainers (or adds the night to the open draft). Triage it there; a public issue only once the cause is known not to be a vulnerability.
 - The `Rust core tests` job in `ci.yml` runs what `cargo test -p hushos-core` does when `crates/`, the Cargo files or `packages/crypto` change, on two machines: the core's unit tests, and everything else. The second also lints and tests `hushos-client`, and checks that it compiles for a browser.
 - The HushOSKit workflow tests the kit and compiles the Mac app on a Mac ([Suites that need a Mac](#suites-that-need-a-mac)). Nothing on GitHub runs the suite in an iPhone simulator, so run that by hand (`apps/ios/AGENTS.md`, Testing).
-- `Android` is four jobs side by side, one that builds the debug app and three that share its unit tests (the families' packages, the foreign traits' task, and all others: `-PtestPart` in `app/build.gradle.kts`), when `apps/android`, the crates, its tokens or the fixtures its tests read change. The build has one ABI, isn't shrunk, and no emulator runs, so the device tests are only compiled (`apps/android/AGENTS.md`, Testing).
+- `Android` is five jobs side by side, one that builds the debug app and four that share its unit tests (the families' packages, all others, and the foreign traits in two halves: `-PtestPart` in `app/build.gradle.kts`), when `apps/android`, the crates, its tokens or the fixtures its tests read change. The build has one ABI, isn't shrunk, and no emulator runs, so the device tests are only compiled (`apps/android/AGENTS.md`, Testing).
+    - Each of the four shares its classes between three or four JVMs by the seconds in `apps/android/app/test-seconds.json`. A class it doesn't list runs all the same. After adding or splitting a large one, refresh the file with `scripts/android-seconds.ts`, from a CI run of the new tree. Its header says how.
 
 ## Component playground
 
@@ -872,6 +885,7 @@ To move to a new release:
 
 `patches/` holds changes to installed packages. `patchedDependencies` in the root `package.json` names the exact version each one is for, and `bun install` applies it. When you upgrade one of these packages, make the patch again for the new version (`bun patch <package>`, edit, `bun patch --commit`): a patch for another version isn't applied, and `bun install` only warns ("no longer applies").
 
+- `uniffi_core`, a Rust crate, is changed in a folder of its own: `crates/uniffi-core-patched/PATCH.md`.
 - `fflate`: its inflater refuses the deflate data zlib refuses (`docs/file-tools-design.md`, "fflate is patched"). The `member-stored.tar.gz` and `member-tables.tar.gz` tests fail without it.
 
 ## Releasing

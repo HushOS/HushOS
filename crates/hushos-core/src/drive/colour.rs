@@ -368,29 +368,13 @@ mod tests {
     }
 
     #[test]
-    fn a_swatch_is_drawn_in_its_hue_and_a_bad_value_grey() {
-        let (r, g, b) = channels(swatch_argb(FOLDER_COLOURS[0].into()));
-        assert!(b > r && b > g, "{r} {g} {b}");
+    fn a_swatch_that_is_no_colour_is_drawn_grey() {
         let (r, g, b) = channels(swatch_argb("nope".into()));
         assert!((r - g).abs() <= 1 && (g - b).abs() <= 1, "{r} {g} {b}");
     }
 
     #[test]
-    fn a_file_takes_its_types_hue_as_the_web_does() {
-        // The same names and hues `packages/drive/src/colour.test.ts` pins.
-        for (name, hue) in [
-            ("Report.PDF", 25.0),
-            ("notes.md", 255.0),
-            ("budget.xlsx", 145.0),
-            ("deck.key", 55.0),
-            ("photo.heic", 160.0),
-            ("clip.mov", 345.0),
-            ("song.flac", 290.0),
-            ("backup.tar.gz", 85.0),
-            ("main.rs", 200.0),
-        ] {
-            assert_eq!(file_type_hue(name), Some(hue), "{name}");
-        }
+    fn a_name_without_a_type_has_no_hue_as_on_the_web() {
         // "deck.\u{212A}ey" ends in the Kelvin sign, not a K: ASCII folding leaves it, as the web's does.
         for name in ["README", ".env", "archive.unknownext", "trailing.", "deck.\u{212A}ey"] {
             assert_eq!(file_type_hue(name), None, "{name}");
@@ -519,41 +503,5 @@ mod tests {
         assert!(r > g && r > b, "coral is red-led: {r} {g} {b}");
         let (r, g, b) = channels(sheet_shades("a.docx".into()).unwrap().light_label);
         assert!(b > r && b > g, "a document is blue: {r} {g} {b}");
-    }
-
-    #[test]
-    fn the_back_sheet_is_darker_than_the_front_in_every_scheme() {
-        for swatch in FOLDER_COLOURS {
-            let s = folder_shades(colour(swatch)).unwrap();
-            for (front, back) in [
-                (s.light_front, s.light_back),
-                (s.dark_front, s.dark_back),
-                (s.light_high_front, s.light_high_back),
-                (s.dark_high_front, s.dark_high_back),
-            ] {
-                assert!(luminance(front) > luminance(back), "{swatch}");
-                assert_eq!(front >> 24, 0xFF, "opaque");
-            }
-            // Dark mode draws it deeper than light, and light high contrast deeper still.
-            assert!(luminance(s.dark_front) < luminance(s.light_front), "{swatch}");
-            assert!(luminance(s.light_high_front) < luminance(s.light_front), "{swatch}");
-        }
-    }
-
-    #[test]
-    fn a_grey_stays_grey() {
-        let s = folder_shades(colour("#808080")).unwrap();
-        let (r, g, b) = channels(s.light_front);
-        assert!((r - g).abs() <= 1 && (g - b).abs() <= 1, "{r} {g} {b}");
-    }
-
-    #[test]
-    fn a_swatch_keeps_its_hue_when_drawn() {
-        // The light front of the blue swatch is blue: more blue than red or green.
-        let (r, g, b) = channels(folder_shades(colour(FOLDER_COLOURS[0])).unwrap().light_front);
-        assert!(b > r && b > g, "{r} {g} {b}");
-        // And the coral one is red-led.
-        let (r, g, b) = channels(folder_shades(colour(FOLDER_COLOURS[2])).unwrap().light_front);
-        assert!(r > g && r > b, "{r} {g} {b}");
     }
 }

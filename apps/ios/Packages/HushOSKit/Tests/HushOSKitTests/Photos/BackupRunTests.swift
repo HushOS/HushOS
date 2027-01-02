@@ -389,8 +389,10 @@ extension OnFakeDrive {
             FakeDrive.current = server
             var files: [File] = []
             let folder = folder ?? server.a
+            // Before the listing: a pass may still be running, and what lands after it isn't in there.
+            let landed = server.nodes.values.filter { $0.parentId == folder && $0.currentVersion != nil && ![server.f, server.g].contains($0.id) }
             _ = try await other.listChildren(of: folder)
-            for node in server.nodes.values where node.parentId == folder && node.currentVersion != nil && ![server.f, server.g].contains(node.id) {
+            for node in landed {
                 let item = try #require(await other.item(node.id))
                 switch await other.ownPhoto(of: item)?.pair {
                 case .liveStill(let id): files.append(File(name: item.name, half: .picture, pair: id))

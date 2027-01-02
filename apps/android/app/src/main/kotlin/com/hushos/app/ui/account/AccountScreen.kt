@@ -186,6 +186,15 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit
             }
             model.clearRequest()
         }
+        // News of a family's stand-in: its page, by the same rule.
+        state.request?.let(com.hushos.app.data.platform.PushOpening::pageOf)?.let { group ->
+            val families = model.families
+            if (families.list == null) families.refreshFamilies()
+            showingPeople = false
+            page = Page.MAIN
+            com.hushos.app.ui.families.noticeLanding(families.list, group).groupId?.let { familyRoute = FamilyRoute.People(it).save() }
+            model.clearRequest()
+        }
         when (state.request) {
             // /app/trash: straight to Trash.
             "trash" -> land(Page.TRASH)

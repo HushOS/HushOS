@@ -14,6 +14,7 @@ import {
     lte,
     lt,
     ne,
+    not,
     notExists,
     notInArray,
     or,
@@ -22,7 +23,7 @@ import {
 } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { dropSentFiles, endAddLinks, holdsAddLinks } from './add-links-end';
-import { copyWhenRetired } from './retire-objects';
+import { copyWhenRetired, publishedWhenRetired } from './retire-objects';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
 import {
@@ -81,8 +82,19 @@ import {
 export { MAX_KEPT_BY_OTHERS } from './kept';
 import { insertObject } from './object-ids';
 import {
+    dropHashes,
+    isSigned,
+    keepBytes,
+    takeParts,
+    uploadedBytes,
+    type SentParts,
+} from './upload-parts';
+import { signedAndOver } from './unfinished-uploads';
+import {
     checkRecords,
     keepSignatures,
+    listVersionOf,
+    NeedsIdentityV3Error,
     recordSignature,
     signingIdentity,
     type CheckedRecord,
@@ -92,6 +104,7 @@ import {
 } from './record-signatures';
 import { heldObjectCondition } from './reports';
 import { settlingPool, storageFigures, type StorageFigures } from './pool';
+import { identityV3 } from '@hushos/env/identity-v3';
 import { versionsEnv } from '@hushos/env/versions';
 import { admit, noRoomToRestore, withRoom } from './version-space';
 import { driftOf } from './counted';
@@ -132,7 +145,7 @@ import {
     workspaces,
     workspaceDocuments,
 } from './schema';
-import type { UploadRefusal } from './schema/drive';
+import type { PartCheck, UploadRefusal } from './schema/drive';
 import { bytes, oneOf } from './schema/bytes';
 
 /*
@@ -2537,12 +2550,14 @@ async function retireUnreferenced(
             delete from ${driveObjects} where ${driveObjects.id} = any(${uuids(objectIds)})
               and not exists (select 1 from file_versions v
                               where v.object_id = ${driveObjects.id} and v.status <> 'purged')
-            returning id, workspace_id, object_key, status, replicated_at, copy_begun, ciphertext_size
+            returning id, workspace_id, object_key, status, damaged_at, replicated_at, copy_begun, ciphertext_size,
+                content_suite
         )
         insert into ${driveObjectDeletions}
-            (object_id, workspace_id, object_key, published, replicated, copy_begun, ciphertext_size, replica_days)
-        select id, workspace_id, object_key, status = 'ready', replicated_at is not null,
-            ${copyWhenRetired(sql`status`, sql`copy_begun`)}, ciphertext_size,
+            (object_id, workspace_id, object_key, published, replicated, copy_begun, ciphertext_size, content_suite,
+                replica_days)
+        select id, workspace_id, object_key, ${publishedWhenRetired}, replicated_at is not null,
+            ${copyWhenRetired(sql`status`, sql`copy_begun`)}, ciphertext_size, content_suite,
             ${byLimit.length ? sql`case when ${onlyThose} then ${LIMIT_UNDO_DAYS}::smallint end` : sql`null::smallint`}
         from gone
         on conflict do nothing
@@ -2557,6 +2572,8 @@ const LIMIT_UNDO_DAYS = 3;
 
 /* How long a refused upload with an audience waits for its uploader, from its first refusal. */
 export const KEPT_UPLOAD_HOURS = 72;
+/* And one in suite 4, with an audience or without: the worker may have finished it, and nobody have heard yet. */
+export const KEPT_SIGNED_HOURS = 7 * 24;
 /* The most one account may have waiting so, over every drive: past it the oldest go (dropOldestKept). */
 export const MAX_KEPT_UPLOAD_BYTES = 10n * 1024n * 1024n * 1024n;
 
@@ -2593,10 +2610,15 @@ export type UploadBegin = {
               editSession?: { id: string; amends: string | null } | null;
           };
     /* The content-key envelope and the writer's signature over the version statement. */
-    version: VersionInput;
+    version: Omit<VersionInput, 'signature'> & { signature: Buffer | null };
     /* The lattice halves the request brought, of what is signed in version 2. */
     halves?: RequestHalves;
-    /* Suites 2 and 3: the sizes are in the envelope, so the row carries only the declared object size. */
+    /*
+     * In suite 4: the hashes that come with the begin, and how the store is made to check the parts. The version's
+     * signature comes with them where they are all there are, and is null where they aren't (takeParts).
+     */
+    bytes?: { parts: SentParts['parts']; check: PartCheck };
+    /* Suites 2 to 4: the sizes are in the envelope, so the row carries only the declared object size. */
     object: {
         id: string;
         objectKey: string;
@@ -2818,6 +2840,14 @@ async function amendable(
 }
 
 /*
+ * The account's own row, for a write that names it as a version's signer: the database takes the lock then. After the
+ * drive's and before any upload's, as deleting the account takes them.
+ */
+export async function lockWriter(tx: Tx, userId: string) {
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('key share');
+}
+
+/*
  * The upload an earlier `beginUpload` of this very input made, still open: the answer to it was lost,
  * and the app asked again. Everything the first one stored is what this one says, or it isn't that
  * one: null, and the ids being taken refuses it as they do anyone's. Under the folder's lock, as the
@@ -2825,7 +2855,7 @@ async function amendable(
  */
 async function begunAlready(tx: Tx, input: UploadBegin) {
     const { node, version, object, moveOf } = input;
-    const [row] = await tx
+    const found = tx
         .select({
             id: driveUploads.id,
             node: driveNodes,
@@ -2842,13 +2872,18 @@ async function begunAlready(tx: Tx, input: UploadBegin) {
                 eq(driveUploads.workspaceId, input.workspaceId),
                 eq(driveUploads.versionId, version.id),
                 eq(driveUploads.status, 'open'),
-                // As of now, not the transaction's start: the folder's lock may have been waited for.
-                gt(driveUploads.expiresAt, sql`statement_timestamp()`),
                 eq(fileVersions.writtenBy, input.userId),
-                eq(fileVersions.signerId, input.userId),
+                // In suite 4 it is signed at its end: whether that was since, and what is sent now, is takeParts'.
+                input.bytes ? undefined : eq(fileVersions.signerId, input.userId),
             ),
         );
+    // One in suite 4 may be given more hashes just now, which takes its own lock and not the folder's (addParts).
+    const [row] = await (input.bytes ? found.for('update', { of: driveUploads }) : found);
     if (!row) return null;
+    // By the time it is now: a time in the query may be from before its lock was waited for.
+    const over = row.upload.expiresAt.getTime() <= Date.now();
+    // Out of time, one in suite 4 is still said to be that one; of the others the ids are only taken.
+    if (over && !input.bytes) return null;
     const keyEpoch = node.existing ? node.keyEpoch : node.envelopes.keyEpoch;
     const session = (node.existing && node.editSession) || null;
     const asked = {
@@ -2867,7 +2902,7 @@ async function begunAlready(tx: Tx, input: UploadBegin) {
         editSessionId: session?.id ?? null,
         amendsVersionId: session?.amends ?? null,
         contentKeyEnvelope: version.contentKeyEnvelope,
-        signature: version.signature,
+        signature: input.bytes ? null : version.signature,
         name: nameOfKey(version.keyId, keyEpoch),
         object: {
             id: object.id,
@@ -2903,7 +2938,7 @@ async function begunAlready(tx: Tx, input: UploadBegin) {
         editSessionId: row.upload.editSessionId,
         amendsVersionId: row.upload.amendsVersionId,
         contentKeyEnvelope: row.version.contentKeyEnvelope,
-        signature: row.version.signature,
+        signature: input.bytes ? null : row.version.signature,
         name: { keyId: row.version.keyId, keyEpoch: row.version.keyEpoch },
         object: {
             id: row.object.id,
@@ -2923,7 +2958,9 @@ async function begunAlready(tx: Tx, input: UploadBegin) {
         ],
         moveChangeSeq: row.upload.moveChangeSeq,
     };
-    return isDeepStrictEqual(asked, made) ? row.id : null;
+    return isDeepStrictEqual(asked, made)
+        ? { id: row.id, over, partCheck: row.upload.partCheck }
+        : null;
 }
 
 export async function beginUpload(input: UploadBegin) {
@@ -2931,10 +2968,60 @@ export async function beginUpload(input: UploadBegin) {
 }
 
 async function beginUploadOnce(input: UploadBegin) {
+    const signed = input.object.contentSuite === SIGNED_CONTENT_SUITE;
+    if (signed !== (input.bytes !== undefined))
+        throw new Error('Only an upload in suite 4 has its hashes sent.');
     return transactionKeeping(['ok'], async (tx) => {
+        /* What comes with a begin in suite 4 beside the file itself: all of it is taken, or nothing is begun. */
+        const taking = async (id: string, partCheck: PartCheck | null) => {
+            if (!input.bytes) return null;
+            const { workspaceId, node, version, object, halves, moveOf } = input;
+            const upload = {
+                id,
+                workspaceId,
+                nodeId: node.id,
+                versionId: version.id,
+                objectId: object.id,
+            };
+            const { chunkCount, ciphertextSize, contentNonce } = object;
+            const taken = await takeParts(
+                tx,
+                {
+                    ...upload,
+                    chunkCount,
+                    ciphertextSize,
+                    contentNonce,
+                    partCheck,
+                    from: moveOf ?? null,
+                },
+                input.userId,
+                { parts: input.bytes.parts, signature: version.signature, halves },
+            );
+            return taken.status === 'ok' ? null : taken;
+        };
+        /* The one that was begun by this very request before (begunAlready). */
+        const goingOn = async ({
+            id,
+            over,
+            partCheck,
+        }: {
+            id: string;
+            over: boolean;
+            partCheck: PartCheck | null;
+        }) => {
+            if (over) return { status: 'expired' as const };
+            return (
+                (await taking(id, partCheck)) ?? {
+                    status: 'ok' as const,
+                    uploadId: id,
+                    again: true as const,
+                }
+            );
+        };
         // Whether they may write there is asked below, of the very folder or file (`standing`), and
         // answered, not thrown: the caller has an upload open at the store to let go of.
         await lockWorkspace(tx, input.workspaceId);
+        if (signed) await lockWriter(tx, input.userId);
         let keyEpoch: number;
         let expectedVersionId: string | null = null;
         /* Where it lands, and the share it is written through (null: a member). */
@@ -2952,7 +3039,7 @@ async function beginUploadOnce(input: UploadBegin) {
             if (refused) return { status: refused };
             place = { chain, shareId };
             const again = await begunAlready(tx, input);
-            if (again) return { status: 'ok' as const, uploadId: again, again: true };
+            if (again) return goingOn(again);
             // An editor's save (held to a folder) finds a trashed file, or one in a trashed folder,
             // gone from where it looked: stale, so it offers the moved-or-deleted choices. Naming
             // no current version, as completion does for a file gone from its folder.
@@ -3018,7 +3105,7 @@ async function beginUploadOnce(input: UploadBegin) {
             if (refused) return { status: refused };
             place = { chain: parent, shareId };
             const again = await begunAlready(tx, input);
-            if (again) return { status: 'ok' as const, uploadId: again, again: true };
+            if (again) return goingOn(again);
             if (parent.trashed) return { status: 'parent-trashed' as const };
             if (await underUnrotatedParent(tx, input.workspaceId, parent))
                 return { status: 'rotating' as const };
@@ -3037,25 +3124,36 @@ async function beginUploadOnce(input: UploadBegin) {
             if (!input.audience.equals(audienceDigest(audience)))
                 return { status: 'audience-changed' as const, audience };
         }
-        const records = [
-            versionSigned({
-                workspaceId: input.workspaceId,
-                nodeId: input.node.id,
-                versionId: input.version.id,
-                objectId: input.object.id,
-                contentSuite: input.object.contentSuite,
-                contentRoot: null, // no upload in suite 4 is taken yet
-                contentKeyEnvelope: input.version.contentKeyEnvelope,
-                signature: input.version.signature,
-            }),
-        ];
+        const records: SentRecord[] = [];
         if (!input.node.existing)
             records.push(
                 metadataSigned(input.workspaceId, input.node.id, 'file', 1, input.node.envelopes),
             );
-        const [versionRecord, name] =
-            (await checkRecords(tx, input.userId, records, input.halves)) ?? [];
-        if (!versionRecord) return { status: 'bad-signature' as const };
+        // Only version 3 keys sign the bytes: said now and not once they are all sent.
+        if (signed) {
+            if ((await listVersionOf(tx, input.userId)) === 1) throw new NeedsIdentityV3Error();
+        } else {
+            // And with it on, an account that has them begins nothing without: only what it had begun goes on, above.
+            if (identityV3.files && (await listVersionOf(tx, input.userId)) === 2)
+                return { status: 'unsupported' as const };
+            if (!input.version.signature) return { status: 'bad-signature' as const };
+            records.push(
+                versionSigned({
+                    workspaceId: input.workspaceId,
+                    nodeId: input.node.id,
+                    versionId: input.version.id,
+                    objectId: input.object.id,
+                    contentSuite: input.object.contentSuite,
+                    contentRoot: null,
+                    contentKeyEnvelope: input.version.contentKeyEnvelope,
+                    signature: input.version.signature,
+                }),
+            );
+        }
+        const checked = await checkRecords(tx, input.userId, records, input.halves);
+        if (!checked) return { status: 'bad-signature' as const };
+        const versionRecord = signed ? undefined : checked.at(-1);
+        const name = input.node.existing ? undefined : checked[0];
         let move: MoveRecord | null = null;
         if (input.moveOf) {
             const source = await moveSourceAtBegin(tx, { ...input, moveOf: input.moveOf });
@@ -3087,10 +3185,9 @@ async function beginUploadOnce(input: UploadBegin) {
             if (admitted.status !== 'ok') return admitted;
         }
         await adjustStorage(tx, input.workspaceId, 0n, reserve);
-        const [versionSignature, metadataSignature] = await keepSignatures(
-            tx,
-            name ? [versionRecord, name] : [versionRecord],
-        );
+        const kept = await keepSignatures(tx, checked);
+        const versionSignature = (versionRecord && kept.at(-1)) ?? null;
+        const metadataSignature = name && kept[0];
         if (!input.node.existing) {
             const [node] = await tx
                 .insert(driveNodes)
@@ -3134,7 +3231,7 @@ async function beginUploadOnce(input: UploadBegin) {
                 objectId: input.object.id,
                 contentKeyEnvelope: input.version.contentKeyEnvelope,
                 ...nameOfKey(input.version.keyId, keyEpoch),
-                signerId: input.userId,
+                signerId: versionSignature && input.userId,
                 signature: versionSignature,
                 // A move's copy may lose it again as it lands (settleMove).
                 writtenBy: input.userId,
@@ -3168,6 +3265,7 @@ async function beginUploadOnce(input: UploadBegin) {
                 status: 'open',
                 audience: input.audience ?? null,
                 begunBy: input.audience ? input.userId : null,
+                partCheck: input.bytes?.check ?? null,
                 ...(move && {
                     moveWorkspaceId: move.workspaceId,
                     moveNodeId: move.nodeId,
@@ -3182,7 +3280,13 @@ async function beginUploadOnce(input: UploadBegin) {
             .onConflictDoNothing()
             .returning({ id: driveUploads.id });
         if (!upload) return { status: 'moving' as const };
-        return { status: 'ok' as const, uploadId: upload.id, again: false };
+        return (
+            (await taking(upload.id, input.bytes?.check ?? null)) ?? {
+                status: 'ok' as const,
+                uploadId: upload.id,
+                again: false,
+            }
+        );
     });
 }
 
@@ -3196,7 +3300,7 @@ const NO_NAME = {
 };
 /* What an upload carried only until it ended. */
 const ENDED = { ...NO_NAME, audience: null, refusedFor: null, refusedAt: null };
-const uploadColumns = {
+export const uploadColumns = {
     id: driveUploads.id,
     workspaceId: driveUploads.workspaceId,
     nodeId: driveUploads.nodeId,
@@ -3225,6 +3329,9 @@ const uploadColumns = {
     refusedFor: driveUploads.refusedFor,
     refusedAt: driveUploads.refusedAt,
     objectKey: driveUploads.objectKey,
+    partCheck: driveUploads.partCheck,
+    contentSuite: driveObjects.contentSuite,
+    contentNonce: driveObjects.contentNonce,
     chunkSize: driveObjects.chunkSize,
     chunkCount: driveObjects.chunkCount,
     ciphertextSize: driveObjects.ciphertextSize,
@@ -3232,6 +3339,9 @@ const uploadColumns = {
 /* The object framing is null once the object row was retired (aborted uploads). */
 export type UploadRow = Omit<
     { [K in keyof typeof uploadColumns]: (typeof uploadColumns)[K]['_']['data'] },
+    | 'partCheck'
+    | 'contentSuite'
+    | 'contentNonce'
     | 'chunkSize'
     | 'chunkCount'
     | 'ciphertextSize'
@@ -3255,6 +3365,9 @@ export type UploadRow = Omit<
     audience: Buffer | null;
     refusedFor: UploadRefusal | null;
     refusedAt: Date | null;
+    partCheck: PartCheck | null;
+    contentSuite: number | null;
+    contentNonce: Buffer | null;
     chunkSize: number | null;
     chunkCount: number | null;
     ciphertextSize: bigint | null;
@@ -3269,6 +3382,27 @@ export async function getUpload(workspaceId: string, uploadId: string): Promise<
     return (row as UploadRow | undefined) ?? null;
 }
 
+/* Those of these uploads that there are, in any order. */
+export async function getUploads(workspaceId: string, uploadIds: string[]) {
+    const rows = await db
+        .select(uploadColumns)
+        .from(driveUploads)
+        .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
+        .where(and(eq(driveUploads.workspaceId, workspaceId), inArray(driveUploads.id, uploadIds)));
+    return rows as UploadRow[];
+}
+
+/*
+ * When an attempt to finish an upload begins, which is also what it is told from others by (finishCompleting): later than
+ * the one before it in any case, by the database's clock alone and as fine as it is read again.
+ */
+export const nextAttempt = sql`date_trunc('milliseconds', greatest(clock_timestamp(),
+    ${driveUploads.completingAt} + interval '1 millisecond'))`.mapWith(driveUploads.completingAt);
+
+/* `hours` from now, and never past `most` hours after the upload began, by the clock and not by when this began. */
+export const moreTime = ({ hours, most }: { hours: number; most: number }) =>
+    sql`least(clock_timestamp() + make_interval(hours => ${hours}), ${driveUploads.createdAt} + make_interval(hours => ${most}))`;
+
 /*
  * More time for an upload, for whoever began it: `hours` from now, never past `most` hours after it
  * began. How it stands then: null for one that is gone. One that isn't open any more
@@ -3281,7 +3415,7 @@ export async function extendUpload(
     workspaceId: string,
     uploadId: string,
     userId: string,
-    { hours, most }: { hours: number; most: number },
+    time: { hours: number; most: number },
 ) {
     return db.transaction(async (tx) => {
         // Under the workspace's lock, which ending a share or a membership takes too. The time is the
@@ -3293,9 +3427,7 @@ export async function extendUpload(
         if (may && !may.refused)
             await tx
                 .update(driveUploads)
-                .set({
-                    expiresAt: sql`least(clock_timestamp() + make_interval(hours => ${hours}), ${driveUploads.createdAt} + make_interval(hours => ${most}))`,
-                })
+                .set({ expiresAt: moreTime(time) })
                 .where(
                     and(
                         its,
@@ -3360,7 +3492,7 @@ export type CompletedName = {
  *
  * `name` is the file's name record sealed again now that all its bytes were read. Only whoever
  * began the upload may send one, and only the first request's counts: a repeat's is ignored, as
- * its parts are once the store has them. It is kept with the upload, so that the expiry job
+ * its parts are once the store has them. It is kept with the upload, so that the worker
  * publishes it as the route would, and looked at again when it is (nameToPublish).
  *
  * `audience`: who may open the folder, as the person has said yes to by now. Only whoever began the
@@ -3382,13 +3514,15 @@ export async function startCompleting(
 ) {
     return db.transaction(async (tx) => {
         if (writer) await requireStillWriter(tx, workspaceId, writer);
-        const [upload] = await tx
-            .select(uploadColumns)
+        const [read] = await tx
+            .select({ ...uploadColumns, nextAttempt })
             .from(driveUploads)
             .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
             .where(and(eq(driveUploads.id, uploadId), eq(driveUploads.workspaceId, workspaceId)))
             .for('update', { of: driveUploads });
-        if (!upload) return { status: 'not-found' as const };
+        if (!read) return { status: 'not-found' as const };
+        /* This attempt: asked again it is one of its own, which the expiry job leaves alone for its hour. */
+        const { nextAttempt: completingAt, ...upload } = read;
         const landed = upload.status === 'completed' ? await nodeOf(tx, upload.nodeId) : null;
         const chain = writer ? await walk(tx, upload.nodeId) : null;
         if (hadLanded(upload, chain, writer, audience))
@@ -3412,10 +3546,18 @@ export async function startCompleting(
             upload.status === 'conflicted' && audience !== undefined && upload.refusedAt !== null;
         if (upload.status === 'conflicted' && !again)
             return { status: 'conflicted' as const, upload };
-        if (upload.status !== 'completing' && upload.expiresAt.getTime() <= Date.now())
+        // In suite 4 the signature is the last thing to come, and nothing finishes without it. With it, the time
+        // running out ends nothing by itself: only that somebody lets go of it does.
+        const inFour = upload.contentSuite === SIGNED_CONTENT_SUITE;
+        const signed = !inFour || (await isSigned(tx, upload.versionId));
+        const goesOn =
+            upload.status === 'completing' || (upload.status === 'open' && inFour && signed);
+        if (!goesOn && upload.expiresAt.getTime() <= Date.now())
             return { status: 'expired' as const };
-        if (partCount !== undefined && partCount !== upload.chunkCount)
+        // In suite 4 the store is asked for the parts, and no list of them is taken.
+        if (partCount !== undefined && (inFour || partCount !== upload.chunkCount))
             return { status: 'parts-missing' as const };
+        if (!signed) return { status: 'signature-due' as const };
         if (upload.status === 'open') {
             let checked: CheckedRecord | undefined;
             if (name) {
@@ -3440,7 +3582,7 @@ export async function startCompleting(
                 .update(driveUploads)
                 .set({
                     status: 'completing',
-                    completingAt: new Date(),
+                    completingAt,
                     ...(name &&
                         nameSignature && {
                             nameVersion: name.metadataVersion,
@@ -3452,17 +3594,16 @@ export async function startCompleting(
                 })
                 .where(eq(driveUploads.id, uploadId));
         }
-        // Asked again: an attempt of its own, which the expiry job leaves alone for its hour.
         if (upload.status === 'completing')
             await tx
                 .update(driveUploads)
-                .set({ completingAt: new Date() })
+                .set({ completingAt })
                 .where(eq(driveUploads.id, uploadId));
         // Only once nothing above refused the request: a yes that came with a bad record is none.
         if (audience)
             await tx
                 .update(driveUploads)
-                .set({ audience, ...(again && { status: 'completing', completingAt: new Date() }) })
+                .set({ audience, ...(again && { status: 'completing', completingAt }) })
                 .where(eq(driveUploads.id, uploadId));
         // Fail early on a version race; the authoritative check runs again under the lock.
         const [node] = await tx
@@ -3478,7 +3619,11 @@ export async function startCompleting(
             node.keyEpoch !== upload.keyEpoch ||
             (!upload.newNode && node.currentVersionId !== upload.expectedVersionId) ||
             (upload.expectedParentId !== null && node.parentId !== upload.expectedParentId);
-        return { status: 'ok' as const, upload: upload as UploadRow, stale };
+        return {
+            status: 'ok' as const,
+            upload: { ...(upload as UploadRow), completingAt },
+            stale,
+        };
     });
 }
 
@@ -3488,13 +3633,16 @@ async function nodeOf(tx: Tx, nodeId: string) {
     return node ?? null;
 }
 
-/* Who began an upload: its version's signer, which nothing changes while the upload is live. */
-async function uploaderOf(tx: Tx, versionId: string) {
+/*
+ * Who began an upload: its version's signer, which nothing changes while the upload is live; or its writer, while a
+ * version in suite 4 isn't signed yet.
+ */
+export async function uploaderOf(tx: Tx, versionId: string) {
     const [version] = await tx
-        .select({ signerId: fileVersions.signerId })
+        .select({ signerId: fileVersions.signerId, writtenBy: fileVersions.writtenBy })
         .from(fileVersions)
         .where(eq(fileVersions.id, versionId));
-    return version?.signerId ?? null;
+    return version?.signerId ?? version?.writtenBy ?? null;
 }
 
 /*
@@ -3545,6 +3693,7 @@ async function releaseUpload(tx: Tx, upload: UploadRow, status: 'aborted' | 'com
         .update(driveUploads)
         .set({ status, reservedBytes: 0n, ...ENDED })
         .where(eq(driveUploads.id, upload.id));
+    await dropHashes(tx, [upload.id]);
     if (upload.objectId) await retireUnreferenced(tx, [upload.objectId]);
     if (upload.newNode) await dropUnseenNode(tx, upload.nodeId);
 }
@@ -3695,7 +3844,7 @@ async function sourceAsBegun(tx: Tx, row: UploadRow, move: MoveRecord, sourceThe
         .where(eq(workspaces.id, move.workspaceId));
     if (!space || space.deletedAt) return false;
     if (!(await holdsWorkspace(tx, move.by, move.workspaceId))) return false;
-    // And the destination still theirs: the expiry job completes with no writer, and must not
+    // And the destination still theirs: the worker completes with no writer, and must not
     // land the copy where its mover can no longer open it while deleting their original.
     if (!(await holdsWorkspace(tx, move.by, row.workspaceId))) return false;
     // Charged in full, the copy spends nothing of the source's: one pool or two, it may land.
@@ -3762,25 +3911,27 @@ async function settleMove(tx: Tx, { id: uploadId, versionId }: UploadRow, move: 
  * Step three of complete, under the workspace lock. `storedSize` is what the
  * store reports after the multipart upload finished; anything but the reserved
  * size aborts. A precondition that moved leaves the upload `conflicted` with
- * its bytes still reserved and its object in the store, for attach or abort.
+ * its bytes still reserved and its object in the store, for attach or abort: in
+ * suite 4 for a week from then, in the others until its time is over.
  *
  * A move (docs/families-shared-pool.md 3.8) also removes its source here, in the
  * same transaction as the copy's publish: deleted outright, never to the Trash,
  * so no commit leaves both counted or neither there. A source that changed is
  * `stale`: the copy is released, the source untouched.
  *
- * Whoever completes it, the route or the expiry job, it is the account that began the
+ * Whoever completes it, the route or the worker, it is the account that began the
  * upload which must still be able to write there: an editor whose share ended or
  * dropped to viewer, a family member who left or whom a manager paused, publishes
  * nothing and charges the folder's owner nothing.
  *
- * What is answered is asked of whoever is asking (`asker`, which the expiry job has
+ * What is answered is asked of whoever is asking (`asker`, which the worker has
  * none of), in the same transaction: someone who completes another's upload and lost
  * the folder while the store worked learns nothing of what became of it. `released`
  * says the upload was let go of here, its object queued for deletion.
  *
- * `attempt`, from the expiry job: when the upload began completing, as it was listed. What the store
- * answered since counts for that attempt alone, so in any other state nothing is done.
+ * `attempt`: when the upload began completing, as the worker took it (takeUnfinished), or as the route's own request set
+ * it where the store has nothing whole. What the store answered since counts for that attempt alone, so in any other
+ * state nothing is done; only, whoever asks is told of the file that another request has made of it.
  */
 export async function finishCompleting(
     workspaceId: string,
@@ -3824,6 +3975,7 @@ async function finishCompletingOnce(
         const row = upload as UploadRow;
         if (
             attempt &&
+            !(asker && row.status === 'completed') &&
             (row.status !== 'completing' || row.completingAt?.getTime() !== attempt.getTime())
         )
             return {
@@ -3832,7 +3984,9 @@ async function finishCompletingOnce(
             };
         const chain = await walk(tx, row.nodeId);
         const asks = asker ? await standing(tx, asker, chain) : null;
-        const settled = await settleCompletion(tx, row, chain, storedSize, move, sourceThere);
+        const settled = await settleCompletion(tx, row, chain, storedSize, move, sourceThere, {
+            fromWorker: !!attempt && !asker,
+        });
         const answer = () => {
             if (asks?.refused)
                 return settled.status === 'held' && asks.refused === 'held'
@@ -3857,6 +4011,7 @@ async function settleCompletion(
     storedSize: bigint | null,
     move: MoveRecord | null,
     sourceThere: boolean,
+    { fromWorker }: { fromWorker: boolean },
 ) {
     const { workspaceId, id: uploadId } = row;
     const released = async <T extends { status: string }>(answer: T) => {
@@ -3865,11 +4020,13 @@ async function settleCompletion(
     };
     // Kept for its uploader to finish with another yes, once the folder is back, or with new keys: its
     // bytes stay counted and its object stays at the store. The time runs from the first refusal.
+    const signedSuite = row.contentSuite === SIGNED_CONTENT_SUITE;
+    const keptHours = signedSuite ? KEPT_SIGNED_HOURS : KEPT_UPLOAD_HOURS;
     const kept = async <T extends { status: string }>(refusedFor: UploadRefusal, answer: T) => {
         const now = new Date();
         const keptUntil = row.refusedAt
             ? row.expiresAt
-            : new Date(now.getTime() + KEPT_UPLOAD_HOURS * 3600 * 1000);
+            : new Date(now.getTime() + keptHours * 3600 * 1000);
         await tx
             .update(driveUploads)
             .set({
@@ -3885,15 +4042,38 @@ async function settleCompletion(
         return { status: 'completed' as const, node: await nodeOf(tx, row.nodeId) };
     if (row.status !== 'completing' && row.status !== 'conflicted')
         return { status: 'not-completing' as const, uploadStatus: row.status };
-    // A deleted family folder takes nothing more (the expiry job reaches this without any
+    // A deleted family folder takes nothing more (the worker reaches this without any
     // route's check): the upload is released, its object retired, as for a purged node.
     const [space] = await tx
         .select({ deletedAt: workspaces.deletedAt })
         .from(workspaces)
         .where(eq(workspaces.id, workspaceId));
     if (space?.deletedAt) return released({ status: 'purged' as const });
+    // The worker found nothing whole at the store, for one of a phone's backup: whoever asked for its end was cut off, or
+    // the store was away. Its phone keeps what it sent and asks once more, which may be days later, so it stays as it is
+    // for the rest of its time. No other app does that: they start over. Not one that was kept: its object was there, and
+    // it has no parts to go on with. Nor one whose uploader is no member any more, and so can't end it (startCompleting),
+    // whatever was shared with them since: it would only hold the owner's space.
+    if (
+        fromWorker &&
+        storedSize === null &&
+        row.audience &&
+        !row.refusedAt &&
+        row.expiresAt.getTime() > Date.now()
+    ) {
+        const by = await uploaderOf(tx, row.versionId);
+        if (by && chain && !chain.purged && (await holdsWorkspace(tx, by, workspaceId)))
+            return {
+                status: 'not-completing' as const,
+                uploadStatus: row.status,
+                waits: true as const,
+            };
+    }
     if (storedSize === null || row.ciphertextSize === null || storedSize !== row.ciphertextSize)
         return released({ status: 'size-mismatch' as const, storedSize });
+    // Completing asks it first (startCompleting). Here for whatever else may finish one: unsigned, it is no file.
+    if (row.contentSuite === SIGNED_CONTENT_SUITE && !(await isSigned(tx, row.versionId)))
+        return released({ status: 'signature-due' as const });
     if (!chain || chain.purged) return released({ status: 'purged' as const });
     // Begin asked whether the uploader may write here; the object store was waited for since.
     const { refused } = await standing(tx, await uploaderOf(tx, row.versionId), chain);
@@ -3949,11 +4129,18 @@ async function settleCompletion(
             currentVersionId: moved ? null : node.currentVersionId,
         };
         if (row.audience) return kept('changed', answer);
+        // A move keeps the time it has: its original is still there, and can't be moved again while this one waits.
+        const waits = signedSuite && !move;
+        // Refused by a request beside this one already: its time began then.
+        const keptUntil =
+            waits && row.status !== 'conflicted'
+                ? new Date(Date.now() + keptHours * 3600 * 1000)
+                : row.expiresAt;
         await tx
             .update(driveUploads)
-            .set({ status: 'conflicted' })
+            .set({ status: 'conflicted', expiresAt: keptUntil })
             .where(eq(driveUploads.id, uploadId));
-        return answer;
+        return waits ? { ...answer, keptUntil } : answer;
     }
     // Asked last, in the transaction that would show the file: whatever could let more people open the
     // folder (a share, a link or its end date, a move of it or of one above) takes the lock held here.
@@ -4100,6 +4287,21 @@ export async function supersede(
     return 'ok';
 }
 
+/* What an upload in suite 4 has that its root is over, or null for any other. */
+function signedBytes({
+    id,
+    objectId,
+    contentSuite,
+    contentNonce,
+    chunkCount,
+    ciphertextSize,
+}: UploadRow) {
+    if (contentSuite !== SIGNED_CONTENT_SUITE) return null;
+    if (!objectId || !contentNonce || !chunkCount || !ciphertextSize)
+        throw new Error('A live upload has its object.');
+    return { id, objectId, contentNonce, chunkCount, ciphertextSize };
+}
+
 /*
  * The publish step shared by complete and attach, under the workspace lock the
  * caller took: bytes move from reserved to used, the version becomes current, the
@@ -4116,6 +4318,9 @@ async function publishUpload(
     const changeSeq = await nextChangeSeq(tx, row.workspaceId);
     const now = await clock(tx);
     await adjustStorage(tx, row.workspaceId, row.ciphertextSize!, -row.reservedBytes);
+    // Before the object is ready, which it can't be without its root.
+    const bytes = signedBytes(row);
+    if (bytes) await keepBytes(tx, bytes);
     await tx
         .update(driveObjects)
         .set({ status: 'ready', readyAt: now })
@@ -4247,23 +4452,21 @@ async function attachUploadOnce(
             return { status: 'not-conflicted' as const, uploadStatus: row.status };
         if (row.objectId === null || row.ciphertextSize === null)
             return { status: 'not-conflicted' as const, uploadStatus: row.status };
-        const [object] = await tx
-            .select({
-                contentSuite: driveObjects.contentSuite,
-                contentRoot: driveObjects.contentRoot,
-            })
-            .from(driveObjects)
-            .where(eq(driveObjects.id, row.objectId));
-        if (!object) return { status: 'not-conflicted' as const, uploadStatus: row.status };
+        if (row.contentSuite === null)
+            return { status: 'not-conflicted' as const, uploadStatus: row.status };
+        // The envelope of suite 4 is longer than any other, and nothing opens one in the other's place.
+        const signedBytesIn = input.contentKeyEnvelope.length === SIZES.versionEnvelopeV4;
+        if (signedBytesIn !== (row.contentSuite === SIGNED_CONTENT_SUITE))
+            return { status: 'bad-envelope' as const };
         if (row.audience && !input.audience) return { status: 'no-audience' as const };
         if (
             input.audience &&
             (shareId !== null || (await uploaderOf(tx, row.versionId)) !== input.userId)
         )
             return { status: 'not-found' as const };
-        // Kept, and past its time: the expiry job is about to let it go, as startCompleting says.
-        if (row.refusedAt && row.expiresAt.getTime() <= Date.now())
-            return { status: 'expired' as const };
+        // Kept until a time it was told (settleCompletion), and past it: the expiry job is about to let it go.
+        const kept = row.refusedAt || (row.contentSuite === SIGNED_CONTENT_SUITE && !move);
+        if (kept && row.expiresAt.getTime() <= Date.now()) return { status: 'expired' as const };
         /* Begin's question, asked again of the place it is published in; the upload stays as it is. */
         const openedUp = async (place: Walk) => {
             if (!input.audience) return null;
@@ -4280,14 +4483,15 @@ async function attachUploadOnce(
             }
         }
         const nodeId = input.mode === 'same-node' ? row.nodeId : input.node.id;
+        const bytes = signedBytes(row);
         const records = [
             versionSigned({
                 workspaceId,
                 nodeId,
                 versionId: row.versionId,
                 objectId: row.objectId,
-                contentSuite: object.contentSuite,
-                contentRoot: object.contentRoot,
+                contentSuite: row.contentSuite,
+                contentRoot: bytes && (await uploadedBytes(tx, bytes)).root,
                 contentKeyEnvelope: input.contentKeyEnvelope,
                 signature: input.versionSignature,
             }),
@@ -4530,6 +4734,7 @@ export async function abortUpload(
                         eq(driveUploads.id, uploadId),
                         inArray(driveUploads.status, ['open', 'conflicted']),
                         lte(driveUploads.expiresAt, sql`now()`),
+                        not(signedAndOver),
                     ),
                 );
             // There is none that is due.
@@ -4546,10 +4751,10 @@ export async function abortUpload(
 
 /*
  * Lets go of an account's oldest refused uploads once it holds more than MAX_KEPT_UPLOAD_BYTES of
- * them, wherever they are. The newest stays even when it is larger than that alone, or a long video
- * could never wait. After the refusal is saved, and each in a transaction of its own: another may be
- * in another drive, whose lock can't be taken while this one's is held. One that its uploader is
- * finishing again is left alone (abortUpload).
+ * them, wherever they are, but for those in suite 4, whose space alone limits them. The newest stays
+ * even when it is larger than that alone, or a long video could never wait. After the refusal is saved,
+ * and each in a transaction of its own: another may be in another drive, whose lock can't be taken
+ * while this one's is held. One that its uploader is finishing again is left alone (abortUpload).
  */
 async function dropOldestKept(uploadId: string) {
     const uploader = db
@@ -4565,10 +4770,12 @@ async function dropOldestKept(uploadId: string) {
         })
         .from(driveUploads)
         .innerJoin(fileVersions, eq(fileVersions.id, driveUploads.versionId))
+        .innerJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
         .where(
             and(
                 isNotNull(driveUploads.refusedAt),
                 eq(driveUploads.status, 'conflicted'),
+                ne(driveObjects.contentSuite, SIGNED_CONTENT_SUITE),
                 inArray(fileVersions.signerId, uploader),
             ),
         )
@@ -4581,28 +4788,24 @@ async function dropOldestKept(uploadId: string) {
 }
 
 /*
- * For the worker's sweep: uploads past their expiry, and then those that have been completing for over
- * an hour, up to `limit` of each. The store is asked about the second kind, so they never take the room
- * of the first, and come in any order: a few it never answers about must not stand before the others.
+ * Uploads past their expiry, for the worker's sweep. Not one that may be whole at the store: that is finished or let go
+ * of by what the store says of it (unfinished-uploads.ts).
  */
 export async function listExpiredUploads(limit = 100) {
-    const page = (where: SQL, order: SQL) =>
-        db
-            .select(uploadColumns)
-            .from(driveUploads)
-            .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
-            .where(where)
-            .orderBy(order)
-            .limit(limit);
-    const due = await page(
-        sql`${driveUploads.status} in ('open', 'conflicted') and ${driveUploads.expiresAt} <= now()`,
-        asc(driveUploads.expiresAt),
-    );
-    const stuck = await page(
-        sql`${driveUploads.status} = 'completing' and ${driveUploads.completingAt} <= now() - interval '1 hour'`,
-        sql`random()`,
-    );
-    return [...due, ...stuck] as UploadRow[];
+    const rows = await db
+        .select(uploadColumns)
+        .from(driveUploads)
+        .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
+        .where(
+            and(
+                inArray(driveUploads.status, ['open', 'conflicted']),
+                lte(driveUploads.expiresAt, sql`now()`),
+                not(signedAndOver),
+            ),
+        )
+        .orderBy(asc(driveUploads.expiresAt))
+        .limit(limit);
+    return rows as UploadRow[];
 }
 
 /*
@@ -4783,7 +4986,7 @@ export async function checkCopies(input: {
                         : 'gone';
             return { id, state, placed };
         });
-    }, FEED_SNAPSHOT);
+    }, SNAPSHOT);
 }
 /* Which of these items are frozen themselves (kept.ts, isFrozen). */
 async function frozenAmong(tx: Tx, nodeIds: string[]) {
@@ -4844,7 +5047,7 @@ export async function audienceOf(workspaceId: string, nodeId: string) {
         const chain = await walk(tx, nodeId);
         if (!chain || chain.purged || chain.node.workspace_id !== workspaceId) return null;
         return audienceAt(tx, workspaceId, pathOf(chain));
-    }, FEED_SNAPSHOT);
+    }, SNAPSHOT);
 }
 /*
  * What a client sends of it: SHA-256 over the label and the entries, sorted, each on a line of its
@@ -5172,11 +5375,15 @@ const earlierThan = (nodeId: string) => sql`(
 const earlierOf = (nodeId: string, which: SQL = sql`true`) =>
     sql<number>`(select count(*)::int from file_versions v where ${earlierThan(nodeId)} and ${which})`;
 
+/* Every read of an answer sees the same moment. It locks nothing and never has to retry. */
+const SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
 /* How many versions a page of a file's history has. */
 export const HISTORY_PAGE = 50;
 /*
  * A page of a file's versions, newest first, with the past keys those are under; `after` is the last version of
  * the page before. Someone who may only view the file is given its present version alone.
+ * All of it is as of one moment: what is done to a version is held to the present one and the number given here, so a
+ * save between two of these reads would let somebody act over one that isn't in their list.
  */
 export async function listHistory(input: {
     workspaceId: string;
@@ -5226,7 +5433,6 @@ export async function listHistory(input: {
                 keyId: fileVersions.keyId,
                 keyEpoch: fileVersions.keyEpoch,
                 restoredFromAt: fileVersions.restoredFromAt,
-                // In the versions' own statement: a save right after it isn't in any of these.
                 versionChanges: driveNodes.versionChanges,
                 earlier: keeps ? earlierOf(nodeId) : sql<number>`0`,
                 others: keeps
@@ -5309,7 +5515,7 @@ export async function listHistory(input: {
                       }
                     : null,
         };
-    });
+    }, SNAPSHOT);
 }
 
 /*
@@ -5632,6 +5838,7 @@ async function endUploads(tx: Tx, workspaceId: string, nodeId: string) {
             .update(driveUploads)
             .set({ status: 'aborted', reservedBytes: 0n, ...ENDED })
             .where(inArray(driveUploads.id, uploadIds));
+        await dropHashes(tx, uploadIds);
     }
     const completing = new Set(
         live.filter((upload) => upload.status === 'completing').map((upload) => upload.versionId),
@@ -6574,7 +6781,12 @@ export async function noteDeletionFailed(objectId: string) {
  * for published objects that were purged before replication caught up, whose only copy must reach the
  * replica before the primary may go.
  */
-const liveCopyOwed = and(eq(driveObjects.status, 'ready'), isNull(driveObjects.replicatedAt));
+const liveCopyOwed = and(
+    eq(driveObjects.status, 'ready'),
+    isNull(driveObjects.replicatedAt),
+    // What isn't the file any more is no copy of it.
+    isNull(driveObjects.damagedAt),
+);
 const retiredCopyOwed = and(primaryStillThere, waitsForCopy);
 
 /*
@@ -6751,14 +6963,18 @@ export async function copiesOwedByKey(objectKeys: string[]) {
  * The replica holds the object: recorded on the object row, or on its outbox row if purge got there
  * first. False when neither waits for it: its deletion was over before the copy was, and nothing
  * would ever delete that copy. So its outbox row is opened again, with the copy due at once.
+ * `compared`: each part was held to its writer's signature.
  */
-export async function markObjectReplicated(row: { objectId: string; objectKey: string }) {
+export async function markObjectReplicated(
+    row: { objectId: string; objectKey: string },
+    { compared = false } = {},
+) {
     const { objectId, objectKey } = row;
     const now = new Date();
     return db.transaction(async (tx) => {
         const live = await tx
             .update(driveObjects)
-            .set({ replicatedAt: now, copyFailedAt: null })
+            .set({ replicatedAt: now, copyFits: compared || null, copyFailedAt: null })
             .where(eq(driveObjects.id, objectId))
             .returning({ id: driveObjects.id });
         const retired = await tx
@@ -6805,6 +7021,9 @@ export async function auditUsage(sample = 50) {
 /* Audit, the orphan sweep, and tiering                                       */
 /* ------------------------------------------------------------------------- */
 
+/* What is known of an object's two copies. As text: a Date would lose the microseconds. */
+export const knownOfCopies = sql<string>`jsonb_build_array(${driveObjects.damagedAt}, ${driveObjects.replicatedAt}, ${driveObjects.copyFits})::text`;
+
 export type AuditTarget = 'primary' | 'replica';
 
 /*
@@ -6820,6 +7039,10 @@ export async function listObjectsForAudit(target: AuditTarget, limit = 200) {
             ciphertextSize: driveObjects.ciphertextSize,
             status: driveObjects.status,
             replicatedAt: driveObjects.replicatedAt,
+            contentSuite: driveObjects.contentSuite,
+            damagedAt: driveObjects.damagedAt,
+            copyFits: driveObjects.copyFits,
+            known: knownOfCopies,
         })
         .from(driveObjects)
         .where(
@@ -6832,29 +7055,57 @@ export async function listObjectsForAudit(target: AuditTarget, limit = 200) {
         .limit(limit);
 }
 
-export type AuditOutcome = 'present' | 'missing' | 'recovered' | 'replica-missing';
+export type AuditOutcome =
+    | 'present'
+    | 'missing'
+    | 'recovered'
+    | 'replica-present'
+    | 'replica-missing';
 
 /*
  * What the audit found. A primary miss marks the object `missing` so the client
  * says the file is unavailable instead of failing to decrypt; an object found
  * again, or recovered from the replica, goes back to `ready`. A replica miss
- * clears `replicated_at`, which re-enqueues the copy.
+ * clears `replicated_at`, which re-enqueues the copy; a copy that is there says
+ * nothing of the primary's. `copyFits`: what a copy that compared every part on
+ * its way back found the replica's to be. One that isn't what was signed is none,
+ * and isn't tried again. `known`: a miss or a recovery is written only while this
+ * still stands, as a repair may have put the file right since it was listed.
+ * False where it doesn't.
  */
-export async function recordObjectAudit(objectId: string, outcome: AuditOutcome) {
+export async function recordObjectAudit(
+    objectId: string,
+    outcome: AuditOutcome,
+    { copyFits, known }: { copyFits?: boolean; known?: string } = {},
+) {
     const now = new Date();
-    if (outcome === 'replica-missing') {
+    if (outcome === 'replica-missing' || outcome === 'replica-present') {
+        const gone = outcome === 'replica-missing' && { replicatedAt: null, copyFits: null };
         await db
             .update(driveObjects)
-            .set({ replicatedAt: null, auditedAt: now })
+            .set({ ...gone, auditedAt: now })
             .where(eq(driveObjects.id, objectId));
-        return;
+        return true;
     }
-    await db
+    const rows = await db
         .update(driveObjects)
-        .set({ status: outcome === 'missing' ? 'missing' : 'ready', auditedAt: now })
+        .set({
+            status: outcome === 'missing' ? 'missing' : 'ready',
+            auditedAt: now,
+            copyFits,
+            ...(copyFits === false ? { replicatedAt: null } : {}),
+            // Written anew, and so not in the cold class any more.
+            ...(outcome === 'recovered' ? { storageClass: 'standard' as const } : {}),
+        })
         .where(
-            and(eq(driveObjects.id, objectId), inArray(driveObjects.status, ['ready', 'missing'])),
-        );
+            and(
+                eq(driveObjects.id, objectId),
+                inArray(driveObjects.status, ['ready', 'missing']),
+                known === undefined ? undefined : eq(knownOfCopies, known),
+            ),
+        )
+        .returning({ id: driveObjects.id });
+    return rows.length > 0;
 }
 
 /* The database's time, whole, to compare with times it wrote itself: a worker's clock may be another. */
@@ -6910,6 +7161,7 @@ export async function setSweepCursor(name: string, cursor: string | null) {
  * Tiering candidates: ready objects in the standard class that nobody has read
  * for `idleDays` (or ever, counting from when they became ready), oldest read
  * first. Cold objects read since they went cold come back the other way.
+ * Not a damaged one: a store changes the class by writing the object again.
  */
 export async function listTierCandidates(idleDays: number, limit = 200) {
     return db
@@ -6919,6 +7171,7 @@ export async function listTierCandidates(idleDays: number, limit = 200) {
             and(
                 eq(driveObjects.status, 'ready'),
                 eq(driveObjects.storageClass, 'standard'),
+                isNull(driveObjects.damagedAt),
                 sql`coalesce(${driveObjects.lastReadAt}, ${driveObjects.readyAt}, ${driveObjects.createdAt}) < now() - make_interval(days => ${idleDays})`,
             ),
         )
@@ -6934,6 +7187,7 @@ export async function listWarmCandidates(idleDays: number, limit = 200) {
             and(
                 eq(driveObjects.status, 'ready'),
                 eq(driveObjects.storageClass, 'cold'),
+                isNull(driveObjects.damagedAt),
                 sql`${driveObjects.lastReadAt} >= now() - make_interval(days => ${idleDays})`,
             ),
         )
@@ -8192,9 +8446,6 @@ export async function authorizeLinkVersions(tokenHash: Buffer, versionIds: strin
 /* Change feeds                                                               */
 /* ------------------------------------------------------------------------- */
 
-/* Every read of a page of a feed sees the same moment. It locks nothing and never has to retry. */
-const FEED_SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
-
 export type Change =
     | { kind: 'node'; changeSeq: number; node: NodeRow & { currentVersion: VersionRow | null } }
     | { kind: 'tombstone'; changeSeq: number; nodeId: string; parentId: string | null }
@@ -8211,7 +8462,7 @@ export type Change =
  * ending between two that did would have the next one, asking for what follows,
  * skip the other.
  *
- * All of it is read from one snapshot (FEED_SNAPSHOT). A tombstone dropped
+ * All of it is read from one snapshot (SNAPSHOT). A tombstone dropped
  * between reading the workspace and its nodes would be in neither: not on the
  * page, and not what `resync` was judged by. Whether `userId` is a member is
  * part of it: asked before the snapshot, someone removed in between would be
@@ -8278,7 +8529,7 @@ export async function listChanges(input: {
             head: workspace?.changeSeq ?? 0,
             droppedThrough: workspace?.dropped ?? 0,
         };
-    }, FEED_SNAPSHOT);
+    }, SNAPSHOT);
 }
 
 /* A change as a grantee sees it: in order, but without the owner's sequence numbers. */
@@ -8448,7 +8699,7 @@ export async function listShareChanges(input: {
             hasMore: more !== undefined,
             resync: since > 0 && since < (workspace?.dropped ?? 0),
         };
-    }, FEED_SNAPSHOT);
+    }, SNAPSHOT);
 }
 
 /*

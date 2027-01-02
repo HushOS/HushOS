@@ -57,7 +57,7 @@ class MainActivity : ComponentActivity() {
     /* What is only for the person in front (the recovery phrase) counts on these two; a rotation is not leaving. */
     override fun onStart() {
         super.onStart()
-        model.foreground.entered()
+        if (model.foreground.entered()) model.personCame()
     }
 
     override fun onStop() {
@@ -97,6 +97,8 @@ class MainActivity : ComponentActivity() {
         // A tapped push notice: Devices, Settings (two-step sign-in), Shared (with me), the family in Settings, someone waiting
         // to join a family (its page, with Let them in open for them), or the app as it was.
         intent?.let(com.hushos.app.data.platform.PushOpening::from)?.let { opening ->
+            if (opening is com.hushos.app.data.platform.PushOpening.Family) model.here.news(opening.groupId, onScreen = true)
+            model.personCame()
             opening.request?.let(model::openRequest)
             return
         }
