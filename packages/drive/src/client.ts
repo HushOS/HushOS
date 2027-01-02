@@ -8820,10 +8820,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         );
     }
     /* One batch of the trash; returns how many roots are still waiting. */
-    /* `beforeSend`: the caller's checks, asked where the request leaves (`sendAdmitted`). */
-    async function emptyTrash(beforeSend?: () => void) {
+    /*
+     * `beforeSend`: the caller's checks, asked where the request leaves (`sendAdmitted`). `upTo`: only what was
+     * counted at that reading goes, and only that is counted as waiting (StorageBreakdown's `trashUpTo`).
+     */
+    async function emptyTrash(beforeSend?: () => void, upTo?: string) {
         const ws = ownDriveNow();
-        return sendAdmitted(ws, undefined, () => server.emptyTrash(ws), {
+        return sendAdmitted(ws, undefined, () => server.emptyTrash(ws, upTo), {
             check: beforeSend,
         });
     }
