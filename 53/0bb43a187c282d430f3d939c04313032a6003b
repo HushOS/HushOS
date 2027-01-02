@@ -1,0 +1,20 @@
+e2e/helpers.ts
+  s_4677cab5ae2f49::t_0fd5d0b8a72785 16,777-810,814,825-838,842-843
+  s_4677cab5ae2f49::t_5d1f9ae9fd25fb 847
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "530bb43a187c282d430f3d939c04313032a6003b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
