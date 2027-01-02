@@ -44,6 +44,7 @@ import {
     fileReportResponse,
     foldersResponse,
     copiesCheckedResponse,
+    moveOutCheckedResponse,
     keptConfirmedResponse,
     keptResponse,
     lookResponse,
@@ -1275,6 +1276,12 @@ const cases: Record<string, Case> = {
         stray: (v) => v.results,
         required: ['results', (v) => delete v.results[1].state],
     },
+    'POST /drive/workspaces/:id/move-out/check': {
+        schema: moveOutCheckedResponse,
+        samples: { stays: { stays: [fileId] } satisfies Reply<typeof drive.checkMoveOut> },
+        stray: () => [],
+        required: ['stays', (v) => delete v.stays],
+    },
     'POST /drive/workspaces/:id/kept/confirm': {
         schema: keptConfirmedResponse,
         samples: {
@@ -2201,6 +2208,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'GET /api/drive/workspaces/:id/changes': changesResponse,
     'GET /api/drive/workspaces/:id/kept': keptResponse,
     'POST /api/drive/workspaces/:id/copies/check': copiesCheckedResponse,
+    'POST /api/drive/workspaces/:id/move-out/check': moveOutCheckedResponse,
     'POST /api/drive/workspaces/:id/kept/confirm': keptConfirmedResponse,
     'POST /api/drive/workspaces/:id/kept/look': lookResponse,
     'GET /api/drive/workspaces/:id/replaced': replacedResponse,

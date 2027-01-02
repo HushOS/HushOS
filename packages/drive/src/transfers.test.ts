@@ -1609,14 +1609,28 @@ describe('a key change this device has not heard of (409 rotating)', () => {
         expect(f.server.begins).toHaveLength(1);
     });
 
-    test.each(['begin', 'completion'])(
-        'a move refused at %s because its file changed is over: no retry, and no reload, sends it again',
-        async (when) => {
+    /* What the server answers a member about a family's file that isn't theirs alone. */
+    const notTheirs = () =>
+        new DriveApiError(
+            'Only a family manager can move this out. Copy it, then move the copy.',
+            'stale',
+            409,
+            { move: 'manager' },
+        );
+
+    test.each([
+        ['begin', 'its file changed', movedOn],
+        ['completion', 'its file changed', movedOn],
+        ['begin', 'only a manager may move it', notTheirs],
+        ['completion', 'only a manager may move it', notTheirs],
+    ])(
+        'a move refused at %s because %s is over: no retry, and no reload, sends it again',
+        async (when, _why, refusal) => {
             const stash = fakeStash();
             stash.files.set('move-1', fakeFile(CHUNK, 'moved.bin'));
             const h = harness({ stash });
             const refuse = async () => {
-                throw movedOn();
+                throw refusal();
             };
             if (when === 'begin') h.api.beginUpload = refuse;
             else (h.api as unknown as DriveApi).completeUpload = refuse;
@@ -1632,7 +1646,7 @@ describe('a key change this device has not heard of (409 rotating)', () => {
             await settle(3_000);
             expect(h.item(id!)).toMatchObject({
                 status: 'failed',
-                error: movedOn().message,
+                error: refusal().message,
                 // What the list reads to offer no Retry.
                 needsFile: true,
             });

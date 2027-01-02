@@ -513,6 +513,9 @@ export const lookResponse = t.Object({
     left: t.Array(t.String()),
 });
 
+/* POST /drive/workspaces/:id/move-out/check: those that may not go. */
+export const moveOutCheckedResponse = t.Object({ stays: t.Array(t.String()) });
+
 /* POST /drive/workspaces/:id/copies/check: each file's answer, in order. */
 export const copiesCheckedResponse = t.Object({
     results: t.Array(
