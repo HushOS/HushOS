@@ -2058,7 +2058,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val listed = list(source.id)
             repeat(listed.unread.size) { left() }
             for (child in listed.rows) {
-                if (begun.hasFile(child.id)) continue
+                if (begun.hasFile(child.id, made.id)) continue
                 if (contentOpens(child)) acrossInside(child.id, made.id, null, checked, left, begun, progress) else left()
             }
             return made
@@ -2071,7 +2071,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             download(source.id, file, expectedVersionId = version) { progress(it / 2f) }
             val thumb = runCatching { thumbnail(source.id) }.getOrNull()
             return upload(file, name ?: source.name, source.metadata.mime, parentId, null, thumb, prior, source.metadata.attributes,
-                copied = ownPhoto(source)) { progress(0.5f + it / 2f) }.also { begun.madeFile(source.id, parentId, it.id) }
+                copied = ownPhoto(source)) { progress(0.5f + it / 2f) }.also { begun.madeFile(source.id, parentId) }
         } finally {
             directory.deleteRecursively()
         }
@@ -4104,14 +4104,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun copy(id: String, parentId: String, name: String? = null, trust: Trust? = null, room: com.hushos.app.data.transfers.RoomWait? = null, begun: PasteBegun = PasteBegun()): Opened =
         writing { leavingOut { left -> copyInside(id, parentId, name, Copying(trust, room, left), begun)!! } }
 
-    /* The folder `begun` made of `id`, if it is still where it was made as the server has it now. Null once it isn't: it begins anew. */
+    /* The folder `begun` made of `id`, if it is still where it was made as the server has it now. Null once it isn't: it is made anew. */
     private fun standing(begun: PasteBegun, id: String, parentId: String): Opened? {
         val made = begun.folder(id, parentId) ?: return null
         val now = listedNow(parentId, workspaceOf(parentId))
         now.rows.firstOrNull { it.id == made && it.isFolder }?.let { return it }
         // There, and it doesn't open here now: what is in it isn't made a second time.
         if (now.unread.any { it.id == made && it.trashedAt == null }) throw ItemUnreadable()
-        begun.gone(made)
         return null
     }
 
@@ -4209,7 +4208,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             var waits = copying.waits
             var since: Map<String, Opened>? = null
             for (child in listed.rows) {
-                if (begun.hasFile(child.id)) continue
+                if (begun.hasFile(child.id, made.id)) continue
                 // One before it waited: what is still to come, as it is listed now. One that is gone from here since is left out.
                 if (copying.waits != waits) since = list(source.id, source.node.workspaceId, fresh = true).rows.associateBy { it.id }
                 waits = copying.waits
@@ -4248,7 +4247,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // Cancelled while it was made ready, which may have asked the server for much: nothing between this look and the request.
             copying.room?.going()
             val node = api.copy(source.id, ws, request)
-            begun.madeFile(source.id, parent.id, newId)
+            begun.madeFile(source.id, parent.id)
             return adoptWritten(node, key, metadata, ws, newId).also { foldersChanged(listOf(parent.id)) }
         } catch (error: Exception) {
             // The server didn't take it: the key the ledger made for it goes (the web's forgetNodeKey).

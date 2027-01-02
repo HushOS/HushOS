@@ -733,11 +733,11 @@ class MakingRoomTest {
     }
 
     /*
-     * Between two tries a file goes into another folder of the one that is pasted. Fails if one that was copied is copied again there,
-     * or if a move takes one that was refused as if it had never been asked for.
+     * Between two tries a file goes into another folder of the one that is pasted. Fails if one that was copied is left out where it is
+     * now, or if a move takes one that was refused as if it had never been asked for.
      */
     @Test
-    fun aFileMovedWithinWhatIsPastedIsStillTheSameOne() {
+    fun aFileMovedWithinWhatIsPastedGoesByWhereItIsNow() {
         val family = inFamily()
         for (move in listOf(false, true)) {
             val own = tree(server.root, "Own $move")
@@ -759,8 +759,16 @@ class MakingRoomTest {
                 assertEquals("only the other three", 4 + 3, asked.size)
                 assertNull(server.node(first).trashedAt)
             } else {
+                // With what it was copied into in the Trash, if that was the folder inside.
+                val made = server.child(server.root, "Copied").id
+                server.children(made).find { it.kind == "folder" }?.let { server.trash(it.id) }
                 go()
-                assertEquals("each file once", 4 + 1, asked.size)
+                fun inside(folder: String): Map<String, List<String>> = mapOf("" to server.children(folder).filter { it.kind == "file" && it.trashedAt == null && it.id != first }.map { server.record(it.id).name }.sorted()) +
+                    server.children(folder).filter { it.kind == "folder" && it.trashedAt == null }.associate { server.record(it.id).name to names(it.id) }
+                val (from, copied) = inside(own) to inside(made)
+                for ((folder, files) in from) assertTrue("$folder: $files of ${copied[folder]}", copied[folder].orEmpty().containsAll(files))
+                val name = server.record(first).name
+                assertTrue("where it is now", name in copied.getValue(if (first in top) "Sub" else ""))
             }
         }
     }
