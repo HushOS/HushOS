@@ -241,7 +241,7 @@ import {
     type RowVerdict,
     type ServedHalves,
 } from './drive/row-verdict';
-import { namedVersion } from './drive/record-signature';
+import { isKeyChange, namedVersion } from './drive/record-signature';
 import { recordOfRow, type SignedRecord, type TrustedWriter } from './drive/signed-records';
 import { READ_HEARTBEAT_MS, readRange, slots } from './drive/store-read';
 import { client, ready } from '@serenity-kit/opaque';
@@ -2039,6 +2039,8 @@ export function createCryptoSession() {
             if (integrity !== 'unchecked' || !stored) return { integrity };
             // Whose account is gone from the row: no half that comes says who they were.
             if (!record.signer) return { integrity };
+            // It speaks of the change, not of who wrote it, whatever comes.
+            if (isKeyChange(stored)) return { integrity };
             let writer = pairsAt(record.signer);
             if (!writer) {
                 const id = record.signer.toLowerCase();

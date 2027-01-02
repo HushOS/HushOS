@@ -1776,6 +1776,31 @@
             "unasked": "unchecked"
         },
         {
+            "name": "of a key change, by a contact whose pin doesn’t say its version",
+            "record": {
+                "record": "metadata",
+                "statement": {
+                    "workspaceId": "d4d4d4d4-0000-4000-8000-000000000004",
+                    "nodeId": "e5e5e5e5-0000-4000-8000-000000000005",
+                    "kind": "file",
+                    "metadataVersion": 1
+                },
+                "envelope": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"
+            },
+            "signature": "AgQBAQAAAAMAAAACiNvAgfnFJZnATFI7zZKD9kceMojQzaXjhvalR9u1xEhbQ_hkiBSngXRFxXqV6KlClaRXwvSrtdnDCvpQLPwqAQ",
+            "id": "uCQP4d503F063bq45Lu4YOecY_6-E_51pUb_V7lqRlQ",
+            "half": {
+                "count": 1,
+                "signature": 14,
+                "index": 0,
+                "path": ""
+            },
+            "signer": "a1a1a1a1-0000-4000-8000-000000000001",
+            "by": "unversioned",
+            "expected": "unchecked",
+            "unasked": "unchecked"
+        },
+        {
             "name": "in version 1 by the key an upgrade kept",
             "record": {
                 "record": "metadata",

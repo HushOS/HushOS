@@ -427,6 +427,7 @@ const lockedAgain: SignedAs = {
         held: true,
     },
 };
+const keyChange = (await together([name(1)], lockedAgain, 'third'))[0]!;
 const link: Writer = { kind: 'link', linkId: LINK, generation: 1 };
 
 /*
@@ -724,8 +725,15 @@ const rows: RowCase[] = [
     },
     {
         name: 'of a key change, which doesn’t say who wrote it',
-        ...(await together([name(1)], lockedAgain, 'third'))[0]!,
+        ...keyChange,
         ...known,
+        expected: 'unchecked',
+        unasked: 'unchecked',
+    },
+    {
+        name: 'of a key change, by a contact whose pin doesn’t say its version',
+        ...keyChange,
+        by: 'unversioned',
         expected: 'unchecked',
         unasked: 'unchecked',
     },

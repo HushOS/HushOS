@@ -4,7 +4,7 @@
 //! `trust.ts`.
 
 use crate::account::identity_v3::IdentityLink;
-use crate::drive::row_verdict::{named_version, version_two_integrity, RowVerdict};
+use crate::drive::row_verdict::{is_key_change, named_version, version_two_integrity, RowVerdict};
 use crate::drive::signature_halves::{is_longer, is_unasked, signatures_of, word_on, SignatureHalves};
 use crate::drive::signed_records::{Asked, TrustedWriter};
 use crate::groups::group_trust::{GroupIntegrity, GroupVerdict};
@@ -129,7 +129,8 @@ impl Known {
         };
         let proof = self.halves.as_ref().and_then(|halves| halves.proof(signature));
         let found = read(Asked::Proof(proof.as_ref()), pair.as_ref());
-        let is_open = found == RowVerdict::Of(Integrity::Unchecked);
+        // A key change speaks of itself, not of who wrote it, whatever comes.
+        let is_open = found == RowVerdict::Of(Integrity::Unchecked) && !is_key_change(signature);
         let Some((id, who)) = known.filter(|_| is_open && is_unasked(self.halves.as_deref(), &[signature]))
         else {
             return found;

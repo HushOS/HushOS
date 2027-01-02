@@ -89,6 +89,12 @@ pub(crate) fn named_version(signature: &[u8]) -> Option<u64> {
     }
 }
 
+/* What nobody's keys are asked about: a change of keys is no record a writer made, whoever signed it. */
+pub(crate) fn is_key_change(signature: &[u8]) -> bool {
+    let read = record_signature_read(signature.to_vec());
+    matches!(read, Ok(ServedSignature::V2 { signed }) if signed.form == SignatureForm::Rekeyed)
+}
+
 /*
  * `known`: what this person trusts for the account the row names, none for nobody they know, and within it none where
  * they know the account and its pair of keys isn't here.

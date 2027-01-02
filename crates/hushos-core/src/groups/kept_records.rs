@@ -6,7 +6,7 @@
 use crate::drive::record_signature::{
     record_signature_read, RecordSignature, ServedSignature, SignatureForm, WriterKind,
 };
-use crate::drive::row_verdict::{named_version, row_writer, signed_record, RowVerdict};
+use crate::drive::row_verdict::{is_key_change, named_version, row_writer, signed_record, RowVerdict};
 use crate::drive::signature_halves::{is_longer, SignatureHalves};
 use crate::drive::signed_records::{
     kept_integrity, mixed_integrity, Asked, KeptForm, KeptOrigin, KeptProofs, KeptTrust, MixedRow,
@@ -153,12 +153,7 @@ fn joined(
     let signer_id = origin.signer_id.as_deref();
     if !is_longer(rekey_signature) {
         // Nobody's keys are asked about for a change of keys: it is no record a writer made, whoever signed it.
-        let own = record_signature_read(signature.clone());
-        let is_key_change = matches!(
-            own,
-            Ok(ServedSignature::V2 { signed: RecordSignature { form: SignatureForm::Rekeyed, .. } })
-        );
-        let version = if is_key_change { None } else { named_version(&signature) };
+        let version = if is_key_change(&signature) { None } else { named_version(&signature) };
         let half = proof.and_then(|proof| proof(&signature));
         let asked = if proof.is_some() { Asked::Proof(half.as_ref()) } else { Asked::Not };
         let found = mixed_integrity(
