@@ -3273,11 +3273,15 @@ class DriveViewModelTest {
         pasteThatWaits(into)
         assertEquals("Making room", com.hushos.app.ui.transferHeadline(model.state.value.transfers.filter { !it.done }, offline = false))
         assertFalse(model.state.value.busy)
+        // The first one's row would have gone by now, if nothing else were under way.
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(5))
+        assertEquals(2, model.state.value.transfers.size)
         model.state.value.transfers.single { it.makingRoom }.cancel!!()
         eventually("it ended") { model.state.value.transfers.none { !it.done } && model.state.value.notice != null }
         assertEquals("Stopped. 1 copied", model.state.value.notice!!.text)
         assertFalse(model.state.value.transfers.any { it.failed })
         eventually("what was copied is listed") { model.state.value.folders[into]?.map { it.name } == listOf("Trip.txt") }
+        eventually("no row stays") { model.state.value.transfers.isEmpty() }
         assertEquals(2, copies)
     }
 

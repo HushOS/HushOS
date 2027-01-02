@@ -289,6 +289,7 @@ class MakingRoomTest {
         TransferQueue.askForRoom(app)
         assertTrue("the opened app leaves it at its rest", info(closed).nextScheduleTimeMillis - System.currentTimeMillis() <= 1_000)
         assertEquals(WorkInfo.State.ENQUEUED to tags, info(closed).let { it.state to it.tags })
+        assertEquals("one note of its waits", 1, tags.count { it.startsWith("waited:") })
         TransferQueue.onScreen = true
         for (runs in listOf(0, 30)) {
             val open = queued()
@@ -298,17 +299,23 @@ class MakingRoomTest {
         }
     }
 
-    /* What waited for room, brought near as the app was opened, finds the server in trouble. Fails if it then asks without a pause. */
+    /*
+     * What waited for room thirty times, brought near as the app was opened, finds the server in trouble, twice. Fails if it then asks
+     * without a pause, or if the pause counts the waits as tries and is hours long.
+     */
     @Test
-    fun aWaitForRoomLeavesNoShortPauseBehind() {
-        answers(room(600), 500 to JSONObject())
+    fun whatWaitedForRoomHasTheOrdinaryPauseAfterAnotherFailure() {
+        answers(room(600), 500 to JSONObject(), 500 to JSONObject())
         val job = queued()
+        ran(job, 30)
         rests(job)
         SaveRecord.beside(File(info(job).tags.first { it.startsWith("file:") }.removePrefix("file:"))).waitsForRoom(until = 0)
         TransferQueue.askForRoom(app)
         val rest = rests(job)
         assertFalse(TransferQueue.waitsForRoom(app, info(job)))
-        assertTrue("$rest", rest >= 30_000)
+        assertTrue("$rest", rest in 29_000..45_000)
+        val next = rests(job)
+        assertTrue("$next", next in 59_000..75_000)
     }
 
     /* Cancelled in the last second of a pause. Fails if it is sent all the same. */
@@ -471,6 +478,22 @@ class MakingRoomTest {
         wait = RoomWait(rest = {}, making = { if (!it) wait.end() })
         assertThrows(RoomWaitEnded::class.java) { vault.copy(trips, server.root, "Trips copy", room = wait) }
         assertEquals(2, copies)
+    }
+
+    /* Cancelled while a copy is made ready, as the server is asked for what that takes. Fails if the file, or the new folder, is sent all the same. */
+    @Test
+    fun aCopyCancelledWhileItIsMadeReadyIsNotSent() {
+        for (item in listOf(plan, trips)) {
+            val wait = RoomWait(rest = {})
+            val sent = ArrayList<String>()
+            server.extraRoutes = { method, segments, _, _ ->
+                if (method == "GET") wait.end() else if (method == "POST" && (segments.last() == "copy" || segments == listOf("drive", "folders"))) sent.add(segments.last())
+                null
+            }
+            assertThrows(RoomWaitEnded::class.java) { vault.copy(item, server.root, "Copy", room = wait) }
+            assertEquals(emptyList<String>(), sent)
+        }
+        assertEquals(1, server.children(server.root).size)
     }
 
     /*

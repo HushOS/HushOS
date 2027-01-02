@@ -2114,11 +2114,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 )
             })
         }
-        // Finished rows linger so the result is seen, then go once everything is done; a failure stays with its reason.
-        viewModelScope.launch {
-            kotlinx.coroutines.delay(4000)
-            _state.update { s -> if (s.transfers.all { it.done }) s.copy(transfers = s.transfers.filter { it.failed }) else s }
-        }
+        tidyFinished()
+    }
+
+    /* Finished rows linger so the result is seen, then go once everything is done; a failure stays with its reason. */
+    private fun tidyFinished() = viewModelScope.launch {
+        kotlinx.coroutines.delay(4000)
+        _state.update { s -> if (s.transfers.all { it.done }) s.copy(transfers = s.transfers.filter { it.failed }) else s }
     }
 
     /* Takes a row off the panel: a failure dismissed, or a kept copy that only failed for being offline. */
@@ -4947,10 +4949,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         room.making = { now -> _state.update { s -> s.copy(transfers = s.transfers.map { if (it.id == ticket) it.copy(makingRoom = now) else it }) } }
         var reason: String? = null
         var stopped = false
-        val ok = writing(folder, { reason = it }) { vault -> try { block(vault) } catch (_: com.hushos.app.data.transfers.RoomWaitEnded) { stopped = true } }
+        val from = vault
+        val ok = writing(folder, { reason = it }) { vault -> try { block(vault) } catch (ended: com.hushos.app.data.transfers.RoomWaitEnded) { stopped = true; throw ended } }
         if (!stopped) { finish(ticket, failed = !ok, message = reason); return true }
+        // Said at once; what was copied by then is listed after, as a write's is, and only where it was copied.
         drop(ticket)
+        tidyFinished()
         notify(if (room.made == 0) "Stopped" else "Stopped. ${room.made} copied")
+        viewModelScope.launch { if (vault === from) writing(folder, {}) {} }
         return false
     }
 

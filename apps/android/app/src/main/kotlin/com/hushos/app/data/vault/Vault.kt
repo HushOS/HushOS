@@ -3737,8 +3737,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* `copyWithin`: a copied folder within its own family folder (copyInside), made through the family's ledger. */
     /* `drive`: the one `parentId` is in, where the caller knows it: never another's folder of the same id. */
     fun createFolder(parentId: String, name: String, copy: Prior? = null, attributes: Map<String, String> = emptyMap(), moving: Boolean = false,
-                     result: Boolean = false, onMinted: (String) -> Unit = {}, copyWithin: Boolean = false, drive: String? = null): Opened =
-        createFolder(name, copy, attributes, moving || copyWithin, result, onMinted) { if (drive != null) resolve(parentId, drive) else resolve(parentId) }
+                     result: Boolean = false, onMinted: (String) -> Unit = {}, copyWithin: Boolean = false, drive: String? = null, last: () -> Unit = {}): Opened =
+        createFolder(name, copy, attributes, moving || copyWithin, result, onMinted, last) { if (drive != null) resolve(parentId, drive) else resolve(parentId) }
 
     /*
      * Into the very row `held` names, workspace and all, as this process holds it now (a save run's destination, checked by
@@ -3750,8 +3750,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
             nodes.row(held.node.workspaceId, held.id) ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
         }
 
+    /* `last`: asked with the request ready, right before it goes; what it throws ends it unsent. */
     private fun createFolder(name: String, copy: Prior?, attributes: Map<String, String>, moving: Boolean, result: Boolean, onMinted: (String) -> Unit,
-                             findParent: () -> Opened): Opened = writing {
+                             last: () -> Unit = {}, findParent: () -> Opened): Opened = writing {
         // Shared folders belong to the granter's workspace; an editor writes there, and the id is minted there.
         val parent = findParent()
         val ws = parent.node.workspaceId
@@ -3768,10 +3769,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val sealed = metadataSeal(MetadataContext(ws, id, 1uL), key, metadata)
             val signature = if (copy != null) signCopiedMetadata(ws, id, NodeKind.FOLDER, sealed, copy) else signMetadata(ws, id, NodeKind.FOLDER, 1uL, sealed)
             onMinted(id)
-            sendingIntoFamily(ws)
-            val served = api.createFolder(ws, JSONObject().putId(made).put("parentId", parent.id).put("keyEpoch", epoch.toLong())
+            val request = JSONObject().putId(made).put("parentId", parent.id).put("keyEpoch", epoch.toLong())
                 .put("parentKeyEpoch", parent.node.keyEpoch.toLong()).put("keyEnvelope", base64urlEncode(wrapped)).put("metadataEnvelope", base64urlEncode(sealed))
-                .put("metadataSignature", signature))
+                .put("metadataSignature", signature)
+            sendingIntoFamily(ws)
+            last()
+            val served = api.createFolder(ws, request)
             // A reply naming another folder is no answer (checkWritten throws). The row filed is the folder as it was sent (its
             // place, key epochs, envelopes and signature); the reply gives only what the server assigns (its change number,
             // times, the signer it recorded), as the web's createFolderPath does.
@@ -4105,7 +4108,6 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val asked = AskedVersion()
         try {
             while (true) {
-                copying.room?.going()
                 try {
                     return copyOnce(id, parentId, name, copying, asked).also { if (!it.isFolder) copying.room?.made() }
                 } catch (full: com.hushos.app.data.transfers.MakingRoom) {
@@ -4179,7 +4181,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val full = if (source.isFolder && checked == null) source else inFull(source)
         val prior = if (checked != null) Prior.of(full.node, checked) else movePrior(full)
         if (source.isFolder) {
-            val made = createFolder(parent.id, newName, prior, source.metadata.attributes, copyWithin = family)
+            val made = createFolder(parent.id, newName, prior, source.metadata.attributes, copyWithin = family, last = { copying.room?.going() })
             val listed = list(source.id, source.node.workspaceId.takeIf { family })
             repeat(listed.unread.size) { copying.left() }
             var waits = copying.waits
@@ -4214,13 +4216,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 ContentKey(opened.content.key, opened.content.plaintextSize, opened.content.thumbnailBytes),
             )
             // Signed over the copy's node and version, the source version's object and its content suite.
-            sendingIntoFamily(ws)
-            val node = api.copy(source.id, ws, JSONObject().put("sourceVersionId", version.id)
+            val request = JSONObject().put("sourceVersionId", version.id)
                 .put("node", JSONObject().putId(madeNode).put("parentId", parent.id).put("parentKeyEpoch", parent.node.keyEpoch.toLong()).put("keyEpoch", epoch.toLong())
                     .put("keyEnvelope", base64urlEncode(keyEnvelope)).put("metadataEnvelope", base64urlEncode(metadataEnvelope))
                     .put("metadataSignature", signCopiedMetadata(ws, newId, NodeKind.FILE, metadataEnvelope, prior)))
                 .putId(madeVersion).put("contentKeyEnvelope", base64urlEncode(contentKeyEnvelope)).put("keyId", base64urlEncode(historyKeyId(key)))
-                .put("versionSignature", signCopiedVersion(ws, newId, versionId, version.objectId, version.contentSuite, contentKeyEnvelope, prior)))
+                .put("versionSignature", signCopiedVersion(ws, newId, versionId, version.objectId, version.contentSuite, contentKeyEnvelope, prior))
+            sendingIntoFamily(ws)
+            // Cancelled while it was made ready, which may have asked the server for much: nothing between this look and the request.
+            copying.room?.going()
+            val node = api.copy(source.id, ws, request)
             return adoptWritten(node, key, metadata, ws, newId).also { foldersChanged(listOf(parent.id)) }
         } catch (error: Exception) {
             // The server didn't take it: the key the ledger made for it goes (the web's forgetNodeKey).

@@ -15,6 +15,7 @@ import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.WorkRequest
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.hushos.app.data.account.AppLock
@@ -1401,6 +1402,11 @@ object TransferQueue {
     /* Between two runs, where the server named no later time: the others' turn while the app is on screen, and longer each time up to this while it is closed. */
     private const val ROOM_REST_MS = 10_000L
     private const val ROOM_LONGEST_REST_MS = 3_600_000L
+    /* A tag of a job that waited for room: after how many of its runs it last did. It goes with the job. */
+    private const val WAITED = "waited:"
+    /* How many of a job's `runs` were a wait for room, or came before one: those are no tries. */
+    internal fun waited(tags: Set<String>, runs: Int): Int = tags.firstOrNull { it.startsWith(WAITED) }?.removePrefix(WAITED)?.toIntOrNull()?.takeIf { it <= runs } ?: 0
+    private fun doubled(tries: Int, longest: Long) = minOf(30_000L shl (tries - 1).coerceIn(0, 10), longest)
 
     /*
      * `ms` from its last run to its next, of `runs` so far. WorkManager multiplies a pause by the runs, and its builder takes none under
@@ -1413,18 +1419,20 @@ object TransferQueue {
     }
 
     /*
-     * The run of `id` after which there were `runs` is to be made again: when that is. One that waits for room rests as said above; any
-     * other has the pace every job began with, which an earlier wait may have changed.
+     * The run of `id` after which there were `runs` is to be made again: when that is. One that waits for room rests as said above. One
+     * that did, and failed otherwise since, has the pace every job begins with, counted from its last wait.
      */
     internal fun pace(context: Context, id: UUID, input: androidx.work.Data, tags: Set<String>, runs: Int) {
-        val request = OneTimeWorkRequestBuilder<UploadWorker>().setId(id).setConstraints(constraints()).setInputData(input)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).apply { tags.forEach { addTag(it) } }.build()
-        roomAt(context, tags)?.let { at ->
+        val at = roomAt(context, tags)
+        val waited = if (at != null) runs else waited(tags, runs)
+        if (waited == 0) return
+        val rest = if (at == null) doubled(runs - waited, WorkRequest.MAX_BACKOFF_MILLIS) else {
             val named = (at - System.currentTimeMillis()).takeIf { it <= MakingRoom.LONGEST_MS } ?: 0
-            val turn = if (onScreen) ROOM_REST_MS else minOf(30_000L shl (runs - 1).coerceIn(0, 10), ROOM_LONGEST_REST_MS)
-            request.resting(maxOf(named, turn), runs)
+            maxOf(named, if (onScreen) ROOM_REST_MS else doubled(runs, ROOM_LONGEST_REST_MS))
         }
-        WorkManager.getInstance(context).updateWork(request)
+        val request = OneTimeWorkRequestBuilder<UploadWorker>().setId(id).setConstraints(constraints()).setInputData(input)
+            .apply { (tags.filterNot { it.startsWith(WAITED) } + "$WAITED$waited").forEach { addTag(it) } }.build()
+        WorkManager.getInstance(context).updateWork(request.resting(rest, runs))
     }
 
     /*
@@ -1447,7 +1455,9 @@ object TransferQueue {
                 if (note.folder == null || note.folder != tag(INTO) || (note.replacing == null) != (ADDING in info.tags)) continue
                 uploadRequest(info.id, file, note.mime, note.folder, note.replacing, note.family, tag("ledger:") ?: info.id.toString(), accountTag(session), tag(AFTER))
             }
-            work.updateWork(request.resting(0, info.runAttemptCount))
+            val soon = OneTimeWorkRequestBuilder<UploadWorker>().setId(info.id).setConstraints(constraints()).setInputData(request.workSpec.input)
+                .apply { (request.tags + "$WAITED${info.runAttemptCount}").forEach { addTag(it) } }.build()
+            work.updateWork(soon.resting(0, info.runAttemptCount))
         }
     }
 
@@ -1752,7 +1762,7 @@ private fun CoroutineWorker.outcome(error: Exception, inputs: androidx.work.Data
     // A manager's pause (`held`) is said, as on the iPhone: it may last for days, and the person can press Retry.
     Resumable.retryable(error) && error !is NotAuthenticated && !(error is ApiError && error.held) -> androidx.work.ListenableWorker.Result.retry()
     // Whom this person trusts didn't load, so a replaced file's name couldn't be checked: tried again a few times, then said.
-    error is TrustUnavailable && runAttemptCount < TransferQueue.TRUST_RETRIES -> androidx.work.ListenableWorker.Result.retry()
+    error is TrustUnavailable && runAttemptCount - TransferQueue.waited(tags, runAttemptCount) < TransferQueue.TRUST_RETRIES -> androidx.work.ListenableWorker.Result.retry()
     else -> failed(when {
         error is NotAuthenticated -> "Sign in again to finish this."
         error is ApiError && error.status == 402 -> TransferQueue.NO_ROOM
@@ -1807,6 +1817,8 @@ private fun CoroutineWorker.recordFailure(kind: String, message: String, file: S
 /* What an upload job says of the node it made: its progress once begun, its output once landed. */
 object UploadOutput {
     const val NODE = "node"
+    /* In its progress alone, while it waits with nothing sent: two equal reports in a row are heard as one, and its row wouldn't change. */
+    const val WAITS = "waits"
 }
 
 /*
@@ -1949,7 +1961,7 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                             if (target.family != null && target.familyWorkspace != null) TransferQueue.Family(target.family, target.familyWorkspace) else null,
                             WriteBacks.recordOf(applicationContext, pending),
                             pause = { ms -> pauseUnless(checkStop, ms) },
-                            waiting = { setProgressAsync(workDataOf("fraction" to 0f)) }, progress = progress, drive = target.workspaceId,
+                            waiting = { setProgressAsync(workDataOf("fraction" to 0f, UploadOutput.WAITS to true)) }, progress = progress, drive = target.workspaceId,
                             moot = { WriteBacks.pending(applicationContext, slot)?.id.let { it != null && it != pending.id } },
                             keeping = { write -> forItsAccount(generation, write) })
                     }
@@ -2064,7 +2076,7 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 TransferQueue.runUpload(applicationContext, vault, ledger, file, name, mime, folder, inputData.getString("replacing"),
                     if (family != null && familyWorkspace != null) TransferQueue.Family(family, familyWorkspace) else null, SaveRecord.beside(file),
                     pause = { ms -> pauseUnless(checkStop, ms) },
-                    waiting = { setProgressAsync(workDataOf("fraction" to 0f)) }, progress = progress,
+                    waiting = { setProgressAsync(workDataOf("fraction" to 0f, UploadOutput.WAITS to true)) }, progress = progress,
                     onBegun = { node ->
                         begun = node
                         if (TransferQueue.ADDING in tags) BegunUploads.began(this@UploadWorker.id, node)

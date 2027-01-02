@@ -43,7 +43,7 @@ class RoomWait(private val rest: ((Long) -> Unit)? = null, @Volatile internal va
     internal fun made() { made++ }
 
     fun end() = over.countDown()
-    /* Before each item, and as a pause ends. */
+    /* Right before each item is sent, and as a pause ends. */
     fun going() { if (over.count == 0L) throw RoomWaitEnded() }
 
     /* `gone`: whom it waits with is there no more (the app locked, its session ended), which the next look says. */
