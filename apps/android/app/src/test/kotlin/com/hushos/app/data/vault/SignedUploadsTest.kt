@@ -211,6 +211,19 @@ class SignedUploadsTest {
         assertEquals(emptyList<Reservations.Record>(), Reservations.all(app))
     }
 
+    /* Stopped as the last answer of its run came: let go of there, and not left for a next run that never comes. */
+    @Test
+    fun oneStoppedAtItsLastTryIsLetGoOf() {
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments.last() == "complete") { asked.incrementAndGet(); 503 to JSONObject().put("code", "unavailable").put("message", "Away.") } else null
+        }
+        assertThrows(Exception::class.java) { send(file(5), job = "one") }
+        val last = asked.getAndSet(0)
+        assertThrows(com.hushos.app.data.transfers.JobStopped::class.java) { send(file(5), job = "two") { if (asked.get() == last) throw com.hushos.app.data.transfers.JobStopped() } }
+        assertEquals("one", line().job)
+    }
+
     /* Stopped while its begin was on its way: the part, with which the server could finish it, never leaves. */
     @Test
     fun oneStoppedAsItBeginsIsNeverSent() {
