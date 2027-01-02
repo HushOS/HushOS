@@ -1,0 +1,39 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_5811306cb1b742 303
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Screens.kt
+  s_4677cab5ae2f49::t_27265768c55f00 155-156,161
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_19b283cc4361e6 5329-5331,5333-5335,5351,5370-5375,5425,6827-6828,7746-7747,7749,7751,7802-7808
+apps/android/app/src/main/kotlin/com/hushos/app/ui/photos/PhotosScreen.kt
+  s_4677cab5ae2f49::t_a189f985897204 102
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/HandOverCheck.kt
+  s_4677cab5ae2f49::t_e5efb0a83e42ae 50-54,70
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LookedAt.kt
+  s_4677cab5ae2f49::t_1a32efafc7faa8 77,79-80,88,90-91,97,99-103,129-133,137,204-206
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_ca53f43d320bd0 489,491,556
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/MarkdownViewer.kt
+  s_4677cab5ae2f49::t_859c9bec0f271d 91-92
+apps/android/app/src/test/kotlin/com/hushos/app/ui/sharing/LookedAtTest.kt
+  s_4677cab5ae2f49::t_77f4001e62fd53 4,22,46,53,150-200,284-293
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/LookedAt.swift
+  s_4677cab5ae2f49::t_a0366e154c82eb 15-18,22-24,27-31,91,95
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/LookedAtTests.swift
+  s_4677cab5ae2f49::t_831cdb53f24c18 152-193
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d448ee0e202497ce6577f924a87389bb17bd5b57",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
