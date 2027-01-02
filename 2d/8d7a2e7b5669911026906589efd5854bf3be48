@@ -1,0 +1,23 @@
+packages/db/src/link-uploads.test.ts
+  s_4677cab5ae2f49::t_f8484f43f05be7 143-145
+packages/db/src/link-uploads.ts
+  s_4677cab5ae2f49::t_a6f27be3a5a149 48-50,124-127
+packages/db/test/link-visitor.ts
+  s_4677cab5ae2f49::t_2d8d77643a7ba9 59-62,67,292-320,331-339,375
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2d8d7a2e7b5669911026906589efd5854bf3be48",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
