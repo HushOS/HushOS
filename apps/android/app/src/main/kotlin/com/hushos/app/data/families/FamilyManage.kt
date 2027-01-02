@@ -531,7 +531,11 @@ internal val FamilySync.outbox: FamilyOutbox get() = FamilyOutbox.of(vault.conte
  * "Reload and try again", a phone says "Try again" (it has no page to reload), as it does for `unsupported`.
  */
 internal fun callWords(answer: CallAnswer, first: String?, family: String = "this family"): String = when (answer.code) {
-    "invalid" -> "Couldn’t save that change. Try again."
+    "invalid" -> when (answer.data?.optString("reason")) {
+        "stand-in" -> StandInWords.NOT_OFFERED
+        "stand-in-managers" -> StandInWords.TOO_MANY
+        else -> "Couldn’t save that change. Try again."
+    }
     "succession-due" -> "A manager needs to finish an earlier change first. Try again later."
     "left-due" -> "Someone left the family. A manager must finish that before anyone joins or roles change."
     "members-changed", "stale" -> "$family changed while you were working on it. Try again."

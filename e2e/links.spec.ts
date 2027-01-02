@@ -202,9 +202,14 @@ test('a signed-in visitor keeps a copy under their own keys', async ({ browser }
     const saved = 'Saved from a link by you. HushOS can’t confirm who made the original.';
     const info = keeper.locator('[data-details]');
     const select = async (name: string) => {
-        const box = (await row(keeper, name).boundingBox())!;
-        await keeper.mouse.click(box.x + box.width * 0.6, box.y + box.height / 2);
-        await expect(row(keeper, name)).toHaveAttribute('aria-selected', 'true');
+        // The rows show before the list takes a click, as the drive is still opening.
+        await expect(async () => {
+            const box = (await row(keeper, name).boundingBox())!;
+            await keeper.mouse.click(box.x + box.width * 0.6, box.y + box.height / 2);
+            await expect(row(keeper, name)).toHaveAttribute('aria-selected', 'true', {
+                timeout: 1_000,
+            });
+        }).toPass({ timeout: 20_000 });
     };
     await select('Public');
     await keeper.keyboard.press('i');

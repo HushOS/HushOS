@@ -1002,7 +1002,12 @@ export async function upgradeIdentityToV3(
  */
 export async function succeedIdentity(
     sessionToken: string | null,
-    input: { identity: StoredIdentityEnvelope; signature: string; consent?: string },
+    input: {
+        identity: StoredIdentityEnvelope;
+        signature: string;
+        consent?: string;
+        accountKeyVersion?: number;
+    },
 ) {
     const { user, token } = await requireSession(sessionToken, 'Sign in to replace your keys.');
     // Version 3 keys replace version 3 keys only, which the repository sees to under its lock. So an
@@ -1025,6 +1030,7 @@ export async function succeedIdentity(
             input.consent === undefined
                 ? null
                 : decodeField(input.consent, SUCCESSION_CONSENT_BYTES),
+        accountKeyVersion: input.accountKeyVersion,
     });
     switch (result.status) {
         case 'ok':
@@ -1220,17 +1226,21 @@ export async function getSettings(sessionToken: string | null) {
  * Stores the settings key once, wrapped on the person's device under the
  * account root. A device that raced is told so, and uses the stored one.
  */
-export async function putSettingsKey(sessionToken: string | null, input: SettingsKeyEnvelope) {
+export async function putSettingsKey(
+    sessionToken: string | null,
+    input: SettingsKeyEnvelope & { accountKeyVersion?: number },
+) {
     const signIn = 'Sign in to save your settings.';
     const { user, token } = await requireSession(sessionToken, signIn);
     const stored = await authRepository.putSettingsKey({
         ...decodeSettingsKey(input),
+        accountKeyVersion: input.accountKeyVersion,
         userId: user.id,
         credentialVersion: user.credentialVersion,
         sessionTokenHash: hash(token),
     });
     if (stored === 'session') throw new AuthError(signIn, 401);
-    if (stored === 'exists')
+    if (stored !== 'stored')
         throw new AuthError('Your account changed on another device. Reload and try again.', 409);
     return { ok: true as const };
 }

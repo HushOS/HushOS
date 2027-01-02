@@ -483,14 +483,11 @@ struct PromptField: UIViewRepresentable {
 
 /* The system share sheet for one file. */
 struct ActivityView: UIViewControllerRepresentable {
-    let url: URL
-    let done: () -> Void
+    let sheet: () -> UIActivityViewController
 
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        controller.completionWithItemsHandler = { _, _, _, _ in done() }
-        return controller
-    }
+    init(sheet: @autoclosure @escaping () -> UIActivityViewController) { self.sheet = sheet }
+
+    func makeUIViewController(context: Context) -> UIActivityViewController { sheet() }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
@@ -557,35 +554,52 @@ enum OpenIn {
     private static var controller: UIDocumentInteractionController?
 
     /* Asked about ahead of the fetch, as the row has it, and as it goes: a newer version may come down instead, by another name. */
-    static func present(_ item: Opened, store: DriveStore) { store.handOver(Leaving(item), .open) { fetch(item, store: store) } }
+    static func present(_ item: Opened, store: DriveStore) {
+        guard let session = store.beginSession() else { return }
+        store.handOver(Leaving(item), .open, in: session) { fetch(item, in: session, store: store) }
+    }
 
-    private static func fetch(_ item: Opened, store: DriveStore) {
+    private static func fetch(_ item: Opened, in session: DriveStore.Session, store: DriveStore) {
+        let tap = store.tapped.tap(item.ref)
         Task {
-            let file: URL
+            defer { store.tapped.ended(item.ref, tap) }
+            let copy: CopyUse
             // The row the copy is of: a newer version may have come down instead (a replacement can rename or retype it).
             var item = item
-            do { file = try await store.fetch(item, adopted: { item = $0 }) } catch {
+            do { copy = try await store.fetch(item, adopted: { item = $0 }) } catch {
+                guard store.current(session) else { return }
                 if await store.endedWithShare(item, after: error) { return }
                 if let words = ErrorWords.say(error, otherwise: "Try again.") { store.notify("Couldn’t open “\(item.name)”. " + words) }
                 return
             }
-            let (row, leaving) = (item, Leaving(item, file: file))
-            store.handOver(leaving, .open) { open(file, of: row, as: leaving, store: store) }
+            // Another file was tapped since: the system's list doesn't come up over that one.
+            guard store.tapped.isLast(tap) else { return }
+            let (row, leaving) = (item, Leaving(item, file: copy.file))
+            store.handOver(leaving, .open, in: session) { open(copy, of: row, as: leaving, in: session, store: store) }
         }
     }
 
-    private static func open(_ file: URL, of item: Opened, as leaving: Leaving, store: DriveStore) {
-        let interaction = UIDocumentInteractionController(url: file)
+    private static func open(_ copy: CopyUse, of item: Opened, as leaving: Leaving, in session: DriveStore.Session, store: DriveStore) {
+        guard let top = TextPrompt.topController(), let handed = copy.handed() else { return }
+        let interaction = UIDocumentInteractionController(url: copy.file)
         let ext = (leaving.name as NSString).pathExtension
         interaction.uti = (UTType(filenameExtension: ext) ?? UTType(mimeType: item.metadata.mime ?? "") ?? .data).identifier
         interaction.name = leaving.name
         controller = interaction
-        guard let top = TextPrompt.topController() else { return }
         let anchor = CGRect(x: top.view.bounds.midX, y: top.view.bounds.maxY - 80, width: 1, height: 1)
         if !interaction.presentOpenInMenu(from: anchor, in: top.view, animated: true) {
             controller = nil
             // Android's words: no app here takes this type, so the copy goes somewhere else.
-            store.notify("No app here opens “\(leaving.name)”. Send a copy instead.", undo: { store.sendCopy(file, as: leaving) }, actionLabel: "Send a copy")
+            store.notify("No app here opens “\(leaving.name)”. Send a copy instead.",
+                         undo: { if let sent = copy.another() { store.sendCopy(sent, as: leaving, in: session) } }, actionLabel: "Send a copy")
+            // Gone with the notice, whoever still holds what it offered.
+            Task {
+                try? await Task.sleep(for: .seconds(7))
+                copy.letGo()
+            }
+        } else {
+            // The system says only that its list closed, whether an app was picked in it or not.
+            handed.given()
         }
     }
 }

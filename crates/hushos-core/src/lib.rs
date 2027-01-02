@@ -69,6 +69,7 @@ pub use drive::photo::*;
 pub use drive::photo_index::*;
 pub use drive::photo_timeline::*;
 pub use drive::record_signature::*;
+pub use drive::record_signing::*;
 pub use drive::record_verdicts::*;
 pub use drive::replaced::*;
 pub use drive::reports::*;

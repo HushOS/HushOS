@@ -1082,7 +1082,11 @@ describe('a record locked again in a family folder', () => {
         writer: Person,
         by: Person,
         inVersions: readonly [1 | 2, 1 | 2] = [2, 2],
-        { envelope, named = writer.keyVersion }: { envelope?: Uint8Array; named?: number } = {},
+        {
+            envelope,
+            named = writer.keyVersion,
+            held = true,
+        }: { envelope?: Uint8Array; named?: number; held?: boolean } = {},
     ): Promise<RekeyedRecord> => {
         const now = envelope ?? (await rekeyEnvelope(sealed, old, key, metadataContext(RECORD)));
         const signature =
@@ -1110,7 +1114,7 @@ describe('a record locked again in a family folder', () => {
                           signature: edHalf(signature),
                           keyEpoch: 2,
                           keyEnvelope,
-                          held: true,
+                          held,
                       },
                   })
                 : await signStatement(
@@ -1290,6 +1294,33 @@ describe('a record locked again in a family folder', () => {
         const listed = await listOf(maya3, kim3.entry([]));
         const reads = await read(wrong, maya3, listed, [maya3, kim3]);
         expect(reads).toEqual(['bad-signature', 'verified', true]);
+    });
+
+    test('isn’t called wrong under a version that whoever locked it couldn’t tell, only under one they could', async () => {
+        // Kim's in version 1 by the keys she replaced since, which this reader knows and Maya's device didn't.
+        const chain = await listOf(maya3, kim.entry([]), replaced.entry([]));
+        const said = (record: RekeyedRecord) =>
+            read(record, maya3, chain, [maya3, replaced], [kimLink, link]);
+        const at = replaced.keyVersion;
+        const untold = { named: at, held: false };
+        expect(await said(await lockedAgain(kim, maya3, [1, 2], untold))).toEqual([
+            'unchecked',
+            'verified',
+            true,
+        ]);
+        // That it was good is Maya's word then, and it isn't.
+        expect(await said(await lockedAgain(kim, maya3, [1, 2], { named: at }))).toEqual([
+            'bad-signature',
+            'verified',
+            true,
+        ]);
+        // No keys of Kim's made it, under any version.
+        const forged = { ...sam, userId: kim.userId } as Person;
+        expect(await said(await lockedAgain(forged, maya3, [1, 2], untold))).toEqual([
+            'bad-signature',
+            'verified',
+            true,
+        ]);
     });
 
     test('isn’t anybody’s in version 1 under a key that never signed it', async () => {

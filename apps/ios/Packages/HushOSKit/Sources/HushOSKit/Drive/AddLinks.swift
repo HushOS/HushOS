@@ -106,6 +106,8 @@ struct TakenInAnswer: Decodable, Sendable {
 /* What the server has switched on, as far as the app asks. */
 struct ServerCapabilities: Decodable, Sendable {
     let addLinks: Bool?
+    /* Identity version 3, and with it stand-ins for families. */
+    let identityV3: Bool?
 }
 
 extension DriveAPI {

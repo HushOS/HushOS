@@ -20,6 +20,7 @@ import {
     guardRevision,
     marksKeyReady,
     identityInUse,
+    signsVersion2,
     openIdentity,
     renewIdentity,
     trustedSigners,
@@ -284,6 +285,7 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
         openIdentity: (id) => openIdentity(id),
         renewIdentity: (id) => renewIdentity(id),
         identityInUse: (id) => identityInUse(id),
+        signsVersion2: (id) => signsVersion2(id),
         manages: () => areas.get(workspaceId)?.state.manager === true,
     });
     const area = { userId, groupId, state, client, gone };

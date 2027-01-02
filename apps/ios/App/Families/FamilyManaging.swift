@@ -92,12 +92,14 @@ struct ManageChangeAsk: Identifiable {
 }
 
 /* A manager's role change of someone (the web's MemberList menu), and the handover's last step left half done. */
-enum RoleKind: Equatable { case manage, stop, organizer, finish }
+enum RoleKind: Equatable { case manage, stop, organizer, finish, standIn, noStandIn }
 
 struct RoleAsk: Identifiable, Equatable {
     let groupId: String
     let member: FamilyMemberRef
     let kind: RoleKind
+    /* Whom `standIn` replaces, as the question says. */
+    var replaces: FamilyMemberRef?
     var id: String { "\(groupId)|\(member.userId.lowercased())|\(kind)" }
 }
 
@@ -252,6 +254,8 @@ extension DriveStore {
                     case .stop: return try await sync.changeRole(summary, userId: person, first: who, change: .take)
                     case .organizer: return try await sync.handOver(summary, to: person, first: who, names: names)
                     case .finish: return try await sync.finishHandingOver(summary, to: person, first: who, names: names)
+                    case .standIn: return try await sync.changeStandIn(summary, .name(person, replaces: ask.replaces?.userId), names: names)
+                    case .noStandIn: return try await sync.changeStandIn(summary, .stop(person), names: names)
                     }
                 })
             } catch {
@@ -284,6 +288,8 @@ extension DriveStore {
             case .manage: notify("\(who) can manage the family")
             case .stop: notify("\(who) no longer manages the family")
             case .organizer, .finish: notify("\(who) is the organizer")
+            case .standIn: notify("\(who) is the stand-in")
+            case .noStandIn: notify("\(who) is no longer the stand-in")
             }
         case .pending(let reason): notify("Saved on this device. \(reason)")
         case .refused(let words), .waiting(let words): notify("Couldn’t change that. \(words)")
@@ -1261,6 +1267,9 @@ struct FamilyRoleDialogs: ViewModifier {
         case .manage: return "Let \(who) manage the family?"
         case .stop: return "Stop \(who) managing the family?"
         case .organizer, .finish: return "Make \(who) the organizer?"
+        case .standIn: return "Make \(who) the stand-in?"
+        // Never asked (stopStandIn).
+        case .noStandIn: return ""
         }
     }
 
@@ -1270,6 +1279,10 @@ struct FamilyRoleDialogs: ViewModifier {
         case .manage: return "\(who) can invite people, let them in and change who manages \(family)."
         case .stop: return "\(who) keeps the family folders, but can’t change who’s in \(family) any more."
         case .organizer, .finish: return "\(who) takes over the family’s billing."
+        case .standIn:
+            let replaced = ask.replaces.map { " \(who) replaces \(firstName($0.name))." } ?? ""
+            return "\(who) can ask to take over. If nobody who manages \(family) opens HushOS in the 30 days after that, \(who) can manage it. Everyone in the family sees this.\(replaced)"
+        case .noStandIn: return ""
         }
     }
 
@@ -1278,6 +1291,7 @@ struct FamilyRoleDialogs: ViewModifier {
         case .manage: return "Let them manage"
         case .stop: return "Stop managing"
         case .organizer, .finish: return "Make organizer"
+        case .standIn, .noStandIn: return "Make stand-in"
         }
     }
 

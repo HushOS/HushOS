@@ -10,7 +10,7 @@ import {
     type LookEvidence,
 } from './act-wait';
 import type { DriveApi, SignatureHalves } from './api';
-import { namedInNodes, recordsOf, signaturesOf } from './named-records';
+import { namedInNodes, recordsOf, signaturesOf, type NamedRecord } from './named-records';
 import { MAX_HALVES_ASKED } from './protocol';
 import { createRecordWriters } from './record-writers';
 
@@ -204,24 +204,11 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
         nodes: readonly DriveSignedNode[],
         me: string | null,
         wait: ActWait,
-        /* Signatures beside them that are checked with their halves alone. */
-        also: readonly string[] = [],
     ): Promise<Evidence> {
-        const ids = [
-            ...new Set([...halfIdsIn(nodes), ...also.flatMap((each) => halfId(each) ?? [])]),
-        ];
+        const ids = halfIdsIn(nodes);
         if (!ids.length) return {};
-        const startedIn = session;
-        const whose = me === null ? null : namedBy(nodes, me);
-        moreWait(wait);
-        // Both at once, on the one wait: each counts it from where it was.
-        const [forHalves, forPeople] = [{ ...wait }, { ...wait }];
-        const [came, known] = await Promise.all([
-            halvesOf(workspaceId, ids, forHalves),
-            whose?.size ? people.know(workspaceId, whose, forPeople) : undefined,
-        ]);
-        wait.left = Math.min(wait.left, forHalves.left, forPeople.left);
-        if (session !== startedIn) throw new Error('Your account was locked.');
+        const whose = me === null ? null : namedBy(namedInNodes(nodes), me);
+        const { came, known } = await ask(workspaceId, ids, whose, wait);
         // Of an item somebody looks at, what came before stays until another comes.
         const halves = wait.look?.halves ?? came;
         const lacking = needed(nodes).filter((id) => !halves.has(id));
@@ -231,6 +218,42 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
             ...(halves.size ? { halves: served(halves) } : {}),
             ...writers(workspaceId, whose),
             ...(short ? { short } : {}),
+        };
+    }
+
+    /* Halves and people at once, on the one wait: each counts it from where it was. */
+    async function ask(workspaceId: string, ids: string[], whose: Named | null, wait: ActWait) {
+        const startedIn = session;
+        moreWait(wait);
+        const [forHalves, forPeople] = [{ ...wait }, { ...wait }];
+        const [came, known] = await Promise.all([
+            halvesOf(workspaceId, ids, forHalves),
+            whose?.size ? people.know(workspaceId, whose, forPeople) : undefined,
+        ]);
+        wait.left = Math.min(wait.left, forHalves.left, forPeople.left);
+        if (session !== startedIn) throw new Error('Your account was locked.');
+        return { came, known };
+    }
+
+    /*
+     * What a key change goes by: the keys of whomever its records name (`named`), and the halves of the lists it may
+     * seal a past key with. Every record goes along as it was signed, whatever its half says, so none of theirs is
+     * asked for.
+     */
+    async function forKeyChange(
+        workspaceId: string,
+        named: readonly NamedRecord[],
+        lists: readonly string[],
+        me: string,
+        wait: ActWait,
+    ): Promise<Evidence> {
+        const ids = [...new Set(lists.flatMap((signature) => halfId(signature) ?? []))];
+        const whose = namedBy(named, me);
+        if (!ids.length && !whose.size) return {};
+        const { came } = await ask(workspaceId, ids, whose, wait);
+        return {
+            ...(came.size ? { halves: served(came) } : {}),
+            ...writers(workspaceId, whose),
         };
     }
 
@@ -258,7 +281,7 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
         nodes: readonly DriveSignedNode[],
         me: string,
         look?: LookEvidence,
-    ) => writers(workspaceId, namedBy(nodes, me), look);
+    ) => writers(workspaceId, namedBy(namedInNodes(nodes), me), look);
     function writers(
         workspaceId: string,
         whose: Named | null,
@@ -275,6 +298,7 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
 
     return {
         gather,
+        forKeyChange,
         together,
         halvesFor,
         known,
@@ -285,11 +309,11 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
     };
 }
 
-type Named = Map<string, ReturnType<typeof namedInNodes>>;
+type Named = Map<string, NamedRecord[]>;
 /* Everybody but this account whom a record in version 2 names, with those records. */
-function namedBy(nodes: readonly DriveSignedNode[], me: string): Named {
+function namedBy(records: readonly NamedRecord[], me: string): Named {
     const by: Named = new Map();
-    for (const record of namedInNodes(nodes))
+    for (const record of records)
         for (const { id: named, longer } of record.people) {
             const id = named.toLowerCase();
             if (longer && id !== me.toLowerCase()) by.set(id, [...(by.get(id) ?? []), record]);

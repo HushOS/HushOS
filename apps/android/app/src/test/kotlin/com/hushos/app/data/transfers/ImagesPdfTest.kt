@@ -136,11 +136,11 @@ class ImagesPdfTest {
             return Opened(NodeView(id, "ws", "f", "file", 1uL, 1uL, "", 1uL, "", null, null, null, null), NodeMetadata(name, mime, null, null, emptyMap()))
         }
         override fun fresh(file: Opened, folder: Opened): Opened? = null
-        override fun lookFolder(id: String, workspaceId: String): FolderCount? = null
+        override fun isThere(id: String, workspaceId: String) = false
         override fun refreshFolder(folder: Opened): Opened = folder
         override fun abortUpload(uploadId: String, workspaceId: String) = SaveAbortFate.ABORTED
         override fun trash(ids: List<String>, workspaceId: String, told: (String, String) -> Unit) = ids.associateWith { files.remove(it); SaveItemFate.DONE }
-        override fun purge(ids: List<String>, made: Map<String, com.hushos.app.data.transfers.MadeAndTrashed>?, workspaceId: String) = ids.associateWith { files.remove(it); SaveItemFate.DONE }
+        override fun purge(ids: List<String>, made: Map<String, com.hushos.app.data.transfers.MadeAndTrashed>, workspaceId: String) = ids.associateWith { files.remove(it); SaveItemFate.DONE }
         override fun mayPurge(workspaceId: String): Boolean? = true
     }
 

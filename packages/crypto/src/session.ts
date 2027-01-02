@@ -231,8 +231,14 @@ import {
 import { historyKeyId, listSignerOf, type ListCheck, type ListSigner } from './drive/history';
 import { listsInVersion2 } from './drive/list-signers';
 import { groupKeptIntegrity, isKeptInVersion2 } from './groups/kept-records';
+import { halvesIn } from './drive/half-id';
 import { createHeldHalves } from './drive/held-halves';
-import { createOwnSignatures, type OwnSigner, type SignedNow } from './drive/own-signatures';
+import {
+    createOwnSignatures,
+    type OwnSigner,
+    type RequestHalves,
+    type SignedNow,
+} from './drive/own-signatures';
 import {
     pastUntold,
     underPastKey,
@@ -292,6 +298,7 @@ import {
     KEY_STRETCHING,
     OPAQUE_IDENTIFIERS,
     type AccountKeyEnvelope,
+    KEYS_MOVED,
 } from './protocol';
 
 /* The `backup` record as the server gave it, and what this browser knows of it. `me`: this device's id. */
@@ -735,6 +742,11 @@ type BaseRequests = {
      * kept as previous for their unrotated children; drop forgets the rest.
      */
     driveRotateCommit: { workspaceId: string; nodeIds: string[] };
+    /*
+     * The lattice halves of one request of a key change, by every signature of version 2 that driveRotateNodes made for
+     * its items. Null where they can't be made any more: they are locked again then, and nothing of them is sent.
+     */
+    driveRotateHalves: { signatures: string[] };
     driveRotateDrop: { workspaceId: string; nodeIds: string[] };
     /*
      * Creates nodes in order: a fresh key each, wrapped under the parent's key, and
@@ -1354,11 +1366,18 @@ type BaseResults = {
         history: { keyVersion: number; encryptionPublicKey: string; signingPublicKey: string }[];
     };
     /* The new version 3 identity signs the statement too, so it has no consent of its own. */
-    identitySucceed: { identity: AnyIdentityEnvelope; signature: string; consent?: string };
+    /* `accountKeyVersion`: of the account key the new keys are sealed under, which the request names. */
+    identitySucceed: {
+        identity: AnyIdentityEnvelope;
+        signature: string;
+        consent?: string;
+        accountKeyVersion: number;
+    };
     identityVerifyChain: { valid: boolean; replaced: boolean };
     identityUpgrade: { identity: IdentityEnvelope };
     identityVerifyKeys: { valid: boolean };
-    settingsKeyCreate: { settingsKey: SettingsKeyEnvelope };
+    /* As for `identitySucceed`. */
+    settingsKeyCreate: { settingsKey: SettingsKeyEnvelope; accountKeyVersion: number };
     settingsKeyOpen: { opened: true };
     /* Null for a version 1 document, which no longer opens: treat it as no settings. */
     settingsOpen: { settings: Settings | null };
@@ -1447,6 +1466,7 @@ type BaseResults = {
         } | null;
     };
     driveRotateCommit: { committed: number };
+    driveRotateHalves: { halves: RequestHalves | null };
     driveRotateDrop: { dropped: number };
     driveCreateNodes: {
         nodes: {
@@ -2251,7 +2271,7 @@ export function createCryptoSession() {
                 return check ? check(list, listed, signature) : 'unchecked';
             };
         };
-        return { read, readFor, kept, keptFor, listsOf, listsAlone };
+        return { read, readFor, kept, keptFor, listsOf, listsAlone, people };
     }
     /* Whom `signers` trusts and the reader of what they signed, by all that is known of their keys. */
     async function trustedReader(input: {
@@ -2913,6 +2933,15 @@ export function createCryptoSession() {
         return async (userId) =>
             userId.toLowerCase() === me ? listSignerOf(own, true, await listsOf(me)) : null;
     }
+    /* What is known here of whoever wrote a record that a key change locks again (kept-writer.ts). */
+    type Writers = (userId: string) => Promise<Vouched | null>;
+    function familyWriters(workspaceId: string, group: GroupRotationTrust): Writers {
+        let all: ReturnType<typeof groups.writersOf> | null = null;
+        return async (userId) => {
+            all ??= groups.writersOf(workspaceId, group);
+            return all.verdicts.known(userId);
+        };
+    }
     function familyCloser(workspaceId: string, group: GroupRotationTrust): Closer {
         return (userId) => {
             const { verdicts, active } = groups.writersOf(workspaceId, group);
@@ -2938,22 +2967,24 @@ export function createCryptoSession() {
         parentKey: Uint8Array;
         carried?: ReadonlySet<string>;
         closer: Closer;
+        writers: Writers;
         goesBack?: boolean;
     }) {
         return rekeyNodeRecords({
             ...input,
             ownerKind: isArea(input.workspaceId) ? 'group' : 'personal',
-            signer: rotationSigner,
+            signer: () => rotationSigner(input.node.id),
         });
     }
-    /* The open identity, as a rotation signs with it: read at each signature, as sign() does. */
-    function rotationSigner() {
+    /* The open identity, as a rotation signs an item with it: read at each signature, as sign() does. */
+    function rotationSigner(nodeId: string) {
         if (!identityKey) throw new CryptoError('Open your identity first.');
         return {
             userId: identityKey.userId,
             signingKey: identityKey.signingKey,
             keyVersion: identityKey.keyVersion,
             hybridKeys,
+            inVersion2: ownSignatures.changingKeys(recordSigner(), nodeId),
         };
     }
     /* What of an item failed its authentication, if that is what went wrong (`Unopened`). */
@@ -3214,6 +3245,7 @@ export function createCryptoSession() {
         node: RotateNodeInput,
         judge: RecordJudge,
         closer: Closer,
+        writers: Writers,
         keyed: { opened: boolean },
         carried?: ReadonlySet<string>,
         /* A holder's walk: a child is tried with its folder's present key as well (ledger.rotateKey). */
@@ -3240,6 +3272,7 @@ export function createCryptoSession() {
                         node,
                         judge,
                         closer,
+                        writers,
                         old,
                         others: [],
                         parts: null,
@@ -3263,6 +3296,7 @@ export function createCryptoSession() {
                     node,
                     judge,
                     closer,
+                    writers,
                     old,
                     goesBack: !!due?.key,
                     others,
@@ -3341,6 +3375,7 @@ export function createCryptoSession() {
         },
         earlierKeys: (...input) => groups.earlierKeys(...input),
         writers: (...input) => groups.writersOf(...input),
+        signs: () => (recordSigner().mlDsa ? 2 : 1),
     });
     const groups = createGroupSession({
         linksSeen: (workspaceId, read) => addLinks.linksSeen(workspaceId, read),
@@ -3378,6 +3413,18 @@ export function createCryptoSession() {
             // Made right here, unless a lock came between.
             if (now.tooOld) throw new CryptoError('Unlock your account first.');
             return { signature: now.signatures[0]!, halves: now.halves };
+        },
+        async rekeyedHalves(node) {
+            const signatures = halvesIn(node);
+            try {
+                if (!signatures.length) return null;
+                const halves = await ownSignatures.ofKeyChange(recordSigner(), signatures);
+                // Made right here, unless this account's keys were replaced or locked in between.
+                if (!halves) throw new CryptoError(KEYS_MOVED);
+                return halves;
+            } finally {
+                ownSignatures.keysChanged([node.id]);
+            }
         },
         asListed,
         granteeSecrets(keyVersion) {
@@ -3856,12 +3903,20 @@ export function createCryptoSession() {
                 )
                     throw new RefusedError('Your keys changed on another device. Try again.');
                 const root = accountKey.slice();
+                const sealedUnder = { accountKeyVersion };
                 try {
                     if (identity.version === 3) {
                         const next = await replaceIdentityV3(root, userId, identity);
-                        return { identity: next.identity, signature: next.link.signature };
+                        return {
+                            identity: next.identity,
+                            signature: next.link.signature,
+                            ...sealedUnder,
+                        };
                     }
-                    return await createSuccessor(root, userId, identity, hybridKeys());
+                    return {
+                        ...(await createSuccessor(root, userId, identity, hybridKeys())),
+                        ...sealedUnder,
+                    };
                 } finally {
                     root.fill(0);
                 }
@@ -3899,10 +3954,11 @@ export function createCryptoSession() {
                         settingsKey = { userId, key };
                         return { opened: true as const };
                     }
+                    const sealedUnder = { accountKeyVersion };
                     const created = await createSettingsKey(root, userId);
                     forgetSettingsKey();
                     settingsKey = { userId, key: created.key };
-                    return { settingsKey: created.envelope };
+                    return { settingsKey: created.envelope, ...sealedUnder };
                 } finally {
                     root.fill(0);
                 }
@@ -4302,7 +4358,7 @@ export function createCryptoSession() {
                 requireWritable(workspaceId);
                 // Every record is checked before it is signed again: without the trust
                 // set the whole batch stops, rather than re-sealing everything in it.
-                const { trusted, read, listsOf } = await trustedReader(message.input);
+                const { trusted, read, listsOf, people } = await trustedReader(message.input);
                 // A group's area is always judged as its roster says (plan finding 6): never personally.
                 if (isArea(workspaceId) && !message.input.group)
                     throw new CryptoError(
@@ -4315,6 +4371,9 @@ export function createCryptoSession() {
                 const closer: Closer = group
                     ? familyCloser(workspaceId, group)
                     : personalCloser(trusted, listsOf);
+                const writers: Writers = group
+                    ? familyWriters(workspaceId, group)
+                    : async (userId) => people?.(userId) ?? null;
                 // A family folder's shares and links: carried only when the record verifies and
                 // the folder's list names it (docs/family-sharing-design.md 3); the rest are left
                 // out, and end when the node moves to its new key.
@@ -4406,6 +4465,7 @@ export function createCryptoSession() {
                                 sent,
                                 judge,
                                 closer,
+                                writers,
                                 keyed,
                                 carried,
                                 message.input.relabel === true,
@@ -4628,9 +4688,17 @@ export function createCryptoSession() {
                 };
                 return { ...seen, write: { applied, sealed, mark } };
             }
+            case 'driveRotateHalves':
+                return {
+                    halves: await ownSignatures.ofKeyChange(
+                        recordSigner(),
+                        message.input.signatures,
+                    ),
+                };
             case 'driveRotateCommit':
             case 'driveRotateDrop': {
                 const { workspaceId, nodeIds } = message.input;
+                ownSignatures.keysChanged(nodeIds);
                 return message.operation === 'driveRotateDrop'
                     ? { dropped: ledger.dropPending(workspaceId, nodeIds) }
                     : { committed: ledger.commitPending(workspaceId, nodeIds) };

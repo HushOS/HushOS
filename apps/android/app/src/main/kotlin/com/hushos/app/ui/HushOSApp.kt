@@ -247,11 +247,15 @@ private fun Opened(model: DriveViewModel, state: DriveState) {
                     if (owed) { model.askAboutUpdate(); return@repeatOnLifecycle }
                     // What came through links is taken in only while the app is on screen.
                     model.addLinks.takingIn.inFront = true
+                    com.hushos.app.data.TransferQueue.onScreen = true
                     try {
                         // Back in front: kept folders (shared ones too) are looked at now, not at the next tick.
                         model.onForeground()
                         while (true) { kotlinx.coroutines.delay(10_000); model.liveSync() }
-                    } finally { model.addLinks.takingIn.inFront = false }
+                    } finally {
+                        model.addLinks.takingIn.inFront = false
+                        com.hushos.app.data.TransferQueue.onScreen = false
+                    }
                 }
             }
             // Its screen takes the tabs' place once nothing is open over them: an editor, or a sheet, dialog or menu (each a
@@ -291,8 +295,8 @@ private fun Opened(model: DriveViewModel, state: DriveState) {
         // Open with leaves the viewer first: with no app for the type, the notice offering Send a copy is drawn
         // on the screen beneath, which the viewer would otherwise cover.
         MarkdownViewer(reading, close = model::closeReading, openElsewhere = {
-            model.closeReading()
             openElsewhere(context, reading.uri, reading.file, model)
+            model.closeReading()
         }, unreadable = { missing -> model.unreadable(context, reading, missing) },
             edit = com.hushos.app.ui.drive.editsReading(model, state, reading)?.let { { com.hushos.app.ui.drive.editsReading(model, model.state.value, reading)?.let { row -> model.startEditing(row) } } },
             updateOwed = model.updateOwed) {
@@ -794,6 +798,9 @@ fun NoticeBar(notice: Notice, model: DriveViewModel, modifier: Modifier = Modifi
     }
 }
 
+/* Between two asks for room, or two runs of them, with nothing of it sent. */
+private val TransferItem.roomIsMade get() = makingRoom && (waiting || fraction <= 0f)
+
 /* What kind of transfer a row is, in the board's terms: up, down, or kept on this phone. */
 private fun direction(item: TransferItem) = when (item.kind) { "keep" -> "keep"; "download" -> "down"; else -> "up" }
 
@@ -804,6 +811,7 @@ fun transferHeadline(list: List<TransferItem>, offline: Boolean): String {
     val running = list.filter { !it.done }
     if (running.isNotEmpty()) {
         if (offline && running.all { it.waiting }) return "Waiting for a connection"
+        if (running.all { it.roomIsMade }) return com.hushos.app.data.transfers.MakingRoom.WORDS
         val dirs = running.map(::direction).toSet()
         // A kept folder is one job for everything in it, named as itself.
         if (running.size == 1 && running[0].folder) return "Keeping “${running[0].name}” on this phone"
@@ -836,6 +844,7 @@ private fun statusLine(item: TransferItem, offline: Boolean): String = when {
     // A family upload waiting out a key change in its folder (FamilyUploads), as iOS and the web say it.
     // (queued again, or paused in its run between looks with nothing sent yet).
     item.keyChange && !offline && (item.waiting || item.fraction <= 0f) -> com.hushos.app.data.families.FamilyUploads.FINISHING
+    item.roomIsMade && !offline -> com.hushos.app.data.transfers.MakingRoom.WORDS
     item.waiting -> if (offline) "Waiting for a connection" else "Waiting"
     // A kept folder: how many of its files are done, the bar measuring bytes.
     item.files != null -> "${item.files.first} of ${item.files.second} files" + if (item.fraction > 0f) " · ${(item.fraction * 100).toInt()}%" else ""

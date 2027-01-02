@@ -136,6 +136,8 @@ export function createReplacedSession(host: {
         workspaceId: string,
         group: GroupRotationTrust,
     ) => { verdicts: RecordVerdicts; active: (userId: string) => boolean };
+    /* The version of the lists this account signs (ring.ts). */
+    signs?: () => 1 | 2;
 }) {
     type Asking = {
         workspaceId: string;
@@ -394,6 +396,7 @@ export function createReplacedSession(host: {
             workspaceKeys: [...keys.workspaceKeys, ...earlier],
             page,
             changing: input.changing,
+            signs: host.signs?.(),
             checked: (nodeId, entry) => {
                 writers ??= host.writers(workspaceId, group);
                 return listBy(writers.verdicts, workspaceId, nodeId, entry);

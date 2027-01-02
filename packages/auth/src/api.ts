@@ -286,6 +286,8 @@ export interface AuthApi {
         signature: string;
         /* The successor's consent (6746 bytes, base64url); optional until iOS and Android send it. */
         consent?: string;
+        /* Of the account key the new keys are sealed under, as the worker that sealed them says. */
+        accountKeyVersion: number;
     }): Promise<{ keyVersion: number }>;
     /* A contact's successions from key version `from` to the current one, in order. */
     contactSuccession(userId: string, from: number): Promise<{ links: MemberLink[] }>;
@@ -329,7 +331,10 @@ export interface AuthApi {
         ciphertext: string;
     }): Promise<{ settingsVersion: number }>;
     /* Stores the wrapped settings key once; 409 when one exists (read it and use that). */
-    saveSettingsKey(input: SettingsKeyEnvelope): Promise<{ ok: true }>;
+    saveSettingsKey(
+        /* `accountKeyVersion` as for `succeedIdentity`. */
+        input: SettingsKeyEnvelope & { accountKeyVersion: number },
+    ): Promise<{ ok: true }>;
     requestEmail(
         purpose: 'register' | 'recover',
         email: string,
