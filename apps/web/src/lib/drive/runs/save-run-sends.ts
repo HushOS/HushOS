@@ -51,7 +51,9 @@ export type CleanUpClient = {
  * session and `refuseNow`, what is known of that without asking, are checked once more where each
  * request leaves, since the drive is confirmed in between. As a press of Move to Trash does, each
  * waits a few seconds for a feed that is behind: a file that landed as its run was cancelled is
- * heard of from the feed before its own answer, and then counts as someone else's change.
+ * heard of from the feed before its own answer, and then counts as someone else's change. Only what
+ * the server deletes as the run made it waits; a folder that goes as it was counted is refused at
+ * once while the feed is behind.
  */
 export function cleanUpSends(
     stillOn: () => boolean,
@@ -72,7 +74,7 @@ export function cleanUpSends(
         // An upload still finishing is asked about again for about ten seconds (askAbort).
         abortUpload: (workspaceId, uploadId) =>
             askAbort(() => abort(workspaceId, uploadId), { stillOn, pause: options.pause }),
-        trash: (workspaceId, ids, onTrashed) =>
+        trash: (workspaceId, ids, onTrashed, mayWait) =>
             trashInBatches(ids, MAX_TRASH_BATCH, stillOn, async (batch) => {
                 const fates = new Map<string, ItemFate>();
                 if (await refuseChange(workspaceId)) {
@@ -81,7 +83,7 @@ export function cleanUpSends(
                 }
                 try {
                     const client = clientFor(workspaceId);
-                    await client.awaitFeed(workspaceId, { items: batch });
+                    if (mayWait) await client.awaitFeed(workspaceId, { items: batch });
                     const answer = await client.trashMany(workspaceId, batch, check(workspaceId));
                     for (const [id, fate] of trashFatesOf(answer.results)) fates.set(id, fate);
                     for (const item of answer.results)
@@ -102,7 +104,7 @@ export function cleanUpSends(
         // only theirs to delete (`forbidden`), which asking again wouldn't change. One no longer in it
         // is `put-back`, and stays where it is.
         purge: async (workspaceId, ids, made) => {
-            await clientFor(workspaceId).awaitFeed(workspaceId, { items: ids });
+            if (made) await clientFor(workspaceId).awaitFeed(workspaceId, { items: ids });
             const told = new Map<string, ItemFate>();
             const refusedWhole = new Set<string>();
             const heldWhole = new Set<string>();
