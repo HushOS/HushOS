@@ -1,0 +1,49 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_4677cab5ae2f49::t_b28de5c6904d42 1323,1330-1333,1336-1339
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_4677cab5ae2f49::t_c3bf96146b182d 742,754
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_705c2cb4584109 46,212-214
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyManageTest.kt
+  s_4677cab5ae2f49::t_26223f0f17c864 140-159
+apps/ios/App/Families/FamilyManaging.swift
+  s_4677cab5ae2f49::t_68204d0400c9c2 50-51,1172-1173,1185
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_4677cab5ae2f49::t_57dcc70ec1416b 359-360,365-366,368,1375-1382
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageTests.swift
+  s_4677cab5ae2f49::t_7c131754ec257b 393-409
+crates/hushos-core/src/groups/family_v3_cases_tests.rs
+  s_4677cab5ae2f49::t_590b60975b8264 213,217
+crates/hushos-core/src/groups/family_v3_tests.rs
+  s_4677cab5ae2f49::t_f5f1f03fc85c0c 634-640,657,668-669,695-696,713-714
+crates/hushos-core/src/groups/roster_calls.rs
+  s_4677cab5ae2f49::t_4caab894e402c7 1139,1888
+crates/hushos-core/src/groups/roster_calls/tests.rs
+  s_4677cab5ae2f49::t_410436040ac7e5 335,643
+docs/groups-design.md
+  s_4677cab5ae2f49::t_2b217e1b7f1217 1407
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_280233315ca228 255
+crates/hushos-core/fixtures/family-v3-cases.json
+  s_4677cab5ae2f49::t_9348aa01c476b8 11,22,33,44,55,66,77,88,99,110,125,137,149,161,173,186,199,212,225,238-239,252,266-267,279,291,303,315,327,339,351,363,375,388,401,414,427,1092,1094,1100,1102,1108,1110,1116,1118,1124,1126,1132,1134,1169,1178,1187,1196,1205,1214,1223,1232,1241,1250,1259,1268,1277,1286,1295,1304,1313,1317-1487,1744,1757,1770,1783,1796,1809
+crates/hushos-core/src/groups/invitation.rs
+  s_4677cab5ae2f49::t_ab42b83ca51e34 66-68,76-77,173,177-181,183,208-210,216,222-225,227,230,234-247,252-255,258-262,265,269-289
+packages/crypto/scripts/family-v3-cases.ts
+  s_4677cab5ae2f49::t_e504ad9131ab5b 334-337,359,361,429-487
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ee194ef77d88b43e167479c8d5ead50cacbe1adb",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
