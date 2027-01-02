@@ -43,14 +43,34 @@ type Made = {
     statement: Uint8Array | null;
 };
 const FORMS = { ordinary: 'written', saved: 'saved', resealed: 'resealed' } as const;
-/* A request is signed right before it leaves, and the largest brings 400 records (200 versions restored): five of those. */
-const MOST = 2_048;
-const MOVED = 'Your keys changed on another device. Try again.';
+/*
+ * How many are kept, the one longest not asked for let go first. A request is signed right before it leaves, and the
+ * largest brings 400 records (200 versions restored): five of those. One that failed may be sent again as it was after
+ * any time (a copy waits for room, a file taken in for an answer), so its records are kept apart (`keep`), where
+ * nothing that lands takes their place.
+ */
+const MOST = { made: 2_048, failed: 8_192 };
+const TOO_OLD = 'This is too old to send. Start it again.';
 
 export type OwnSignatures = ReturnType<typeof createOwnSignatures>;
 /* `held`: a half made here is as good as one that was checked, so what this account just wrote reads so at once. */
 export function createOwnSignatures(held?: HeldHalves, most = MOST) {
     const made = new Map<string, Made>();
+    const failed = new Map<string, Made>();
+    const put = (to: typeof made, signature: string, what: Made) => {
+        to.delete(signature);
+        to.set(signature, what);
+        if (to.size > (to === made ? most.made : most.failed)) to.delete(to.keys().next().value!);
+    };
+    /* These went out and didn't land. Those that aren't here any more, or never were, are passed over. */
+    function keep(signatures: readonly string[]) {
+        for (const signature of signatures) {
+            const what = made.get(signature) ?? failed.get(signature);
+            if (!what) continue;
+            made.delete(signature);
+            put(failed, signature, what);
+        }
+    }
 
     /* A record signed by `by`, as its row's column takes it, base64url. */
     async function sign(by: OwnSigner, given: SignedRecord, form: SignatureForm = 'ordinary') {
@@ -77,10 +97,7 @@ export function createOwnSignatures(held?: HeldHalves, most = MOST) {
                       })
                     : ed25519,
             );
-            // The newest last: the one longest not signed goes first.
-            made.delete(signature);
-            made.set(signature, { record, form, writer, statement: whole ? statement : null });
-            if (made.size > most) made.delete(made.keys().next().value!);
+            put(made, signature, { record, form, writer, statement: whole ? statement : null });
             return signature;
         } finally {
             forget(own);
@@ -102,9 +119,9 @@ export function createOwnSignatures(held?: HeldHalves, most = MOST) {
             const signatures: string[] = [];
             const statements = new Map<string, Uint8Array>();
             for (const signature of asked) {
-                const kept = made.get(signature);
+                const kept = made.get(signature) ?? failed.get(signature);
                 if (!kept || kept.writer.kind !== 'account' || kept.writer.userId !== own.userId)
-                    throw new RefusedError(MOVED);
+                    throw new RefusedError(TOO_OLD);
                 const same =
                     sameWriter(kept.writer, writer) &&
                     (kept.statement !== null) === (own.mlDsa !== null);
@@ -123,7 +140,7 @@ export function createOwnSignatures(held?: HeldHalves, most = MOST) {
             forget(own);
         }
     }
-    return { sign, asNow };
+    return { sign, asNow, keep };
 }
 
 async function halvesOf(

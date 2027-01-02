@@ -182,12 +182,12 @@ test('only what this session signed is given a half', async () => {
     for (const signature of [elsewhere!.metadataSignature, encode(changed), ''])
         await expect(
             device.sent([mine!, { ...mine!, metadataSignature: signature }]),
-        ).rejects.toThrow('Your keys changed on another device.');
+        ).rejects.toThrow('This is too old to send.');
     // A lock leaves what was signed behind, and until the keys are open again nothing is signed.
     device.lock();
     await expect(device.sent([mine!])).rejects.toThrow();
     await device.unlock(3);
-    await expect(device.sent([mine!])).rejects.toThrow('Your keys changed on another device.');
+    await expect(device.sent([mine!])).rejects.toThrow('This is too old to send.');
 });
 
 test('a record is signed as it was handed over, by the keys there were, whatever becomes of both', async () => {
@@ -222,9 +222,9 @@ test('a record is signed as it was handed over, by the keys there were, whatever
     expect(signature).toBe(await own.sign(signer(), record()));
 });
 
-test('what was signed longest ago is let go first', async () => {
+test('what was signed longest ago is let go first, and what failed isn’t for anything that lands', async () => {
     await sodium.ready;
-    const own = createOwnSignatures(undefined, 2);
+    const own = createOwnSignatures(undefined, { made: 2, failed: 2 });
     const by = {
         userId: OWNER,
         keyVersion: 2,
@@ -237,9 +237,22 @@ test('what was signed longest ago is let go first', async () => {
             statement: { workspaceId: WS, nodeId: nodeId(1), kind: 'folder', metadataVersion },
             envelope: new Uint8Array(80),
         });
+    const here = (signature: string) =>
+        own.asNow(by, [signature]).then(
+            ({ signatures }) => signatures[0] === signature,
+            () => false,
+        );
     const [one, two] = [await signed(1), await signed(2)];
     await signed(1);
-    await signed(3);
-    await expect(own.asNow(by, [two])).rejects.toThrow('Your keys changed on another device.');
-    expect((await own.asNow(by, [one])).signatures).toEqual([one]);
+    const three = await signed(3);
+    expect([await here(one), await here(two), await here(three)]).toEqual([true, false, true]);
+
+    own.keep([one]);
+    const many = [];
+    for (let at = 4; at < 10; at++) many.push(await signed(at));
+    expect(await here(one)).toBe(true);
+    // Those that fail make room among themselves, the one that failed last staying.
+    own.keep(many.slice(-2));
+    own.keep([many.at(-1)!]);
+    expect([await here(one), await here(many.at(-1)!)]).toEqual([false, true]);
 });

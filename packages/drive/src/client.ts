@@ -137,6 +137,7 @@ import {
     type Naming,
     type WriteGate,
 } from './write-gate';
+import { signatureTaken } from './signed-writes';
 import {
     GranteeRefusedError,
     PENDING,
@@ -1299,6 +1300,7 @@ const OPERATIONS: { [K in DriveOperation]: KindOf<K> } = {
     driveSealPageReport: 'own',
     driveSentPrepare: 'own',
     driveSignatures: 'own',
+    driveSignaturesKeep: 'own',
     driveStashSeal: 'own',
     driveAddLinkAddress: 'reads',
     driveAddLinkSecret: 'reads',
@@ -4323,10 +4325,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     throw new Error(
                         'HushOS answered with a different item. Refresh to see what was saved.',
                     );
-                const { idSeed: _seed, ...own } = folder;
+                const { idSeed: _seed, metadataSignature, ...own } = folder;
                 return {
                     ...served,
                     ...own,
+                    metadataSignature: signatureTaken(metadataSignature, served.metadataSignature),
                     workspaceId: ws,
                     kind: 'folder' as const,
                     prevKeyEnvelope: null,
@@ -5681,6 +5684,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const [result] = results;
         if (result?.status === 'restored') return (await decorate([result.node]))[0]!;
         if (!result) throw new DriveApiError(FILE_CHANGED, 'stale', 409);
+        if (result.status === 'unanswered') throw result.error;
         // Read again and sent once more, as one a key change came between (keyMoved).
         const code = result.reason === 'rotating' ? 'stale' : result.code;
         throw new DriveApiError(result.message, code, 409, result.data);

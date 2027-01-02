@@ -33,7 +33,8 @@ import type {
     VersionListView,
 } from '../src/api';
 import { createDriveClient, type DriveClientOptions, type Rpc } from '../src/client';
-import { signedWrites } from '../src/signed-writes';
+import { signing } from '../src/signed-writes';
+import { createWriteGate } from '../src/write-gate';
 
 /*
  * A drive of one account on version 3 keys, with real keys and the real worker over a server in memory, some of whose
@@ -474,11 +475,16 @@ export async function driveInVersionTwo(
         pin: await pinKeysOfServed(publicIdentityV3(who.identity) as never, 'verified'),
     });
     const trust: DriveSigners = { [friend.userId]: await pinned(friend) };
-    const signing = signedWrites(logged, () => ({
-        asNow: (signatures) => call('driveSignatures', { signatures }),
+    const own = {
+        asNow: (signatures: string[]) => call('driveSignatures', { signatures }),
         renew: async () => {},
-    }));
-    const client = createDriveClient(rpc, signing, {
+        keep: (signatures: string[]) => call('driveSignaturesKeep', { signatures }),
+    };
+    const gated = createWriteGate().wrap(
+        logged,
+        signing(() => own),
+    );
+    const client = createDriveClient(rpc, gated, {
         signers: async () => ({ ...trust }),
         ledger: {
             read: async () => ({ shares: {}, links: {} }),

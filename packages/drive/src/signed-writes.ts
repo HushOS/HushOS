@@ -1,23 +1,26 @@
 import type { CryptoResults } from '@hushos/crypto';
 import { halfId } from '@hushos/crypto/half-id';
-import type { DriveApi, DriveApiError, SignatureHalves } from './api';
-import { markUnsent } from './write-gate';
+import type { DriveApi, DriveApiError, SignatureHalves, Unanswered } from './api';
+import { grantRefused, markUnsent, sendAsGiven, type Sending } from './write-gate';
 
 /*
- * The one place where a request's records get their lattice halves (docs/identity-v3-design.md 4). It stands between
- * the write gate and the server: the worker signs each record as it is sealed, and as the request leaves it makes one
- * batch of exactly the records in it. In version 1 there is nothing to add, and a request goes as it came, unread by
- * the worker.
+ * The one place where a request's records get their lattice halves (docs/identity-v3-design.md 4), a step of the write
+ * gate: the worker signs each record as it is sealed, and once the request is admitted it makes one batch of exactly
+ * the records in it. That comes before whatever the caller does first, which is left undone where it fails. In version
+ * 1 there is nothing to add, and a request goes as it came, unread by the worker.
  *
  * The account may have moved to version 3 keys on another device meanwhile, which the server says of a signature made
  * before (`identity: 'upgraded'`). That is heard here as well: the identity is read again, and the same records go once
- * more, signed by the keys there are now. Nothing of a refused one was written. Any other refusal is the caller's.
+ * more, signed by the keys there are now. Nothing of a refused one was written, so where the second may not leave any
+ * more (`check`), the refusal stands. Any other refusal is the caller's.
  */
 export type OwnSignatures = {
     /* Signatures this session made, in their order, as the account signs now, with what goes along (`driveSignatures`). */
     asNow(signatures: string[]): Promise<CryptoResults['driveSignatures']>;
     /* This account's identity read again, and opened if it is another one by now. */
     renew(): Promise<unknown>;
+    /* These didn't land, and whoever sent them may send the same again much later (`driveSignaturesKeep`). */
+    keep(signatures: string[]): Promise<unknown>;
 };
 
 /* Whether what is sent has a record's signature anywhere in it. */
@@ -56,70 +59,91 @@ const SIGNATURES: ReadonlySet<string> = new Set<Signature>([
     'versionSignature',
 ]);
 
-export function signedWrites(api: DriveApi, signer: () => OwnSignatures | null): DriveApi {
-    const signed: Record<string, unknown> = {};
-    for (const [method, answers] of Object.entries(WRITES)) {
-        const send = (args: unknown[], halves: SignatureHalves | null) =>
-            Reflect.apply(
-                api[method as keyof DriveApi] as (...args: unknown[]) => Promise<unknown>,
-                api,
-                // Left out entirely where there are none: such a request is the one it always was.
-                halves ? [...args, halves] : args,
-            );
-        const signedAnew = async (args: unknown[], own: OwnSignatures) => {
-            const old = signaturesIn(args);
-            const { signatures, halves } = await own.asNow(old);
-            const now = new Map(old.map((signature, at) => [signature, signatures[at]!]));
-            return { args: withSignatures(args, now) as unknown[], halves, moved: !same(old, now) };
-        };
-        signed[method] = async (...given: unknown[]) => {
-            const own = signer();
-            let args = given;
-            let halves: SignatureHalves | null = null;
-            if (signaturesIn(given).some((signature) => halfId(signature) !== null)) {
-                // Locked meanwhile, say: a caller who counts what may have landed hears that this never left.
-                if (!own) throw markUnsent(new Error('Open your identity first.'));
-                ({ args, halves } = await signedAnew(given, own).catch((error: unknown) => {
-                    throw markUnsent(error);
-                }));
-            }
-            /* The same by the keys there are now; null where they are the same, or can't be had: the refusal stands. */
-            const again = async (some: unknown[]) => {
-                try {
-                    await own!.renew();
-                    const next = await signedAnew(some, own!);
-                    return next.moved ? next : null;
-                } catch {
-                    return null;
-                }
-            };
-            let answer: unknown;
+export function signing(signer: () => OwnSignatures | null): Sending {
+    return async (method, given, send, leaving) => {
+        const answers = (WRITES as Partial<Record<string, 'whole' | 'each'>>)[method];
+        if (!answers) return sendAsGiven(method, given, send, leaving);
+        const own = signer();
+        let first: Signed = { args: given, halves: null };
+        if (signaturesIn(given).some((signature) => halfId(signature) !== null)) {
+            // Locked meanwhile, say: a caller who counts what may have landed hears that this never left.
+            if (!own) throw markUnsent(new Error('Open your identity first.'));
+            first = await signedAnew(given, own).catch((error: unknown) => {
+                throw markUnsent(error);
+            });
+        }
+        // Left out entirely where there are none: such a request is the one it always was.
+        const sendSigned = ({ args, halves }: Signed, handedOver: unknown[]) =>
+            send(...(halves ? [...args, halves] : args)).catch((error: unknown) => {
+                own?.keep(signaturesIn([handedOver, args])).catch(() => {});
+                throw error;
+            });
+        /* The same by the keys there are now, on its way: null where it isn't, and the refusal stands. */
+        const again = async (of: (args: unknown[]) => unknown[] = (args) => args) => {
             try {
-                answer = await send(args, halves);
-            } catch (error) {
-                const next = own && isUpgraded(error) ? await again(args) : null;
-                if (!next) throw error;
-                return send(next.args, next.halves);
+                await own!.renew();
+                const next = await signedAnew(of(first.args), own!);
+                // The same keys: refused for these, it would be again.
+                if (!next.moved) return null;
+                leaving.check();
+                return { answer: sendSigned(next, of(given)) };
+            } catch {
+                return null;
             }
-            if (!own || answers === 'whole') return answer;
-            const { results } = answer as { results: unknown[] };
-            const items = args.at(-1) as unknown[];
-            const due = results.flatMap((result, at) => (isUpgraded(result) ? [at] : []));
-            if (!due.length || results.length !== items.length) return answer;
-            const next = await again([...args.slice(0, -1), due.map((at) => items[at])]);
-            if (!next) return answer;
-            const later = (await send(next.args, next.halves)) as { results: unknown[] };
-            // The others landed, or were refused for what is theirs: their answers stand.
-            const all = [...results];
-            for (const [index, at] of due.entries()) all[at] = later.results[index] ?? all[at];
-            return { ...(answer as object), results: all };
         };
-    }
-    return new Proxy(api, {
-        get: (target, method, receiver) =>
-            (typeof method === 'string' && signed[method]) || Reflect.get(target, method, receiver),
-    });
+        if (leaving.run) await leaving.run();
+        leaving.check();
+        let answer: unknown;
+        try {
+            answer = await sendSigned(first, given);
+        } catch (error) {
+            const next = own && isUpgraded(error) ? await again() : null;
+            if (!next) throw error;
+            return next.answer;
+        }
+        if (!own || answers === 'whole') return answer;
+        const { results } = answer as { results: { id: string }[] };
+        const items = given.at(-1) as unknown[];
+        const due = results.flatMap((result, at) => (isUpgraded(result) ? [at] : []));
+        if (!due.length || results.length !== items.length) return answer;
+        const next = await again((args) => [
+            ...args.slice(0, -1),
+            due.map((at) => (args.at(-1) as unknown[])[at]),
+        ]);
+        if (!next) return answer;
+        // The others landed, or were refused for what is theirs: their answers stand.
+        const all: unknown[] = [...results];
+        try {
+            const later = (await next.answer) as { results: unknown[] };
+            for (const [index, at] of due.entries()) all[at] = later.results[index] ?? all[at];
+        } catch (error) {
+            // With none beside them this is the whole request's answer.
+            if (due.length === items.length) throw error;
+            // Refused for certain, these are as the first answer has them. Otherwise they may have landed.
+            if (!grantRefused(error))
+                for (const at of due)
+                    all[at] = {
+                        id: results[at]!.id,
+                        status: 'unanswered',
+                        error,
+                    } satisfies Unanswered;
+        }
+        return { ...(answer as object), results: all };
+    };
 }
+type Signed = { args: unknown[]; halves: SignatureHalves | null };
+async function signedAnew(args: unknown[], own: OwnSignatures) {
+    const old = signaturesIn(args);
+    const { signatures, halves } = await own.asNow(old);
+    const now = new Map(old.map((signature, at) => [signature, signatures[at]!]));
+    return { args: withSignatures(args, now) as unknown[], halves, moved: !same(old, now) };
+}
+/*
+ * The signature a new item has now, of the one it was handed over with and the one the server says it took: another
+ * only where it was signed again in version 2 on its way. Whether that one holds is the reader's to check.
+ */
+export const signatureTaken = (sent: string, served: string | null | undefined) =>
+    served && halfId(sent) === null && halfId(served) !== null ? served : sent;
 
 /* A refusal, or an item's, that says the account has moved to version 3 keys since this was signed. */
 function isUpgraded(refused: unknown) {

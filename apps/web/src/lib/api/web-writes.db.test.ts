@@ -127,6 +127,7 @@ async function someone() {
         const { call } = await keys.device();
         web.signWith({
             asNow: (signatures) => call('driveSignatures', { signatures }),
+            keep: (signatures) => call('driveSignaturesKeep', { signatures }),
             renew: () => call('identityOpen', { userId, ...keys.now, refresh: true }),
         });
         const client = createDriveClient(call as unknown as Rpc, web.driveApi, {
@@ -379,7 +380,10 @@ describe('a tab that signed before the account was upgraded elsewhere', () => {
         await client.rename(file, 'plans.txt');
         await who.upgrade();
         sent = [];
-        await client.createFolderPath(root, ['New']);
+        const [made] = await client.createFolderPath(root, ['New']);
+        // The row the tab goes on with is the one the server took.
+        expect(Buffer.from(made!.metadataSignature!, 'base64url')).toHaveLength(76);
+        expect((await client.checkNow([made!])).get(made!.id)).toEqual(OWN_FOLDER);
         expect(sent.filter((path) => path.endsWith('/folders'))).toHaveLength(2);
         expect(await readBack(who)).toEqual({
             New: OWN_FOLDER,

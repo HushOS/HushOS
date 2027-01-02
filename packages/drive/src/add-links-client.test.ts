@@ -136,8 +136,11 @@ function maker(waits: string[]) {
             ? { id, status: 'taken', node: { id: node.id } }
             : { id, status: 'gone' };
     };
+    /* What the worker was told waits no more. */
+    const forgotten: string[] = [];
     type TakeIn = { name: string; objectId: string; node: { parentId: string } };
-    const rpc = (async (operation: string, input: TakeIn) => {
+    const rpc = (async (operation: string, input: TakeIn & { objectIds: string[] }) => {
+        if (operation === 'driveSentForget') forgotten.push(...input.objectIds);
         if (operation === 'driveSentTakeIn') {
             sealed.push(input.name);
             folders.push(input.node.parentId);
@@ -176,7 +179,7 @@ function maker(waits: string[]) {
     const takeIn = (id: string, name?: string, beforeSend?: () => void, folder = FOLDER) =>
         links.takeIn(folder, [drop(id, name)], '', beforeSend);
     const takeBoth = () => links.takeIn(FOLDER, [drop('a'), drop('b')], '');
-    return { takeIn, takeBoth, files, filed, sealed, folders, next, slow, sent };
+    return { takeIn, takeBoth, files, filed, sealed, forgotten, folders, next, slow, sent };
 }
 
 test.each([
@@ -204,6 +207,21 @@ test.each([
         expect(sealed).toEqual(['a.jpg']);
     },
 );
+
+test('one without an answer beside one that is in goes again as it was, and waits until then', async () => {
+    const { takeIn, takeBoth, files, sealed, forgotten, next } = maker(['a', 'b']);
+    next.push((ask) => {
+        const [a] = ask().results;
+        return { results: [a, { id: 'b', status: 'unanswered', error: new TypeError('network') }] };
+    });
+    expect(await takeBoth()).toMatchObject([
+        { id: 'a', status: 'taken' },
+        { id: 'b', status: 'unanswered' },
+    ]);
+    expect(forgotten).toEqual(['object-a']);
+    expect(await takeIn('b', 'b (1).jpg')).toMatchObject([{ status: 'taken' }]);
+    expect([sealed, files.size]).toEqual([['a.jpg', 'b.jpg'], 2]);
+});
 
 test('one whose answer was lost goes to the folder chosen since, and once it is in the first it stays there', async () => {
     const { takeIn, files, filed, folders, next } = maker(['a', 'b']);

@@ -798,6 +798,8 @@ type BaseRequests = {
      * with the lattice halves that go along (own-signatures.ts). Asked right before it leaves.
      */
     driveSignatures: { signatures: string[] };
+    /* Of a request that failed and may be sent again as it was. */
+    driveSignaturesKeep: { signatures: string[] };
     /*
      * The same node key rewrapped under another parent's key, for a move. `row`: the item as the
      * caller's write will name it, whose envelope is opened now to say whether it holds this very key
@@ -1450,6 +1452,7 @@ type BaseResults = {
     driveVerifyAs: { nodes: DriveVerifiedNode[] };
     driveOwnSigner: DriveOwnSigner;
     driveSignatures: { signatures: string[]; halves: RequestHalves | null };
+    driveSignaturesKeep: void;
     driveRewrapNode: { keyEnvelope: string; seen: boolean };
     driveUploadPrepare: {
         contentNonce: string;
@@ -4449,6 +4452,8 @@ export function createCryptoSession() {
             }
             case 'driveSignatures':
                 return ownSignatures.asNow(recordSigner(), message.input.signatures);
+            case 'driveSignaturesKeep':
+                return ownSignatures.keep(message.input.signatures);
             case 'driveOwnSigner': {
                 const { workspaceId, signers, writers } = message.input;
                 verifyPreflight(workspaceId, signers);

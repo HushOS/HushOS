@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from 'vitest';
 import { DriveApiError, type DriveApi, type SignatureHalves } from './api';
-import { signedWrites, type OwnSignatures } from './signed-writes';
-import { isUnsent } from './write-gate';
+import { signatureTaken, signing, type OwnSignatures } from './signed-writes';
+import { createWriteGate, isUnsent, ROW_UNSETTLED } from './write-gate';
 
 /*
  * A request's records get their halves as it leaves, and go once more where the account moved to version 3 keys
@@ -34,11 +34,15 @@ function worker(upgrades = true) {
             return { signatures: next, halves: halvesOf(next) };
         }),
         renew: vi.fn<OwnSignatures['renew']>(async () => void (whole = upgrades)),
+        keep: vi.fn<OwnSignatures['keep']>(async () => {}),
     };
     return { own, onVersion3: () => void (whole = true) };
 }
 const through = (api: Partial<DriveApi>, own: OwnSignatures | null) =>
-    signedWrites(api as DriveApi, () => own);
+    createWriteGate().wrap(
+        api as DriveApi,
+        signing(() => own),
+    );
 
 test('a request in version 1 goes as it is, and the worker isn’t asked', async () => {
     const { own } = worker();
@@ -121,6 +125,164 @@ describe('where the keys were upgraded meanwhile', () => {
         ]);
         expect(results).toEqual(['landed', 'later', wrong, wrong]);
     });
+
+    describe('and the second request fails', () => {
+        const refused = (id: string) => ({
+            id,
+            status: 'refused',
+            code: 'bad-signature',
+            data: { identity: 'upgraded' },
+        });
+        const landed = { id: 'file 1', status: 'restored' };
+        const sendThree = async (error: unknown, results: unknown[]) => {
+            const { own } = worker();
+            const restoreVersions = vi
+                .fn<DriveApi['restoreVersions']>()
+                .mockResolvedValueOnce({ results } as never)
+                .mockRejectedValueOnce(error);
+            const files = [1, 2, 3].map((at) => restored(at, old(at)));
+            const answer = await through({ restoreVersions }, own).restoreVersions('drive', files);
+            return { results: answer.results, kept: own.keep.mock.calls };
+        };
+
+        test('what landed stays landed, and what was refused both times is refused', async () => {
+            const first = [landed, refused('file 2'), refused('file 3')];
+            const error = new DriveApiError('Try again in a minute.', 'conflict', 429);
+            expect((await sendThree(error, first)).results).toEqual(first);
+        });
+
+        test('without an answer it may have landed: those are never said to be refused', async () => {
+            const first = [landed, refused('file 2'), refused('file 3')];
+            for (const error of [
+                new TypeError('Failed to fetch'),
+                new DriveApiError('Please try again.', 'unavailable', 503),
+            ]) {
+                const { results, kept } = await sendThree(error, first);
+                expect(results).toEqual([
+                    landed,
+                    { id: 'file 2', status: 'unanswered', error },
+                    { id: 'file 3', status: 'unanswered', error },
+                ]);
+                expect(kept.at(-1)).toEqual([[old(2), old(3), now(2), now(3)]]);
+            }
+            // With nothing beside them, no answer came at all.
+            const error = new TypeError('Failed to fetch');
+            const all = ['file 1', 'file 2', 'file 3'].map(refused);
+            await expect(sendThree(error, all)).rejects.toBe(error);
+        });
+    });
+});
+
+/*
+ * Between the last look at whether a request may still leave and its leaving there is no wait, though it is signed,
+ * and maybe signed again, on its way.
+ */
+describe('at the dispatch boundary', () => {
+    function leaving() {
+        const { own, onVersion3 } = worker();
+        const state = { behind: false, cancelled: false, filed: 0 };
+        const gate = createWriteGate();
+        gate.register({
+            writeRefusal: () => (state.behind ? ROW_UNSETTLED : null),
+            noteMade: () => {},
+            fileOwn: async () => {
+                state.filed++;
+            },
+        });
+        const createFolders = vi.fn<DriveApi['createFolders']>(async () => ({
+            nodes: [],
+            changeSeq: null,
+        }));
+        const api = gate.wrap(
+            { createFolders } as Partial<DriveApi> as DriveApi,
+            signing(() => own),
+        );
+        const run = vi.fn(async () => {});
+        const send = (signature: string) =>
+            gate.dispatch(run, () => api.createFolders('drive', [folder(1, signature)]), {
+                check: () => {
+                    if (state.cancelled) throw new Error('Cancelled.');
+                },
+            });
+        return { own, onVersion3, state, createFolders, run, send };
+    }
+    const CASES = [
+        ['a cancel', 'cancelled', 'Cancelled.'],
+        ['a folder that falls behind', 'behind', ROW_UNSETTLED],
+    ] as const;
+
+    test.each(CASES)(
+        '%s while it is signed: nothing leaves, and it says so',
+        async (_, what, says) => {
+            const { own, onVersion3, state, createFolders, send } = leaving();
+            onVersion3();
+            const original = own.asNow.getMockImplementation()!;
+            own.asNow.mockImplementationOnce(async (signatures) => {
+                const signed = await original(signatures);
+                state[what] = true;
+                return signed;
+            });
+            const error = await send(now(1)).catch((reason: unknown) => reason);
+            expect(error).toMatchObject({ message: says });
+            expect(isUnsent(error)).toBe(true);
+            expect(createFolders).not.toHaveBeenCalled();
+        },
+    );
+
+    test.each(CASES)('%s while the keys are read again: the refusal stands', async (_, what) => {
+        const { own, state, createFolders, run, send } = leaving();
+        const refusal = upgraded();
+        createFolders.mockRejectedValueOnce(refusal);
+        const original = own.renew.getMockImplementation()!;
+        own.renew.mockImplementationOnce(async () => {
+            await original();
+            state[what] = true;
+        });
+        await expect(send(old(1))).rejects.toBe(refusal);
+        expect(isUnsent(refusal)).toBe(false);
+        expect(createFolders).toHaveBeenCalledOnce();
+        expect(run).toHaveBeenCalledOnce();
+    });
+
+    test('what the caller does first is done once, and only when it is signed', async () => {
+        const { own, onVersion3, state, createFolders, run, send } = leaving();
+        createFolders.mockRejectedValueOnce(upgraded());
+        await send(old(1));
+        expect(createFolders).toHaveBeenCalledTimes(2);
+        expect(run).toHaveBeenCalledOnce();
+        expect(state.filed).toBe(1);
+
+        onVersion3();
+        own.asNow.mockRejectedValueOnce(new Error('Your account was locked.'));
+        await expect(send(now(1))).rejects.toThrow('Your account was locked.');
+        expect(run).toHaveBeenCalledOnce();
+    });
+});
+
+test('the records of a request that failed are kept, as they were and as they went', async () => {
+    const { own } = worker();
+    const copy = vi
+        .fn<DriveApi['copy']>()
+        .mockRejectedValueOnce(upgraded())
+        .mockRejectedValueOnce(new DriveApiError('Your storage is full.', 'over-quota', 413))
+        .mockResolvedValue({ node: { id: 'copy' } } as never);
+    const input = {
+        node: { id: 'copy', metadataSignature: old(1) },
+        versionSignature: old(2),
+    } as never;
+    const api = through({ copy }, own);
+    await expect(api.copy('drive', 'file', input)).rejects.toMatchObject({ status: 413 });
+    expect(new Set(own.keep.mock.calls.flat(2))).toEqual(new Set([old(1), old(2), now(1), now(2)]));
+    own.keep.mockClear();
+    await api.copy('drive', 'file', input);
+    expect(own.keep).not.toHaveBeenCalled();
+});
+
+test('a new folder’s row has the signature it was sent again with, and no other that is served', () => {
+    expect(signatureTaken(old(1), now(1))).toBe(now(1));
+    for (const served of [old(2), null, undefined])
+        expect(signatureTaken(old(1), served)).toBe(old(1));
+    expect(signatureTaken(now(1), now(2))).toBe(now(1));
 });
 
 test('any other refusal, and no answer, is the caller’s', async () => {
@@ -141,7 +303,7 @@ test('any other refusal, and no answer, is the caller’s', async () => {
 test('a request whose records can’t be signed any more never left, and says so', async () => {
     const error = new Error('Your account was locked. Please try again.');
     const createFolders = vi.fn<DriveApi['createFolders']>();
-    const own = { asNow: () => Promise.reject(error), renew: async () => {} };
+    const own = { ...worker().own, asNow: () => Promise.reject(error) };
     const sent = through({ createFolders }, own).createFolders('drive', [folder(1, now(1))]);
     await expect(sent).rejects.toBe(error);
     expect(isUnsent(error)).toBe(true);

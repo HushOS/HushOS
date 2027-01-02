@@ -1013,6 +1013,8 @@ export type RestoreVersionRefusal =
     | 'conflict'
     /* It is bigger than the file is now, and the drive's files have no room for that. */
     | 'over-quota';
+/* Said by this device alone, of an item that was sent and may have landed: no answer came for it (signed-writes.ts). */
+export type Unanswered = { id: string; status: 'unanswered'; error: unknown };
 export type RestoreVersionResult =
     | { id: string; status: 'restored'; node: NodeView }
     | {
@@ -1696,7 +1698,7 @@ export type UploadState = {
 
 /*
  * A write that brings records takes their lattice halves last, where they are signed in version 2. Nobody who
- * seals passes any: `signedWrites` adds them as the request leaves.
+ * seals passes any: `signing` (signed-writes.ts) adds them as the request leaves.
  */
 export interface DriveApi {
     beginUpload(
@@ -1951,7 +1953,7 @@ export interface DriveApi {
         workspaceId: string,
         files: RestoreVersionInput[],
         halves?: SignatureHalves,
-    ): Promise<{ results: RestoreVersionResult[] }>;
+    ): Promise<{ results: (RestoreVersionResult | Unanswered)[] }>;
     /*
      * Removes a copy this device made and didn't share, only while `versionId`, the version it
      * saved, is the copy's only one, nobody has a share or link on it, and it is still in the folder
@@ -2192,7 +2194,7 @@ export interface DriveApi {
         workspaceId: string,
         files: TakeInInput[],
         halves?: SignatureHalves,
-    ): Promise<{ results: TakenInView[] }>;
+    ): Promise<{ results: (TakenInView | Unanswered)[] }>;
     deleteWaiting(workspaceId: string, linkId: string, id: string): Promise<{ deleted: boolean }>;
     /* Everything the caller shares out, by account and by link, with the nodes to name them. */
     sharedByMe(): Promise<{

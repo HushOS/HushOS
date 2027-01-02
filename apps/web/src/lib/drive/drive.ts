@@ -97,6 +97,7 @@ export function onKeptSaid(listener: KeptSaid) {
 signWith({
     asNow: (signatures) => authClient.rpc('driveSignatures', { signatures }),
     renew: () => renewIdentity(unlockedUser()),
+    keep: (signatures) => authClient.rpc('driveSignaturesKeep', { signatures }),
 });
 export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     // The drive it opens is this account's own, a personal drive: its new folders need not ask for epochs.

@@ -9,7 +9,7 @@ import {
 } from '@hushos/drive/api';
 import { givenShares, receivedShares } from '@hushos/drive/people';
 import { LINK_TOKEN_HEADER } from '@hushos/drive/protocol';
-import { signedWrites, type OwnSignatures } from '@hushos/drive/signed-writes';
+import { signing, type OwnSignatures } from '@hushos/drive/signed-writes';
 import { createWriteGate } from '@hushos/drive/write-gate';
 import { anonymousApiClient, apiClient } from '@/lib/platform/api-client';
 import { OFFLINE_WORDS } from '@/lib/platform/network';
@@ -521,7 +521,10 @@ let ownSignatures: OwnSignatures | null = null;
 export function signWith(own: OwnSignatures) {
     ownSignatures = own;
 }
-export const driveApi: DriveApi = writeGate.wrap(signedWrites(serverApi, () => ownSignatures));
+export const driveApi: DriveApi = writeGate.wrap(
+    serverApi,
+    signing(() => ownSignatures),
+);
 
 /* A link's visitor routes take no session, and are sent none; the token goes in a header, never the path. */
 export const visitorCapabilities = () => unwrapDrive(anonymousApiClient().drive.capabilities.get());

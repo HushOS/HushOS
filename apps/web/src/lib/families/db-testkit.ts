@@ -14,7 +14,8 @@ import {
     type Rpc,
 } from '@hushos/drive/client';
 import * as drive from '@hushos/drive/server';
-import { signedWrites } from '@hushos/drive/signed-writes';
+import { signing } from '@hushos/drive/signed-writes';
+import { createWriteGate } from '@hushos/drive/write-gate';
 import * as groups from '@hushos/groups/server';
 import { expect } from 'vitest';
 import {
@@ -147,6 +148,7 @@ export async function deviceOf(who: Person, pins: Person[]) {
     // As the web sends them (lib/drive/drive-api.ts): signed as the request leaves.
     const own = {
         asNow: (signatures: string[]) => opened.call('driveSignatures', { signatures }),
+        keep: (signatures: string[]) => opened.call('driveSignaturesKeep', { signatures }),
         renew: () => opened.call('identityOpen', { userId: me, ...who.now, refresh: true }),
     };
     const served = {
@@ -194,7 +196,10 @@ export async function deviceOf(who: Person, pins: Person[]) {
             drive.confirmReplaced(me, ws, items),
         ),
     } as unknown as DriveApi;
-    const driveApi = signedWrites(served, () => own);
+    const driveApi = createWriteGate().wrap(
+        served,
+        signing(() => own),
+    );
     const guard = createMemoryFamilyGuard();
     const marks = new Map<string, FamilySharesMark>();
     const pending = new Map<string, FamilyEnd[]>();
