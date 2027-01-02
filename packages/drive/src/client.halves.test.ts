@@ -1017,7 +1017,7 @@ describe('a key change', () => {
 
     test('goes out where the drive is up to date, and nothing else does while it is signed', async () => {
         const drive = await driveInVersionTwo(() => ({ mirror: createMemoryMirror() }));
-        const { client, gated, put, top, owner, server, ws } = drive;
+        const { client, gated, writeGate, put, top, owner, server, ws } = drive;
         const [file, other] = [
             await put('file', 'a.txt', top, owner, 2),
             await put('file', 'b.txt', top, owner, 2),
@@ -1027,10 +1027,12 @@ describe('a key change', () => {
         let signed = 0;
         server.changing = async () => {
             if (signed++) return;
+            const another = () => gated.rotateNodes(ws, other.id, []);
             const held = [
                 gated.rename(ws, other.id, {} as never),
-                gated.rotateNodes(ws, other.id, []),
-            ].map((another) => expect(another).rejects.toThrow(KEY_CHANGE_PENDING));
+                // As a key change is sent: nothing but this keeps it back.
+                writeGate.dispatch(undefined, another, { commits: true }),
+            ].map((write) => expect(write).rejects.toThrow(KEY_CHANGE_PENDING));
             await Promise.all(held);
         };
         await client.rotate(await drive.listed(file.id));

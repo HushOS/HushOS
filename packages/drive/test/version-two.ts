@@ -517,6 +517,7 @@ export async function driveInVersionTwo(
         rows,
         client,
         gated,
+        writeGate,
         server,
         worker,
         servedKeys,
