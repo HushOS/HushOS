@@ -1,0 +1,19 @@
+apps/android/app/src/test/kotlin/com/hushos/app/ui/sharing/LookedAtTest.kt
+  s_3cd822ee08a593::t_85f4cfd7536b10 45-46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "315c9542716e2fde2abd0426b6ec092f25880873",
+  "prompts": {},
+  "sessions": {
+    "s_3cd822ee08a593": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a582b024eda5edc7b",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
