@@ -1293,7 +1293,12 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                     // The plans named are over by then, as the server's words say.
                     leaving = ask.copy(busy = false, plans = if (stopped) emptyList() else ask.plans, error = if (stopped) outcome.refusal.says else null,
                         again = com.hushos.app.ui.sharing.AskedAgain(outcome.refusal, waiting.orEmpty()))
-                    if (stopped) model.accountChanged()
+                    if (stopped) {
+                        model.accountChanged()
+                        // The family's page named it too.
+                        plans.remove(ask.groupId)
+                        begin()?.let { loadPlan(ask.groupId, it) }
+                    }
                 }
                 is FamilySync.Leaving.Left -> {
                     leaving = null

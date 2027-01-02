@@ -1227,16 +1227,12 @@ struct FamilyManageDialogs: ViewModifier {
             } message: { ask in
                 Text("They’ll need a new invitation to join \(ask.family).")
             }
-            .alert(store.deletingFolder.map { "Delete “\($0.name)”?" } ?? "",
-                   isPresented: Binding(get: { shown && store.deletingFolder?.groupId == groupId }, set: { if !$0 { store.deletingFolder = nil } }),
-                   presenting: store.deletingFolder) { ask in
+            .alert(store.deletingFolder.what.map { "Delete “\($0.name)”?" } ?? "",
+                   isPresented: Binding(get: { shown && store.deletingFolder.shown && store.deletingFolder.what?.groupId == groupId }, set: { if !$0 { store.deletingFolder.shown = false } }),
+                   presenting: store.deletingFolder.what) { ask in
                 if ask.loss == .failed { Button("Try again") { store.askDeleteFolder(ask) } } else if ask.loss.isKnown {
                     Button("Delete", role: .destructive) {
-                        store.deleteFamilyFolder(ask) { again in
-                            guard onScreen, store.deletingFolder == nil else { return false }
-                            store.deletingFolder = again
-                            return true
-                        }
+                        store.deleteFamilyFolder(ask) { onScreen && store.deletingFolder.follow($0) }
                     }
                 }
                 Button("Cancel", role: .cancel) {}

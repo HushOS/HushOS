@@ -48,11 +48,12 @@ extension DriveStore {
     /* Delete family folder pressed: asked once what it would take with it is known. */
     func askDeleteFolder(_ ask: DeleteFolderAsk) {
         guard let session = beginSession() else { return }
+        let token = deletingFolder.begin()
         Task {
             var ask = ask
             let folder = ask.workspaceId.lowercased()
             ask.loss = await waitingLoss { $0.filter { $0.workspaceId.lowercased() == folder } }
-            if current(session), manages(ask.groupId) { deletingFolder = ask }
+            if current(session), manages(ask.groupId) { deletingFolder.counted(ask, token) } else { deletingFolder.over(token) }
         }
     }
 

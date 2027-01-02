@@ -587,7 +587,7 @@ final class DriveStore {
     var waitingRows: [String: WaitingRow] = [:]
     var inviting: InviteAsk?
     var creatingFolder: NewFolderAsk?
-    var deletingFolder: DeleteFolderAsk?
+    var deletingFolder = DeletionAsk<DeleteFolderAsk>()
     var turningDown: TurnDownAsk?
     var cancellingInvitation: CancelInvitationAsk?
     var managedErrors: [String: String] = [:]
@@ -3891,7 +3891,6 @@ final class DriveStore {
             restoredMarks.emptied(marked, still: Set(trash.map(\.item.ref)), standings: standings)
         }
         if let refusal = drained.refused {
-            trashes[place]?.emptying = nil
             guard let asked = await askToEmptyTrash(after: .init(shown, refusal, gone: drained.gone)), stands(run) else { return false }
             if !asked.shown.nothing, !asking(asked) { notify("Some items are still in the Trash. \(AddLinkWords.moreCame)") }
             return false
