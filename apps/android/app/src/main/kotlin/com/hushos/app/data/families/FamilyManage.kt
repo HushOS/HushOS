@@ -462,6 +462,10 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
         }
     }
 
+    /* Every entry's id, also of one that can't be read. */
+    fun ids(userId: String, groupId: String): List<String> =
+        entries(userId, groupId).map { it.name.removePrefix("${userId.lowercase()}_${groupId.lowercase()}_").removeSuffix(".call") }
+
     /* The entry files named for this account and family; a folder that exists but can't be listed throws. */
     private fun entries(userId: String, groupId: String): List<File> {
         val prefix = "${userId.lowercase()}_${groupId.lowercase()}_"

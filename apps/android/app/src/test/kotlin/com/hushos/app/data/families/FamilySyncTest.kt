@@ -202,6 +202,31 @@ class FamilySyncTest {
     }
 
     /*
+     * The marks held for the family's kept calls go with the calls, also of one that doesn't read; another family's stay.
+     * Fails if they are left on the phone, where nothing finds them any more.
+     */
+    @Test
+    fun theMarksHeldForAnEndedFamilysCallsGoWithThem() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val phone = family.phone()
+        accepted(phone)
+        val user = family.member.id
+        val other = UUID.randomUUID().toString()
+        val (reads, broken, theirs) = List(3) { UUID.randomUUID().toString() }
+        for ((group, call) in listOf(family.groupId to reads, family.groupId to broken, other to theirs)) {
+            phone.sync.outbox.put(user, group, call, "AAAA")
+            phone.vault.familyShares.hold(user, call, mapOf(family.workspaceId to com.hushos.core.FamilySharesMark(listOf(com.hushos.core.SeenList(1uL, 1uL, "d", null)))))
+        }
+        val kept = File(org.robolectric.RuntimeEnvironment.getApplication().noBackupFilesDir, FamilyRecords.FOLDER)
+        fun marks() = kept.list()!!.filter { it.endsWith(".marks") }
+        File(kept, "outbox").listFiles()!!.single { it.name.endsWith("_$broken.call") }.writeText("{")
+        assertEquals(3, marks().size)
+        family.notMember = true
+        assertEquals(FamilyState.Wiped, phone.sync.sync(family.summary))
+        assertEquals(listOf("${user}_$theirs.marks"), marks())
+    }
+
+    /*
      * Not-member, on a phone with the editor's drafts kept: every draft of the family's files goes with the wipe itself
      * (no screen, no view model), and a draft of the account's own files stays. Fails if family drafts survive the wipe, if the
      * screens aren't told, or if somebody invited back can't keep a draft there again.
