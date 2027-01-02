@@ -1312,7 +1312,7 @@ extension OnFakeDrive {
          * The family ends while the note of its folders, the one thing that still names them, can't be read (or nothing can be written
          * either): found by a list, or by a save on its way in. Then the server's list leaves the family out for good, or they are let in
          * again, the note readable by then or not. Fails if the end counts as finished, if it isn't asked about again, if the family opens
-         * with what is unsaved still there, or if a note nobody can read keeps it shut.
+         * while an end is noted and not finished, or if anything is deleted for an end nothing says any more.
          */
         @Test(arguments: Later.allCases) func anEndThatCantReadEverythingIsFinishedLater(then: Later) async throws {
             let family = try FamilyFixture()
@@ -1347,10 +1347,15 @@ extension OnFakeDrive {
             } else {
                 server.notMember = false
                 server.listed = true
+                if then == .stillUnreadable {
+                    if case .accepted = await next.sync.sync(family.summary) { Issue.record("accepted"); return }
+                    #expect(await held(next, ref) == 2)
+                    try may(0o600, areas)
+                }
                 guard case .accepted = await next.sync.sync(family.summary) else { Issue.record("not accepted"); return }
             }
-            #expect(await held(next, ref) == 0)
-            #expect(try notes(".end", ".areas").isEmpty)
+            #expect(await held(next, ref) == (then == .neverWritten ? 2 : 0))
+            #expect(try notes(".end", ".areas").isEmpty == (then != .neverWritten))
         }
 
         /*
