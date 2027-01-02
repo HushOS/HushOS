@@ -521,6 +521,8 @@ enum FamilySharesList {
                 now.ends = now.ends.compactMap { was.contains($0) ? closing($0) : $0 }
             }
             let standing = kept.before.ends.filter(was.contains)
+            // Kept open still, one would take off what is listed after this write: nothing is sent, and it stays owed.
+            if !kept.stored, standing.contains(where: { $0.addedAt == nil }) { throw GuardError.unsaved }
             let ends = standing.compactMap(closing) + change.ends
             // As they are kept now, those this write settles: where nothing could be kept, that is an end as it was.
             let given = Set(kept.after.ends).intersection(standing + ends)
@@ -784,7 +786,7 @@ struct FamilySharesMarks: Sendable {
 }
 
 /* What `ask` comes to within `limit`; nil where it fails or takes longer, and it is then let go of. */
-func answered<T: Sendable>(within limit: Duration, _ ask: @escaping @Sendable () async throws -> T) async -> T? {
+func listWithin<T: Sendable>(_ limit: Duration, _ ask: @escaping @Sendable () async throws -> T) async -> T? {
     let (answers, answer) = AsyncStream<T?>.makeStream()
     let asking = Task { answer.yield(try? await ask()) }
     let late = Task { try? await Task.sleep(for: limit); answer.yield(nil) }
@@ -888,6 +890,20 @@ struct FamilySharesPending: Sendable {
         return took
     }
 
+    /*
+     * These folders' family ended for this account: nothing is owed their lists any more, and no answer that comes late owes
+     * anything again until the family is accepted here (`stands`). Their marks stay: they refuse an older list should it come
+     * back. False while what was owed couldn't be let go of.
+     */
+    func end(_ workspaces: [String], of groupId: String) -> Bool {
+        _ = session?.whileOpen { for id in workspaces { session?.account.listsEnded[id.lowercased()] = groupId.lowercased() } }
+        do { try change { _ in } } catch GuardError.unsaved { return session?.stands != true } catch {}
+        return true
+    }
+    func stands(_ groupId: String) {
+        _ = session?.whileOpen { session?.account.listsEnded = session?.account.listsEnded.filter { $0.value != groupId.lowercased() } ?? [:] }
+    }
+
     /* What is kept: none where there is no file, and one that is there and doesn't read throws. */
     private func whole() throws -> [String: [String]] {
         guard let file, FileManager.default.fileExists(atPath: file.path) else { return [:] }
@@ -897,15 +913,16 @@ struct FamilySharesPending: Sendable {
 
     private func change(_ edit: (inout [String: [String]]) -> Void) throws {
         guard let session else { return try store(edit) }
-        guard try session.whileOpen({ try store(edit); return true }) == true else { throw GuardError.unsaved }
+        guard try session.whileOpen({ try store(edit, ended: session.account.listsEnded); return true }) == true else { throw GuardError.unsaved }
     }
 
-    private func store(_ edit: (inout [String: [String]]) -> Void) throws {
+    private func store(_ edit: (inout [String: [String]]) -> Void, ended: [String: String] = [:]) throws {
         guard let file else { throw GuardError.unsaved }
         // One that is there and doesn't read is never written over as none: what it owes would be lost.
         var held = try whole()
         let before = held
         edit(&held)
+        held = held.filter { at in ended[at.key.split(separator: ":").last.map(String.init) ?? ""] == nil }
         guard held != before else { return }
         _ = Unbacked.folder(folder)
         do { try JSONEncoder().encode(held).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) } catch { throw GuardError.unsaved }
@@ -1232,7 +1249,7 @@ extension Vault: FamilySharesLedger {
         do {
             made = try await send()
         } catch {
-            if !isLink, kept.went, Self.endMayHaveLanded(error) || Offline.unanswered(error) {
+            if !isLink, kept.went, kept.unsaid || Self.endMayHaveLanded(error) {
                 _ = await FamilySharesList.owing(FamilyOwed(looks: [FamilyLook(grant: grant)]), in: workspaceId, on: self)
             }
             throw error
@@ -1272,7 +1289,7 @@ extension Vault: FamilySharesLedger {
     func endsOf(_ grant: FamilyGrant, _ row: FamilyShareRow, within limit: Duration) async -> FamilyOwed {
         let workspaceId = row.workspaceId
         let digest = row.record.flatMap { try? shareRecordDigest(record: $0.signed) }
-        let looked = await answered(within: limit) { try await self.lookedAt(workspaceId) }
+        let looked = await listWithin(limit) { try await self.lookedAt(workspaceId) }
         // Seen now: an older list served to the edit is refused, not taken for one without these.
         if let looked { try? sharesMarks.write(workspaceId, looked.mark) }
         var owed = FamilyOwed(looks: [FamilyLook(grant: grant)])

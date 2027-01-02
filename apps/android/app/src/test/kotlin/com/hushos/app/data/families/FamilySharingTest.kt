@@ -944,7 +944,7 @@ class FamilySharingTest {
         assertTrue(phone.vault.settleOwedRemovals())
         assertEquals(emptyList<String>(), listed(phone))
         val said = JSONObject().put("code", "limited").put("message", "No.")
-        for ((answer, looks) in listOf((408 to said) to 1, (429 to said) to 1, (403 to JSONObject()) to 1, (403 to said) to 0)) {
+        for ((answer, looks) in listOf((408 to said) to 1, (429 to said) to 1, (403 to JSONObject()) to 1, (400 to JSONObject().put("message", "Bad request")) to 1, (403 to said) to 0)) {
             server.beforeShare = { answer }
             assertTrue(runCatching { phone.vault.share(file, grace, "viewer") }.isFailure)
             assertEquals("$answer", looks, owed().looks.size)
@@ -1081,11 +1081,43 @@ class FamilySharingTest {
     fun anEndWithNoWordOfTheServersIsOwed() {
         val (phone, file, grace) = sharing()
         val shared = phone.vault.share(file, grace, "viewer")
-        for ((status, code) in listOf(408 to "limited", 403 to null, 404 to null)) {
-            answerEnds(status, code) { assertTrue("$status", runCatching { phone.vault.revokeShare(shared.share, file) }.isFailure) }
+        for ((status, code, message) in listOf(Triple(408, "limited", "No."), Triple(403, null, null), Triple(404, null, null), Triple(400, null, "Bad request"))) {
+            answerEnds(status, code, message) { assertTrue("$status", runCatching { phone.vault.revokeShare(shared.share, file) }.isFailure) }
             assertTrue("$status", owed().ends.isNotEmpty())
             assertTrue("$status", phone.vault.settleOwedRemovals())
         }
+    }
+
+    /*
+     * A family that ended is owed nothing more, by what answers late neither, and what refuses an older list of its folders
+     * stays. One accepted here again is owed as any other. Fails if what was owed outlives the family, for a later list to
+     * lose live shares by, or if nothing can be owed after a return.
+     */
+    @Test
+    fun aFamilyThatEndedIsOwedNothing() {
+        val (phone, file, grace) = sharing()
+        phone.vault.share(file, grace, "viewer")
+        val (store, user, ws) = Triple(phone.vault.familyShares, family.member.id, family.workspaceId)
+        val grant = Grant.of(file.id, server.grace.id)
+        val more = FamilySharesStore.Kept(mark(), FamilyOwed(listOf(endFor(grant)), listOf(FamilyLook(grant))), setOf("run"), listOf(file.id))
+        fun owe() { store.pend(user, ws) { more.owed }; store.started(user, ws, "run"); store.tell(user, ws, listOf(file.id)) }
+        owe()
+        assertEquals(more, store.read(user, ws))
+        family.notMember = true
+        // What can't be let go of yet is the next check's, which finds the family's record still here.
+        val inTheWay = java.io.File(org.robolectric.RuntimeEnvironment.getApplication().noBackupFilesDir, "${FamilyRecords.FOLDER}/${user.lowercase()}_${ws.lowercase()}.shares.next")
+        assertTrue(inTheWay.mkdir())
+        assertFalse(phone.sync.sync(family.summary) == FamilyState.Wiped)
+        assertTrue(inTheWay.delete())
+        assertEquals(FamilyState.Wiped, phone.sync.sync(family.summary))
+        val left = FamilySharesStore.Kept(more.mark!!)
+        assertEquals(left, store.read(user, ws))
+        owe()
+        assertEquals(left, store.read(user, ws))
+        family.notMember = false
+        accepted(phone)
+        owe()
+        assertEquals(more.owed, owed())
     }
 
     /* An end that never went out ended nothing. Fails if what stopped it here is taken for no answer of the server's. */

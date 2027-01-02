@@ -706,7 +706,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return put().also { if (closed) { letGo(); throw SessionEnded() } }
     }
     /* What this phone keeps of its family folders' lists, for as long as this vault's session lasts (made with the vault). */
-    internal val familyShares = com.hushos.app.data.families.FamilySharesStore.of(context) { !closed }
+    internal val familyShares = com.hushos.app.data.families.FamilySharesStore.of(context, familyState::listsEnded) { !closed }
     /* Families with a guard owed (an acceptance's, in any vault of the session): nothing is written into them meanwhile (the write barrier). */
     internal val familyGuardOwed: Set<String> get() = familyState.guardDebts.filterValues { it.isNotEmpty() }.keys
     internal val familyGuardDebts: java.util.concurrent.ConcurrentHashMap<String, MutableSet<GuardDebt>> get() = familyState.guardDebts

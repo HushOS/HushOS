@@ -138,7 +138,7 @@ private actor ListServer: FamilySharesLedger {
     func keepMark(_ workspaceId: String, _ mark: FamilySharesMark) async throws { keptMarks += mark.seen.map(\.digest) }
     func owe(_ end: FamilyEnd) { owes.ends.append(end) }
     func owesLook(_ look: FamilyLook) { owes.looks.append(look) }
-    func fill() { full = true }
+    func fill(_ now: Bool = true) { full = now }
     func owed(_ workspaceId: String) async -> FamilyOwed { owes }
     /* What becomes of what is owed while the list is read: elsewhere on this phone. */
     var whileRead: (@Sendable (inout [FamilyEnd]) -> Void)?
@@ -350,6 +350,7 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
         await server.whenAsked { $0.looks.append(FamilyLook(grant: Self.sam, except: "live")) }
         _ = try? await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: [FamilyLook(grant: Self.sam)]))
         #expect(await server.pairs == ["n/sam/live"])
+        #expect(await server.owed.isEmpty)
         // One owed since before says nothing of it.
         #expect(await server.owes.looks.contains { $0.except == "live" })
         try await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: [FamilyLook(grant: Self.sam)]))
@@ -492,12 +493,19 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
         #expect(await server.pairs == ["n/sam/a"])
     }
 
-    /* What is owed is settled where this phone had no room to keep how far it goes. Fails if it stays owed, open, for later shares. */
-    @Test func whatIsOwedIsSettledWithNoRoomToKeepHowFarItGoes() async throws {
+    /*
+     * With no room to keep how far an owed end goes, nothing is sent, and it stays owed until there is. Fails if the list is
+     * written all the same: with its answer lost, the end, still open, would take off a share listed after it.
+     */
+    @Test func nothingIsSentUntilHowFarAnEndGoesIsKept() async throws {
         let server = ListServer()
         try await Self.share(entry("n", "sam", "a"), on: server)
         await server.owe(FamilyEnd(Self.sam))
         await server.fill()
+        await #expect(throws: GuardError.unsaved) { try await Self.end(on: server) }
+        #expect(await server.writes == 1)
+        #expect(await server.owed == [FamilyEnd(Self.sam)])
+        await server.fill(false)
         try await Self.end(on: server)
         #expect(await server.pairs.isEmpty)
         #expect(await server.owed.isEmpty)
@@ -1910,15 +1918,52 @@ extension OnFakeDrive {
         }
 
         /* A timeout, and a page of something in between, say nothing of the End: what it takes off is owed. Fails if either is taken for a refusal. */
-        @Test(arguments: [(408, "limited"), (400, nil), (403, nil), (404, nil)] as [(Int, String?)])
-        func anEndWithNoWordOfTheServersIsOwed(status: Int, code: String?) async throws {
+        @Test(arguments: [(408, ["code": "limited", "message": "No."]), (400, [:]), (400, ["message": "Bad request"]), (403, [:]), (404, [:])] as [(Int, [String: String])])
+        func anEndWithNoWordOfTheServersIsOwed(status: Int, body: [String: String]) async throws {
             let m = try await FamilyManageTests.managed()
             defer { m.phone.done() }
             let (_, _, row) = try await Self.sharedWithGrace(m)
-            let body: [String: String] = if let code { ["code": code, "message": "No."] } else { [:] }
             m.server.lock.withLock { m.server.manage.endRefusal = (status, body) }
             await #expect(throws: DriveAPIError.self) { try await m.phone.vault.endFamilyShare(row) }
             #expect(!FamilySharesPending.shared(for: m.me).of(m.family.workspaceId).ends.isEmpty)
+        }
+
+        /*
+         * A family that ended is owed nothing more, by what answers late neither, and what refuses an older list of its folders
+         * stays. One accepted here again is owed as any other. Fails if what was owed outlives the family, for a later list to
+         * lose live shares by, or if nothing can be owed after a return.
+         */
+        @Test func aFamilyThatEndedIsOwedNothing() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (shared, share, _) = try await Self.sharedWithGrace(m)
+            let (pending, folder) = (m.phone.vault.sharesPending, m.family.workspaceId)
+            func owe() {
+                pending.pend(folder) { owed in
+                    let grant = FamilyGrant(nodeId: shared.id, grantee: share.grantee.id)
+                    owed = FamilyOwed(ends: [FamilyEnd(grant)], looks: [FamilyLook(grant: grant)])
+                }
+                pending.start(shared.id, in: folder)
+                pending.tell([shared.id], in: folder)
+            }
+            owe()
+            #expect(pending.all().count == 4)
+            m.server.lock.withLock { m.server.notMember = true }
+            // What can't be let go of yet is the next check's, which finds the family's record still here.
+            let file = pending.folder.appendingPathComponent("\(m.me.lowercased()).family-shares-pending.json").path
+            try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: file)
+            let stopped = await m.phone.sync.sync(m.summary)
+            try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file)
+            #expect(stopped != .wiped)
+            #expect(await m.phone.sync.sync(m.summary) == .wiped)
+            #expect(pending.all().isEmpty)
+            owe()
+            #expect(pending.all().isEmpty)
+            #expect(try FamilySharesMarks.shared(for: m.me).read(folder) != nil)
+            m.server.lock.withLock { m.server.notMember = false }
+            _ = try await Self.view(m)
+            owe()
+            #expect(pending.all().count == 4)
         }
 
         /* An End that never went out ended nothing. Fails if what stopped it here is taken for no answer of the server's. */
@@ -2770,7 +2815,7 @@ extension OnFakeDrive {
             let ends = await m.phone.vault.endsOf(grant, row, within: .zero)
             #expect(ends.ends == [FamilyEnd(grant, addedAt: 1)])
             #expect(ends.looks.map(\.grant) == [grant])
-            #expect(await answered(within: .milliseconds(20)) { try await Task.sleep(for: .seconds(600)); return true } == nil)
+            #expect(await listWithin(.milliseconds(20)) { try await Task.sleep(for: .seconds(600)); return true } == nil)
         }
 
         /*
@@ -2808,13 +2853,13 @@ extension OnFakeDrive {
          * A new role whose own answer never came may have replaced what is listed: looked at later. So does one that ran out of
          * time, met a busy server, or a page of something in between; HushOS's own no owes nothing. Fails if nothing is owed for it.
          */
-        @Test(arguments: [(503, "unavailable", 1), (408, "limited", 1), (429, "limited", 1), (403, "", 1), (403, "forbidden", 0)])
-        func aShareWithNoAnswerOwesALook(status: Int, code: String, looks: Int) async throws {
+        @Test(arguments: [(503, ["code": "unavailable"], 1), (408, ["code": "limited"], 1), (429, ["code": "limited"], 1), (403, [:], 1), (400, [:], 1), (403, ["code": "forbidden"], 0), (403, ["code": "held"], 0)] as [(Int, [String: String], Int)])
+        func aShareWithNoAnswerOwesALook(status: Int, code: [String: String], looks: Int) async throws {
             let m = try await FamilyManageTests.managed()
             defer { m.phone.done() }
             let (file, _, _) = try await Self.sharedWithGrace(m)
             let grace = try await Self.grace(m)
-            m.server.lock.withLock { m.server.manage.shareAnswer = (status, code.isEmpty ? [String: Any]() : ["code": code, "message": "No."]) }
+            m.server.lock.withLock { m.server.manage.shareAnswer = (status, code.merging(["message": "No."]) { $1 }) }
             await #expect(throws: (any Error).self) { try await m.phone.vault.share(file, with: grace, role: "editor") }
             #expect(m.phone.vault.sharesPending.of(m.family.workspaceId).looks.count == looks)
             #expect(m.phone.vault.sharesPending.of(m.family.workspaceId).ends.isEmpty)

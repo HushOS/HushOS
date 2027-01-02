@@ -294,6 +294,7 @@ class FamilySharesListTest {
         folder.whileAsked = { owe(FamilyOwed(looks = listOf(look(except = "live")))) }
         runCatching { list(folder).update(paying(look())) }
         assertEquals(listOf("live"), folder.digests)
+        assertTrue(owed.ends.isEmpty())
         assertTrue(owed.looks.any { it.except == "live" })
         list(folder).update(paying(look()))
         assertEquals(emptyList<String>(), folder.digests)
@@ -354,6 +355,29 @@ class FamilySharesListTest {
         folder.whileRead = { store.pend(markUser, markFolder) { FamilyOwed(listOf(endFor(pair, except = "a"))) } }
         list(folder).update(FamilyListChange())
         assertEquals(listOf("a"), folder.digests)
+    }
+
+    /*
+     * With no room to keep how far an owed end goes, nothing is sent, and it stays owed until there is. Fails if the list is
+     * written all the same: with its answer lost, the end, still open, would take off a share listed after it.
+     */
+    @Test
+    fun nothingIsSentUntilHowFarAnEndGoesIsKept() {
+        forPair("a")
+        val folder = Folder(version = 1, listed = listOf("a"))
+        val open = endFor(pair)
+        owe(FamilyOwed(listOf(open)))
+        // The storage fills up once the mark of the list read is kept.
+        val inTheWay = java.io.File(home, "${markUser}_$markFolder.shares.next")
+        var asked = 0
+        val full = FamilySharesStore(home) { if (++asked == 2) assertTrue(inTheWay.mkdir()); true }
+        assertThrows(java.io.IOException::class.java) { FamilyList(full, markUser, markFolder, doc = { folder }, served = folder::served).update(FamilyListChange()) }
+        assertEquals(emptyList<Any>(), folder.writes)
+        assertEquals(listOf(open), owed.ends)
+        assertTrue(inTheWay.delete())
+        list(folder).update(FamilyListChange())
+        assertEquals(emptyList<String>(), folder.digests)
+        assertTrue(owed.isEmpty)
     }
 
     /*

@@ -84,12 +84,12 @@ extension Vault {
     }
 
     /*
-     * The same for an End in a family folder, a page put in HushOS's place included. Never a 429: that comes before anything is
-     * ended.
+     * The same for an End in a family folder, a page put in HushOS's place included (`unsaid`). Never a 429: that comes before
+     * anything is ended.
      */
-    private static func familyEndMayHaveLanded(_ error: Error) -> Bool {
+    private static func familyEndMayHaveLanded(_ error: Error, _ kept: DriveAPI.Dispatch) -> Bool {
         if case DriveAPIError.server(429, _) = error { return false }
-        return endMayHaveLanded(error) || Offline.unanswered(error)
+        return kept.unsaid || endMayHaveLanded(error)
     }
 
     /*
@@ -114,7 +114,7 @@ extension Vault {
         } catch {
             // It may have ended all the same, and its row is then gone at the next look, so nobody can press End again: the
             // removal is owed. A refusal ended nothing, and owes nothing, nor does one that never went out.
-            if kept.went, Self.familyEndMayHaveLanded(error) { _ = await FamilySharesList.owing(off, in: workspaceId, on: self) }
+            if kept.went, Self.familyEndMayHaveLanded(error, kept) { _ = await FamilySharesList.owing(off, in: workspaceId, on: self) }
             throw error
         }
         // Owed before the list is asked, so an app stopped in between still takes it off later.

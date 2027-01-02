@@ -72,7 +72,12 @@ internal fun shareRecordOf(json: JSONObject?): SignedShareRecord? {
  * FamilyRecords' folder (`<user>_<workspace>.shares`), so every wipe of the account takes it; written beside and moved
  * over, under the lock family records are written under.
  */
-class FamilySharesStore(private val folder: File, private val generation: Long = FamilyRecords.generation(), private val open: () -> Boolean = { true }) {
+class FamilySharesStore(
+    private val folder: File, private val generation: Long = FamilyRecords.generation(),
+    /* Whether a folder's family ended for this account, and wasn't accepted again since (FamilySessions.listsEnded). */
+    private val ended: (String) -> Boolean = { false },
+    private val open: () -> Boolean = { true },
+) {
     /*
      * `runs`: item key changes this phone started and hasn't walked to their end (`<node>@<target>`), to resume. `ending`:
      * the item of each share a repair here left off the list, still live, until its manager is told (FamilySharesEnding).
@@ -124,8 +129,10 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
         return Kept(mark, owed, runs, ending)
     }
 
-    private fun write(userId: String, workspaceId: String, kept: Kept) {
+    private fun write(userId: String, workspaceId: String, now: Kept) {
         if (!lasts()) return
+        // Of a family that ended only the mark is kept, whatever answers late.
+        val kept = if (ended(workspaceId.lowercase())) Kept(now.mark) else now
         val target = file(userId, workspaceId) ?: return
         val json = JSONObject()
         kept.mark?.let { json.put("seen", seenOf(it)) }
@@ -247,6 +254,15 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
         return owe(userId, workspaceId, FamilyOwed(replaced, listOf(FamilyLook(Grant.of(add), add.digest))), add = add)
     }
 
+    /*
+     * The folder's family ended for this account (`ended`): nothing is owed its list any more, nor to be resumed or told. The
+     * mark stays: it refuses an older list should the family come back. Throws while it couldn't be let go of.
+     */
+    fun end(userId: String, workspaceId: String) = synchronized(FamilyCopies.LOCK) {
+        val kept = whole(userId, workspaceId) ?: return
+        if (kept != Kept(kept.mark)) write(userId, workspaceId, kept)
+    }
+
     /* An item key change this phone started (kept before it is walked) or walked to its end. */
     fun started(userId: String, workspaceId: String, run: String) = synchronized(FamilyCopies.LOCK) {
         val kept = whole(userId, workspaceId) ?: return
@@ -283,9 +299,10 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
 
     companion object {
         private const val HELD_NUMBERS = "#numbers"
-        fun of(context: android.content.Context, open: () -> Boolean = { true }) = at(context.noBackupFilesDir, open)
+        fun of(context: android.content.Context, ended: (String) -> Boolean = { false }, open: () -> Boolean = { true }) = at(context.noBackupFilesDir, ended, open)
         /* Beside the family records, so the wipe at every sign-out (AccountStore, FamilyRecords.deleteAll) takes it. */
-        fun at(noBackup: File, open: () -> Boolean = { true }) = FamilySharesStore(File(noBackup, FamilyRecords.FOLDER), open = open)
+        fun at(noBackup: File, ended: (String) -> Boolean = { false }, open: () -> Boolean = { true }) =
+            FamilySharesStore(File(noBackup, FamilyRecords.FOLDER), ended = ended, open = open)
     }
 }
 
@@ -623,6 +640,8 @@ internal class FamilyList(
             change.ends = change.ends.mapNotNull(::closing)
             val kept = store.pend(user, ws) { held -> held.copy(ends = held.ends.mapNotNull { if (it in was) closing(it) else it }) }
             val standing = kept.before.ends.filter { it in was }
+            // Kept open still, one would take off what is listed after this write: nothing is sent, and it stays owed.
+            if (!kept.stored && standing.any { it.addedAt == null }) throw java.io.IOException("not kept")
             val ends = (standing.mapNotNull(::closing) + change.ends).distinct()
             // As they are kept now, those this write settles: where nothing could be kept, that is an end as it was.
             val given = kept.after.ends.intersect((standing + ends).toSet())

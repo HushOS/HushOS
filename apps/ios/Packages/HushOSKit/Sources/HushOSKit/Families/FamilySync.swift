@@ -947,6 +947,7 @@ public actor FamilySync: FamilyJudge {
         let key = groupId.lowercased()
         standing.add(key)
         await vault.familyChecked(key, accepted: true)
+        vault.sharesPending.stands(key)
         // In it, as the server and its member list say: what goes with it next is news again.
         if !leavingNow.contains(key) { Offline.leaving(family: groupId, false) }
         guard let folders = unlisted.removeValue(forKey: key), !folders.isEmpty else { return }
@@ -1535,7 +1536,7 @@ public actor FamilySync: FamilyJudge {
         forgetCopies(areas)
         await step?("kept")
         await vault.finishKeptRemovals()
-        guard await vault.rowsGone(areas) else { throw FamilyRecords.RecordsError.busy }
+        guard await vault.rowsGone(areas), vault.sharesPending.end(areas, of: groupId) else { throw FamilyRecords.RecordsError.busy }
         // A manager's calls kept for the family go with it, before the record: nothing of it is sent again.
         await step?("calls")
         try records.outboxDeleteAll(userId: userId, groupId: groupId)
