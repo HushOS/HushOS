@@ -4986,7 +4986,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
     /* Within the item's own drive, whose rows alone are taken, whatever another drive has by the same ids. */
     fun move(item: Opened, folder: String) = viewModelScope.launch {
-        if (write(item.node.parentId, refused = "Couldn’t move it. Try again.") { movedWithin(it, item, folder) }) refresh(folder)
+        if (write(item.node.parentId, refused = "Couldn’t move it. Try again.", drive = item.node.workspaceId) { movedWithin(it, item, folder) }) refresh(folder)
     }
 
     private fun movedWithin(vault: Vault, item: Opened, folder: String) {
@@ -5010,7 +5010,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         var reason: String? = null
         var stopped = false
         val from = vault
-        val ok = writing(folder, { reason = it }) { vault ->
+        val ok = writing(folder, { reason = it }, drive = what.drive) { vault ->
             try { what.tried { vault.findAgain(what.item, folder, what.drive); name(vault); vault.copy(what.item.id, folder, what.name, room = room, begun = what.begun) } } catch (ended: com.hushos.app.data.transfers.RoomWaitEnded) { stopped = true; throw ended }
         }
         if (!stopped) { finish(ticket, failed = !ok, message = reason, unpasted = what); return true }
@@ -5018,7 +5018,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         drop(ticket)
         tidyFinished()
         notify(if (room.made == 0) "Stopped" else "Stopped. ${room.made} copied")
-        viewModelScope.launch { if (vault === from) writing(folder, {}) {} }
+        viewModelScope.launch { if (vault === from) writing(folder, {}, drive = what.drive) {} }
         return false
     }
 
@@ -5087,7 +5087,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val item = left.item
         val ticket = begin("copy", item.name)
         var reason: String? = null
-        val ok = write(left.folder, { reason = it }) { vault ->
+        val ok = write(left.folder, { reason = it }, drive = left.drive) { vault ->
             left.tried {
                 vault.findAgain(item, left.folder, left.drive)
                 // Between one's own files and a family folder: one server step per file (`moveOf`), never a copy then a trash.
@@ -6485,7 +6485,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         var failed = 0
         for (item in moving) {
             if (item.node.workspaceId.equals(targetWorkspace, ignoreCase = true)) {
-                if (write(item.node.parentId, refused = "Couldn’t move it. Try again.") { movedWithin(it, item, folder) }) item.node.parentId?.let { back.add(item to it) } else failed++
+                if (write(item.node.parentId, refused = "Couldn’t move it. Try again.", drive = targetWorkspace) { movedWithin(it, item, folder) }) item.node.parentId?.let { back.add(item to it) } else failed++
                 continue
             }
             if (io({}) { it.mayMove(item.id, folder, item.node.workspaceId) } == false) { notify(com.hushos.app.data.vault.SHARE_MOVE_REFUSED); failed++; continue }
@@ -6496,7 +6496,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (moved == 0) return@launch
         val text = if (moving.size == 1) "Moved “${moving[0].name}” to “$folderName”" else "Moved $moved items to “$folderName”"
         // Only a move inside one drive can be taken back exactly; a copy across drives has a new identity.
-        if (back.size == moved) notify(text) { viewModelScope.launch { for ((item, parent) in back) write(folder, refused = "Couldn’t move it back. Try again.") { movedWithin(it, item, parent) }; refresh(folder) } }
+        if (back.size == moved) notify(text) { viewModelScope.launch { for ((item, parent) in back) write(folder, refused = "Couldn’t move it back. Try again.", drive = targetWorkspace) { movedWithin(it, item, parent) }; refresh(folder) } }
         else notify(text)
     }
 
