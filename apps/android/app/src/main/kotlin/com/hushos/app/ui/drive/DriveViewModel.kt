@@ -4604,10 +4604,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    /* `waiting`: what they were told waits in the folders that go with it; `endLinks`: turn those links off first, once asked again. */
+    /*
+     * `waiting`: what they were told waits in the folders that go with it; `endLinks`: turn those links off first, once asked again.
+     * `done` is told here, not in the screen's own scope, which ends as the phone is turned.
+     */
     fun deleteAccount(
         password: String, twoStep: com.hushos.app.data.account.StepAnswer? = null, waiting: List<com.hushos.core.WaitingTold> = emptyList(), endLinks: Boolean = false,
-        done: (Throwable?) -> Unit,
+        done: suspend (Throwable?) -> Unit,
     ) = viewModelScope.launch {
         val asked = Shared.session(context)
         val ending = vault
@@ -4805,7 +4808,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(emptying = null) }
         if (!stands(run)) return@launch
         if (refused != null) {
-            val again = TrashAgain.Everything(shown.upTo, com.hushos.app.ui.sharing.AskedAgain(refused, shown.waiting, gone))
+            val again = TrashAgain.Everything(shown.upTo, com.hushos.app.ui.sharing.AskedAgain(refused, shown.waiting, gone), forRoom)
             if (asking?.ask(place, again) == true) return@launch
             notify("Some items are still in the Trash. ${com.hushos.app.data.drive.AddLinkWords.MORE_CAME}")
             return@launch roomMade(forRoom)

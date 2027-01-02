@@ -60,8 +60,8 @@ sealed interface TrashAgain {
 
     /* About the rows it refused. */
     data class Rows(val rows: List<TrashItem>, override val again: AskedAgain) : TrashAgain
-    /* About My files' Trash, whole. `upTo`: the mark of the refused emptying. */
-    data class Everything(val upTo: String?, override val again: AskedAgain) : TrashAgain
+    /* About My files' Trash, whole. `upTo`: the mark of the refused emptying; `forRoom`: the uploads that waited for it. */
+    data class Everything(val upTo: String?, override val again: AskedAgain, val forRoom: Set<String>) : TrashAgain
 }
 
 /* Why a row can't be restored or deleted on this phone. */

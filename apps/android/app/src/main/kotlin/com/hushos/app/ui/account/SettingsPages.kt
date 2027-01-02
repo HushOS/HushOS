@@ -287,8 +287,9 @@ internal fun DeleteAccountDialog(model: DriveViewModel, onDismiss: () -> Unit) {
     val alpine = Alpine.colors
     var password by retain { mutableStateOf("") }
     var typed by rememberSaveable { mutableStateOf("") }
-    var pending by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    // Turned or folded while the server is asked, the dialog still waits for it, and shows what it says.
+    var pending by retain { mutableStateOf(false) }
+    var error by retain { mutableStateOf<String?>(null) }
     // The second step, for an account that has it on: asked for in the same dialog, before anything is deleted.
     val step = retain { StepUpHolder(model, com.hushos.app.data.account.StepPurpose.DELETE) }
     val sheet = rememberKeySheet()
@@ -325,16 +326,14 @@ internal fun DeleteAccountDialog(model: DriveViewModel, onDismiss: () -> Unit) {
                     val told = loss.told
                     model.deleteAccount(password, twoStep, told, endLinks) { failure ->
                         val refused = com.hushos.app.data.drive.FilesWaiting.of(failure)
-                        if (failure == null) pending = false else scope.launch {
-                            val said = step.failed(failure)
-                            if (refused == null) error = said else {
-                                again = com.hushos.app.ui.sharing.AskedAgain(refused, told)
-                                // Its plan is over by then, as the server's words say, and is read again.
-                                error = refused.says.takeIf { refused.planStopped }
-                                if (refused.planStopped) model.accountChanged()
-                            }
-                            pending = false
+                        val said = failure?.let { step.failed(it) }
+                        if (refused == null) error = said else {
+                            again = com.hushos.app.ui.sharing.AskedAgain(refused, told)
+                            // Its plan is over by then, as the server's words say, and is read again.
+                            error = refused.says.takeIf { refused.planStopped }
+                            if (refused.planStopped) model.accountChanged()
                         }
+                        pending = false
                     }
                 }
             }) { Text(if (pending) "Deleting…" else if (endLinks) "Turn off links and delete" else "Delete forever", color = alpine.danger) }

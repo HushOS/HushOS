@@ -93,7 +93,7 @@ fun LossLine(asked: AskedLoss, modifier: Modifier = Modifier, families: Boolean 
 
 /*
  * Where a question was asked, for the one that follows when the server refuses its answer: that one opens only while the same thing is
- * still on screen. Otherwise `ask` says so, and whoever answered is told in a notice.
+ * still on screen, and no other waits there for its answer. Otherwise `ask` says so, and whoever answered is told in a notice.
  */
 class AskingAgain<T : Any> {
     internal var on: Any? = null
@@ -101,7 +101,7 @@ class AskingAgain<T : Any> {
         private set
 
     fun ask(on: Any, question: T): Boolean {
-        if (this.on != on) return false
+        if (this.on != on || this.question != null) return false
         this.question = question
         return true
     }

@@ -1010,7 +1010,7 @@ internal fun StorageFull(model: DriveViewModel, state: DriveState, waiting: List
     if (emptying) EmptyOwnTrashQuestion(model, cancel = { emptying = false }) { asked -> emptying = false; model.emptyOwnTrash(asked, forRoom = ids(), asking) }
     else (asking.question as? com.hushos.app.ui.drive.TrashAgain.Everything)?.let { refused ->
         // Left at that, what went before the refusal made room all the same.
-        EmptyOwnTrashQuestion(model, refused, cancel = { asking.close(); if (refused.again.gone > 0) model.roomMade(ids()) }) { asked -> asking.close(); model.emptyOwnTrash(asked, forRoom = ids(), asking) }
+        EmptyOwnTrashQuestion(model, refused, cancel = { asking.close(); if (refused.again.gone > 0) model.roomMade(refused.forRoom) }) { asked -> asking.close(); model.emptyOwnTrash(asked, forRoom = ids(), asking) }
     }
 }
 

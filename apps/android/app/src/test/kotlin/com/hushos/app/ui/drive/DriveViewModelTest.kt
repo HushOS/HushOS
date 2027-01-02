@@ -709,8 +709,8 @@ class DriveViewModelTest {
 
     /*
      * Two folders are deleted from the Trash, and more files came in to the first meanwhile. Fails if the second one stays for it, if
-     * the question isn't about the first alone with what the server said, if its answer carries another list, or if it opens, or
-     * anything is deleted, where the Trash isn't on screen any more.
+     * the question isn't about the first alone with what the server said, if another takes its place unanswered, if its answer carries another
+     * list, or if it opens, or anything is deleted, where the Trash isn't on screen any more.
      */
     @Test
     fun moreFilesCameInToARowOfTheTrash() {
@@ -744,6 +744,7 @@ class DriveViewModelTest {
         for ((_, body) in sent) sameJson(toldOf(before), body.get("waiting"))
         val again = asking.question as TrashAgain.Rows
         assertEquals(Triple(listOf(full), 1, true), Triple(again.rows.map { it.item.id }, again.again.gone, again.again.since))
+        assertTrue("one question took another's place", !asking.ask(TrashPlace.Mine, TrashAgain.Everything(null, again.again, emptySet())) && asking.question === again)
         // From the page itself, which says one number and then the next.
         sent.clear()
         page.press("Inbox")
