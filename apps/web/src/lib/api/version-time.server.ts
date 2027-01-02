@@ -33,7 +33,7 @@ const routes = new Elysia()
                 '/drive/workspaces/:id/version-time',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    // `shown`: the time that counted when they chose. Apps up to 1.16.0 don't say.
+                    // `shown`: the time that was chosen as they were asked. Apps up to 1.16.0 don't say.
                     body: t.Object({
                         keep: versionTimeSchema,
                         shown: t.Optional(versionTimeSchema),

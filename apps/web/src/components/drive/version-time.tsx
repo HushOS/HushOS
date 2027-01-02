@@ -18,13 +18,7 @@ import { sessionNow } from '@/lib/account/device-session';
 import { useAuthView } from '@/lib/auth/auth-view';
 import { driveClient, driveError, stillWanted, versionTimeQueryOptions } from '@/lib/drive/drive';
 import { driveApi } from '@/lib/drive/drive-api';
-import {
-    countsNow,
-    keptWords,
-    losesVersions,
-    shorterWords,
-    VERSION_TIMES,
-} from '@/lib/drive/version-words';
+import { keptWords, losesVersions, shorterWords, VERSION_TIMES } from '@/lib/drive/version-words';
 import { noAnswer } from '@/lib/platform/no-answer';
 import { cue } from '@/lib/platform/sounds';
 
@@ -57,12 +51,8 @@ export function VersionTimeSetting({ workspaceId }: { workspaceId: string }) {
     const words = keptWords(time);
     if (!time || (!words && !mayChoose)) return null;
 
-    const { queryKey } = versionTimeQueryOptions(workspaceId);
-    /* The server's last word. A read from before it that is still on its way says nothing any more. */
-    async function show(next: VersionTimeView) {
-        await queryClient.cancelQueries({ queryKey });
-        queryClient.setQueryData(queryKey, next);
-    }
+    const asked = versionTimeQueryOptions(workspaceId);
+    const { queryKey } = asked;
     function sayFailed(error: unknown) {
         cue('error');
         toast.add({
@@ -80,7 +70,9 @@ export function VersionTimeSetting({ workspaceId }: { workspaceId: string }) {
             const next = await driveClient.chooseVersionTime(workspaceId, keep, shown, check);
             if (!stands()) return;
             cue('success');
-            await show(next);
+            // A read from before it that is still on its way says nothing any more.
+            await queryClient.cancelQueries({ queryKey });
+            queryClient.setQueryData(queryKey, next);
         } catch (error) {
             if (!stands()) return;
             // It may be chosen and only the answer lost: what the server says now decides.
@@ -98,16 +90,16 @@ export function VersionTimeSetting({ workspaceId }: { workspaceId: string }) {
         setPicked(keep);
         let time: VersionTimeView;
         try {
-            time = await driveApi.versionTime(workspaceId);
-            if (stands()) await show(time);
+            // Asked from here on, and offline it fails now rather than going on later.
+            await queryClient.cancelQueries({ queryKey });
+            time = await queryClient.fetchQuery({ ...asked, staleTime: 0, networkMode: 'always' });
         } catch (error) {
             setPicked(null);
-            if (!stands()) return;
-            sayFailed(error);
-            return void queryClient.invalidateQueries({ queryKey });
+            if (stands()) sayFailed(error);
+            return;
         }
         if (!stands() || !time.mayChoose || keep === time.chosen) return setPicked(null);
-        const shown = countsNow(time);
+        const shown = time.chosen;
         if (!losesVersions(time, keep)) return save(keep, shown);
         const late = new Promise<null>((done) => setTimeout(done, COUNTED_BY_MS, null));
         const counted = driveApi.shorterVersionTime(workspaceId, keep).catch(() => null);

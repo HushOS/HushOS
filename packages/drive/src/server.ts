@@ -2142,7 +2142,7 @@ export async function shorterVersionTime(
     const goes = await versionTimeRepository.goneByShorter(workspaceId, keep);
     return { goes: goes && { versions: goes.versions, bytes: goes.bytes.toString() } };
 }
-/* `shown`: the time that counted as they were shown it. Left out by an app from before it, which is held to nothing. */
+/* `shown`: the time that was chosen as they were asked. Left out by an app from before it, which is held to nothing. */
 export async function chooseVersionTime(
     userId: string,
     workspaceId: string,
