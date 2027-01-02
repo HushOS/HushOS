@@ -1,0 +1,19 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_a310a7adf793d5::t_3adde4e8ba5bd5 606-607
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "209dcee3ebd673a488d73f13807be217f438c92f",
+  "prompts": {},
+  "sessions": {
+    "s_a310a7adf793d5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d6ee-7a15-7580-b716-73595324721f",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
