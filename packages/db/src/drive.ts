@@ -1906,6 +1906,8 @@ function trashRefusal(chain: Walk | null, workspaceId: string) {
  * change number `firstSeq` and each after it the next, in the order given: the
  * caller holds the workspace's lock and has taken those numbers. Neither is a
  * change to an item: its date stays what it was, and trashedAt says when.
+ * `at` is the database's clock read under that lock (`clock`), so that what comes into the Trash after it was
+ * counted never has an earlier time than what was (emptyTrash, `upTo`).
  */
 export async function markTrashed(
     tx: Tx,
@@ -1953,7 +1955,7 @@ export async function trashNode(input: { workspaceId: string; nodeId: string; wr
             case 'trashed':
                 return { status: 'trashed' as const };
         }
-        const [node] = await markTrashed(tx, [input.nodeId], changeSeq, new Date());
+        const [node] = await markTrashed(tx, [input.nodeId], changeSeq, await clock(tx));
         return { status: 'ok' as const, node: node! };
     });
 }
@@ -2048,7 +2050,7 @@ export async function trashNodes(input: {
         if (going.length) await moreChangeSeqs(tx, workspaceId, going.length);
         const moved = going.length
             ? new Map(
-                  (await markTrashed(tx, going, firstSeq, new Date())).map((node) => [
+                  (await markTrashed(tx, going, firstSeq, await clock(tx))).map((node) => [
                       node.id,
                       node,
                   ]),
@@ -2104,7 +2106,7 @@ export async function removeNodesIn(tx: Tx, workspaceId: string, nodeIds: string
         order by item`);
     const ids = rows.map(({ id }) => id);
     if (!ids.length) return { removed: 0, shares: 0, links: 0 };
-    const now = new Date();
+    const now = await clock(tx);
     await moreChangeSeqs(tx, workspaceId, ids.length);
     await markTrashed(tx, ids, seq + 1, now, { removed: true });
     const held = await openedWithin(tx, workspaceId, ids);
@@ -5930,13 +5932,15 @@ async function purgeOne(
  * trash root past retention. The node itself must carry `trashed_at`; anything
  * merely inside a trashed folder goes with that folder. A person's (`writer`) only
  * for what they may delete (deletes.ts), and as part of emptying the Trash (`emptying`) only
- * while they hold the drive, their own items too; the sweep asks nobody.
+ * while they hold the drive, their own items too; the sweep asks nobody. `upTo`: only if it was put
+ * in the Trash by then, asked here, as it may have come back and gone again since it was picked.
  */
 export async function purgeNode(input: {
     workspaceId: string;
     nodeId: string;
     writer?: string;
     emptying?: boolean;
+    upTo?: string;
     /* The sweep's: refused where something in it is still to be compared (purgeExpiredTrash). */
     expired?: boolean;
 }) {
@@ -5957,6 +5961,18 @@ export async function purgeNode(input: {
                 : (await mayDelete(tx, input.workspaceId, input.writer, [input.nodeId])).size > 0)
         )
             return { status: 'forbidden' as const };
+        if (input.upTo !== undefined) {
+            const still = await tx
+                .select({ id: driveNodes.id })
+                .from(driveNodes)
+                .where(
+                    and(
+                        eq(driveNodes.id, input.nodeId),
+                        trashedBy(sql`${driveNodes.trashedAt}`, input.upTo),
+                    ),
+                );
+            if (!still.length) return { status: 'later' as const };
+        }
         if (input.expired) {
             if (await hasReplacedIn(tx, input.workspaceId, input.nodeId))
                 return { status: 'waits' as const };
@@ -6301,7 +6317,7 @@ export async function removeUnsharedCopy(input: {
         }
         if (chain.node.trashed_at === null) {
             const changeSeq = await nextChangeSeq(tx, input.workspaceId);
-            await markTrashed(tx, [input.nodeId], changeSeq, new Date());
+            await markTrashed(tx, [input.nodeId], changeSeq, await clock(tx));
         }
         return { status: 'trashed' as const };
     });
@@ -6312,14 +6328,16 @@ export async function removeUnsharedCopy(input: {
  * and no purged ancestor, oldest first. A trashed item inside a folder that was
  * since deleted forever is not one of them: the fan-out purges it, purgeNode
  * refuses it, and counting it would leave the trash "not empty" until then.
+ * `upTo`: only those put there by then.
  */
-async function liveTrashRoots(workspaceId: string, limit: number) {
+async function liveTrashRoots(workspaceId: string, limit: number, upTo?: string) {
     const result = await db.execute<{ root: string }>(sql`
         with recursive up as (
             select n.id as root, n.parent_id, n.trashed_at as root_trashed_at, false as gone
             from drive_nodes n
             where n.workspace_id = ${workspaceId}
               and n.trashed_at is not null and n.purged_at is null
+              and ${trashedBy(sql`n.trashed_at`, upTo)}
             union all
             select u.root, p.parent_id, u.root_trashed_at, p.purged_at is not null
             from up u join drive_nodes p on p.id = u.parent_id
@@ -6340,17 +6358,28 @@ async function liveTrashRoots(workspaceId: string, limit: number) {
  * a hundred thousand roots is drained by repeated requests rather than one.
  * Somebody who stops holding the drive on the way empties no more: `forbidden`, with
  * what went before it gone.
+ * `upTo`: only what was put there by then, as getStorageBreakdown said, so that what comes in after the
+ * question stays, and isn't counted as remaining. Without it, as apps from before it ask, whatever is there.
  */
-export async function emptyTrash(workspaceId: string, limit = 100, writer?: string) {
-    const roots = await liveTrashRoots(workspaceId, limit);
+export async function emptyTrash(
+    workspaceId: string,
+    { limit = 100, writer, upTo }: { limit?: number; writer?: string; upTo?: string } = {},
+) {
+    const roots = await liveTrashRoots(workspaceId, limit, upTo);
     let purged = 0;
     for (const root of roots) {
-        const result = await purgeNode({ workspaceId, nodeId: root, writer, emptying: true });
+        const result = await purgeNode({
+            workspaceId,
+            nodeId: root,
+            writer,
+            emptying: true,
+            upTo,
+        });
         if (result.status === 'forbidden') return { status: 'forbidden' as const, purged };
         if (result.status === 'ok') purged++;
     }
     // Bounded like the batch itself: the caller only needs zero or not.
-    const remaining = (await liveTrashRoots(workspaceId, limit + 1)).length;
+    const remaining = (await liveTrashRoots(workspaceId, limit + 1, upTo)).length;
     return { status: 'ok' as const, purged, remaining };
 }
 
@@ -6496,6 +6525,11 @@ export async function deleteExpiredTombstones(tombstoneDays: number, limit = 100
 /* Whether an earlier version was replaced by then, or, where nobody says when, at all. */
 const replacedBy = (version: SQL, upTo: string | undefined) =>
     upTo === undefined ? sql`true` : sql`${version}.superseded_at <= ${upTo}::timestamptz`;
+/* Whether something in the Trash was put there by then, or, where nobody says when, at all. */
+const trashedBy = (at: SQL, upTo: string | undefined) =>
+    upTo === undefined ? sql`true` : sql`${at} <= ${upTo}::timestamptz`;
+/* A moment as it is told and taken back (`upTo`), to the microsecond: a Date would lose part of it. */
+const moment = (at: SQL) => sql`to_char(${at} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 /* A drive's trash, with everything in it. */
 const trashedIn = (workspaceId: string) => sql`trashed as (
     select id from drive_nodes
@@ -6513,6 +6547,8 @@ const removableIn = (workspaceId: string) => sql`(
  * What a person could free without losing anything current: bytes held by
  * everything in the trash (trashed roots and all beneath them, with what
  * waits to be taken in there) and by earlier versions of files. Both count against quota until purged.
+ * `trashUpTo` is when the last thing in the trash was put there, null where it is empty: emptyTrash takes what
+ * was counted here by it, and no more.
  * `superseded` leaves out those of files in the trash, which `trash` has. `removable` is what
  * discardSupersededVersions takes, those too, and `removableUpTo` when the last of them was replaced, to the
  * microsecond, null where there is none. That one and no clock: a save whose version isn't among them yet has read its
@@ -6524,6 +6560,7 @@ export async function getStorageBreakdown(workspaceId: string) {
         const { rows } = await tx.execute<{
             trash_bytes: string;
             trash_items: number;
+            trash_up_to: string | null;
             superseded_bytes: string;
             superseded_versions: number;
             removable_bytes: string;
@@ -6564,12 +6601,15 @@ export async function getStorageBreakdown(workspaceId: string) {
                 ((select coalesce(sum(bytes), 0) from trash_versions) + (select bytes from trash_waiting))::text
                     as trash_bytes,
                 (select count(*) from trashed)::int as trash_items,
+                (select ${moment(sql`max(trashed_at)`)} from drive_nodes
+                 where workspace_id = ${workspaceId} and trashed_at is not null and purged_at is null)
+                    as trash_up_to,
                 (select coalesce(sum(bytes), 0) from removable_objects where not in_trash)::text
                     as superseded_bytes,
                 (select count(*) from removable where not in_trash)::int as superseded_versions,
                 (select coalesce(sum(bytes), 0) from removable_objects)::text as removable_bytes,
                 (select count(*) from removable)::int as removable_versions,
-                (select to_char(max(superseded_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') from removable)
+                (select ${moment(sql`max(superseded_at)`)} from removable)
                     as removable_up_to
         `);
         return rows;
@@ -6577,6 +6617,7 @@ export async function getStorageBreakdown(workspaceId: string) {
     return {
         trashBytes: BigInt(row?.trash_bytes ?? '0'),
         trashItems: row?.trash_items ?? 0,
+        trashUpTo: row?.trash_up_to ?? null,
         supersededBytes: BigInt(row?.superseded_bytes ?? '0'),
         supersededVersions: row?.superseded_versions ?? 0,
         removableBytes: BigInt(row?.removable_bytes ?? '0'),

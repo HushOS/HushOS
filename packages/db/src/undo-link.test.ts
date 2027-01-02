@@ -89,6 +89,16 @@ async function moved(node: Taken, to: Folder) {
     expect(status).toBe('ok');
 }
 
+// Emptying the Trash goes by it: a server whose clock is behind would put it among what somebody was asked about before.
+test('what goes to the Trash does so at the database’s time', async () => {
+    const on = await d.link();
+    const one = await d.takenIn(await d.waiting(on));
+    const before = Date.now() - 60_000;
+    vi.useFakeTimers({ toFake: ['Date'], now: before - 3_600_000 });
+    await undo(on, null).finally(() => vi.useRealTimers());
+    expect((await row(one.id)).trashedAt!.getTime()).toBeGreaterThan(before);
+});
+
 test('trashes what it brought, deletes what waits and gives its space back; then it is done', async () => {
     const on = await d.link();
     const other = await d.link();

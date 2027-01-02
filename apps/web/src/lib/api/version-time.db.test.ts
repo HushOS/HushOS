@@ -94,4 +94,21 @@ describe('on', () => {
         expect(await remove({ upTo: '2026-12-30T09:00:00.123456Z' })).toEqual(done);
         expect((await remove({ upTo: 'yesterday' })).status).toBe(400);
     });
+
+    test('so it does for the Trash: what is no time is refused, and not taken for none', async () => {
+        const who = await signedIn(edge);
+        const ask = caller(who.cookie);
+        const { said } = await ask('GET', `/workspaces/${who.workspaceId}/storage`);
+        expect(said.trashUpTo).toBeNull();
+        const empty = (body: object) =>
+            ask('POST', `/workspaces/${who.workspaceId}/trash/empty`, body);
+        const done = { status: 200, said: { purged: 0, remaining: 0 } };
+        expect(await empty({})).toEqual(done);
+        expect(await empty({ upTo: '2026-12-30T09:00:00.123000Z' })).toEqual(done);
+        for (const upTo of [null, '', 'yesterday', '2026-02-30T09:00:00.123000Z', 1])
+            expect(await empty({ upTo }), String(upTo)).toMatchObject({
+                status: 400,
+                said: { code: 'invalid' },
+            });
+    });
 });

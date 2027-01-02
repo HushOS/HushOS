@@ -1417,6 +1417,8 @@ export const freezeNodesResponse = t.Object({
 export const storageResponse = t.Object({
     trashBytes: t.String(),
     trashItems: t.Integer(),
+    // As `removableUpTo` below.
+    trashUpTo: t.Nullable(t.String()),
     supersededBytes: t.String(),
     supersededVersions: t.Integer(),
     removableBytes: t.String(),
