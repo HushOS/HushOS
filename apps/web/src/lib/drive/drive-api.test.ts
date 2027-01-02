@@ -134,7 +134,7 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     myAddLinks: [],
     waitingFiles: [],
     waitingCounts: [],
-    takeIn: ['w', []],
+    takeIn: ['w', false, []],
     closeTaken: ['w', []],
     deleteWaiting: ['w', 'l', 'f'],
     sharedByMe: [],
@@ -221,14 +221,16 @@ describe('every Drive request', () => {
 test.each(['takeIn', 'restoreVersions'] as const)(
     'one file refused for its signature has the account’s keys opened again, though the request went through: %s',
     async (method) => {
+        const ask = () =>
+            method === 'takeIn' ? driveApi.takeIn('w', true, []) : driveApi[method]('w', []);
         const stale = vi.fn();
         onStaleIdentity(stale);
         sent.results.length = 0;
         sent.results.push({ id: 'a', status: 'refused', code: 'stale' });
-        await driveApi[method]('w', []);
+        await ask();
         expect(stale).not.toHaveBeenCalled();
         sent.results.push({ id: 'b', status: 'refused', code: 'bad-signature' });
-        expect((await driveApi[method]('w', [])).results).toHaveLength(2);
+        expect((await ask()).results).toHaveLength(2);
         expect(stale).toHaveBeenCalledOnce();
     },
 );

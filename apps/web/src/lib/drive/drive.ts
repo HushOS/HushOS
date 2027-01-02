@@ -30,7 +30,7 @@ import {
     onGuardMovedElsewhere,
 } from '@/lib/trust/contacts';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
-import { driveApi, linkApi, reportApi, viaLink, writeGate } from '@/lib/drive/drive-api';
+import { driveApi, linkApi, reportApi, signWith, viaLink, writeGate } from '@/lib/drive/drive-api';
 import { keyChangeWords } from '@/lib/families/key-change-words';
 import { asShown } from '@/lib/drive/as-shown';
 import { asSaved } from '@/lib/drive/saved-here';
@@ -95,6 +95,11 @@ export function onKeptSaid(listener: KeptSaid) {
     return () => void keptListeners.delete(listener);
 }
 
+signWith({
+    asNow: (signatures) => authClient.rpc('driveSignatures', { signatures }),
+    renew: () => renewIdentity(unlockedUser()),
+    keep: (signatures) => authClient.rpc('driveSignaturesKeep', { signatures }),
+});
 export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     // The drive it opens is this account's own, a personal drive: its new folders need not ask for epochs.
     lowEpochs: true,

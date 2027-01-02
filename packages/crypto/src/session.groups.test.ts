@@ -7951,6 +7951,31 @@ describe('a link that lets people add files, on a family folder', () => {
         const later = { ...version, contentSuite: 5, contentKeyEnvelope: 'AAAA' };
         expect(await check({ ...row, version: later })).toBe('unknown');
 
+        // Its key is the right one and its size isn't: it would be read short, or not at all.
+        const raw = await bob.call('driveExportKeys', {
+            workspaceId: f.ws,
+            nodeId: row.id,
+            version: { ...version, contentNonce: encode(new Uint8Array(16)) },
+        });
+        const sized = async (plaintextSize: number) => ({
+            ...version,
+            contentKeyEnvelope: encode(
+                await sealVersion(
+                    { contentKey: decode(raw.content!.key), plaintextSize, thumbnailBytes: 0 },
+                    decode(raw.nodeKey),
+                    {
+                        workspaceId: f.ws,
+                        nodeId: row.id,
+                        versionId: version.id,
+                        objectId: OBJECT,
+                        suite: CONTENT_SUITE,
+                    },
+                ),
+            ),
+        });
+        expect(await check({ ...row, version: await sized(5) })).toBe('same');
+        expect(await check({ ...row, version: await sized(4) })).toBe('other');
+
         // It opens, and its bytes don't: the key in it is another drop's of the same object.
         await open(alice.call, ALICE, another.file);
         const wrong = await takenIn(f, alice.call, object(another));

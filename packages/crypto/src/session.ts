@@ -100,12 +100,9 @@ import {
 import {
     copyForm,
     integrityOf,
-    metadataStatementAs,
     metadataStatements,
     rekeyedIntegrityOf,
     resealForm,
-    signStatement,
-    versionStatementAs,
     versionStatements,
     type Integrity,
     type MetadataStatement,
@@ -233,6 +230,7 @@ import {
 } from './drive/drive';
 import { historyKeyId, listSignerOf, type ListSigner } from './drive/history';
 import { createHeldHalves } from './drive/held-halves';
+import { createOwnSignatures, type OwnSigner, type SignedNow } from './drive/own-signatures';
 import { pastUntold, underPastKey, type Listed, type PastKey } from './drive/past-versions';
 import {
     edAlone,
@@ -798,6 +796,13 @@ type BaseRequests = {
      * passed here, where the keys and the family ledger are: a helper knows neither. `writers` as there.
      */
     driveOwnSigner: { workspaceId: string; signers: DriveSigners; writers?: ServedWriter[] };
+    /*
+     * All the signatures of one request, which this session made, as the open identity signs now and
+     * with the lattice halves that go along (own-signatures.ts). Asked right before it leaves.
+     */
+    driveSignatures: { signatures: string[] };
+    /* Of a request that failed and may be sent again as it was. */
+    driveSignaturesKeep: { signatures: string[] };
     /*
      * The same node key rewrapped under another parent's key, for a move. `row`: the item as the
      * caller's write will name it, whose envelope is opened now to say whether it holds this very key
@@ -1461,6 +1466,8 @@ type BaseResults = {
     driveVerify: { nodes: DriveVerifiedNode[] };
     driveVerifyAs: { nodes: DriveVerifiedNode[] };
     driveOwnSigner: DriveOwnSigner;
+    driveSignatures: SignedNow;
+    driveSignaturesKeep: void;
     driveRewrapNode: { keyEnvelope: string; seen: boolean };
     driveUploadPrepare: {
         contentNonce: string;
@@ -1688,6 +1695,8 @@ export function createCryptoSession() {
         | undefined;
     /* The lattice halves that held in this session: a check still out as it ends adds to the one it began with. */
     let heldHalves = createHeldHalves();
+    /* What this account signed in this session: a batch is made of nothing else, and a lock leaves it behind. */
+    let ownSignatures = createOwnSignatures(heldHalves);
     /*
      * Earlier identities of the account, oldest first: what shares sealed
      * before a succession open with. `served` is a version 2 or 3 identity's
@@ -1825,26 +1834,23 @@ export function createCryptoSession() {
             throw new CryptoError('Open your identity first.');
         return openReportWithAny(decode(keyEnvelope), granteeIdentities(), ctx);
     }
-    /* A statement signed by the open identity, base64url. */
-    async function sign(statement: Uint8Array) {
+    /* The open identity as it signs records (own-signatures.ts). */
+    function recordSigner(): OwnSigner {
         if (!identityKey) throw new CryptoError('Open your identity first.');
-        return encode(await signStatement(statement, identityKey.signingKey));
+        const { userId, keyVersion, signingKey, identityVersion, mlDsa } = identityKey;
+        if (identityVersion !== 3) return { userId, keyVersion, signingKey, mlDsa: null };
+        if (!mlDsa)
+            throw new CryptoError('Your keys need upgrading first. Unlock again and retry.');
+        return { userId, keyVersion, signingKey, mlDsa };
     }
-    /* The statement of `form` (see SignatureForm) over a record, signed by the open identity. */
-    async function signMetadata(
-        ctx: MetadataStatement,
+    /* A record signed by the open identity, in the form and the version it takes, base64url. */
+    const signMetadata = (
+        statement: MetadataStatement,
         envelope: Uint8Array,
-        form: SignatureForm = 'ordinary',
-    ) {
-        return sign(await metadataStatementAs(form, ctx, envelope));
-    }
-    async function signVersion(
-        ctx: VersionStatement,
-        envelope: Uint8Array,
-        form: SignatureForm = 'ordinary',
-    ) {
-        return sign(await versionStatementAs(form, ctx, envelope));
-    }
+        form?: SignatureForm,
+    ) => ownSignatures.sign(recordSigner(), recordOfRow('metadata', statement, envelope), form);
+    const signVersion = (statement: VersionStatement, envelope: Uint8Array, form?: SignatureForm) =>
+        ownSignatures.sign(recordSigner(), recordOfRow('version', statement, envelope), form);
     /*
      * The keys a check accepts: the caller's, and this account's own (its
      * current key, and its earlier ones as retired), proven when the identity
@@ -2607,6 +2613,7 @@ export function createCryptoSession() {
     function forgetDriveKeys() {
         forgetIdentity();
         heldHalves = createHeldHalves();
+        ownSignatures = createOwnSignatures(heldHalves);
         forgetSettingsKey();
         stashKey = undefined;
         keptRights.clear();
@@ -3185,6 +3192,13 @@ export function createCryptoSession() {
             };
         },
         hybridKeys,
+        async signRecord(record) {
+            const signed = await ownSignatures.sign(recordSigner(), record);
+            const now = await ownSignatures.asNow(recordSigner(), [signed]);
+            // Made right here, unless a lock came between.
+            if (now.tooOld) throw new CryptoError('Unlock your account first.');
+            return { signature: now.signatures[0]!, halves: now.halves };
+        },
         asListed,
         granteeSecrets(keyVersion) {
             const [identity] = granteeIdentities(keyVersion);
@@ -4515,6 +4529,10 @@ export function createCryptoSession() {
                         : false,
                 };
             }
+            case 'driveSignatures':
+                return ownSignatures.asNow(recordSigner(), message.input.signatures);
+            case 'driveSignaturesKeep':
+                return ownSignatures.keep(message.input.signatures);
             case 'driveOwnSigner': {
                 const { workspaceId, signers, writers } = message.input;
                 verifyPreflight(workspaceId, signers);

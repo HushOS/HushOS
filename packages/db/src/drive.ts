@@ -29,10 +29,12 @@ import { grantedByMember, holdsWorkspace } from './membership';
 import {
     asked,
     FilesWaitingError,
+    hasWaitingIn,
     lookAtFolders,
     lookAtTrash,
     settle,
     type WaitingTold,
+    withWaiting,
 } from './waiting';
 import {
     checkShareRecord,
@@ -5947,7 +5949,7 @@ export async function purgeNode(input: {
     writer?: string;
     emptying?: boolean;
     unchangedSince?: number;
-    /* The sweep's: refused where something in it is still to be compared (purgeExpiredTrash). */
+    /* The sweep's: refused where something in it is still to be compared or taken in (purgeExpiredTrash). */
     expired?: boolean;
     /* What the person was told waits, in it at least (waiting.ts). */
     waiting?: WaitingTold[];
@@ -5977,7 +5979,10 @@ export async function purgeNode(input: {
             if (rows.length) return { status: 'changed' as const };
         }
         if (input.expired) {
-            if (await hasReplacedIn(tx, input.workspaceId, input.nodeId))
+            if (
+                (await hasReplacedIn(tx, input.workspaceId, input.nodeId)) ||
+                (await hasWaitingIn(tx, input.workspaceId, input.nodeId))
+            )
                 return { status: 'waits' as const };
         }
         if (input.writer)
@@ -6488,8 +6493,8 @@ export async function purgeDescendants(limit = 1000) {
 
 /*
  * Trash roots past retention, purged like a person's delete-forever would. Not one that has, itself or
- * in it, something a manager's device still has to compare (kept.ts, keepReplaced): it waits for that,
- * or for somebody who may delete it.
+ * in it, something a manager's device still has to compare (kept.ts, keepReplaced), or files sent through
+ * links that are still to be taken in (waiting.ts): it waits for that, or for somebody who may delete it.
  */
 export async function purgeExpiredTrash(retentionDays: number, limit = 100) {
     const rows = await db
@@ -6501,6 +6506,7 @@ export async function purgeExpiredTrash(retentionDays: number, limit = 100) {
                 isNull(driveNodes.purgedAt),
                 // Here and not after the limit, or as many of them as that would hold up all the rest.
                 sql`${driveNodes.id} not in (${withReplaced(sql`select p.workspace_id from drive_replaced_parts p`)})`,
+                sql`${driveNodes.id} not in (${withWaiting()})`,
             ),
         )
         .orderBy(asc(driveNodes.trashedAt))
