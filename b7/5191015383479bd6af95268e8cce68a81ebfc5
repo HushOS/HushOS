@@ -1,0 +1,21 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyRemoval.kt
+  s_dc46eaa3a8b22b::t_727a6704a426ef 35
+crates/hushos-core/src/groups/roster_calls/removal.rs
+  s_dc46eaa3a8b22b::t_632a6a51e42090 89-90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b75191015383479bd6af95268e8cce68a81ebfc5",
+  "prompts": {},
+  "sessions": {
+    "s_dc46eaa3a8b22b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d5a8-346e-7cb2-8d96-80f34e12e172",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
