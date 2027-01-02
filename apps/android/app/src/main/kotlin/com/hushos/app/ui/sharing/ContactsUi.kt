@@ -43,7 +43,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -210,8 +212,12 @@ private fun CheckContact(model: DriveViewModel, email: String, name: String, res
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableStateOf(0) }
+    var looking by remember { mutableStateOf(false) }
+    // These words are others than the ones drawn first.
+    var newer by remember { mutableStateOf(false) }
     LaunchedEffect(email, attempt) {
         failure = null
+        newer = false
         model.lookup(email).onSuccess { found = it }.onFailure { failure = Problems.say(it, "Try again.") }
     }
     val lookup = found
@@ -232,6 +238,7 @@ private fun CheckContact(model: DriveViewModel, email: String, name: String, res
         lookup.pinned?.keysChangedAt?.let { DAY_MONTH.format(it.atZone(ZoneId.systemDefault())) }?.let {
             Text("$first updated their account on $it.", style = MaterialTheme.typography.bodySmall, color = Alpine.colors.inkMuted)
         }
+        if (newer) Text("$first’s words just changed. Compare them again.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         WordGrid(remember(fingerprint) { Fingerprint.words(fingerprint, Fingerprint.wordlist(context)) })
         TechnicalDetails {
             Muted("The words come from $first’s four public keys. A match confirms the keys HushOS gave you are theirs.")
@@ -257,7 +264,16 @@ private fun CheckContact(model: DriveViewModel, email: String, name: String, res
                     }
                     saving = false
                 }
-            }, "They don’t match", { mismatch = true }, enabled = !saving)
+            }, "They don’t match", {
+                looking = true
+                error = null
+                scope.launch {
+                    // They may have moved to other keys since these words were drawn: looked at once more before anything is said of it.
+                    val now = model.lookup(email).getOrNull()
+                    if (now != null && now.movedSince(lookup)) { found = now; newer = true } else mismatch = true
+                    looking = false
+                }
+            }, enabled = !saving && !looking)
         }
     }
     // Asked once, as Contacts asks (6.5); Cancel comes back to the check.

@@ -22,6 +22,13 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
+/* Whether an answer says that this account has newer keys than those a write was signed by: a refusal, or one of its `results`. */
+internal fun newerKeys(answer: JSONObject?): Boolean {
+    fun says(body: JSONObject?) = body?.optJSONObject("data")?.opt("identity") == "upgraded"
+    val results = answer?.optJSONArray("results")
+    return says(answer) || results != null && (0 until results.length()).any { says(results.optJSONObject(it)) }
+}
+
 class NotAuthenticated : Exception("Sign in to HushOS to see your files.")
 /* `data`: the structured part of the server's refusal (its `data`), e.g. a completion's `conflicted` and `currentVersionId`. */
 open class ApiError(val status: Int, message: String, val code: String? = null, val data: JSONObject? = null) : Exception(message) {
@@ -492,8 +499,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
     private val origin = session.origin
     val calls = SessionCalls()
     /*
-     * Called when the server could not verify a write's signature against this account's current keys: the
-     * identity this device holds is stale (replaced on another device), so it is opened afresh before the next try.
+     * Called when the server could not verify a write's signature against this account's current keys, or says that the
+     * account has newer ones (`newerKeys`): the identity this device holds is stale (replaced, or moved to version 3, on
+     * another device), so it is opened afresh before the next try.
      */
     @Volatile var onBadSignature: () -> Unit = {}
     /*
@@ -580,7 +588,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             if ((connection.url.path.contains("/beneath/") || connection.url.path.contains("/while-only/")) && (status == 501 || (status == 404 && code != "not-found"))) throw HeldDeleteUnsupported()
             if (status == 404 && code == "ended") throw AlreadyEnded(message.orEmpty())
             if (status == 404) throw NotFound(if (message.isNullOrEmpty()) "This item no longer exists." else message, said = code == "not-found" && body?.opt("message") is String).also { it.silent = silent }
-            if (code == "bad-signature") onBadSignature()
+            if (code == "bad-signature" || newerKeys(body)) onBadSignature()
             // A guarded request's is asked about after it, under a guard of its own (versionUrl).
             if (status == 426 && call == null) lookedInto(code)
             throw ApiError(status, if (message.isNullOrEmpty()) "Request failed" else message, code, body?.optJSONObject("data")).also { it.silent = silent }
@@ -598,7 +606,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
         // Writing the body is the first thing to touch the network: no network there is Unreachable too, not
         // a raw "unable to resolve host" for the error dialog.
         try { calls.sent { connection.outputStream.use { it.write(bytes) } } } catch (error: java.io.IOException) { throw calls.noAnswer() }
-        return finish(sent)
+        // One of several items may have been refused for it, in an answer that is a yes.
+        return finish(sent).also { if (newerKeys(it)) onBadSignature() }
     }
 
     /*

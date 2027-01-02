@@ -574,6 +574,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - Only a wrong password gets the second try: a limit, a lost connection or a second step says nothing about the password.
     - Use `Opened.password` for the rest of the step, never what was typed.
 - `SignupRules` is the only password check: the server never sees the password.
+- A new account begins with version 3 keys where the server takes them. It falls back to version 2, once, on the code `identity-version` alone; after any other answer, or none, nothing is sent again.
 - No plans, prices or invite codes on the way.
 - A file picker's sign-in screen sends sign-up to the app's own screen (`MainActivity.SIGN_UP`), where the link opens.
 - The words come before Drive.
@@ -857,8 +858,16 @@ The iPhone's rules (apps/ios/AGENTS.md, "What doesn't open in a key change"), in
 Design: `docs/identity-pq-design.md`.
 
 - `data/account/OwnIdentity.kt`: `openOwnIdentity` opens the identity and upgrades a version 1 one before anything is signed.
-    - The upgrade is `identity_upgrade`, `POST /api/auth/identity/upgrade`. A 409 adopts the identity another device stored.
+    - The upgrade is `identity_complete` (made seeds, the same on every device), `POST /api/auth/identity/upgrade`. A 409 adopts the identity another device stored.
     - `Vault.identityKeys()` goes through it, and `loadRoot` calls it first.
+- A version 2 identity moves to version 3 where the server takes them (`docs/identity-v3-design.md`): `Vault.moveToLargerKeys`, the steps in `largerIdentity`.
+    - Only the app's screens call it (`DriveViewModel.moveToLargerKeys`, in front), once for each vault. The Files app and the jobs open what is stored.
+    - Nothing may wait for it: no lock is held while it asks, and the keys in use stay until `OpenedIdentities.replace`.
+    - Whatever the server answered, its identity is read again and that one opened. The answer's own never is.
+    - Which identity is open after which answers is one table for the web and both phones: `crates/hushos-core/fixtures/own-identity-cases.json`.
+- `AccountKey` is the account key with its version, as the device's record holds them. What is sealed under it for the server names that version, never a grant's.
+- A refused write that says `data.identity: "upgraded"` (`newerKeys`) has the identity opened anew. The refusal stands.
+- Reading "my identities" comes before reading an envelope: the core opens an envelope newer than those, never an older one.
 - `SettingsMark` keeps the settings sequence, whether a version 2 settings document was seen, and `(keyVersion, identityVersion)`.
     - It refuses the version 1 form once version 2 was seen.
 - The rollback marks are one record per account in `noBackupFilesDir/marks/<slot>.json`.

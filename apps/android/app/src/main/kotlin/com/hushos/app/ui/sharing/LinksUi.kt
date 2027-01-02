@@ -1,5 +1,9 @@
 package com.hushos.app.ui.sharing
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.hushos.app.data.drive.noAnswer
 import com.hushos.app.data.vault.ChangesShown
 import com.hushos.app.ui.Button
 import com.hushos.app.ui.drive.leaving
@@ -1235,6 +1239,8 @@ fun FingerprintWords(fingerprint: String) {
     }
 }
 
+private const val OWN_WORDS_MS = 5_000L
+
 /*
  * Your twelve words: what others check when they add this person, read aloud from here. One sheet for the app (Main
  * draws it while `DriveViewModel.showingOwnWords`), from a row at the top of People and from Account, so it is a tap
@@ -1255,7 +1261,25 @@ fun OwnWordsSheet(model: DriveViewModel, state: DriveState, dismiss: () -> Unit)
     LaunchedEffect(signedIn) { if (signedIn == null || signedIn != account) dismiss() }
     var words by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) { words = model.ownFingerprint { error = it } ?: run { if (error == null) error = "Couldn’t open them. Try again."; null } }
+    // Looked at again every five seconds while on screen: on a call, another device may just have moved this account to other
+    // keys. With no answer the words stay, as the last ones known, unless the identity they are of is no longer in use; any other
+    // failure takes them away, and so does leaving the screen, as they may be another identity's by then.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            try {
+                while (true) {
+                    model.ownFingerprint().onSuccess { words = it; error = null }.onFailure {
+                        if (!noAnswer(it) || words?.let(model::ownWordsStand) != true) { words = null; error = Problems.say(it, "Couldn’t open them. Try again.") }
+                    }
+                    kotlinx.coroutines.delay(OWN_WORDS_MS)
+                }
+            } finally {
+                words = null
+                error = null
+            }
+        }
+    }
     Sheet(onDismissRequest = dismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S6),
             verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {

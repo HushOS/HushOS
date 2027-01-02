@@ -30,9 +30,11 @@ class OpenedIdentitiesTest {
     private val earliest = identityOpen(userId, root, identityCreate(userId, root, 1uL))
     private val old = identityOpen(userId, root, identityCreate(userId, root, 2uL))
     private val next = identityOpen(userId, root, identityCreate(userId, root, 3uL))
+    /* Nothing here looks at it. */
+    private val envelope = identityCreate(userId, root, 1uL)
 
     /* What the server serves; the next open or history read can be held, already read, until `release`. */
-    private class Server(@Volatile var current: IdentityKeys, @Volatile var earlier: List<IdentityKeys>) {
+    private inner class Server(@Volatile var current: IdentityKeys, @Volatile var earlier: List<IdentityKeys>) {
         @Volatile var holdOpen = false
         @Volatile var holdHistory = false
         val arrived = CountDownLatch(1)
@@ -44,7 +46,7 @@ class OpenedIdentitiesTest {
             release.await(10, TimeUnit.SECONDS)
         }
 
-        fun open(): IdentityKeys = current.also { held(holdOpen.also { holdOpen = false }) }
+        fun open(): OpenIdentity = current.let { OpenIdentity(it, envelope) }.also { held(holdOpen.also { holdOpen = false }) }
         @Volatile var broken = emptyList<IdentityKeys>()
         /* What the server stores of a broken one: the same bytes in every answer until this changes. */
         @Volatile var damage = "damaged"
@@ -195,5 +197,26 @@ class OpenedIdentitiesTest {
         identities.forget()
         server.broken = listOf(old)
         assertFalse(lasting())
+    }
+
+    /*
+     * Other keys take the place of the ones in use in one step. Fails if they are taken where those were forgotten meanwhile (a
+     * succession here), which would bring back keys the account replaced, or if the earlier ones stay those of the keys before.
+     */
+    @Test
+    fun otherKeysTakeThePlaceOfTheOnesTheyCameFromAndOfNoOthers() {
+        val server = Server(old, listOf(earliest))
+        val identities = OpenedIdentities(server::open, server::history)
+        val from = identities.now()
+        identities.all()
+        val larger = OpenIdentity(next, envelope)
+        assertTrue(identities.replace(from, larger, listOf(old, earliest)))
+        server.earlier = emptyList()
+        assertEquals(keys(listOf(next, old, earliest)), keys(identities.all(strict = true)))
+        identities.forget()
+        server.current = earliest
+        assertEquals(earliest, identities.current())
+        assertFalse(identities.replace(larger, from, null))
+        assertEquals(earliest, identities.current())
     }
 }

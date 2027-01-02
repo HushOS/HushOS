@@ -409,6 +409,22 @@ pub fn identity_rewrap_v3(
 /// A version 1 identity taken to version 2, as [`identity_upgrade`] does, but
 /// with the missing seeds made from the ones it has instead of at random: two
 /// devices that do it at once make one identity, and so one version 3 after it.
+/// Nothing is installed: send it with `POST /api/auth/identity/upgrade`, and
+/// open whatever the server has then (another device's, on 409).
+///
+/// ```
+/// use hushos_core::*;
+/// let root = random_bytes(32)?;
+/// let now = identity_create("user-1".into(), root.clone(), 1)?;
+/// let before = IdentityEnvelope { version: 1, kem: None, ml_dsa: None, keys_signature: None, ..now };
+/// let laptop = identity_complete("user-1".into(), root.clone(), before.clone())?;
+/// let phone = identity_complete("user-1".into(), root.clone(), before)?;
+/// assert_eq!(laptop.ml_dsa.map(|key| key.public_key), phone.ml_dsa.clone().map(|key| key.public_key));
+/// // Already version 2: never a second ML-DSA key.
+/// assert!(matches!(identity_complete("user-1".into(), root, phone), Err(CoreError::Input(_))));
+/// # Ok::<(), hushos_core::CoreError>(())
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn identity_complete(
     user_id: String,
     account_key: Vec<u8>,

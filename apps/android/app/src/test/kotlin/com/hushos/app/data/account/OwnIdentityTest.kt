@@ -3,11 +3,13 @@ package com.hushos.app.data.account
 import com.hushos.app.data.WebFixture
 import com.hushos.core.IdentityEnvelope
 import com.hushos.core.base64urlDecode
+import com.hushos.core.identityComplete
 import com.hushos.core.identityCreate
 import com.hushos.core.identityOpen
 import com.hushos.core.identitySucceed
-import com.hushos.core.identityUpgrade
+import com.hushos.core.identityUpgradeV3
 import com.hushos.core.identityVerifyKeys
+import com.hushos.core.ownIdentitySucceed
 import com.hushos.core.publicIdentity
 import com.hushos.core.randomBytes
 import org.junit.Assert.assertEquals
@@ -48,7 +50,7 @@ class OwnIdentityTest {
     }
 
     private fun open(server: Server, upgraded: () -> Unit = {}) =
-        openOwnIdentity(userId, accountKey, marks, served = { server.current }, store = server::store, upgraded = upgraded)
+        openOwnIdentity(userId, accountKey, marks, served = { server.current }, store = server::store, upgraded = upgraded).keys
 
     @Test
     fun aVersionOneIdentityIsUpgradedWithItsOwnKeysAndAKeysStatementThatHolds() {
@@ -68,6 +70,8 @@ class OwnIdentityTest {
         assertEquals(2u, opened.identityVersion)
         assertEquals(sent.mlDsa!!.publicKey, opened.mlDsaPublicKey)
         assertEquals(1, told)
+        // Another device that does it at the same time makes the same key.
+        assertEquals(opened.mlDsaPublicKey, identityComplete(userId, accountKey, legacy).mlDsa!!.publicKey)
         // What went over the wire is what the server's schema takes: no binding on a version 2 KEM half.
         val wire = Auth.json(sent)
         assertFalse(wire.getJSONObject("kem").has("signature"))
@@ -149,9 +153,8 @@ class OwnIdentityTest {
             openOwnIdentity(userId, root, marks, served = { rolledBack.current }, store = rolledBack::store)
         }
         // An honest race: the winner is adopted, and the version 1 form served next is refused, never upgraded again.
-        val winner = identityUpgrade(userId, root, versionOne(current))
-        val raced = Server(versionOne(current), conflict = winner)
-        assertEquals(winner.mlDsa!!.publicKey, openOwnIdentity(userId, root, marks, served = { raced.current }, store = raced::store).mlDsaPublicKey)
+        val raced = Server(versionOne(current), conflict = current)
+        assertEquals(current.mlDsa!!.publicKey, openOwnIdentity(userId, root, marks, served = { raced.current }, store = raced::store).keys.mlDsaPublicKey)
         val next = Server(versionOne(current))
         assertThrows(IdentityRolledBack::class.java) { openOwnIdentity(userId, root, marks, served = { next.current }, store = next::store) }
         assertTrue(next.stored.isEmpty())
@@ -188,7 +191,7 @@ class OwnIdentityTest {
         val (maya, root) = fixture.getString("userId") to base64urlDecode(fixture.getString("accountKey"))
         fun envelope(name: String) = WebFixture.identity(fixture.getJSONObject("envelopes").getJSONObject(name))
         val (before, now) = envelope("second") to envelope("third")
-        fun open(served: IdentityEnvelope) = openOwnIdentity(maya, root, marks, served = { served }, store = { error("Nothing to store.") })
+        fun open(served: IdentityEnvelope) = openOwnIdentity(maya, root, marks, served = { served }, store = { error("Nothing to store.") }).keys
         assertEquals(2u, open(before).identityVersion)
         val opened = open(now)
         assertEquals(3u, opened.identityVersion)
@@ -214,5 +217,110 @@ class OwnIdentityTest {
         val account = WebFixture.json.getJSONObject("account")
         val keys = identityOpen(account.getString("userId"), base64urlDecode(account.getString("accountKey")), WebFixture.identity(share.getJSONObject("identity")))
         assertEquals(WebFixture.json.getJSONObject("fingerprints").getString("identity"), ownFingerprint(keys))
+    }
+
+    /*
+     * The cases the web's tests read too (crates/hushos-core/fixtures/own-identity-cases.json), with real keys: which identity
+     * this device ends with, whatever the server answers, and what it was sent for it.
+     */
+    @Test
+    fun opensWhatEveryAppOpens() {
+        val root = randomBytes(32u)
+        val elsewhere = identityCreate(userId, root, 3uL)
+        val completed = identityComplete(userId, root, versionOne(elsewhere))
+        val larger = identityUpgradeV3(userId, root, completed).identity
+        val made = mapOf(
+            "first" to versionOne(elsewhere), "completed" to completed, "completed elsewhere" to elsewhere, "larger" to larger,
+            "older" to identityCreate(userId, root, 2uL), "replaced" to identityCreate(userId, root, 4uL),
+            "larger, then replaced" to ownIdentitySucceed(userId, root, larger).identity,
+        )
+        val cases = JSONObject(File("../../../crates/hushos-core/fixtures/own-identity-cases.json").readText())
+        for (name in cases.getJSONObject("identities").keys()) cases.getJSONObject("identities").getJSONObject(name).let {
+            assertEquals(name, it.getInt("version") to it.getInt("keyVersion"), made.getValue(name).version.toInt() to made.getValue(name).keyVersion.toInt())
+        }
+        fun publics(of: IdentityEnvelope?) = of?.let { listOf(it.version, it.keyVersion, it.encryptionPublicKey, it.signingPublicKey, it.mlDsa?.publicKey, it.kem?.publicKey) }
+        fun refused(status: Any?): Nothing = throw (status as? Int)?.let { AuthFailure("refused", it) } ?: AuthUnreachable()
+        val rows = cases.getJSONArray("openings")
+        for (row in (0 until rows.length()).map(rows::getJSONObject)) {
+            val case = row.getString("name")
+            val marks = SettingsMark(Files.createTempDirectory("marks").resolve("marks").toFile(), SettingsMarkTest.keys(7))
+            fun JSONObject.raise() { if (getLong("keyVersion") > 0) marks.recordIdentity(userId, getLong("keyVersion").toULong(), getInt("identityVersion").toUInt()) }
+            row.getJSONObject("marks").raise()
+            var reads = 0
+            var asked = false
+            val sent = ArrayList<String>()
+            val served = {
+                val now = row.getJSONArray("reads").let { if (reads < it.length()) it.opt(reads++) else error("$case: asked once too often") }
+                made[now as? String] ?: refused(null)
+            }
+            val open = runCatching {
+                val first = openOwnIdentity(userId, root, marks, served, store = {
+                    sent.add("completed")
+                    assertEquals(case, publics(completed), publics(it))
+                    made[row.opt("completed") as? String] ?: refused(row.opt("completed"))
+                })
+                largerIdentity(userId, AccountKey(root, 1uL), marks, first, served = served,
+                    takes = { asked = true; if (row.isNull("takes")) refused(null) else row.getBoolean("takes") },
+                    make = {
+                        row.optJSONObject("seenMeanwhile")?.raise()
+                        if (!row.optBoolean("makes", true)) error("no memory")
+                        identityUpgradeV3(userId, root, it)
+                    },
+                    store = {
+                        sent.add("larger")
+                        assertEquals(case, publics(larger), publics(it.identity))
+                        if (row.opt("upgraded") != 200) refused(row.opt("upgraded"))
+                    }) ?: first
+            }.getOrNull()
+            assertEquals(case, publics(made[row.opt("opens") as? String]), publics(open?.envelope))
+            assertEquals(case, open?.envelope?.let { publics(it)!!.drop(2) }, open?.keys?.run { listOf(encryptionPublicKey, signingPublicKey, mlDsaPublicKey, kemPublicKey) })
+            assertEquals(case, row.getJSONArray("sends").let { list -> (0 until list.length()).map(list::getString) }, sent)
+            assertEquals(case, row.getJSONArray("reads").length(), reads)
+            // One that isn't opened at all is never asked about here: the web asks beside the opening.
+            if (open != null) assertEquals(case, row.getBoolean("asks"), asked)
+            val after = row.getJSONObject("marksAfter")
+            assertEquals(case, after.getLong("keyVersion").toULong() to after.getLong("identityVersion").toULong(), marks.read(userId).run { identity to identityVersion })
+        }
+    }
+
+    /* Keys that don't read back from what would be sent are never sent: the server can't see into the sealed halves, and the account would open nowhere. */
+    @Test
+    fun keysThatDontReadBackAsMadeAreNeverSent() {
+        val root = randomBytes(32u)
+        val now = identityCreate(userId, root, 1uL)
+        var sent = 0
+        val stays = largerIdentity(userId, AccountKey(root, 1uL), marks, OpenIdentity(identityOpen(userId, root, now), now), takes = { true },
+            make = { identityUpgradeV3(userId, root, it).run { copy(identity = identity.copy(kem = identity.kem!!.copy(signature = "lost on the way"))) } },
+            store = { sent++ }, served = { now })
+        assertNull(stays)
+        assertEquals(0, sent)
+    }
+
+    /* Another of this phone's vaults opened newer keys while the server was asked: these aren't kept, though it takes no larger ones. */
+    @Test
+    fun keysThisPhoneHasMovedOnFromAreNotKept() {
+        val root = randomBytes(32u)
+        val now = identityCreate(userId, root, 1uL)
+        assertThrows(IdentityRolledBack::class.java) {
+            largerIdentity(userId, AccountKey(root, 1uL), marks, OpenIdentity(identityOpen(userId, root, now), now),
+                takes = { marks.recordIdentity(userId, 2uL, 3u); false }, store = { error("nothing is sent") }, served = { now })
+        }
+    }
+
+    /* The session ended, or the phone was locked, while the server was asked or had them: nothing of this unlock is sent, or used, after it. */
+    @Test
+    fun nothingIsSentOrUsedOnceTheUnlockIsOver() {
+        val root = randomBytes(32u)
+        val now = identityCreate(userId, root, 1uL)
+        for (endsAfter in listOf("asked", "sent")) {
+            var over = false
+            val done = ArrayList<String>()
+            assertThrows(endsAfter, com.hushos.app.data.vault.SessionEnded::class.java) {
+                largerIdentity(userId, AccountKey(root, 1uL), marks, OpenIdentity(identityOpen(userId, root, now), now),
+                    takes = { done += "asked"; over = endsAfter == "asked"; true }, store = { done += "sent"; over = true },
+                    served = { done += "read"; now }, stands = { if (over) throw com.hushos.app.data.vault.SessionEnded() })
+            }
+            assertEquals(endsAfter, done.last())
+        }
     }
 }

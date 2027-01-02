@@ -92,6 +92,16 @@ class UpgradedContactTest {
         sealedTo(maya("second"))
     }
 
+    /* "They don't match" looks at them once more: their own new keys are other words to compare, another account at that address is not theirs. */
+    @Test
+    fun onlyTheirOwnNewKeysAreNewWordsToCompare() {
+        val now = maya("third", upgrade = "upgrade")
+        fun moved(to: Contact) = Lookup(to, pinned = null, changed = false).movedSince(Lookup(maya("second"), pinned = null, changed = false))
+        assertTrue(moved(now))
+        assertFalse(moved(maya("second")))
+        assertFalse(moved(Contact(UUID.randomUUID().toString(), now.name, now.email, now.served)))
+    }
+
     @Test
     fun aCheckedContactStaysVerifiedOnSightAndIsToldToNobody() {
         known()

@@ -1,6 +1,7 @@
 package com.hushos.app.data.account
 
 import com.hushos.app.data.drive.Shared
+import com.hushos.core.IdentityKeys
 import com.hushos.core.LoginFinish
 import com.hushos.core.DeviceMemory
 import com.hushos.core.accountCreate
@@ -8,13 +9,20 @@ import com.hushos.core.accountSeal
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import com.hushos.core.deviceRemember
+import com.hushos.core.deviceRestore
+import com.hushos.core.identityCreate
+import com.hushos.core.identityUpgradeV3
 import com.hushos.core.opaqueStartRegistration
+import com.hushos.core.ownIdentityOpen
 import com.hushos.core.randomBytes
+import com.hushos.core.recoveryCreate
 import java.text.Normalizer
 import java.util.UUID
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -151,7 +159,7 @@ class TypedPasswordTest {
         val key = randomBytes(64u)
         // The server's half of a registration, two points; any that aren't the phone's own will do.
         val point = base64urlDecode(opaqueStartRegistration("another").request)
-        val account = accountCreate(me, key).envelope
+        val account = accountCreate(me, key, false).envelope
         opening(held, key)
         ScriptedServer { path, body, nth ->
             if (path != "/api/auth/security/start") return@ScriptedServer ScriptedServer.ok()
@@ -177,5 +185,43 @@ class TypedPasswordTest {
     fun itsOwnCutFormIsNoNewPasswordAndNothingIsSent() = change(held) { server, error ->
         assertEquals("Choose a password you haven’t used here.", error?.message)
         assertEquals(0, server.sent("/api/auth/security/finish").size)
+    }
+
+    /*
+     * A new account key under an account on version 3 keys, with every kind it had before in its history. Fails if one of them
+     * is left out or doesn't open under the new key as it did: the account, or what was shared with it, would be lost with the old one.
+     */
+    @Test
+    fun aNewAccountKeyTakesEveryKindOfIdentityAlong() {
+        val export = randomBytes(64u)
+        val root = randomBytes(32u)
+        val second = identityCreate(me, root, 2uL)
+        val first = identityCreate(me, root, 1uL).copy(version = 1u, mlDsa = null, keysSignature = null).let { it.copy(kem = it.kem!!.copy(signature = null)) }
+        val third = identityUpgradeV3(me, root, second).identity
+        val held = listOf(first, second, third)
+        val account = accountSeal(me, export, root, 1uL, 1uL)
+        val recovery = recoveryCreate(me, root, 1uL, 1uL).envelope
+        val point = base64urlDecode(opaqueStartRegistration("another").request)
+        opening(this.held, export)
+        ScriptedServer { path, _, nth ->
+            if (path != "/api/auth/security/start") return@ScriptedServer ScriptedServer.ok()
+            ScriptedServer.ok(JSONObject().put("userId", me).put("attemptToken", "attempt $nth").put("loginResponse", "$nth")
+                .put("registrationResponse", base64urlEncode(point + point)).put("recovery", Auth.json(recovery)).put("workspaces", JSONArray())
+                .put("identity", Auth.json(third)).put("identityHistory", JSONArray(listOf(first, second).map(Auth::json)))
+                .put("envelope", JSONObject().put("envelopeVersion", account.envelopeVersion.toInt()).put("keyVersion", 1).put("credentialVersion", 1)
+                    .put("wrappingSalt", account.wrappingSalt).put("wrappingNonce", account.wrappingNonce).put("encryptedKey", account.encryptedKey)))
+        }.use { server ->
+            val made = Auth.rotateKeysAt(session(server), this.held, null)
+            val body = server.sent("/api/auth/security/finish").single()
+            val memory = made.memory!!
+            val next = deviceRestore(memory.bundle, memory.deviceKey)
+            assertFalse(root.contentEquals(next))
+            val history = body.getJSONArray("identityHistory")
+            val sent = (0 until history.length()).map(history::getJSONObject) + body.getJSONObject("identity")
+            // Every half, private ones too, as text: two arrays are never equal.
+            fun halves(of: IdentityKeys) = listOf(of.identityVersion, of.keyVersion, of.encryptionPublicKey, of.signingPublicKey, of.mlDsaPublicKey, of.kemPublicKey,
+                of.encryptionPrivateKey.contentToString(), of.signingSeed.contentToString(), of.mlDsaSeed.contentToString(), of.kemSeed.contentToString())
+            assertEquals(held.map { halves(ownIdentityOpen(me, root, it)) }, sent.map { halves(ownIdentityOpen(me, next, Auth.identityEnvelope(it))) })
+        }
     }
 }

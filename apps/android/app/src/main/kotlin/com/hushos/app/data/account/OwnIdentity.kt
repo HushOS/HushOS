@@ -3,15 +3,23 @@ package com.hushos.app.data.account
 import com.hushos.app.data.drive.Refused
 import com.hushos.core.IdentityEnvelope
 import com.hushos.core.IdentityKeys
+import com.hushos.core.IdentityUpgrade
 import com.hushos.core.OwnSuccession
 import com.hushos.core.base64urlDecode
 import com.hushos.core.identityFingerprintOfKeys
-import com.hushos.core.identityUpgrade
+import com.hushos.core.identityUpgradeV3
+import com.hushos.core.identityComplete
 import com.hushos.core.ownIdentityOpen
 import com.hushos.core.ownIdentitySucceed
 
 /* The identity served for a succession is not the one this device opened: nothing is signed over it. */
 class IdentityMoved : Refused("Nothing was changed", "Your keys changed on another device. Try again.")
+
+/* The account key as this device's record holds it, with its version: one value, so nothing names the version of another. */
+class AccountKey(val bytes: ByteArray, val version: ULong)
+
+/* An identity of this account's, opened, and the envelope it came out of. */
+class OpenIdentity(val keys: IdentityKeys, val envelope: IdentityEnvelope)
 
 /*
  * Opens this account's identity under the account key, upgrading a version 1 identity to version 2 before anything
@@ -19,10 +27,11 @@ class IdentityMoved : Refused("Nothing was changed", "Your keys changed on anoth
  * - the served identity is opened (which proves every half against the account key) and held to this device's marks:
  *   a lower key version than one opened before, or the version 1 form where version 2 was seen, is a rollback;
  * - a version 1 identity is upgraded in the core (the same X25519, Ed25519 and ML-KEM keys and key version, a new
- *   ML-DSA seed that must open again to the same public key, the keys statement signed with both halves) and stored
- *   through `store`; a 409 means another device stored its upgrade first, and the identity `served` gives now is
- *   opened instead, so the account never ends with two ML-DSA keys;
- * - only an identity with all four keys is returned (version 2 or 3), and the marks rise to it.
+ *   ML-DSA seed made from theirs, the same on every device, the keys statement signed with both halves) and stored
+ *   through `store`; a 409 means another device stored its upgrade first, and
+ *   the identity `served` gives now is opened instead, so the account never ends with two ML-DSA keys;
+ * - only an identity with all four keys is returned (version 2 or 3), and the marks rise to it. One of version 2 moves on
+ *   to version 3 after this (`largerIdentity`).
  * `upgraded` is called once this device's upgrade was stored (not when another device's was adopted).
  */
 fun openOwnIdentity(
@@ -32,27 +41,71 @@ fun openOwnIdentity(
     served: () -> IdentityEnvelope,
     store: (IdentityEnvelope) -> IdentityEnvelope,
     upgraded: () -> Unit = {},
-): IdentityKeys {
-    val envelope = served()
+): OpenIdentity {
+    var envelope = served()
     var opened = ownIdentityOpen(userId, accountKey, envelope)
     marks.checkIdentity(userId, opened.keyVersion, opened.identityVersion)
     if (opened.identityVersion == 1u) {
-        val next = identityUpgrade(userId, accountKey, envelope)
+        val next = identityComplete(userId, accountKey, envelope)
         val (stored, ours) = try {
             store(next) to true
         } catch (error: AuthFailure) {
             if (error.status != 409) throw error
             served() to false
         }
-        opened = ownIdentityOpen(userId, accountKey, stored)
+        envelope = stored
+        opened = ownIdentityOpen(userId, accountKey, envelope)
         marks.checkIdentity(userId, opened.keyVersion, opened.identityVersion)
         if (ours && opened.identityVersion == 2u) upgraded()
     }
     if (opened.identityVersion < 2u || opened.mlDsaPublicKey == null || opened.kemPublicKey == null)
         throw AuthFailure("Your keys could not be upgraded. Try again.")
     marks.recordIdentity(userId, opened.keyVersion, opened.identityVersion)
-    return opened
+    return OpenIdentity(opened, envelope)
 }
+
+/*
+ * An account on version 2 keys moved to the larger ones of version 3 (docs/identity-v3-design.md 2), beside the opening and
+ * after it: nothing waits for this, and `open` stays in use until the caller takes what comes back. `takes`: whether the
+ * server takes version 3 keys; no answer is no. `store` sends them, `stands` throws once this is no longer the unlock it
+ * began in. Whatever came of sending them, what the server holds then decides: the answer may have got lost, or another
+ * device have been first. Null: it holds what is open, or can't be read, and the account stays on the keys it has, which do
+ * all it needs, until its next unlock. Throws where what is open is older than what this device has seen by now.
+ */
+internal fun largerIdentity(
+    userId: String,
+    accountKey: AccountKey,
+    marks: SettingsMark,
+    open: OpenIdentity,
+    takes: () -> Boolean,
+    store: (IdentityUpgrade) -> Unit,
+    served: () -> IdentityEnvelope,
+    stands: () -> Unit = {},
+    make: (IdentityEnvelope) -> IdentityUpgrade = { identityUpgradeV3(userId, accountKey.bytes, it) },
+): OpenIdentity? {
+    if (open.keys.identityVersion != 2u) return null
+    // Another vault of this account's may have opened newer ones while it was asked: then these are no longer used.
+    fun stay(): OpenIdentity? { marks.checkIdentity(userId, open.keys.keyVersion, open.keys.identityVersion); return null }
+    if (!runCatching(takes).getOrDefault(false)) return stay()
+    // Read back from the very text that goes out: the server can't see into the sealed halves, so nobody else would notice.
+    val made = runCatching { make(open.envelope) }.getOrNull()?.takeIf { Auth.identityEnvelope(org.json.JSONObject(Auth.json(it.identity).toString())) == it.identity }
+    stands()
+    if (made != null) try { store(made) } catch (error: Exception) { if (error.endsSession()) throw error }
+    stands()
+    val now = try { served() } catch (error: Exception) {
+        if (error.endsSession()) throw error
+        return stay()
+    }
+    marks.checkIdentity(userId, now.keyVersion, now.version)
+    if (isOpened(open.keys, now)) return null
+    val opened = ownIdentityOpen(userId, accountKey.bytes, now)
+    marks.checkIdentity(userId, opened.keyVersion, opened.identityVersion)
+    if (opened.identityVersion < 2u || opened.mlDsaPublicKey == null || opened.kemPublicKey == null) return null
+    marks.recordIdentity(userId, opened.keyVersion, opened.identityVersion)
+    return OpenIdentity(opened, now)
+}
+
+internal fun Throwable.endsSession() = this is com.hushos.app.data.drive.NotAuthenticated || this is com.hushos.app.data.vault.SessionEnded
 
 /*
  * The person's own twelve words: the version 3 fingerprint over the four public keys the core re-derived from the
@@ -104,8 +157,8 @@ class AccountPartUnopened(val lasting: Boolean, cause: Throwable) :
  * take a while) and is kept, or returned, only beside the identity it was read with: forgotten meanwhile, both are read
  * again, so no caller gets one identity's history paired with another's current key.
  */
-internal class OpenedIdentities(private val open: () -> IdentityKeys, private val history: () -> List<EarlierIdentity>) {
-    @Volatile private var identity: IdentityKeys? = null
+internal class OpenedIdentities(private val open: () -> OpenIdentity, private val history: () -> List<EarlierIdentity>) {
+    @Volatile private var identity: OpenIdentity? = null
     /* Newest first; null until asked (shares sealed to earlier keys need them). */
     @Volatile private var earlier: List<IdentityKeys>? = null
     /* What the last answer for this identity held that didn't open: the same again in the next one is there to stay. */
@@ -115,20 +168,42 @@ internal class OpenedIdentities(private val open: () -> IdentityKeys, private va
     @Volatile private var over = false
     fun shut() { over = true; identity = null; earlier = null; unopened = emptySet() }
     private fun standing() { if (over) { identity = null; earlier = null; throw com.hushos.app.data.vault.SessionEnded() } }
-    private fun opened(): IdentityKeys { standing(); return identity ?: open().also { identity = it; standing() } }
+    private fun opened(): OpenIdentity { standing(); return identity ?: open().also { identity = it; standing() } }
 
     /* The identity in use (see openOwnIdentity). */
-    fun current(): IdentityKeys { standing(); return identity ?: synchronized(lock) { opened() } }
+    fun current(): IdentityKeys = now().keys
+    /* The one in use, if any: nothing is opened for it. */
+    fun inUse(): IdentityKeys? = identity?.keys
+    fun now(): OpenIdentity { standing(); return identity ?: synchronized(lock) { opened() } }
+
+    /*
+     * `next` in use in place of `from`, in one step: whoever asks gets one or the other, and nobody waits. False, with nothing
+     * changed, where `from` is no longer the one in use. `earlier`: the ones before `next`, null when they weren't read.
+     */
+    fun replace(from: OpenIdentity, next: OpenIdentity, earlier: List<IdentityKeys>?): Boolean = synchronized(lock) {
+        standing()
+        if (identity !== from) return false
+        identity = next
+        this.earlier = earlier
+        unopened = emptySet()
+        standing()
+        true
+    }
+
+    /* `from` no longer counts: the next caller opens what the server serves, held to the marks. */
+    fun forget(from: OpenIdentity): Boolean = synchronized(lock) { (identity === from).also { if (it) forget() } }
 
     /*
      * The identity in use, checked against the one the server serves now: when that is another (the keys were replaced
      * on another device), the one in use is forgotten and the served one opened, never the replaced keys kept.
      */
     fun current(served: IdentityEnvelope): IdentityKeys {
-        val opened = current()
-        if (isOpened(opened, served)) return opened
-        forget()
-        return current()
+        while (true) {
+            val opened = now()
+            if (isOpened(opened.keys, served)) return opened.keys
+            // Others took its place meanwhile (replace): those are compared with the served one in their turn.
+            if (forget(opened)) return current()
+        }
     }
 
     /* After a succession, or a signature the server refused: the next caller opens what the server serves now. */
@@ -160,7 +235,7 @@ internal class OpenedIdentities(private val open: () -> IdentityKeys, private va
                 shut.any { it.stored in unopened }.also { if (read != null) unopened = shut.map { it.stored }.toSet() }
             } ?: continue
             if (strict) shut.firstOrNull()?.let { throw AccountPartUnopened(lasting, it.keys.exceptionOrNull()!!) }
-            return listOf(current) + (loaded ?: opened).orEmpty().filter { it.keyVersion != current.keyVersion }
+            return listOf(current.keys) + (loaded ?: opened).orEmpty().filter { it.keyVersion != current.keys.keyVersion }
         }
     }
 }

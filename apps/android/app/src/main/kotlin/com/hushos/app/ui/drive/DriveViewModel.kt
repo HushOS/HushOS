@@ -2297,6 +2297,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // The identity first: a version 1 identity is upgraded here, before anything is signed (the root may be made). With
         // the drive opened from the device the root is made already and only signing needs it: it opens beside the rest.
         if (saved == null) ioOn(from) { it.identityKeys() } else launch { ioOn(from) { it.identityKeys() } }
+        moveToLargerKeys()
         // Who may have written what (the trust set) loads beside the workspace: neither needs the other, and the
         // catalogue's build is judged against it, so it is in hand before the whole tree is. Rows drawn from the device
         // before it lands show no mark (a check that hasn't run says nothing).
@@ -2391,6 +2392,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val result = quietly { vault -> vault.resealLedgerShares { done, total -> _state.update { it.copy(resealing = done to total) } } }
         _state.update { it.copy(resealing = null) }
         if (result != null && result.skipped.isNotEmpty()) notify("Some shares weren’t sealed again. " + result.skipped.joinToString(" "))
+    }
+
+    /*
+     * This account moved to version 3 keys where the server takes them (Vault.moveToLargerKeys): only while the app is in front,
+     * once an unlock, beside everything else. Nothing is said of it. Once other keys are in use, whom signatures count for is
+     * read again and what was shared is sealed again by them.
+     */
+    private fun moveToLargerKeys() = viewModelScope.launch {
+        if (!foreground.stands(foreground.stay) || quietly { it.moveToLargerKeys() } != true) return@launch
+        refreshTrust()
+        // One under way began with the keys before: it ends first, and this one seals with those in use.
+        state.first { it.resealing == null }
+        resealIfDue()
     }
 
     /* Key changes still owed (Vault.finishRotations). `again`: after a sync, those due for another try; mostly there are none. */
@@ -2933,6 +2947,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun onForeground() = viewModelScope.launch {
         if (state.value.gate != Gate.SIGNED_IN || vault == null) return@launch
         askAboutUpdate()
+        moveToLargerKeys()
         sync(quiet = true)
         refreshKeptFolders(withShares = true)
         // Someone checked on another device counts here too once the app is back.
@@ -4239,8 +4254,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     suspend fun report(item: Opened, category: String, reason: String, email: String?): Boolean? = io { it.report(item, category, reason, email) }
     suspend fun contacts(): List<ContactPin>? = io { it.contacts() }?.also { pins -> _state.update { it.copy(contactCount = pins.size) } }
-    /* `failure` hears why the words couldn’t be opened, for the sheet to say in place. */
-    suspend fun ownFingerprint(failure: ((String) -> Unit)? = null): String? = io(failure) { it.currentOwnFingerprint() }
     /*
      * Contacts without comparing words (docs/optional-verification.md 2, 6; ContactTrust.kt). Each act runs off the main
      * thread and comes back as a Result for the sheet to say in place; a lost session signs out.
@@ -4256,6 +4269,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
         return result
     }
+
+    /* The person's own twelve words, by the identity the server holds now. An ended session is heard though the sheet has gone by then. */
+    suspend fun ownFingerprint(): Result<String> = viewModelScope.async { act { it.currentOwnFingerprint() } }.await()
+    /* Whether `words` are still those of the identity in use: one the server no longer has isn't. */
+    fun ownWordsStand(words: String): Boolean = vault?.fingerprintInUse() == words
 
     /*
      * Whom signatures count for, or who may open what, moved (an add, Continue, They match, a removal, a lookup that

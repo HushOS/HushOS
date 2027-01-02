@@ -27,7 +27,7 @@ import com.hushos.core.chunkLength
 import com.hushos.core.contentSuite
 import com.hushos.core.identityCreate
 import com.hushos.core.identityOpen
-import com.hushos.core.identityUpgrade
+import com.hushos.core.identityComplete
 import com.hushos.core.linkCreate
 import com.hushos.core.linkKdfVersion
 import com.hushos.core.linkUrl
@@ -85,7 +85,7 @@ class FakeDrive : AutoCloseable {
 
     private fun person(id: String, root: ByteArray): Person {
         var envelope = identityCreate(id, root, 1uL)
-        if (identityOpen(id, root, envelope).identityVersion == 1u) envelope = identityUpgrade(id, root, envelope)
+        if (identityOpen(id, root, envelope).identityVersion == 1u) envelope = identityComplete(id, root, envelope)
         return Person(id, envelope, identityOpen(id, root, envelope))
     }
 
@@ -870,7 +870,8 @@ class FakeDrive : AutoCloseable {
         try {
             if (path.startsWith("/store/")) return store(exchange, method, path, raw)
             val body = if (raw.isEmpty()) JSONObject() else runCatching { JSONObject(String(raw)) }.getOrDefault(JSONObject())
-            val public = path.startsWith("/api/drive/links/")
+            // As on the server, what it can do is said to anybody.
+            val public = path.startsWith("/api/drive/links/") || path == "/api/drive/capabilities"
             val cookie = exchange.requestHeaders.getFirst("Cookie")
             // The version is looked at before the session, as the server does (`client` in shared.server.ts).
             val drive = path.startsWith("/api/drive/")

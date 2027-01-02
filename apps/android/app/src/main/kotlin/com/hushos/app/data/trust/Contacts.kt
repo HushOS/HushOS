@@ -347,6 +347,10 @@ data class Lookup(
 ) {
     /* Words can be compared, and a pin made, only over an upgraded identity whose keys statement holds. */
     val upgraded: Boolean get() = contact.upgraded
+
+    /* Whether this account has other words by now than `shown` had. Another account at that address has no say in whose those are. */
+    fun movedSince(shown: Lookup): Boolean =
+        contact.userId.equals(shown.contact.userId, ignoreCase = true) && contact.fingerprint != null && contact.fingerprint != shown.contact.fingerprint
 }
 
 /* SHA-256 (hex) of a base64url public key, or null when it does not decode. */

@@ -58,6 +58,12 @@ class ShareSeals(private val file: File) {
         get() = synchronized(LOCK) { read().optLong("lastPass", 0L) }
         set(value) = synchronized(LOCK) { write(read().put("lastPass", value)) }
 
+    /* The key version of this account's that pass sealed with; null before it was kept. */
+    val passedWith: ULong? get() = synchronized(LOCK) { read().optLong("passedWith", 0L).takeIf { it >= 1 }?.toULong() }
+
+    /* A full pass with the identity at `keyVersion` ended `at`: both in one write, so one that began before a change of keys never stands for them. */
+    fun passed(keyVersion: ULong, at: Long) = synchronized(LOCK) { write(read().put("lastPass", at).put("passedWith", keyVersion.toLong())) }
+
     /*
      * People whose keys this person accepted or followed while what was shared with them still holds the old keys (a
      * Continue, They match over new keys, a followed succession, `resealShares`): the next pass seals everything shared

@@ -23,6 +23,8 @@ import com.hushos.app.data.account.MarksKey
 import com.hushos.app.data.account.EarlierIdentity
 import com.hushos.app.data.account.OpenedIdentities
 import com.hushos.app.data.account.SettingsMark
+import com.hushos.app.data.account.endsSession
+import com.hushos.app.data.account.largerIdentity
 import com.hushos.app.data.account.openOwnIdentity
 import com.hushos.app.data.account.ownFingerprint
 import com.hushos.app.data.account.succeedOwnIdentity
@@ -472,7 +474,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         fun drop() { held = none }
     }
     private val allHeld = ArrayList<Held<*>>()
-    private var accountKey: ByteArray? by Held(null)
+    private var accountKey: com.hushos.app.data.account.AccountKey? by Held(null)
     private var workspace: WorkspaceView? = null
     private var workspaceKey: ByteArray? by Held(null)
     /* The tree mirror on disk and the catalogue built from it (see Catalogue.kt); nothing is written once the account left (Mirror.write). */
@@ -863,10 +865,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* Never from what the phone remembers now once this session ended: that may be the next person's. */
-    internal fun unlockAccount(): ByteArray {
+    internal fun unlockAccount(): ByteArray = unlockedKey().bytes
+
+    private fun unlockedKey(): com.hushos.app.data.account.AccountKey {
         accountKey?.let { return it }
         val device = Shared.device(context) ?: throw NotAuthenticated()
-        return deviceRestore(device.bundle, device.deviceKey).also { accountKey = it }
+        // The version it names is sealed with the key: no other one opens it.
+        return com.hushos.app.data.account.AccountKey(deviceRestore(device.bundle, device.deviceKey), device.bundle.keyVersion).also { accountKey = it }
     }
 
     /*
@@ -1111,6 +1116,48 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal fun servedIdentityKeys(): IdentityKeys = ownIdentities.current(Auth.identity(context, api.session))
 
     private fun forgetIdentity() = ownIdentities.forget()
+
+    /* Whether this vault, which lasts one unlock, has asked about the larger keys. */
+    private val askedForLarger = java.util.concurrent.atomic.AtomicBoolean()
+
+    /*
+     * The account moved to version 3 keys where the server takes them (largerIdentity): called by the app's own screens alone,
+     * while they are in front, and tried once an unlock, whatever comes of it. The Files app and the jobs, whose vaults are
+     * their own, use what is stored. The keys in use stay in use until the others take their place, with the ones before them.
+     * True when other keys are in use now. What fails says nothing: the account does all it did.
+     */
+    fun moveToLargerKeys(): Boolean {
+        val from = ownIdentities.now()
+        if (from.keys.identityVersion != 2u || !askedForLarger.compareAndSet(false, true)) return false
+        val session = api.session
+        val stands = { if (closed || Shared.session(context)?.token != session.token) throw SessionEnded() }
+        val key = unlockedKey()
+        val (next, earlier) = try {
+            val next = largerIdentity(session.userId, key, marks(), from,
+                takes = { Auth.takesLargerKeys(session.origin) },
+                store = { Auth.upgradeIdentityToV3(context, it, key.version, session) },
+                served = { Auth.identity(context, session) },
+                stands = stands,
+            ) ?: return false
+            // With the ones before them, which what is under way may need: read now rather than by whoever asks next.
+            val earlier = runCatching { Auth.identityHistory(context, session).map { ownIdentityOpen(session.userId, key.bytes, it) }.reversed() }
+                .onFailure { if (it.endsSession()) throw it }.getOrNull()
+            // And once more, since another vault may have opened newer ones while the history came.
+            marks().checkIdentity(session.userId, next.keys.keyVersion, next.keys.identityVersion)
+            next to earlier
+        } catch (error: Exception) {
+            // This phone has seen newer keys than those in use, kept in its record or not.
+            if (error is com.hushos.app.data.account.IdentityRolledBack || error is com.hushos.app.data.account.MarksUnsaved ||
+                error is com.hushos.app.data.account.MarksUnreadable) ownIdentities.forget(from)
+            throw error
+        }
+        stands()
+        // Not taken where what was open was forgotten meanwhile: whoever needs the keys then opens the ones served.
+        ownIdentities.replace(from, next, earlier)
+        // What this account shared is sealed again by the new keys. A pass under way with the ones before doesn't settle it (resealDue).
+        ShareSeals.of(context).lastPass = 0L
+        return true
+    }
 
     internal fun identities(strict: Boolean = false): List<IdentityKeys> = ownIdentities.all(strict)
 
@@ -1434,7 +1481,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* This account's rollback marks, opened under the settings key through this vault. */
-    private fun marks(served: Auth.StoredSettings? = null) = SettingsMark.of(context, api.session.token) { kept, create -> marksKey(kept, create, served) }
+    internal fun marks(served: Auth.StoredSettings? = null) = SettingsMark.of(context, api.session.token) { kept, create -> marksKey(kept, create, served) }
 
     /*
      * The settings key for the next save: the stored one, or a new one wrapped under the account key and stored first
@@ -1591,6 +1638,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * needs the server: offline it fails rather than show words it can't confirm are current, and a 401 ends the session.
      */
     fun currentOwnFingerprint(): String = ownFingerprint(servedIdentityKeys())
+    /* The same by the identity in use, asking nobody; null while there is none (the one it was is no longer served). */
+    fun fingerprintInUse(): String? = ownIdentities.inUse()?.let(::ownFingerprint)
 
     fun shares(item: Opened): List<OwnedShare> = api.shares(item.id, item.node.workspaceId)
 
@@ -1725,7 +1774,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             forgetIdentity()
             throw error
         }
-        Auth.succeedIdentity(context, succession, api.session)
+        Auth.succeedIdentity(context, succession, unlockedKey().version, api.session)
         // From here the shares wait to be sealed again: a pass cut short is finished on the next Drive open, never by minting again.
         ShareSeals.of(context).pending = succession.identity.keyVersion
         forgetIdentity()
@@ -1835,7 +1884,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         else {
             // Only a key replacement this pass sealed for (its identity or an older one): one begun while it ran waits for its own.
             seals.clearPending(upTo = keys.keyVersion)
-            seals.lastPass = System.currentTimeMillis()
+            seals.passed(keys.keyVersion, System.currentTimeMillis())
         }
         return RotationResult(done, skipped.toList())
     }
@@ -1852,10 +1901,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return ids
     }
 
-    /* Whether the re-seal pass should run now: a key replacement is waiting to finish, or the last full pass is a day old. */
+    /*
+     * Whether the re-seal pass should run now: a key replacement is waiting to finish, or the last full pass is a day old or
+     * sealed with keys this account has since moved on from.
+     */
     fun resealDue(now: Long = System.currentTimeMillis()): Boolean {
         val seals = ShareSeals.of(context)
-        return seals.pending != null || seals.queued.isNotEmpty() || now - seals.lastPass >= ShareSeals.PASS_INTERVAL_MS
+        return seals.pending != null || seals.queued.isNotEmpty() || now - seals.lastPass >= ShareSeals.PASS_INTERVAL_MS ||
+            seals.passedWith.let { it != null && it < identityKeys().keyVersion }
     }
 
     /*

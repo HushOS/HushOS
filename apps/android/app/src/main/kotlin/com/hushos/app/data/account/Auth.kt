@@ -375,7 +375,7 @@ object Auth {
         val reply = send(origin, path, body, cookie)
         // The server's own words also send Android 10 to the browser, and this app runs on none.
         if (reply.status == 426 && reply.body.optString("code") == "unsupported") throw AuthFailure(Problems.UPDATE, reply.status)
-        if (reply.status !in 200..299) throw AuthFailure(Problems.signIn(reply.status, reply.body.optString("message")))
+        if (reply.status !in 200..299) throw AuthFailure(Problems.signIn(reply.status, reply.body.optString("message")), code = reply.body.opt("code") as? String)
         return Reply(reply.body, reply.cookie, reply.enrollment, reply.text)
     }
 
@@ -602,15 +602,29 @@ object Auth {
      * Creates the account; returns its user id. The caller signs in next. The one thing stored is the RecoveryWords
      * marker, set before the account is sent: if the server makes it but its answer is lost, the words still come first
      * at the next sign-in, here or in a picker.
+     *
+     * It begins with version 3 keys where the server says it takes them (no answer is no). Where that one then refuses
+     * them, it gets version 2 keys, once and without asking again: the account moves on when it is open.
+     * Any other refusal is the caller's, and where the answer got lost nothing is sent again: the account may be there.
      */
     fun register(enrollment: SignupEnrollment, name: String, password: String): String {
+        val larger = takesLargerKeys(enrollment.origin)
+        return try {
+            registerWith(enrollment, name, password, larger)
+        } catch (refused: AuthFailure) {
+            if (!larger || refused.code != "identity-version") throw refused
+            registerWith(enrollment, name, password, identityV3 = false)
+        }
+    }
+
+    private fun registerWith(enrollment: SignupEnrollment, name: String, password: String, identityV3: Boolean): String {
         val origin = enrollment.origin
         val cookie = (if (origin.startsWith("https:")) "__Host-hushos-enrollment" else "hushos-enrollment") + "=" + enrollment.token
         val registration = opaqueStartRegistration(password)
         val challenge = post(origin, "/api/auth/register/start", JSONObject().put("registrationRequest", registration.request), cookie).body
         val userId = challenge.optString("userId").ifEmpty { throw AuthFailure("Something went wrong. Try again in a moment.") }
         val registered = opaqueFinishRegistration(password, registration.state, challenge.getString("registrationResponse"))
-        val made = com.hushos.core.accountCreate(userId, registered.exportKey)
+        val made = com.hushos.core.accountCreate(userId, registered.exportKey, identityV3)
         val sealed = made.envelope
         RecoveryWords.begun(userId)
         post(origin, "/api/auth/register/finish", JSONObject().put("name", name).put("registrationRecord", registered.record)
@@ -1189,10 +1203,32 @@ object Auth {
         (0 until list.length()).map { identityEnvelope(list.getJSONObject(it)) }
     }
 
-    /* Stores the next identity, vouched for by the current signing key; the server keeps the current one in the history. */
-    fun succeedIdentity(context: Context, succession: com.hushos.core.OwnSuccession, `as`: Shared.Session? = null) {
-        call(context, "/api/auth/identity/succession", JSONObject().put("identity", json(succession.identity)).put("signature", succession.signature), `as` = `as`)
+    /*
+     * Stores the next identity, vouched for by the current one, and with the new one's consent from version 2 keys on; the
+     * server keeps the current one in the history. `accountKeyVersion`: of the account key it is sealed under.
+     */
+    fun succeedIdentity(context: Context, succession: com.hushos.core.OwnSuccession, accountKeyVersion: ULong, `as`: Shared.Session? = null) {
+        call(context, "/api/auth/identity/succession", JSONObject().put("identity", json(succession.identity)).put("signature", succession.signature)
+            .put("accountKeyVersion", accountKeyVersion.toLong()).apply { succession.consent?.let { put("consent", it) } }, `as` = `as`)
     }
+
+    /*
+     * Moves a version 2 identity to version 3 (docs/identity-v3-design.md 2), with the link that names the new keys. What the
+     * server answers isn't used: whoever sent it reads the identity again. `accountKeyVersion` as above.
+     */
+    fun upgradeIdentityToV3(context: Context, upgrade: com.hushos.core.IdentityUpgrade, accountKeyVersion: ULong, `as`: Shared.Session) {
+        call(context, "/api/auth/identity/upgrade/v3", JSONObject().put("identity", json(upgrade.identity)).put("signature", upgrade.link.signature)
+            .put("accountKeyVersion", accountKeyVersion.toLong()), `as` = `as`)
+    }
+
+    /* Whether the server takes version 3 keys now (docs/identity-v3-design.md 8). Asked without the session, so it says nothing of who asks; no answer in five seconds is no. */
+    fun takesLargerKeys(origin: String): Boolean = runCatching {
+        java.util.concurrent.CompletableFuture.supplyAsync {
+            plain(origin, null, "GET", "/api/drive/capabilities", null, null).let { it.status == 200 && JSONObject(it.text).opt("identityV3") == true }
+        }.get(largerKeysWait, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }.getOrDefault(false)
+    /* Tests wait less. */
+    internal var largerKeysWait = 5_000L
 
     /*
      * The upgrade of a version 1 identity to version 2 (the same X25519, Ed25519 and ML-KEM keys and key version, plus

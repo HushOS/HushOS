@@ -938,7 +938,7 @@ Contacts without comparing words: see `docs/optional-verification.md` 2, 6.2 to 
 See `docs/identity-pq-design.md`.
 
 - `Vault.identityKeys` opens the identity once (a `Task`, so concurrent callers never upgrade twice).
-- It upgrades a version 1 identity before anything signs: `identity_upgrade`, `POST /api/auth/identity/upgrade`, then open what the server stored.
+- It upgrades a version 1 identity before anything signs: `identity_complete` (made seeds, the same on every device), `POST /api/auth/identity/upgrade`, then open what the server stored.
     - A 409 means another device won: re-read and open that.
 - `DriveStore.loadRoot` calls `prepareIdentity()` first; every signed write goes through `identityKeys` anyway.
 - Own words are `identity_fingerprint_of_keys` over the four public keys the core re-derived when it opened the identity.
