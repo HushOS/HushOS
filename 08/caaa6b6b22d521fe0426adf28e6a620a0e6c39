@@ -1,0 +1,47 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_fe1f4ee5b561ee 778,780,787-790
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/AddLinkWords.kt
+  s_f6f17747db08d5::t_b836b1ee16a342 70
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/AddLinks.kt
+  s_f6f17747db08d5::t_1438a58b9535d0 29-30,49,52,56,135-140,143-148
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/TakingIn.kt
+  s_f6f17747db08d5::t_74e56af118fc25 84-89
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultAddLinks.kt
+  s_f6f17747db08d5::t_7068d11c9d63ec 103-108,271,273,276-277,279
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_f6f17747db08d5::t_b48d1e13d7b284 555-557,569
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/AddLinksModel.kt
+  s_f6f17747db08d5::t_294915bd8666b9 84-86,120-122,124-125,128
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/AddLinksUi.kt
+  s_f6f17747db08d5::t_e15f26c0658c49 110-111,260,270,283-284,294,299,502
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/ArrivalsUi.kt
+  s_f6f17747db08d5::t_e477efc5d31b9e 74,89,171-172
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_f6f17747db08d5::t_4c81e4aec6af1b 356-357,676
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/SharedScreen.kt
+  s_f6f17747db08d5::t_a69cc531eea6e7 364,400
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "08caaa6b6b22d521fe0426adf28e6a620a0e6c39",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_f6f17747db08d5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d67e-30bd-7ed3-ab74-c935c4247753",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
