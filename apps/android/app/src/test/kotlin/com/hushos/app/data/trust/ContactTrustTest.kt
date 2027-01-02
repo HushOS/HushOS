@@ -221,18 +221,19 @@ class ContactTrustTest {
     }
 
     /*
-     * The session ends as this phone's guard asks for its key, whichever time it asks: adding someone and the contacts list
-     * end as that. Fails if one is said as a guard that won't open or couldn't be kept.
+     * The session ends as this phone's guard asks for its key, whichever time it asks: adding someone, the contacts list, and looking
+     * someone up with an act left that can't land any more, all end as that. Fails if one is said as a guard that won't open or couldn't be kept.
      */
     @Test
     fun aGuardTheSessionEndsUnderIsNeverSaidAsUnreadable() {
         vault.addContact(email)
         fun next() = Vault(context, DriveApi(Shared.session(context)!!))
-        fun endsAtEveryKey(least: Int, act: (Vault) -> Unit) {
+        fun endsAtEveryKey(least: Int, before: (Vault) -> Unit = {}, act: (Vault) -> Unit) {
             var at = 0
             do {
                 at++
                 next().remove(server.grace.id)
+                before(next())
                 val here = next()
                 var asked = 0
                 here.memory.guard = ContactGuard(here.guard.file.parentFile!!, server.origin, server.userId, { kept ->
@@ -248,6 +249,8 @@ class ContactTrustTest {
         // Read, the act left pending, and what was seen of them kept.
         endsAtEveryKey(3) { it.addContact(email) }
         endsAtEveryKey(1) { it.contactStandings() }
+        // Read, and the act that was left dropped.
+        endsAtEveryKey(2, before = { it.addContact(email); it.guard.putPending(server.grace.id, PendingAct("other keys", 0uL, "now", null)) }) { it.lookup(email) }
     }
 
     @Test
