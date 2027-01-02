@@ -786,3 +786,16 @@ test('a new version begun before the key change isn’t published under the old 
     expect(ended.status).not.toBe('published');
     expect(await finish()).toEqual({ 'photo.txt': 'Lofoten' });
 });
+
+test('a root that is none goes to the worker as the row has it: that isn’t a row without one', () => {
+    const version = {
+        id: 'v',
+        objectId: 'o',
+        contentKeyEnvelope: '',
+        contentSuite: 4,
+        plaintextSize: null,
+    };
+    const rootOf = (said: object) => versionEnvelopeOf({ ...version, ...said } as never);
+    expect(rootOf({ contentRoot: '' })).toHaveProperty('contentRoot', '');
+    expect(rootOf({})).not.toHaveProperty('contentRoot');
+});

@@ -26,6 +26,7 @@ vi.mock('@/lib/groups/api', () => ({
     },
 }));
 const { savedBy } = await import('./saved-by');
+const { fileAsOf } = await import('./looked-at');
 beforeEach(() => Object.assign(held, { pins: [], family: null, asked: 0 }));
 
 const file = (signer: string, version: string | null = 'verified', more: object = {}) =>
@@ -62,4 +63,18 @@ test('after a key change the writer it kept, and nobody where the change doesnâ€
     });
     expect(await savedBy(file(STRANGER, 'verified', rekeyed(true)))).toBe('Maya');
     expect(await savedBy(file(MAYA, 'verified', rekeyed(false)))).toBeNull();
+});
+test('an earlier version by its own check, never by that of the version there is now', async () => {
+    held.pins = [maya];
+    const now = file(ME, 'verified', {
+        rekeyed: { metadata: null, version: { bound: true, writer: { id: ME } } },
+    });
+    const earlier = (integrity: string) =>
+        fileAsOf(
+            now,
+            { signer: { id: MAYA }, keyEpoch: 1, content: null } as never,
+            { integrity, rekeyed: null } as never,
+        );
+    expect(await savedBy(earlier('unsigned'))).toBeNull();
+    expect(await savedBy(earlier('verified'))).toBe('Maya');
 });

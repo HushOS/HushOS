@@ -198,6 +198,24 @@ describe('without the list', () => {
         await expect(chunk(address, 1)).rejects.toThrow(NO_HASHES);
     });
 
+    test('made once, it serves whoever opens the file again, and no other file, until the session ends', async () => {
+        const { make, put, open, chunk, session } = await opened();
+        const [file, other] = [await make(CHUNK_SIZE + 5000), await make(CHUNK_SIZE + 5000)];
+        await open(file);
+        const address = put(file);
+        for (const index of [0, 1]) await chunk(address, index, true);
+        expect(await open(file)).toMatchObject({ listed: true });
+        expect(await chunk(address, 0)).toMatchObject({ ok: true });
+        expect(await open(other)).toMatchObject({ listed: false });
+        // Another file under this one's root is no more this file than before.
+        expect(await open({ ...other, root: file.root })).toMatchObject({ listed: false });
+        session.reset();
+        const again = await opened();
+        expect(await again.open(await again.make(CHUNK_SIZE + 5000))).toMatchObject({
+            listed: false,
+        });
+    });
+
     test('a file of one chunk is hashed from what was fetched, once', async () => {
         const { make, put, open, chunk } = await opened();
         const file = await make(5000, WEBP);
@@ -208,6 +226,16 @@ describe('without the list', () => {
         expect(await chunk(address, 0)).toMatchObject({ ok: true });
         expect(asked).toHaveLength(2);
     });
+});
+
+test('a chunk that is as its writer stored it and doesn’t open isn’t said to have been changed', async () => {
+    const { make, put, open, chunk } = await opened();
+    const file = await make(CHUNK_SIZE + 5000);
+    const contentKey = crypto.getRandomValues(new Uint8Array(32));
+    await open({ ...file, ...(await file.withRecord({ contentKey })) }, file.hashes);
+    await expect(chunk(put(file), 0)).rejects.toThrow('could not be decrypted');
+    await open({ ...file, ...(await file.withRecord({ contentKey })) }, file.hashes);
+    expect(await chunk(put(file, changed(file, 0)), 0)).toMatchObject(isDamaged);
 });
 
 test('a thumbnail is held to its hash, fresh and as this device kept it', async () => {

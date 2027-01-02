@@ -298,6 +298,49 @@ describe('a list nobody has', () => {
         expect(asked).toHaveLength(1);
     });
 
+    test('made for one reader, it is there for the next: the file isn’t read over for each of them', async () => {
+        const file = await files.make(SIZE);
+        const { manager } = engine([{ ...put(file, 'zip'), ...LEFT_OUT }]);
+        const first = manager.openReader(nodeOf(file), 1, { asked: true });
+        await first.read(0, 10);
+        expect(read).toHaveLength(4);
+        for (let fork = 0; fork < 3; fork++) {
+            const reader = manager.openReader(nodeOf(file), 1, { tool: true, asked: true });
+            await reader.read(0, 10);
+            await reader.close();
+        }
+        expect(read).toHaveLength(7);
+    });
+
+    test('closed while it is made: the store’s answers aren’t waited for, and the key goes', async () => {
+        const file = await files.make(SIZE);
+        const ended: string[] = [];
+        vi.stubGlobal(
+            'fetch',
+            (url: string, { signal }: RequestInit) =>
+                new Promise((_, reject) =>
+                    signal!.addEventListener('abort', () => {
+                        ended.push(url);
+                        reject(new DOMException('Aborted', 'AbortError'));
+                    }),
+                ),
+        );
+        const call = vi.spyOn(files, 'call');
+        const { manager } = engine([{ ...put(file, 'film'), ...LEFT_OUT }]);
+        const reader = manager.openReader(nodeOf(file), 1, { asked: true });
+        const reading = reader.read(0, 10).catch((error: Error) => error.message);
+        const chunks = () => call.mock.calls.filter(([what]) => what === 'driveDownloadChunk');
+        await vi.waitFor(() => expect(chunks().length).toBeGreaterThan(0));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        await reader.close();
+        expect(await reading).toEqual(expect.any(String));
+        await vi.waitFor(() => expect(ended.length).toBe(chunks().length));
+        const { reader: name } = chunks()[0]![1] as { reader: string };
+        await expect(
+            files.call('driveDownloadChunk', { reader: name, index: 0, ...put(file, 'film') }),
+        ).rejects.toThrow('no longer open');
+    });
+
     test('a download makes it, and one of a changed file says so without naming anybody', async () => {
         const file = await files.make(SIZE);
         const good = engine([{ ...put(file, 'film'), ...LEFT_OUT }]);
@@ -305,9 +348,10 @@ describe('a list nobody has', () => {
         expect(whole.status).toBe('done');
         expect(good.sink).toEqual({ bytes: SIZE, log: ['close'] });
         read = [];
-        const address = put(file, 'changed', [], withAChange(file.object, 9));
+        const other = await files.make(SIZE);
+        const address = put(other, 'changed', [], withAChange(other.object, 9));
         const bad = engine([{ ...address, ...LEFT_OUT }], { savedBy: async () => 'Maya' });
-        const item = await ended(bad.manager, bad.manager.download([nodeOf(file)])!);
+        const item = await ended(bad.manager, bad.manager.download([nodeOf(other)])!);
         expect(item.error).toBe('This file is damaged or was changed.');
         expect(bad.sink.bytes).toBe(0);
         expect(read).toHaveLength(3);
@@ -363,6 +407,16 @@ test('a zip asks for its files’ lists together, and alone for one that was lef
     const other = await ended(few.manager, few.manager.download([nodes[1]!, nodes[1]!], 'two')!);
     expect(other.error).toBeNull();
     expect(few.asked).toEqual([[workspaceId, [version.id, version.id]]]);
+    // One whose thumbnail or padding comes to a second chunk does, and is asked for with the others.
+    const padded = await files.make(CHUNK_SIZE - 100, new Uint8Array(1200));
+    expect(padded.chunks).toHaveLength(2);
+    const node = nodeOf(padded);
+    const two = engine([put(padded, 'padded')], { zip }, [
+        { versionId: version.id, ...put(padded, 'padded'), hashes: padded.hashes },
+    ]);
+    const last = await ended(two.manager, two.manager.download([node, node], 'two')!);
+    expect(last.error).toBeNull();
+    expect(two.asked).toEqual([[workspaceId, [version.id, version.id], true]]);
 });
 
 test('pieces that aren’t the file’s say nothing about the file', async () => {

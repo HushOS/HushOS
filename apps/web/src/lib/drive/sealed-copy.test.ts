@@ -1,5 +1,6 @@
 import type { DriveNode } from '@hushos/drive/client';
-import { expect, test, vi } from 'vitest';
+import { CHUNK_SIZE, CHUNK_TAG_BYTES } from '@hushos/crypto/drive';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 /* A sealed copy has each file's object as it was stored, in one piece however the server cut it. */
 const saved = vi.hoisted(() => ({ bytes: [] as Uint8Array[], urls: [] as object[] }));
@@ -19,34 +20,58 @@ vi.mock('@/lib/drive/drive-api', () => ({
 }));
 const { saveSealedCopy } = await import('./sealed-copy');
 
-test('of a file in several pieces: one after the other, and its root beside its record', async () => {
-    const parts = ['first ', 'second ', 'third'];
+const SEALED = CHUNK_SIZE + CHUNK_TAG_BYTES;
+/* A file of two chunks and a bit, in a piece each. */
+const parts = [SEALED, SEALED, 5000].map((length, at) => new Uint8Array(length).fill(at + 1));
+const total = parts.reduce((sum, part) => sum + part.length, 0);
+const pieces = parts.map(({ length }, at) => ({
+    url: `https://store/${at}`,
+    from: String(at * SEALED),
+    bytes: String(length),
+}));
+const node = {
+    id: 'n',
+    workspaceId: 'w',
+    kind: 'file',
+    name: 'film.mp4',
+    currentVersion: {
+        id: 'v',
+        objectId: 'o',
+        status: 'ready',
+        objectStatus: 'ready',
+        contentSuite: 4,
+        contentRoot: 'the root',
+        chunkCount: 3,
+        ciphertextSize: String(total),
+    },
+} as unknown as DriveNode;
+beforeEach(() => {
+    saved.bytes = [];
     vi.stubGlobal('fetch', async (url: string) => new Response(parts[Number(url.at(-1))]));
-    const object = parts.join('');
-    saved.urls = [
-        {
-            versionId: 'v',
-            pieces: parts.map((_, at) => ({ url: `https://store/${at}`, from: '', bytes: '' })),
-        },
-    ];
-    const node = {
-        id: 'n',
-        workspaceId: 'w',
-        kind: 'file',
-        name: 'film.mp4',
-        currentVersion: {
-            id: 'v',
-            objectId: 'o',
-            status: 'ready',
-            objectStatus: 'ready',
-            contentSuite: 4,
-            contentRoot: 'the root',
-            ciphertextSize: String(object.length),
-        },
-    } as unknown as DriveNode;
+    saved.urls = [{ versionId: 'v', pieces }];
+});
+afterEach(() => void vi.unstubAllGlobals());
+
+test('of a file in several pieces: one after the other, and its root beside its record', async () => {
     await saveSealedCopy(node);
-    const zip = Buffer.concat(saved.bytes).toString('latin1');
-    expect(zip).toContain(object);
-    expect(zip).toContain('"contentRoot": "the root"');
-    vi.unstubAllGlobals();
+    const zip = Buffer.concat(saved.bytes);
+    expect(zip.includes(Buffer.concat(parts))).toBe(true);
+    expect(zip.includes('"contentRoot": "the root"')).toBe(true);
+});
+
+test('isn’t made of pieces that don’t come to the file, or of one that came short or long', async () => {
+    const [first, second, third] = pieces as [object, object, object];
+    for (const wrong of [[second, first, third], [first, second], [first, first, third], []]) {
+        saved.urls = [{ versionId: 'v', pieces: wrong }];
+        await expect(saveSealedCopy(node)).rejects.toThrow('this app can’t read');
+    }
+    saved.urls = [{ versionId: 'v', pieces }];
+    for (const length of [SEALED - 1, SEALED + 1]) {
+        vi.stubGlobal(
+            'fetch',
+            async (url: string) =>
+                new Response(url.endsWith('1') ? new Uint8Array(length) : parts[0]),
+        );
+        await expect(saveSealedCopy(node)).rejects.toThrow('could not be read to its end');
+    }
 });

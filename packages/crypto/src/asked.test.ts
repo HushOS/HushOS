@@ -11,7 +11,7 @@ import {
     type MakerContext,
 } from './drive/add-files';
 import { sealRecordBefore } from './drive/add-files-testkit';
-import { openDocumentText, sealDocumentText } from './drive/drive';
+import { openDocumentText, sealDocumentText, contentLength, encryptChunk } from './drive/drive';
 import {
     linkKeysDigest,
     linkWordStatement,
@@ -410,6 +410,19 @@ const TABLE: Record<string, Record<string, Asked>> = {
                     openChunk(file, checked, index, object.slice()),
                 [content, 0],
             );
+            // What its caller does with the buffer once it was handed over changes nothing, in an older suite either.
+            const older = { ...content, suite: 3, thumbnailBytes: 0 };
+            const plain = random(contentLength(3, content.plaintextSize, 0));
+            const ctx = { ...older, index: 0, chunkCount: 1 };
+            const sealed = await encryptChunk(plain, older.contentKey, older.contentNonce, ctx);
+            const room = new Uint8Array(sealed.length + 8);
+            room.set(sealed, 8);
+            for (const part of [sealed, room.subarray(8)]) {
+                const opening = openChunk(older, null, 0, part);
+                // Nothing is left in it, or what is left is the caller's own again.
+                if (part.length) part.fill(0);
+                expect(await opening).toEqual(plain);
+            }
         },
         openThumbnail: async () => {
             const { content, object } = await aSignedFile();

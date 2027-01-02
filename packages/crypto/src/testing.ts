@@ -105,6 +105,10 @@ export async function signedFile(
         hashes: encode(hashes),
         root,
         envelope: encode(await sealVersionRecord(content, nodeKey, at)),
+        /* The file with a record that says something else of it, sealed as its own is. */
+        withRecord: async (said: Partial<StoredContent>) => ({
+            envelope: encode(await sealVersionRecord({ ...content, ...said }, nodeKey, at)),
+        }),
         /* Where it is, cut behind these numbers of chunks: `cut(2, 3)` is pieces of 2, 3 and whatever is left. */
         cut(...sizes: number[]): Extract<FileAddress, { pieces: unknown }> {
             const sealed = CHUNK_SIZE + CHUNK_TAG_BYTES;
@@ -207,5 +211,5 @@ export async function sessionOfFiles() {
     });
     /* The file as its row names it, for a key change. */
     const row = { id: FILE, parentId: FOLDER, parentKeyEpoch: 1, keyEpoch: 1, metadataVersion: 1 };
-    return { call, make, at, row: { ...row, ...nodes[1]! }, userId: USER };
+    return { call, session, make, at, row: { ...row, ...nodes[1]! }, userId: USER };
 }

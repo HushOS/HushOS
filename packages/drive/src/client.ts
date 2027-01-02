@@ -204,7 +204,8 @@ export type DriveNode = NodeView & {
 };
 
 /* Of a file in suite 4: the root its version's signature is over, and its stored bytes are held to. */
-const rootOf = ({ contentRoot }: { contentRoot?: string }) => (contentRoot ? { contentRoot } : {});
+const rootOf = ({ contentRoot }: { contentRoot?: string }) =>
+    contentRoot === undefined ? {} : { contentRoot };
 /* A version as Versions lists it: an earlier one with the past key it is under, where the server names one. */
 type ListedVersion = VersionView & { pastKey?: PastKey };
 /* The version as the worker wants it: envelope, suite, and suite 1's row size. */

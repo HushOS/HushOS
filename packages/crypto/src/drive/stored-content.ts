@@ -1,11 +1,12 @@
 import sodium from 'libsodium-wrappers';
 import { CryptoError } from '../primitives/errors';
 import { NO_HASHES } from '../protocol';
-import { copyOf, decode } from '../primitives/keys';
+import { copyOf, decode, encode } from '../primitives/keys';
 import { CHUNK_HASH_BYTES, checkedHashes, chunkHash, type CheckedHashes } from './content-root';
 import {
     decryptSignedChunk,
     decryptSignedThumbnail,
+    movedFrom,
     openSignedVersion,
     sealSignedVersion,
     SIGNED_CONTENT_SUITE,
@@ -128,8 +129,33 @@ export function createHashMaker(file: StoredContent) {
 }
 
 /*
- * Chunk `index` opened, `part` being as it is stored. In suite 4 not at all without the list, and the part is handed
- * over: the caller's buffer is empty afterwards.
+ * The lists made here, for as long as a session: a file whose server has none is read over once, however many readers
+ * open it after that (an archive has one for each thing taken out of it). By everything a list was held to, so that one
+ * is never another file's.
+ */
+const MADE_LISTS = 32;
+export function createMadeLists() {
+    const lists = new Map<string, CheckedHashes>();
+    const nameOf = (file: StoredContent, root: string) => {
+        const { objectId, contentNonce, objectBytes } = objectOf(file);
+        return JSON.stringify([objectId.toLowerCase(), encode(contentNonce), objectBytes, root]);
+    };
+    return {
+        get: (file: StoredContent, root: string) => lists.get(nameOf(file, root)) ?? null,
+        keep(file: StoredContent, root: string, list: CheckedHashes) {
+            lists.set(nameOf(file, root), list);
+            for (const oldest of lists.keys()) {
+                if (lists.size <= MADE_LISTS) break;
+                lists.delete(oldest);
+            }
+        },
+        forget: () => lists.clear(),
+    };
+}
+
+/*
+ * Chunk `index` opened, `part` being as it is stored. In suite 4 not at all without the list. The part is handed over:
+ * the caller's buffer is empty afterwards, and 8 MB aren't held twice.
  */
 export async function openChunk(
     file: StoredContent,
@@ -140,11 +166,15 @@ export async function openChunk(
     const { workspaceId, objectId, suite, plaintextSize, thumbnailBytes } = file;
     const chunkCount = chunksOf(file);
     const at = { workspaceId, objectId, suite, plaintextSize, thumbnailBytes, index, chunkCount };
-    const [key, nonce] = [copyOf(file.contentKey), copyOf(file.contentNonce)];
+    const [key, nonce, stored] = [
+        copyOf(file.contentKey),
+        copyOf(file.contentNonce),
+        movedFrom(part),
+    ];
     try {
-        if (suite !== SIGNED_CONTENT_SUITE) return await decryptChunk(part, key, nonce, at);
+        if (suite !== SIGNED_CONTENT_SUITE) return await decryptChunk(stored, key, nonce, at);
         if (!hashes) throw new CryptoError(NO_HASHES);
-        return await decryptSignedChunk(part, hashes, key, nonce, at, { handOver: true });
+        return await decryptSignedChunk(stored, hashes, key, nonce, at, { handOver: true });
     } finally {
         key.fill(0);
     }

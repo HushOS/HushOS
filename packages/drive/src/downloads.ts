@@ -454,6 +454,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         // A zip minted URLs for all its files up front; a single file mints its own.
         let given = track?.urls.get(version.id);
         let issuing: Promise<Given> | null = null;
+        let keyed: Promise<boolean> | null = null;
         let opened: Promise<void> | null = null;
         let closed = false;
         const inFlightKey = (index: number) => `${objectId}:${index}`;
@@ -489,53 +490,57 @@ export function createDownloadManager(options: DownloadManagerOptions) {
             if (given) given = { address: given.address, expiresAt: given.expiresAt };
             return hashes;
         }
+        /* The key and, where the server has it, the list: in the worker, until `close`. */
+        async function openKey() {
+            await asking(track, live, () => options.ensureOpen(node));
+            // Closed while the folder opened: the key is never asked for, so nothing is
+            // left open under a reader no one will close.
+            if (closed) throw new Error('Cancelled.');
+            const hashes = await hashesNow();
+            if (closed) throw new Error('Cancelled.');
+            const opened = await fromRowNow(
+                node,
+                // A second look lists afresh: the key change may have gone on since the first.
+                async (row, look) => {
+                    if (closed) return undefined;
+                    const shared = look === 0 ? track?.listings : undefined;
+                    const now = await asking(track, live, async () =>
+                        options.versionNow?.(row, shared),
+                    );
+                    const same =
+                        now?.currentVersion?.contentKeyEnvelope ===
+                        row.currentVersion?.contentKeyEnvelope;
+                    // Listed for another file before the change reached this one: listed again.
+                    if (!shared || !same || closed) return now;
+                    shared.delete(row.parentId ?? '');
+                    return options.versionNow?.(row, shared);
+                },
+                ({ currentVersion }) => {
+                    if (closed) throw new Error('Cancelled.');
+                    return rpc('driveDownloadOpen', {
+                        reader,
+                        workspaceId: node.workspaceId,
+                        nodeId: node.id,
+                        version: versionEnvelopeOf(currentVersion!),
+                        contentNonce: currentVersion!.contentNonce,
+                        ...(hashes !== undefined && { hashes }),
+                    });
+                },
+            );
+            if (opened.plaintextSize !== plaintextSize || opened.chunkCount !== total) {
+                await rpc('driveDownloadClose', { reader }).catch(() => {});
+                throw new Error(`“${node.name}” changed while it was being opened.`);
+            }
+            track?.open.add(reader);
+            void freshAddress().catch(() => {});
+            return !signed || opened.listed;
+        }
         function open() {
             opened ??= (async () => {
-                await asking(track, live, () => options.ensureOpen(node));
-                // Closed while the folder opened: the key is never asked for, so nothing is
-                // left open under a reader no one will close.
-                if (closed) throw new Error('Cancelled.');
-                const hashes = await hashesNow();
-                if (closed) throw new Error('Cancelled.');
-                const opened = await fromRowNow(
-                    node,
-                    // A second look lists afresh: the key change may have gone on since the first.
-                    async (row, look) => {
-                        if (closed) return undefined;
-                        const shared = look === 0 ? track?.listings : undefined;
-                        const now = await asking(track, live, async () =>
-                            options.versionNow?.(row, shared),
-                        );
-                        const same =
-                            now?.currentVersion?.contentKeyEnvelope ===
-                            row.currentVersion?.contentKeyEnvelope;
-                        // Listed for another file before the change reached this one: listed again.
-                        if (!shared || !same || closed) return now;
-                        shared.delete(row.parentId ?? '');
-                        return options.versionNow?.(row, shared);
-                    },
-                    ({ currentVersion }) => {
-                        if (closed) throw new Error('Cancelled.');
-                        return rpc('driveDownloadOpen', {
-                            reader,
-                            workspaceId: node.workspaceId,
-                            nodeId: node.id,
-                            version: versionEnvelopeOf(currentVersion!),
-                            contentNonce: currentVersion!.contentNonce,
-                            ...(hashes !== undefined && { hashes }),
-                        });
-                    },
-                );
-                if (opened.plaintextSize !== plaintextSize || opened.chunkCount !== total) {
-                    await rpc('driveDownloadClose', { reader }).catch(() => {});
-                    throw new Error(`“${node.name}” changed while it was being opened.`);
-                }
-                track?.open.add(reader);
-                void freshAddress().catch(() => {});
-                if (signed && !opened.listed) {
-                    if (!asked) throw new Error(NO_HASHES);
-                    await listAll();
-                }
+                keyed = openKey();
+                if (await keyed) return;
+                if (!asked) throw new Error(NO_HASHES);
+                await listAll();
             })();
             return opened;
         }
@@ -691,10 +696,11 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         async function close() {
             closed = true;
             reach.prune();
-            if (!opened) return;
-            // After the open, never before it: a close that overtook it would find nothing, and
-            // the key the open then made would stay until the device locks.
-            await opened.catch(() => {});
+            if (!keyed) return;
+            // After the key's open, never before it: a close that overtook it would find nothing, and
+            // the key the open then made would stay until the device locks. A list that is being made
+            // isn't waited for: the worker's close is what ends its reads.
+            await keyed.catch(() => {});
             await rpc('driveDownloadClose', { reader }).catch(() => {});
             track?.open.delete(reader);
         }
@@ -773,7 +779,8 @@ export function createDownloadManager(options: DownloadManagerOptions) {
          * fetched and decrypted, with its plaintext size, and refuses it by throwing: a caller
          * then charges what is fetched, not the bytes a read asked for (one byte can fetch 8 MiB).
          * `asked`: a person opens or saves the file, so that it is read even where the list of its
-         * hashes is lost and has to be made of the whole of it. Never for what the app fetches by itself.
+         * hashes is lost and has to be made of the whole of it. Never for what the app fetches by itself. `onFetch`
+         * doesn't hear that: the worker keeps the list, so it is once for the file and not for each of its readers.
          */
         options: {
             tool?: boolean;
@@ -1021,8 +1028,10 @@ export function createDownloadManager(options: DownloadManagerOptions) {
             list.push(file);
             byWorkspace.set(file.node.workspaceId, list);
         }
-        const needsList = ({ node, size }: PlannedFile) =>
-            node.currentVersion!.contentSuite === SIGNED_CONTENT_SUITE && size > CHUNK_SIZE;
+        // As its reader counts them: what is stored of a smaller file can come to a second chunk.
+        const needsList = ({ node: { currentVersion, content }, size }: PlannedFile) =>
+            currentVersion!.contentSuite === SIGNED_CONTENT_SUITE &&
+            chunkCount(contentLength(SIGNED_CONTENT_SUITE, size, content?.thumbnailBytes ?? 0)) > 1;
         for (const [workspaceId, those] of byWorkspace)
             for (let i = 0; i < those.length; i += 100) {
                 const some = those.slice(i, i + 100);

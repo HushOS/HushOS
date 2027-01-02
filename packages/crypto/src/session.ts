@@ -248,9 +248,11 @@ import { namedVersion } from './drive/record-signature';
 import { recordOfRow, type SignedRecord, type TrustedWriter } from './drive/signed-records';
 import { READ_HEARTBEAT_MS, readRange, slots } from './drive/store-read';
 import type { CheckedHashes } from './drive/content-root';
+import { ChangedChunkError } from './drive/content-v4';
 import {
     chunksOf,
     createHashMaker,
+    createMadeLists,
     hashesOf,
     openChunk,
     openThumbnail,
@@ -2376,6 +2378,7 @@ export function createCryptoSession() {
     };
     /* By reader, never by object: two readers of one object hold a key each. */
     const downloads = new Map<string, Download>();
+    const madeLists = createMadeLists();
 
     function closeDownload(reader: string) {
         const download = downloads.get(reader);
@@ -2600,7 +2603,11 @@ export function createCryptoSession() {
                 list.making ??= createHashMaker(download);
                 await list.making.add(index, read.bytes);
                 try {
-                    if (list.making.whole()) list.held ??= await list.making.finish(list.root);
+                    if (list.making.whole() && !list.held) {
+                        list.held = await list.making.finish(list.root);
+                        // Not past the end of the reader: a session that ended since keeps nothing.
+                        if (hash && !signal.aborted) madeLists.keep(download, list.root, list.held);
+                    }
                 } catch (error) {
                     if (error instanceof CryptoError) return damaged;
                     throw error;
@@ -2621,8 +2628,8 @@ export function createCryptoSession() {
                 try {
                     plaintext = await opening;
                 } catch (error) {
-                    // Held to its list, a chunk that doesn't open is another than its writer stored.
-                    if (list?.held && error instanceof CryptoError) return damaged;
+                    // One that is as its writer stored it and doesn't open all the same says nothing of anybody else.
+                    if (error instanceof ChangedChunkError) return damaged;
                     throw error;
                 }
                 return {
@@ -2779,6 +2786,7 @@ export function createCryptoSession() {
         hashes.clear();
         cancels.clear();
         for (const reader of downloads.keys()) closeDownload(reader);
+        madeLists.forget();
         stopThumbnails();
         for (const sourceId of sources.keys()) releaseSource(sourceId);
     }
@@ -5479,6 +5487,7 @@ export function createCryptoSession() {
                         list = { root, held: null, making: null };
                         // One that isn't the signed list is none: the file itself can still be whole.
                         if (hashes) list.held = await hashesOf(file, hashes, root);
+                        list.held ??= madeLists.get(file, root);
                     } catch (error) {
                         opened.contentKey.fill(0);
                         throw error;

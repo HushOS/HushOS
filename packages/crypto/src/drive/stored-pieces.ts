@@ -81,18 +81,23 @@ export function bytesAt(pieces: readonly StoredPiece[], start: number, end: numb
     return at && { piece, start: start - at.from, end: Math.min(end + 1, at.end) - 1 - at.from };
 }
 
-/* Throws unless the pieces are the whole file, in order, and no chunk is in two. */
+/* Throws unless the pieces are the whole of an object of so many bytes and chunks, in order, and no chunk is in two. */
+export function wholeObject(chunks: number, objectBytes: number, pieces: readonly StoredPiece[]) {
+    const found = laidOut(pieces);
+    const last = found.at(-1)!;
+    // The thumbnail belongs to the last chunk: no piece begins behind that one.
+    if (last.from / SEALED_CHUNK >= chunks || last.end !== objectBytes) throw unreadable();
+    return found;
+}
+/* The same of a file by its sizes. */
 export function storedPieces(
     file: { suite: number; plaintextSize: number; thumbnailBytes: number },
     pieces: readonly StoredPiece[],
 ): StoredPieces {
     const { suite, plaintextSize, thumbnailBytes } = file;
     const chunks = chunkCount(contentLength(suite, plaintextSize, thumbnailBytes));
-    const found = laidOut(pieces);
-    const last = found.at(-1)!;
-    // The thumbnail belongs to the last chunk: no piece begins behind that one.
-    if (last.from / SEALED_CHUNK >= chunks) throw unreadable();
-    if (last.end !== ciphertextSize(suite, plaintextSize, thumbnailBytes)) throw unreadable();
+    const objectBytes = ciphertextSize(suite, plaintextSize, thumbnailBytes);
+    const found = wholeObject(chunks, objectBytes, pieces);
 
     const locate = (range: { start: number; end: number }) => {
         const piece = found.findIndex(({ from, end }) => from <= range.start && range.end < end);
