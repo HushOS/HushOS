@@ -1,0 +1,31 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveRuns.kt
+  s_4677cab5ae2f49::t_8cc5dea90eb52d 684-685
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunTest.kt
+  s_4677cab5ae2f49::t_57e1277e46ddeb 1315-1317,1323
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveRuns.swift
+  s_4677cab5ae2f49::t_d11da53ed7a249 878-879
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunTests.swift
+  s_4677cab5ae2f49::t_fc57b5be91bc85 1583-1586,1593
+packages/drive/src/journal.ts
+  s_4677cab5ae2f49::t_eb251572978fd9 220-221
+packages/drive/src/save-runs.test.ts
+  s_4677cab5ae2f49::t_6ba369b95ca16d 2384-2388,2397
+packages/drive/src/save-runs.ts
+  s_4677cab5ae2f49::t_7392a535e44e91 2110-2113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "68cb76f916059fc5c5e57c6a25fcc11782f04899",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
