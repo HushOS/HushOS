@@ -66,7 +66,10 @@ test('a server that takes none has every file as before', async () => {
 describe('an answer that is lost', () => {
     test.each([1, 2, 3])('to request %i, and the file still lands once', async (which) => {
         let asked = 0;
+        // The server had it all the same, which this device takes into account: nothing is refused, and looked up.
+        const stateAsked = vi.fn();
         const bench = signed({
+            stateAsked,
             partsTaken: () => {
                 if (++asked === which) throw unanswered();
             },
@@ -77,6 +80,7 @@ describe('an answer that is lost', () => {
         expect(bench.server.begins).toHaveLength(1);
         expect(bench.server.uploads.get('up-1')!.signed).toBe(true);
         expect(sends(bench)).toBe(3);
+        expect(stateAsked).not.toHaveBeenCalled();
     });
 });
 
@@ -764,6 +768,19 @@ describe('begun again', () => {
         });
         return bench;
     };
+    test('where the server has another hash for one of its parts', async () => {
+        let asked = 0;
+        const bench = signed({
+            partsAsked: () => {
+                if (++asked === 2) throw new DriveApiError('No.', 'hash-changed', 409);
+            },
+        });
+        const id = add(bench, 3);
+        await settle(5_000);
+        expect(bench.item(id).status).toBe('done');
+        expect(bench.server.aborted).toEqual(['up-1']);
+        expect(bench.server.completed.map((each) => each.id)).toEqual(['up-2']);
+    });
     test('once its cancel was taken', async () => {
         const bench = lost({});
         const id = add(bench, 3);
@@ -1072,6 +1089,26 @@ describe('a cancel nobody answered', () => {
         await settle(120_000);
         expect(kept).toEqual([]);
         expect(first.journal.entries.size).toBe(0);
+    });
+    test('and meanwhile nothing of it is taken up, whole and signed as it is', async () => {
+        const { kept, store } = notes();
+        const first = signed({ lateCancels: store, completeAsked: () => new Promise(() => {}) });
+        const id = add(first, 3);
+        await settle(1_000);
+        kept.push({ workspaceId: 'ws', uploadId: 'up-1' });
+        const next = signed({
+            journal: first.journal,
+            lateCancels: store,
+            uploadsFrom: 1,
+            cancelAsked: () => {
+                throw unanswered();
+            },
+        });
+        next.server.uploads = first.server.uploads;
+        vi.spyOn(first.journal, 'forget').mockRejectedValue(new Error('No.'));
+        expect(await next.manager.restore('ws')).not.toContain(id);
+        await settle(5_000);
+        expect(next.server.completed).toEqual([]);
     });
     test('goes once more at a sign-out, which doesn’t wait for it', async () => {
         const { bench, kept } = await cancelled({
