@@ -82,7 +82,8 @@ export function heldToSession<P extends Pick<TrashParts, 'refuse'>>(
 }
 
 /* The server turned the request away whole: the workspace was busy (409), and nothing in it moved. */
-const isBusy = (error: unknown) => error instanceof DriveApiError && error.status === 409;
+const isBusy = (error: unknown) =>
+    error instanceof DriveApiError && error.status === 409 && error.code !== 'files-waiting';
 const pauseOf = (parts: Pick<TrashParts, 'pause'>) =>
     parts.pause ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 

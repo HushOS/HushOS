@@ -521,6 +521,8 @@ export type SaveRunDeps = {
         nodeIds: string[],
         /* Told of each item this very request moved, and when. */
         onTrashed: (id: string, at: string) => void,
+        /* It may wait a moment for the feed: only what the server deletes as the run made it. */
+        mayWait?: boolean,
     ) => Promise<Map<string, ItemFate>>;
     /*
      * `made`: what the run made of each and when it trashed it, which the server deletes only while
@@ -1926,7 +1928,12 @@ async function discard(
     let times = before;
     try {
         if (asked.length)
-            trashed = await deps.trash(workspaceId, asked, (id, at) => void (moved[id] = at));
+            trashed = await deps.trash(
+                workspaceId,
+                asked,
+                (id, at) => void (moved[id] = at),
+                reach.made !== null,
+            );
     } finally {
         // On disk before anything else, one batch's when the next got no answer too: a clean-up cut
         // short here is taken up from it by the next open.

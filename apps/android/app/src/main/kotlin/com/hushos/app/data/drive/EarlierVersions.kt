@@ -16,7 +16,7 @@ val StorageBreakdown.removable: Removable get() {
     return Removable(bytes, all, when (removableUpTo) {
         StorageBreakdown.UpTo.Unsaid -> bytes > 0 || !all
         StorageBreakdown.UpTo.None -> false
-        is StorageBreakdown.UpTo.Time -> true
+        is StorageBreakdown.UpTo.Said -> true
     })
 }
 
@@ -40,7 +40,7 @@ class RemovalShown private constructor(val removable: Removable, val upTo: Strin
     companion object {
         /* Null where there are none. `own`, `makeRoom`: the account's, as `parts` has them. */
         fun of(figures: StorageBreakdown?, own: Long, makeRoom: Boolean): RemovalShown? = figures?.removable?.takeIf { it.any }?.let { removable ->
-            RemovalShown(removable, (figures.removableUpTo as? StorageBreakdown.UpTo.Time)?.at, EarlierVersions.asks(removable, figures.parts(own, makeRoom).versions))
+            RemovalShown(removable, (figures.removableUpTo as? StorageBreakdown.UpTo.Said)?.text, EarlierVersions.asks(removable, figures.parts(own, makeRoom).versions))
         }
     }
 }
@@ -103,7 +103,7 @@ object EarlierVersions {
 
     /* Whether some there now may have been replaced after `shown`; where either says no time, they may. */
     private fun later(now: StorageBreakdown.UpTo, shown: String?): Boolean {
-        val last = (now as? StorageBreakdown.UpTo.Time)?.at ?: return true
+        val last = (now as? StorageBreakdown.UpTo.Said)?.text ?: return true
         if (shown == null) return true
         return try { java.time.Instant.parse(last) > java.time.Instant.parse(shown) } catch (_: java.time.format.DateTimeParseException) { last != shown }
     }

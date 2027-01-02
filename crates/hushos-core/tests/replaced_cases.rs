@@ -18,6 +18,7 @@ fn answers(of: &Value) -> ReplacedAnswers {
     let name = of["name"].as_object().map(|name| ReplacedNameAnswer {
         attested: name["attested"].as_bool().expect("a yes or no"),
         holds: name["holds"].as_bool().expect("a yes or no"),
+        unsure: name.get("unsure").and_then(Value::as_bool).unwrap_or_default(),
     });
     let versions = of["versions"].as_object().expect("answers").iter().map(|(id, answer)| {
         let answer = match answer.as_str().expect("an answer") {

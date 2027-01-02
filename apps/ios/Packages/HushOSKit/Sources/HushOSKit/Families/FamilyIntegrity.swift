@@ -82,7 +82,7 @@ public struct FamilyMark: Sendable, Equatable, Hashable {
 
 enum FamilyLines {
     /* The re-keyer verdicts that leave the record unmarked: said in Info, never as a mark (decision D5). */
-    static let infoOnly: [GroupVerdict] = [.verified, .savedFromLink, .retiredKey, .unknownSigner, .seen, .unchecked, .formerMember, .resealed]
+    static let infoOnly: [GroupVerdict] = [.verified, .savedFromLink, .retiredKey, .unknownSigner, .seen, .unchecked, .newerApp, .formerMember, .resealed]
 
     /* Who wrote a re-keyed item is named only when every record verified (rekeyedLines' `trusted`). */
     static func trusted(_ verdict: GroupVerdict) -> Bool { verdict == .verified || verdict == .savedFromLink }
@@ -96,6 +96,8 @@ enum FamilyLines {
 
     /* trust.ts recordIssues. */
     static func recordIssues(_ record: FamilyRecordKind, _ integrity: GroupVerdict, signer: String?, note: RekeyNote?) -> [FamilyIssue] {
+        // Said by itself, and of nobody, whatever else is known of the record.
+        if integrity == .newerApp { return [FamilyIssue(record: record, integrity: integrity, signer: nil)] }
         var issues: [FamilyIssue] = []
         if let note {
             let rekeyer = note.integrity
@@ -125,11 +127,12 @@ enum FamilyLines {
             case .badSignature: 1
             case .retiredKey: 2
             case .formerMember: 3
-            case .unknownSigner, .seen: 4
+            case .unknownSigner, .seen, .untold: 4
             case .unsigned: 5
             case .resealed: 6
             case .unchecked: 7
-            case .verified, .savedFromLink: 8
+            case .newerApp: 8
+            case .verified, .savedFromLink: 9
             }
         }
         func of(_ issue: FamilyIssue) -> Int { issue.rekey?.cause == .unattested ? rank(.resealed) : rank(issue.integrity) }
@@ -195,6 +198,8 @@ enum FamilyLines {
     static let cantConfirm = "HushOS can’t confirm who wrote this."
     static let cantConfirmVersion = "HushOS can’t confirm who added this version."
     static let couldntCheck = "HushOS couldn’t check who wrote this. Try again later."
+    /* Signed in a way that came after this app (integrity-lines.ts NEWER_APP). */
+    static let newerApp = "Update HushOS to see who changed this."
     static let rekeyUnconfirmed = "HushOS couldn’t confirm this item since its keys were replaced."
     static let rekeyUnconfirmedVersion = "HushOS couldn’t confirm this version since its keys were replaced."
     static let rekeyUnattested = "HushOS can’t confirm who replaced this item’s keys."
@@ -238,7 +243,10 @@ enum FamilyLines {
             return Line(text: "\(version ? "Added" : "Written") by \(memberWords(named, fallback: "someone you haven’t checked")), who has left \(names.family).")
         case .unchecked:
             return Line(text: couldntCheck, retry: true)
-        case .unsigned:
+        case .newerApp:
+            return Line(text: newerApp)
+        // Their account is gone, and no keys can settle it any more: nobody is accused.
+        case .unsigned, .untold:
             return Line(text: plain)
         case .unknownSigner, .seen:
             return Line(text: "\(plain) It was \(version ? "added" : "added or last changed") by someone you haven’t checked.",
@@ -267,13 +275,16 @@ enum FamilyLines {
         }
     }
 
+    /* The verdicts that say nothing of a record or its writer. */
+    private static func isUntested(_ verdict: GroupVerdict) -> Bool { verdict == .unchecked || verdict == .newerApp }
+
     /* integrity-lines.ts issueLines: the same thing said once. */
     static func lines(_ issues: [FamilyIssue], _ names: FamilyNames) -> [Line] {
         guard issues.count >= 2 else { return issues.map { line($0, names) } }
         let (a, b) = (issues[0], issues[1])
         let sameSigner = a.signer?.lowercased() == b.signer?.lowercased()
         if let ra = a.rekey, let rb = b.rekey, ra.cause == rb.cause, sameSigner { return [line(a.record == .metadata ? a : b, names)] }
-        if a.rekey == nil, b.rekey == nil, a.integrity == b.integrity, a.integrity != .badSignature, a.integrity == .unchecked || sameSigner {
+        if a.rekey == nil, b.rekey == nil, a.integrity == b.integrity, a.integrity != .badSignature, isUntested(a.integrity) || sameSigner {
             return [line(a.record == .metadata ? a : b, names)]
         }
         return issues.map { line($0, names) }
@@ -281,7 +292,7 @@ enum FamilyLines {
 
     /* integrity-lines.ts markLabel. */
     static func label(_ issues: [FamilyIssue]) -> String {
-        if !issues.isEmpty, issues.allSatisfy({ $0.integrity == .unchecked }) { return "Couldn’t check" }
+        if !issues.isEmpty, issues.allSatisfy({ isUntested($0.integrity) }) { return "Couldn’t check" }
         if issues.contains(where: { $0.integrity == .keyConflict && $0.rekey == nil }) { return "Keys don’t match" }
         return "Unverified"
     }
@@ -303,7 +314,8 @@ enum FamilyLines {
     /* integrity-lines.ts changedByWords. */
     static func changedByWords(_ issue: FamilyIssue, _ names: FamilyNames) -> String {
         if let rekey = issue.rekey, !(rekey.cause == .mismatch && rekey.rekeyer == .verified) { return "Not confirmed" }
-        if issue.integrity == .unchecked { return "Not checked" }
+        if isUntested(issue.integrity) { return "Not checked" }
+        if issue.integrity == .untold { return "Unknown" }
         let named = name(issue.signer, names)
         if issue.integrity == .formerMember {
             let who = memberWords(named, fallback: "someone you haven’t checked")
@@ -358,7 +370,7 @@ enum FamilyLines {
             case .retiredKey: phrase = "Keys replaced by \(by ?? "someone you haven’t checked"), with keys since replaced"
             case .formerMember: phrase = "Keys replaced by \(by ?? "someone you haven’t checked"), who has left \(names.family)"
             case .unknownSigner, .seen: phrase = "Keys replaced by someone you haven’t checked"
-            case .unchecked: phrase = "HushOS couldn’t check who replaced its keys"
+            case .unchecked, .newerApp: phrase = "HushOS couldn’t check who replaced its keys"
             default: phrase = nil
             }
             return (label(record.record), phrase)

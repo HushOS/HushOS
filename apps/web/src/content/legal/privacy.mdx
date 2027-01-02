@@ -1,6 +1,6 @@
 ---
 title: Privacy Policy
-updated: 2026-12-30
+updated: 2027-01-02
 summary: HushOS is designed so the Service holds as little about you as it can. This page lists exactly what is stored, what is never stored, and how long it is kept.
 ---
 
@@ -44,6 +44,10 @@ does not receive any data from instances it does not run.
             'If you signed up through an invite or used a creator’s code: which account or creator it was; for your own invites, how many people joined and the storage you earned',
         ],
         [
+            'Affiliates',
+            'If you are an affiliate: your name, code and link, your commission and who added you, the orders you earned from, what you are owed and were paid, and each change to these with its time and who made it. If an affiliate invites you: the address they typed and what they offered you',
+        ],
+        [
             'Reports',
             'If someone with access reports an item you shared: a snapshot of that item and its encrypted bytes, keys sealed to the operators, the reporter’s account, and the operators’ decisions',
         ],
@@ -74,6 +78,8 @@ does not receive any data from instances it does not run.
 
 Your email is used to verify your identity, deliver recovery links, and send important notices about your account. The Service cannot unwrap your key bundles.
 
+If you are an affiliate, the affiliates above you see your name, code, link and commission, whether you are active and can add people, whom you added, how many people you brought in, how many orders they paid, and what they themselves earned through you; from that, your own earnings can be worked out. You see the name of the one directly above you. No affiliate is shown your customers, your email address or your payouts.
+
 ## 3. What the Service never sees
 
 - Your password, in any form. Sign-in uses OPAQUE, which keeps it on your device.
@@ -103,6 +109,8 @@ Notifications on a phone or in a browser are off until you turn them on. They ne
 ## 5. Email
 
 Verification and recovery emails are sent through the email provider the Operator has configured. Those emails contain a one-time link that expires after 30 minutes. The provider may keep delivery logs according to its own policy.
+
+If an affiliate invites someone, the Service sends that address an email with the affiliate’s name, the code and commission offered, and a link that expires after 14 days. An affiliate also gets an email when their commission is lowered, their code is paused or they are removed. Where the affiliate above them did it, it names that affiliate.
 
 If the Operator offers families, the Service also sends these emails:
 
@@ -139,6 +147,8 @@ Anyone who can see an item through a share or a link can report it. When they do
 - Notification events are removed after 30 days. A device’s push registration is removed when you turn notifications off for it, sign out of it, or remove it.
 - Report records are kept while the report is open or on hold, and after that for as long as the Operator's obligations require; evidence copies follow the retention set on the evidence store.
 - A family invitation’s email address is forgotten 30 days after the invitation stops being open (accepted, cancelled, or expired).
+- An affiliate’s invitation is deleted once it is answered or taken back, or after 14 days. A protected hash of the address is kept for up to 30 days after the email, to limit how often the Service writes to it, and for up to a year if the answer was no, so that the same person can’t have it written to again.
+- An affiliate’s name stays after their account is deleted while money is owed to them, or with the records of a separate written agreement. A protected hash of a code they gave up is kept, so that another affiliate can’t hand it to someone else.
 - A family’s signed member lists and key changes are kept with the family, because they are the history every member’s device checks the family against. A family is dissolved when its last member leaves it or deletes their account. 30 days later its folders and everything in them are deleted, and then its member lists, key changes, memberships and invitations. A folder a report still holds waits until the report releases it, and the family’s records wait with it; if the family’s plan is still running, the Service cancels it so that it ends with the period already paid for, without a refund, and the records wait until it has ended. The family’s billing records are kept for accounting.
 - Billing records are kept while you have an account, except the record of a plan ended because you joined a family and its refunds, which are kept after your account is deleted so that a refund still owed can be finished. Polar keeps invoices and payment records for as long as tax and accounting law requires.
 
