@@ -102,7 +102,7 @@ class StandInMenuTest {
         model.reset()
         runBlocking { model.refreshFamilies(force = true) }
         val (end, stop) = item()!!
-        assertEquals("Stop being the stand-in", end)
+        assertEquals("Remove as stand-in", end)
         stop()
         settle()
         assertEquals("Grace is no longer the stand-in", host.said.last())

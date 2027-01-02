@@ -32,7 +32,7 @@ struct StandInItem: View {
         if view.unknownPolicies {
             EmptyView()
         } else if view.standIn?.lowercased() == member.userId.lowercased() {
-            Button("Stop being the stand-in", systemImage: "person.crop.circle.badge.minus") { store.stopStandIn(groupId, member: ref) }
+            Button("Remove as stand-in", systemImage: "person.crop.circle.badge.minus") { store.stopStandIn(groupId, member: ref) }
         } else if store.standInsOffered, !member.roles.contains("members") {
             Button("Make them the stand-in", systemImage: "person.crop.circle.badge.clock") {
                 store.askRole(RoleAsk(groupId: groupId, member: ref, kind: .standIn, replaces: view.standIn.map(who)))

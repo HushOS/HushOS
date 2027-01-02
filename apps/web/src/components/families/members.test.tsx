@@ -326,7 +326,7 @@ describe('giving a role', () => {
 /* The list decides in lib/families/stand-in.db.test.ts; here, who is offered it and what they are asked. */
 describe('naming a stand-in', () => {
     const NAME = 'Make them the stand-in';
-    const STOP = 'Stop being the stand-in';
+    const STOP = 'Remove as stand-in';
     const on = { identityV3: true };
     const viewNaming = (standIn: string | null, managers: string[] = [], unknownPolicies = false) =>
         ({

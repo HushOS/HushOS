@@ -13,7 +13,7 @@ import com.hushos.app.data.families.FamilyView
 internal fun standInItem(families: FamiliesModel, groupId: String, view: FamilyView, member: FamilyMember, ref: FamilyMemberRef,
                          who: (String) -> FamilyMemberRef): Pair<String, () -> Unit>? = when {
     view.unknownPolicies -> null
-    view.standIn.equals(member.userId, ignoreCase = true) -> "Stop being the stand-in" to { families.stopStandIn(groupId, ref) }
+    view.standIn.equals(member.userId, ignoreCase = true) -> "Remove as stand-in" to { families.stopStandIn(groupId, ref) }
     families.standInsOffered && "members" !in member.roles ->
         "Make them the stand-in" to { families.askRole(RoleAsk(groupId, ref, RoleKind.STAND_IN, view.standIn?.let(who))) }
     else -> null

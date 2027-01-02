@@ -143,7 +143,7 @@ export function StandInItem({
             disabled={checking}
             onClick={() => (offer === 'name' ? standIn.ask(member) : standIn.stop(member))}
         >
-            {offer === 'name' ? 'Make them the stand-in' : 'Stop being the stand-in'}
+            {offer === 'name' ? 'Make them the stand-in' : 'Remove as stand-in'}
         </DropdownMenuItem>
     );
 }
