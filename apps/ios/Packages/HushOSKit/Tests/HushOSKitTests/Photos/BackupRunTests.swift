@@ -1416,6 +1416,40 @@ extension OnFakeDrive {
     }
 
     /*
+     * Two connections: a choice lands, or another pass begins, as one is about to write. Fails if that one decides by what it read
+     * before: what was left out of the folder photos go to by now would all go up, its work be finished after Turn off, or what
+     * waits under this very key be gone.
+     */
+    @Test(arguments: ["chosen next", "chosen", "off", "begun"]) func whatIsDecidedIsReadAsItIsWritten(_ what: String) async throws {
+        let here = try await Here(), one = PhotoRef(id: "1")
+        defer { here.done() }
+        nonisolated(unsafe) let list = try await PhotoList.open(for: here.vault, key: here.key)
+        func at(_ folder: String) -> PhotoTarget { PhotoTarget(space: here.place.space, folder: folder, open: false) }
+        try list.choose(BackupChoice(), at: at("a"))
+        try list.keepOlder([one], off: true, at: at("b"))
+        let other = try here.mirror(), space = here.place.space
+        #expect(other.exec("BEGIN IMMEDIATE") && other.exec("DELETE FROM photos_state WHERE name = 'goes to next'") && other.exec("UPDATE photos_state SET value = '\(space) b' WHERE name = 'goes to'"))
+        #expect(other.exec("UPDATE photos_state SET value = 'another' WHERE name = 'key'") && other.exec("INSERT INTO photos_waiting (upload_id, record) VALUES ('theirs', '{}')"))
+        // However slow this machine is.
+        _ = list.mirror.exec("PRAGMA busy_timeout = 60000")
+        let (next, third) = (at("c"), at("b"))
+        let writes = Task.detached {
+            switch what {
+            case "chosen next": try list.keepOlder([], off: false, at: next)
+            case "chosen": try list.choose(BackupChoice(), at: next)
+            case "off": try list.choose(nil)
+            default: try list.mirror.photosBegin(key: "another", gate: list.gate)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(other.exec("COMMIT"))
+        try await writes.value
+        if what == "off" { #expect(try list.choice(of: third) == 1 && list.choice(of: at("a")) == 0) }
+        else if what == "begun" { #expect(try list.mirror.photosWaiting().map(\.uploadId) == ["theirs"]) }
+        else { #expect(try list.older(at: third) == [one: true]) }
+    }
+
+    /*
      * A photo the person deleted for good in HushOS, and that is still on the phone, is said beside those that are backed up
      * and stays unsent, until it is gone from the phone too.
      */

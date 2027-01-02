@@ -118,12 +118,17 @@ final class Mirror: AccountDatabase {
     private func photoState(_ name: String) throws -> String? {
         try photos("SELECT value FROM photos_state WHERE name = ?", bind: [name]) { text($0, 0) }.first
     }
+    /* `body` with what is said there now. Within `keepingPhotos`, for whatever is decided by it: other connections write between two steps. */
+    private func holds(_ name: String, _ body: (String?) -> Bool) -> Bool {
+        checkedQuery("SELECT value FROM photos_state WHERE name = ?", bind: [name]) { text($0, 0) }.map { body($0.first) } ?? false
+    }
     private func says(_ name: String, _ value: String) -> Bool { run("INSERT OR REPLACE INTO photos_state (name, value) VALUES (?, ?)", bind: [name, value]) }
 
     /* `key`: what this phone's key makes of a word of its own; another, and no fingerprint here can be compared. */
     func photosBegin(key: String, gate: FamilyCopyGate) throws {
         guard try photoState("key") != key else { return }
-        try keepingPhotos(gate) { exec("UPDATE photos_sent SET print = NULL, owed = NULL") && exec("DELETE FROM photos_read") && exec("DELETE FROM photos_waiting") && exec("DELETE FROM photos_held") && exec("DELETE FROM photos_asked") && says("key", key) }
+        // Asked again in the same step: another connection may have begun by it since, and have rows of its own by now.
+        try keepingPhotos(gate) { holds("key") { $0 == key || exec("UPDATE photos_sent SET print = NULL, owed = NULL") && exec("DELETE FROM photos_read") && exec("DELETE FROM photos_waiting") && exec("DELETE FROM photos_held") && exec("DELETE FROM photos_asked") && says("key", key) } }
     }
 
     /*
@@ -132,7 +137,7 @@ final class Mirror: AccountDatabase {
      */
     func photosFollow(era: String, gate: FamilyCopyGate) throws {
         guard try photoState("era") != era else { return }
-        try keepingPhotos(gate) { exec("UPDATE photos_sent SET mark = NULL") && says("era", era) }
+        try keepingPhotos(gate) { holds("era") { $0 == era || exec("UPDATE photos_sent SET mark = NULL") && says("era", era) } }
     }
 
     private static let photoColumns = "photo, role, mark, print, blanked, hidden, node_id, version_id, asked_at, shared, lost, owed"
@@ -400,12 +405,12 @@ final class Mirror: AccountDatabase {
     func putPhotosChosen(_ value: String?, more: Bool = false, gate: FamilyCopyGate) throws {
         // Off: nothing that waits is finished any more, whatever is chosen next, a choice still on its way is over (`photosChoose`),
         // and the record has to hear of it. In one step, for the app may end right after it.
-        let place = try value == nil ? photoState("goes to") : nil
         try keepingPhotos(gate) {
             guard value == nil else { return says("chosen", value!) && (!more || looksAnew()) }
             // The list of a choice that is still on its way stays until the next one.
             return run("DELETE FROM photos_state WHERE name = 'chosen'", bind: []) && counts(Self.offs) && says("owes the record", "1")
-                && exec("UPDATE photos_waiting SET record = json_set(record, '$.left', json('true')) WHERE json_valid(record)") && (place.map(chosenAnew) ?? true)
+                && exec("UPDATE photos_waiting SET record = json_set(record, '$.left', json('true')) WHERE json_valid(record)")
+                && holds("goes to") { $0.map(chosenAnew) ?? true }
         }
     }
     /* The photos that were on the phone as backup was turned on (`PhotoList.older`). */
@@ -421,9 +426,9 @@ final class Mirror: AccountDatabase {
      * One that was to be the next before that never came to be.
      */
     func putPhotosOlder(_ all: [PhotoRef], off: Bool, at place: PhotoTarget, gate: FamilyCopyGate) throws {
-        let now = Self.named(place), last = try photoState("goes to"), next = try photoState(Self.next)
+        let now = Self.named(place)
         try keepingPhotos(gate) {
-            (next == nil || next == now || next == last || forgetsOlder(next!)) && says(Self.next, now) && run("DELETE FROM photos_state WHERE name = ?", bind: [Self.along]) && run("DELETE FROM photos_older WHERE space = ? AND folder = ?", bind: [place.space, place.folder])
+            forgetsNext(but: now) && says(Self.next, now) && run("DELETE FROM photos_state WHERE name = ?", bind: [Self.along]) && run("DELETE FROM photos_older WHERE space = ? AND folder = ?", bind: [place.space, place.folder])
                 && all.allSatisfy { run("INSERT OR REPLACE INTO photos_older (space, folder, photo, role, off) VALUES (?, ?, ?, ?, ?)", bind: Self.one($0, place) + [off ? 1 : 0]) }
                 && says(Self.olderAt(place), "1")
         }
@@ -434,6 +439,10 @@ final class Mirror: AccountDatabase {
     private static let next = "goes to next"
     /* What that is about went along already with where the record was moved to. */
     private static let along = "goes to next along"
+    /* What was to be the next place and never came to be, unless it is this one, or backup goes there now. Read in the step that writes. */
+    private func forgetsNext(but now: String) -> Bool {
+        holds("goes to") { last in holds(Self.next) { next in next == nil || next == now || next == last || forgetsOlder(next!) } }
+    }
     private func forgetsOlder(_ place: String) -> Bool {
         run("DELETE FROM photos_older WHERE space || ' ' || folder = ?", bind: [place]) && run("DELETE FROM photos_state WHERE name = ?", bind: ["older \(place)"])
     }
@@ -483,12 +492,12 @@ final class Mirror: AccountDatabase {
      * `photosOffs` said as she made it. False, and nothing is changed, where backup was turned off since: that came after.
      */
     func photosChoose(_ value: String, at place: PhotoTarget, offs: Int? = nil, gate: FamilyCopyGate) throws -> Bool {
-        let now = Self.named(place), last = try photoState("goes to"), next = try photoState(Self.next)
+        let now = Self.named(place)
         var stands = true
         try keepingPhotos(gate) {
             guard let its = checkedQuery("SELECT CAST(value AS INTEGER) FROM photos_state WHERE name = ?", bind: [Self.offs], row: { Int(sqlite3_column_int64($0, 0)) }) else { return false }
             stands = offs == nil || offs == its.first ?? 0
-            return !stands || (next == nil || next == now || next == last || forgetsOlder(next!)) && says("goes to", now) && says("chosen", value) && run("DELETE FROM photos_state WHERE name IN (?, 'owes the record')", bind: [Self.next])
+            return !stands || forgetsNext(but: now) && says("goes to", now) && says("chosen", value) && run("DELETE FROM photos_state WHERE name IN (?, 'owes the record')", bind: [Self.next])
         }
         return stands
     }
