@@ -1,0 +1,51 @@
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_03be483ad38da9 423,426
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_2345609fb64a2e 86-87,171-172,576,661,665,667-674,687-688,694,701,713,715-716,719,725-731,855-856,863,911,914-916,1482
+apps/ios/App/Transfers/Transfers.swift
+  s_4677cab5ae2f49::t_f15f16a0091e23 70-71,124,196
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_5391a20e2ab805 296-297,367-368,377,680,770
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyUploads.swift
+  s_4677cab5ae2f49::t_b9bc082098d766 96-97,143-144,146,155,183,188-191
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/MakingRoom.swift
+  s_4677cab5ae2f49::t_96d4d21fe2b0fb 1-63
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Resumable.swift
+  s_4677cab5ae2f49::t_964931d4dd5db9 58-59,89
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveRuns.swift
+  s_4677cab5ae2f49::t_29b819e31cc469 1230-1231
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveTargets.swift
+  s_4677cab5ae2f49::t_9dce5c3f51e996 131
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Epochs.swift
+  s_4677cab5ae2f49::t_37846c9954c7c5 18-24
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Families.swift
+  s_4677cab5ae2f49::t_13c3a58b12c41c 487
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_4ea11951006da1 558-578,580-596,598,622-629,631-636,644-645,669,677-682,1136,1141-1143,1261-1263,1302-1306,1783-1784,1787-1788,1801,1803,1812,1832-1840,1844,1852-1853,1860,1871,1877,1891,1895-1896,1933
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_db89e096cb8641 104-107,745-746
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/VersionCasesTests.swift
+  s_4677cab5ae2f49::t_1790cd243fa12e 17-28
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyQueueTests.swift
+  s_4677cab5ae2f49::t_7bfbbabb9ec76e 554-618
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/MakingRoomTests.swift
+  s_4677cab5ae2f49::t_3665de960f0c02 1-165
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/KeyChangeElsewhereTests.swift
+  s_4677cab5ae2f49::t_f59800dd125979 63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f910bcfb09849a23f8638174ddf618f8f38ec734",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
