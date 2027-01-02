@@ -789,7 +789,7 @@ extension OnFakeDrive {
         }
 
         /* The photo held as a share's row before its folder is proven a family's (a share mount's), content served. */
-        private func photoAsShare(_ family: FamilyFixture, _ server: FamilyServer, _ vault: Vault) async throws -> Opened {
+        func photoAsShare(_ family: FamilyFixture, _ server: FamilyServer, _ vault: Vault) async throws -> Opened {
             server.put(family.photo)
             server.objects[try #require(family.photo.currentVersion).id] = family.photoObject
             try await vault.admitShare(share(into: family.workspaceId, family.photo))

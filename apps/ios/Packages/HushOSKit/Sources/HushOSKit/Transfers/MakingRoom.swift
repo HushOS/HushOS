@@ -41,6 +41,32 @@ public struct RoomWait: Sendable {
     }
 }
 
+/* One wait's pauses, which Cancel ends at once, and every later one of it. */
+public final class RoomPause: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ended = false
+    private var resting: Task<Void, any Error>?
+
+    public init() {}
+
+    public func rest(_ seconds: TimeInterval) async throws {
+        let task = Task { try await Task.sleep(for: .seconds(seconds)) }
+        let over = lock.withLock { () -> Bool in
+            resting = task
+            return ended
+        }
+        if over { task.cancel() }
+        try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    public func end() {
+        lock.withLock { () -> Task<Void, any Error>? in
+            ended = true
+            return resting
+        }?.cancel()
+    }
+}
+
 /*
  * A key number asked for an upload or a copy the server then had no room for. Nothing took it, so the next ask for the same thing
  * takes it again, and a long wait doesn't use one up a minute. Only for the folder it was drawn for, as it was: once a key change

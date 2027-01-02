@@ -291,6 +291,8 @@ struct FaultyDrive: SaveRunWriter {
     }
     func refreshFolder(_ folder: Opened) async throws -> Opened { folder }
     func keyChangePause(_ workspaceId: String, attempt: Int) async throws {}
+    func roomPause(_ seconds: TimeInterval) async throws {}
+    func waitsForRoom(_ name: String, _ waits: Bool) async {}
     func abortUpload(_ uploadId: String, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async -> DriveAPI.AbortFate {
         guard stillOn() else { return .unknown }
         return (try? await call(.abort, { world.abort(uploadId) }, refused: { .denied })) ?? .unknown

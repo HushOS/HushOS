@@ -143,6 +143,10 @@ actor FakeWriter: SaveRunWriter {
         said.append(attributes)
         sessions.append(editSession)
         folderEpochs.append(folder.node.keyEpoch)
+        if full > 0 {
+            full -= 1
+            throw MakingRoom(status: 503, body: ["code": "unavailable", "data": ["retryInSeconds": 5]])!
+        }
         let nodeId = replacing?.id ?? "node-\(n)"
         open.insert("up-\(n)")
         await beginning?()
@@ -257,6 +261,18 @@ actor FakeWriter: SaveRunWriter {
         return live.contains(id) || trashed.contains(id) ? .items(items[id] ?? 0) : nil
     }
     func keyChangePause(_ workspaceId: String, attempt: Int) async throws {}
+    /* How often the server has no room as an upload begins; what runs in each part of the pause, and what was told of it. */
+    var full = 0
+    func set(full: Int) { self.full = full }
+    var resting: (@Sendable () async throws -> Void)?
+    func set(resting: @escaping @Sendable () async throws -> Void) { self.resting = resting }
+    var rested: TimeInterval = 0
+    var waits: [String] = []
+    func roomPause(_ seconds: TimeInterval) async throws {
+        rested += seconds
+        try await resting?()
+    }
+    func waitsForRoom(_ name: String, _ waits: Bool) async { self.waits.append("\(name) \(waits)") }
     func abortUpload(_ uploadId: String, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async -> DriveAPI.AbortFate {
         // Asked before it is sent, as the vault does before every try.
         guard stillOn() else { return .unknown }
@@ -1862,6 +1878,30 @@ let own = SaveSources.ownWriting
         await writer.set(listedWorkspace: "ws-other")
         let stopped = await #expect(throws: SaveRunStopped.self) { _ = try await run.folder("Out", sources: own) }
         #expect(stopped?.reason == .failed)
+    }
+
+    /*
+     * The server makes room, twice, and gives no answer to one of the looks after. Fails if the save is given up, goes twice or under
+     * the key from before, or if nobody is told that it waits and that it went on.
+     */
+    @Test func aSaveGoesOnceThereIsRoom() async throws {
+        let writer = FakeWriter()
+        await writer.set(full: 2)
+        await writer.refreshAnswer { throw DriveAPIError.transport("The network connection was lost.") }
+        let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: journal())
+        let landed = try await run.file(Data([1]), name: "a", mime: nil, sources: own)
+        #expect(await writer.live == [landed.id] && writer.folderEpochs == [1, 2, 3])
+        #expect(await writer.rested == 15 && writer.waits == ["a true", "a false", "a true", "a false", "a true", "a false"])
+    }
+
+    /* Fails if Cancel, or a sign-out, is only heard once there is room, or if the file goes all the same. */
+    @Test(arguments: [true, false]) func aWaitingSaveCanBeStopped(signedOut: Bool) async throws {
+        let writer = FakeWriter(), session = SaveRunJournal.Epoch()
+        await writer.set(full: 1)
+        let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: journal(session))
+        await writer.set(resting: { if signedOut { session.end() } else { _ = await run.cancel() } })
+        await #expect(throws: SaveRunStopped.self) { _ = try await run.file(Data([1]), name: "a", mime: nil, sources: own) }
+        #expect(await writer.live.isEmpty && writer.uploads.count == 1 && writer.rested <= 2 && writer.waits == ["a true", "a false"])
     }
 
     /* A key change's pause cut short (the task cancelled) stops the run and removes what it made, as any failure does. */

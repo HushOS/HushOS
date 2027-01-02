@@ -70,7 +70,7 @@ struct TransferRowModel: Identifiable, Equatable {
     /* Waiting while the server makes room for it (MakingRoom). */
     var makingRoom = false
     var canRetry = false
-    /* Only background transfers can be stopped; this session's run to the end. */
+    /* Background transfers can be stopped; this session's run to the end, but for one that waits for room. */
     var cancellable = false
     var queuedId: UUID?
     var foregroundId: UUID?
@@ -139,7 +139,9 @@ struct TransferRowModel: Identifiable, Equatable {
                 noRoom: item.noRoom,
                 needs: item.noRoom ? item.size.map { Thumbnails.room(for: $0, name: item.name, mime: nil) } : nil,
                 folder: item.folder,
+                makingRoom: item.makingRoom,
                 canRetry: item.canRetry,
+                cancellable: item.cancellable,
                 foregroundId: item.id
             )
         }

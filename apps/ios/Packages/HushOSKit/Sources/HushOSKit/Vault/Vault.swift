@@ -493,6 +493,8 @@ public actor Vault {
     var afterListingPage: (@Sendable () async -> Void)?
     /* The family's sync, for the forms family records are signed again with (weak: it holds this vault). */
     weak var familyJudge: (any FamilyJudge)?
+    /* Told when a save begins to wait for room, and when it goes on (`showRoomWaits`). */
+    var roomWaits: (@Sendable (String, Bool) -> Void)?
 
     /*
      * The session of the account this vault was made in (CopySession), taken once, here: every

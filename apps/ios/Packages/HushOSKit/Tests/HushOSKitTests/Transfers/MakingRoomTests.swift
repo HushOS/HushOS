@@ -163,3 +163,98 @@ extension OnFakeDrive {
     }
 }
 }
+
+extension OnFakeDrive {
+/* A file on its way into another drive, which is readable on this phone for as long as it waits. */
+@Suite(.serialized) struct MakingRoomAcrossTests {
+    private static let full: (Int, [String: Any]) = (503, ["code": "unavailable", "message": "HushOS is making room.", "data": ["retryInSeconds": 60]])
+
+    /* The readable files of a copy or a move that are on the phone. */
+    private static func readable() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: AppGroup.temporary.path)) ?? []).filter { $0.hasPrefix("move-") || $0.hasPrefix("copy-") }
+    }
+
+    /* Every read of the photo's content. */
+    private static func reads(_ family: FamilyFixture, _ server: FamilyServer) throws -> HookLog<String> {
+        let reads = HookLog<String>(), content = "/" + (try #require(family.photo.currentVersion).id)
+        server.lock.withLock { server.everything = { method, path in
+            if method == "GET", path == content { reads.add(path) }
+            return nil
+        } }
+        return reads
+    }
+
+    /* Fails if the photo is fetched again for every look, moved twice, or is still where it was. */
+    @Test func aMoveGoesOnceThereIsRoom() async throws {
+        try await DamagedItemTests().docs { family, server, vault in
+            let reads = try Self.reads(family, server), before = HookLog<Int>()
+            server.beginAnswers = [Self.full, Self.full]
+            let moved = try await vault.relocate(family.photo.id, to: family.personalRoot.id, room: RoomWait(rest: { _ in before.add(reads.all.count) }))
+            #expect(moved.across && moved.item?.name == "Beach.jpg" && server.allBegins.count == 1 && server.node(family.photo.id) == nil)
+            #expect(before.all.count == 2 && before.all[0] > 0 && reads.all.count == before.all[0])
+            #expect(Self.readable().isEmpty)
+        }
+    }
+
+    enum Meanwhile: CaseIterable { case changed, trashed, signedOut, givenUp }
+
+    /*
+     * What happened while it waited. Fails if the photo goes from where it was all the same, if a sign-out or a Cancel is only heard
+     * minutes later (the test runs out of time), or if the readable file stays.
+     */
+    @Test(.timeLimit(.minutes(1)), arguments: Meanwhile.allCases) func aWaitingMoveLeavesThePhoto(_ meanwhile: Meanwhile) async throws {
+        try await DamagedItemTests().docs { family, server, vault in
+            server.beginAnswers = [Self.full]
+            let pause = RoomPause(), had = HookLog<Int>(), photo = try #require(server.node(family.photo.id))
+            await #expect(throws: (any Error).self) {
+                _ = try await vault.relocate(family.photo.id, to: family.personalRoot.id, room: RoomWait(rest: { _ in
+                    had.add(Self.readable().count)
+                    switch meanwhile {
+                    case .changed: return server.put(photo.with())
+                    case .trashed: return server.put(photo.with(trashedAt: .some("2027-01-02T10:00:00.000Z")))
+                    case .signedOut: vault.close()
+                    case .givenUp: pause.end()
+                    }
+                    try await pause.rest(600)
+                }))
+            }
+            #expect(had.all == [1] && Self.readable().isEmpty)
+            #expect(server.allBegins.isEmpty && server.node(family.photo.id) != nil)
+        }
+    }
+
+    /* Nobody waits. Fails if the walk goes on through the rest of the folder, or if it is said that a file was damaged. */
+    @Test func aFolderThatNobodyWaitsForSaysWhy() async throws {
+        try await DamagedItemTests().docs { family, server, vault in
+            server.beginAnswers = [Self.full]
+            await #expect(throws: MakingRoom.self) { _ = try await vault.relocate(family.docs.id, to: family.personalRoot.id) }
+            #expect(server.node(family.photo.id) != nil && server.node(family.docs.id)?.trashedAt == nil)
+        }
+    }
+
+    /*
+     * A file somebody shared, copied into one's own. Fails if it is given up, fetched again for the second look, or copied twice; or if it
+     * still goes once its folder is proven a family's in the wait.
+     */
+    @Test(arguments: [false, true]) func aCopyFromAShareGoesOnceThereIsRoom(proven: Bool) async throws {
+        let family = try FamilyFixture()
+        let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+        let phone = try await family.phone(server)
+        defer { phone.done() }
+        let (vault, sync, summary) = (phone.vault, phone.sync, family.summary)
+        let photo = try await FamilyWriteTests().photoAsShare(family, server, vault)
+        _ = try await vault.children(of: family.personalRoot.id)
+        let reads = try Self.reads(family, server), before = HookLog<Int>()
+        server.beginAnswers = [Self.full]
+        func copy() async throws {
+            _ = try await vault.copyAcross(photo.id, to: family.personalRoot.id, room: RoomWait(rest: { _ in
+                before.add(reads.all.count)
+                if proven { _ = await sync.sync(summary) }
+            }))
+        }
+        if proven { await #expect(throws: (any Error).self) { try await copy() } } else { try await copy() }
+        #expect(before.all.count == 1 && before.all[0] > 0 && reads.all.count == before.all[0])
+        #expect(server.allBegins.count == (proven ? 0 : 1) && Self.readable().isEmpty)
+    }
+}
+}

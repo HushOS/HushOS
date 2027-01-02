@@ -862,7 +862,7 @@ extension OnFakeDrive {
     }
 
     /* The family's Docs with the photo in it, as the server has them, and a phone that has listed both. */
-    private func docs(_ body: (FamilyFixture, FamilyServer, Vault) async throws -> Void) async throws {
+    func docs(_ body: (FamilyFixture, FamilyServer, Vault) async throws -> Void) async throws {
         let family = try FamilyFixture()
         let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
         let wrapped = try nodeWrap(ctx: NodeKeyContext(workspaceId: family.workspaceId, nodeId: family.photo.id, parentId: family.docs.id, parentKeyEpoch: 2, keyEpoch: 3),

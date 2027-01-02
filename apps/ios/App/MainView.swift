@@ -128,7 +128,7 @@ struct MainView: View {
                         },
                         cancel: { targets in
                             for row in targets {
-                                if let id = row.queuedId { await BackgroundTransfers.shared.cancel(id) }
+                                if let id = row.queuedId { await BackgroundTransfers.shared.cancel(id) } else if let id = row.foregroundId { store.stopWaiting(id) }
                                 for id in row.queuedIds { await BackgroundTransfers.shared.cancel(id) }
                             }
                         },

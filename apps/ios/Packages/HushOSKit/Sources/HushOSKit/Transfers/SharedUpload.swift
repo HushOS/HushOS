@@ -144,16 +144,19 @@ extension Vault {
      * Sends one, for the first time or again: into the very folder it was picked for, in its own drive (`drive`; nil where that
      * couldn't be told), over the file it was to replace while that is still in this folder at the version the person saw. Its
      * file goes the moment it is there: a Live Photo's picture before its video lands, or a stop between the two sends it twice.
+     * `room`: who waits while the server makes room; the folder and the file it goes over are looked up anew after each pause.
      */
     public func uploadKept(_ file: URL, name: String, mime: String?, in folderId: String, of drive: String?, over replaced: SharedUpload.Replaced?,
-                           thumbnail: Data? = nil, half: PhotoHalf? = nil, progress: @Sendable (Double) -> Void = { _ in }, ready: LivePhoto.Ready? = nil) async throws {
-        let (folder, replacing) = try await reopen(folderId, in: drive, over: replaced)
+                           thumbnail: Data? = nil, half: PhotoHalf? = nil, room: RoomWait? = nil, progress: @Sendable (Double) -> Void = { _ in }, ready: LivePhoto.Ready? = nil) async throws {
         do {
-            _ = try await upload(source: .file(file), name: name, mime: mime, in: folderId, replacing: replacing, thumbnail: thumbnail, signing: (.own, .own),
-                                 attributes: [:], half: half, moveOf: nil, ready: {
-                try await ready?()
-                try SharedUpload.asking(file)
-            }, progress: progress, held: folder)
+            try await onceRoom(room, into: folderId, of: drive) {
+                let (folder, replacing) = try await reopen(folderId, in: drive, over: replaced)
+                _ = try await upload(source: .file(file), name: name, mime: mime, in: folderId, replacing: replacing, thumbnail: thumbnail, signing: (.own, .own),
+                                     attributes: [:], half: half, moveOf: nil, ready: {
+                    try await ready?()
+                    try SharedUpload.asking(file)
+                }, progress: progress, held: folder)
+            }
         } catch is UploadLanded {
             // On the server; only its row couldn't be looked up. Done, never a failure offering to send it again.
         }

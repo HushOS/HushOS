@@ -540,6 +540,10 @@ public protocol SaveRunWriter: Sendable {
     func refreshFolder(_ folder: Opened) async throws -> Opened
     /* One pause while an upload waits out a family folder's key change (KeyChangeWait). */
     func keyChangePause(_ workspaceId: String, attempt: Int) async throws
+    /* A short part of the pause while the server makes room (MakingRoom): a stop of the run is seen between two. */
+    func roomPause(_ seconds: TimeInterval) async throws
+    /* A save called `name` waits for that, from now on or no more. */
+    func waitsForRoom(_ name: String, _ waits: Bool) async
     /*
      * Never `finishing`: an upload still completing is asked about again, then `unknown` (it may land yet). Each item's
      * fate; trash and purge throw only when a request as a whole got no answer. The session (`stillOn`, required: there
@@ -1721,13 +1725,32 @@ public actor SaveRun {
         }
     }
 
+    private func waitOut(_ full: MakingRoom, _ name: String) async throws {
+        await writer.waitsForRoom(name, true)
+        do {
+            var left = full.wait
+            while left > 0 {
+                if let stopping { throw await stopping.value }
+                if let stopped { throw stopped }
+                // Signed out: nothing more is asked for that account.
+                guard state.journal.live else { throw CancellationError() }
+                try await writer.roomPause(min(left, 2))
+                left -= 2
+            }
+        } catch {
+            await writer.waitsForRoom(name, false)
+            throw await failed(error)
+        }
+        await writer.waitsForRoom(name, false)
+    }
+
     /*
-     * After a pause for a key change: the folder and the chain above it as the server holds them now, and the
+     * After a pause for a key change, or for room: the folder and the chain above it as the server holds them now, and the
      * file replaced. A refresh the key change still holds up pauses again (until KeyChangeWait.giveUp); a file
-     * gone is `stale`; anything else stops the run.
+     * gone is `stale`; anything else stops the run. `waited`: for room, maybe for hours, so no answer just now is asked for again.
      */
     private func refreshed(_ folder: Opened, replacing: Opened?, since: inout Date?,
-                           attempt: inout Int) async throws -> (folder: Opened, replacing: Opened?) {
+                           attempt: inout Int, waited: (MakingRoom, String)? = nil) async throws -> (folder: Opened, replacing: Opened?) {
         while true {
             do {
                 let folderNow = try await writer.refreshFolder(folder)
@@ -1748,7 +1771,13 @@ public actor SaveRun {
                 if now().timeIntervalSince(start) >= KeyChangeWait.giveUp { throw await stop(.failed, KeyChangeWait.gaveUp) }
                 attempt += 1
                 try await waitOut(folder.node.workspaceId, attempt)
+            } catch let stopped as SaveRunStopped {
+                throw stopped
             } catch {
+                if let (full, name) = waited, !(error is SessionOver), Resumable.retryable(error) {
+                    try await waitOut(full, name)
+                    continue
+                }
                 if let stopping { throw await stopping.value }
                 throw await stop(.failed, SaveRuns.reason(error))
             }
@@ -1833,9 +1862,16 @@ public actor SaveRun {
         var session = editSession
         var folderNow = folder
         var since: Date?
+        // The server had no room for it yet: nothing was begun, and it goes once there is, however long that takes.
+        var full: MakingRoom?
         var attempt = 0
         var rekeys = 0
         while true {
+            if let full {
+                try await waitOut(full, name)
+                (folderNow, replacing) = try await refreshed(folderNow, replacing: replacing, since: &since, attempt: &attempt, waited: (full, name))
+            }
+            full = nil
             let begun = BegunBox()
             let state = self.state
             let version = replacing != nil
@@ -1899,6 +1935,8 @@ public actor SaveRun {
                 throw stale
             } catch let stopped as SaveRunStopped {
                 throw stopped
+            } catch let room as MakingRoom {
+                full = room
             } catch {
                 if let stopping { throw await stopping.value }
                 let rekeyed = error is SaveRekeyed
@@ -2164,6 +2202,13 @@ extension Vault: SaveRunWriter {
         try await Task.sleep(for: .seconds(KeyChangeWait.delay(attempt)))
         await familyJudge?.recheck(workspaceId)
     }
+
+    public func roomPause(_ seconds: TimeInterval) async throws { try await api.calls.resting { try await Task.sleep(for: .seconds(seconds)) } }
+
+    public func waitsForRoom(_ name: String, _ waits: Bool) async { roomWaits?(name, waits) }
+
+    /* Who shows that a save waits for room, with its name: a screen only says Saving. */
+    public func showRoomWaits(_ shown: @escaping @Sendable (String, Bool) -> Void) { roomWaits = shown }
 
     /*
      * An upload still finishing is asked about again for about ten seconds, then `unknown`, never finished:
