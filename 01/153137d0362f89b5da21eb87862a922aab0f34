@@ -1,0 +1,137 @@
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_7e54b2eb79c618 499,520-521
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_8a879a0e127690 461,475,489-490,492,495,565,573-579,595
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_e3106fae23ef1a 121,3807-3810,3813,3815-3827,3831-3832,3835-3874,3878,3884,3886-3888
+apps/ios/App/Drive/RecentsView.swift
+  s_4677cab5ae2f49::t_5382ca6ec8b4e1 421-422,434-435,445-455,457,463,478,491,587-589,591,671-672,674,676-678,682,707
+apps/ios/App/Sharing/Arrivals.swift
+  s_4677cab5ae2f49::t_243aec31c80ed4 312-314
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_c7348b29be6ba5 739-741
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveModels.swift
+  s_4677cab5ae2f49::t_f4c82318fa40fb 315,321,330,332-333,335,344-346
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/EarlierVersions.swift
+  s_4677cab5ae2f49::t_2f7bb8586f56fa 21,41,78
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/RestoredMarks.swift
+  s_4677cab5ae2f49::t_eb6ee17d5c0f91 67-74
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/TrashPlace.swift
+  s_4677cab5ae2f49::t_35fdc6eb187d0c 97-98,104-105,107-113,233-252,254,291-292,294-317,319-325,379-381,386-388,397-404
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_27fe6cd6cfa421 862-863,867,871-873
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_4677cab5ae2f49::t_cf57d4a69e30d3 1188-1189,1195-1200,1204-1208,1215-1241
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/TrashPlaceTests.swift
+  s_4677cab5ae2f49::t_63925d155abd41 142,154-155,162-190,196-197,226-227,232,238-239,243,245-252,254-258,262-263,265-275,277-278,280-291,294-297,302-303,308,313
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/VersionCasesTests.swift
+  s_4677cab5ae2f49::t_e9990081e87316 29
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyTrashTests.swift
+  s_4677cab5ae2f49::t_862ddbee1f2c8b 295
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/KeptTests.swift
+  s_4677cab5ae2f49::t_a4a03ac0bb7701 1187-1189
+apps/web/src/components/drive/trash-view.test.tsx
+  s_4677cab5ae2f49::t_2f6335b02bc675 326-367,450-451
+apps/web/src/components/drive/trash-view.tsx
+  s_4677cab5ae2f49::t_b9145f81ebe3ba 53-58,71,264-265,690,717-723,726-731,770-774,1014
+apps/web/src/lib/api/web-writes.db.test.ts
+  s_4677cab5ae2f49::t_d13ab83e9b6a2d 1-417
+apps/web/src/lib/drive/drive-api.test.ts
+  s_4677cab5ae2f49::t_122cba4dead003 137,224-225,230,233
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_8c8a78e8ea1746 8,12,135-137,144-149,160-162,166,198-199,208-219,287,291,316-321,423,429,528-536
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_e03a51af092502 33,98-102
+apps/web/src/lib/drive/runs/save-runs.ts
+  s_4677cab5ae2f49::t_5f52530fea866f 148,156
+apps/web/src/lib/drive/save-copy.test.ts
+  s_4677cab5ae2f49::t_d12ea45a2722e5 400,404
+apps/web/src/lib/drive/save-copy.ts
+  s_4677cab5ae2f49::t_73c5ac777d5481 220
+apps/web/src/lib/drive/taking-in.test.ts
+  s_4677cab5ae2f49::t_625553890e5a9f 40-41,111,271-281
+apps/web/src/lib/drive/taking-in.ts
+  s_4677cab5ae2f49::t_1c2fc797b19e6d 356-357
+apps/web/src/lib/drive/trash-place.ts
+  s_4677cab5ae2f49::t_0faee9a48e8ef7 430-431,433,437,447-450
+apps/web/src/lib/drive/waiting-loss.ts
+  s_4677cab5ae2f49::t_8623f675c2704e 2,5,8,75-104
+apps/web/src/lib/families/db-testkit.ts
+  s_4677cab5ae2f49::t_94b2514914dbdb 7,17-18,148-154,160-161,185-186,199-202,282-283,287,297-302,309-310
+apps/web/src/lib/families/upgrade.db.test.ts
+  s_4677cab5ae2f49::t_7b953231992010 9-15,19,83-106,928
+apps/web/src/lib/groups/worker-testkit.ts
+  s_4677cab5ae2f49::t_1f15fa5977aecf 120-121
+docs/drive-design.md
+  s_4677cab5ae2f49::t_52ac13b72f7ff0 974
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_3a90c35df81dfc 107,704,996
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_baa18166950665 387
+packages/crypto/src/drive/own-signatures.ts
+  s_4677cab5ae2f49::t_99ecf834f56455 1-195
+packages/crypto/src/drive/signed-records.ts
+  s_4677cab5ae2f49::t_5e6cfae1f0549c 114
+packages/crypto/src/groups/roster-calls-testkit.ts
+  s_4677cab5ae2f49::t_4e6d8e92b5f3af 4-5,293-298
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_bca99f48a1cad8 71,338-339,358,1321-1322,2844,2858-2860,2865,2867-2876,2992,3026,4424
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_b6db926edd7e91 7954-7978
+packages/crypto/src/session.identity-v3.test.ts
+  s_4677cab5ae2f49::t_b766de1e2cd101 587,602,604,609-611,613-615
+packages/crypto/src/session.own-signatures.test.ts
+  s_4677cab5ae2f49::t_80f401fd804434 1-264
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_b446ad62312630 233,799-805,1469-1470,1698-1699,1837-1838,1840-1844,1846-1848,1850-1853,2616,3195-3201,4532-4535
+packages/db/src/drive.purge.test.ts
+  s_4677cab5ae2f49::t_535901387fd55c 5,13,17,27,31-33,647-755
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_5b9dc5090589d0 32,37,5952,5982-5985,6496-6497,6509
+packages/db/src/waiting.ts
+  s_4677cab5ae2f49::t_c9fbe9346467df 96-119
+packages/drive/package.json
+  s_4677cab5ae2f49::t_cda9037f0a60d3 23
+packages/drive/src/add-links-client.test.ts
+  s_4677cab5ae2f49::t_74e4f1527b06ff 13-14,149-150,152-153,160-164,169,197,226-240,301-319,579
+packages/drive/src/add-links-client.ts
+  s_4677cab5ae2f49::t_97af2b3c9721a6 19,24,60,102-104,543,574-580,604,610,614-619,627,637-639,643-647,771
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_cd74a339941b2c 1018-1019,1702-1705,1733,1758,1764,1828,1843,1862,1929-1934,1958-1959,2207-2210,2213,2215-2216
+packages/drive/src/client.halves.test.ts
+  s_4677cab5ae2f49::t_fc3d845fbdb223 12,72,93-123
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_b55375e5b68505 141,1308-1309,3572-3576,4276-4277,4337-4339,4350,4354,5284-5288,5422-5423,5695,5710
+packages/drive/src/save-runs.test.ts
+  s_4677cab5ae2f49::t_dc0c18f03b93f0 2186-2187,2204-2205,2216-2226,2990-3002,3020-3021,3597-3598
+packages/drive/src/save-runs.ts
+  s_4677cab5ae2f49::t_ef726b42a8fc6e 489,496,1396,1398-1401,1416-1417
+packages/drive/src/signed-writes.test.ts
+  s_4677cab5ae2f49::t_6187b1754e4154 1-341
+packages/drive/src/signed-writes.ts
+  s_4677cab5ae2f49::t_1f693f91767b54 1-192
+packages/drive/src/transfers.test.ts
+  s_4677cab5ae2f49::t_53541e85e776c2 10,12,488-508
+packages/drive/src/transfers.ts
+  s_4677cab5ae2f49::t_8f916e5df8aa2d 1855-1860,2597,2599-2605,2984,3215
+packages/drive/src/write-gate.ts
+  s_4677cab5ae2f49::t_c1249c91a513af 320-336,387-388,445-446,474-500
+packages/drive/test/version-two.ts
+  s_4677cab5ae2f49::t_27b2557a24511d 36-37,59-60,75-78,88-95,98,445-450,459,478-489
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "01153137d0362f89b5da21eb87862a922aab0f34",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
