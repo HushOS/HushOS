@@ -1,5 +1,6 @@
 package com.hushos.app.ui.sharing
 
+import com.hushos.app.data.vault.ChangesShown
 import com.hushos.app.ui.Button
 import com.hushos.app.ui.drive.leaving
 import androidx.compose.runtime.retain.retain
@@ -80,6 +81,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -310,6 +312,9 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     var held by retain { mutableStateOf<ImageClean.Cleaned?>(null) }
     var cleaning by remember { mutableStateOf(false) }
     var replacing by retain { mutableStateOf<ReplaceAct?>(null) }
+    // The file's changes, read once as that question opens and kept past a rotation and its answer: a version since then is none it
+    // told of. Null until they are, and nothing is replaced then.
+    var askedAt by retain { mutableStateOf<ChangesShown?>(null) }
     var making by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val plan = ImageClean.plan(item)
@@ -324,6 +329,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     val offered = plan?.let { cleanIn(placeOf(model, state, item), it, allTheirs(item)) }
     // The version this sheet opened for this item: what a replacement saves on top of, never one a refresh brought in.
     val openedVersion = rememberSaveable(target.id) { item.node.currentVersion?.id ?: "" }.ifEmpty { null }
+    fun askToReplace(act: ReplaceAct) { askedAt = null; replacing = act }
     // One share or link at a time: every way in waits for the one under way.
     val busy = pending != null || making || cleaning
     /* The option as it stands, judged by the file as it is this moment, never as the sheet last drew it. */
@@ -385,7 +391,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         val cleaned = replaced ?: run {
             val startedFrom = openedVersion ?: throw ImageConvertRefused("This file has no content yet.")
             cleaning = true
-            try { model.cleanForSharing(source, mode, startedFrom).getOrThrow() } finally { cleaning = false }
+            try { model.cleanForSharing(source, mode, startedFrom, askedAt).getOrThrow() } finally { cleaning = false }
         }
         grant(cleaned.item, cleaned)
         // Done once: the next share from this sheet is of the item as it is now, unless asked again.
@@ -422,7 +428,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         if (busy) return
         if (replaced == null && choice == ImageClean.Choice.OFF) held?.let { return share(pin, asRole, ImageClean.Choice.REPLACE, replaced = it) }
         if (replaced == null) cantClean(choice)?.let { error = it; return }
-        if (choice == ImageClean.Choice.REPLACE && !confirmed && replaced == null) { replacing = ReplaceAct.Share(pin, asRole); return }
+        if (choice == ImageClean.Choice.REPLACE && !confirmed && replaced == null) { askToReplace(ReplaceAct.Share(pin, asRole)); return }
         pending = "share"; error = null
         val source = model.item(target.id) ?: target
         val typed = query
@@ -455,7 +461,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     fun newLink(choice: ImageClean.Choice, confirmed: Boolean = false, password: String? = null, expiresAt: Instant? = null) {
         if (busy) return
         cantClean(choice)?.let { model.notifyUntilRead(it); return }
-        if (choice == ImageClean.Choice.REPLACE && !confirmed) { replacing = ReplaceAct.Link; return }
+        if (choice == ImageClean.Choice.REPLACE && !confirmed) { askToReplace(ReplaceAct.Link); return }
         making = true; error = null
         val source = model.item(target.id) ?: target
         val replaced = if (choice == ImageClean.Choice.OFF) held else null
@@ -494,7 +500,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         if (busy) return
         if (replaced == null && choice == ImageClean.Choice.OFF) held?.let { return shareWithNew(email, asRole, ImageClean.Choice.REPLACE, replaced = it, account = account) }
         if (replaced == null) cantClean(choice)?.let { error = it; return }
-        if (choice == ImageClean.Choice.REPLACE && !confirmed && replaced == null) { replacing = ReplaceAct.New(email, asRole, account); return }
+        if (choice == ImageClean.Choice.REPLACE && !confirmed && replaced == null) { askToReplace(ReplaceAct.New(email, asRole, account)); return }
         pending = "share"; error = null
         val source = model.item(target.id) ?: target
         val typed = query
@@ -675,24 +681,50 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         // Who could already have opened or kept the original: the family itself in a family folder, then everyone with a share
         // or link on the item or a folder above it, its place and each of them read now, when asked, never as the sheet or this
         // phone last saw them. Replace and delete waits for the answer; what couldn't be read is said, never taken for nobody.
-        var checking by remember(act, item.id) { mutableStateOf(true) }
-        var path by remember(act, item.id) { mutableStateOf<FamilyPath?>(null) }
-        LaunchedEffect(act, item.id) { path = model.whoHasNow(item); checking = false }
+        // Asked again (Try again), it is another question, with answers of its own.
+        var opening by remember(act, item.id) { mutableIntStateOf(0) }
+        var checking by remember(act, item.id, opening) { mutableStateOf(true) }
+        var uncounted by remember(act, item.id, opening) { mutableStateOf(false) }
+        var path by remember(act, item.id, opening) { mutableStateOf<FamilyPath?>(null) }
+        LaunchedEffect(act, item.id, opening) {
+            if (askedAt == null) {
+                val counted = model.asksToReplace(item)
+                val refused = counted.exceptionOrNull() as? ImageConvertRefused
+                if (refused != null) {
+                    // Not theirs to delete: nothing to ask. A link's failure is said as its others are.
+                    replacing = null
+                    if (act == ReplaceAct.Link) refused.message?.let(model::notifyUntilRead) else error = refused.message
+                    return@LaunchedEffect
+                }
+                askedAt = counted.getOrNull()
+                uncounted = askedAt == null
+            }
+            path = model.whoHasNow(item)
+            checking = false
+        }
         val who = if (checking) "Checking who could already have it." else alreadyOpenedBy(familyGroup?.let { model.families.name(it) }, path)
         val lost = "The original and its earlier versions are deleted for good."
         AlertDialog(
             onDismissRequest = { replacing = null },
             title = { Text("Replace “${item.name}” and delete the original?") },
-            text = { Text(if (who.isEmpty()) lost else "$lost $who") },
+            text = {
+                Column {
+                    Text(if (who.isEmpty()) lost else "$lost $who")
+                    if (uncounted) Row(Modifier.fillMaxWidth().padding(top = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
+                        Text(ImageClean.UNCOUNTED, color = alpine.danger, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { opening++ }, modifier = Modifier.heightIn(min = 44.dp)) { Text("Try again") }
+                    }
+                }
+            },
             confirmButton = {
-                TextButton(enabled = !checking, onClick = {
+                TextButton(enabled = !checking && askedAt != null, onClick = {
                     replacing = null
                     when (act) {
                         is ReplaceAct.Share -> share(act.pin, act.role, ImageClean.Choice.REPLACE, confirmed = true)
                         is ReplaceAct.New -> shareWithNew(act.email, act.role, ImageClean.Choice.REPLACE, confirmed = true, account = act.account)
                         ReplaceAct.Link -> newLink(ImageClean.Choice.REPLACE, confirmed = true)
                     }
-                }) { Text("Replace and delete", color = if (checking) Color.Unspecified else Alpine.colors.danger) }
+                }) { Text("Replace and delete", color = if (checking || askedAt == null) Color.Unspecified else Alpine.colors.danger) }
             },
             dismissButton = { TextButton(onClick = { replacing = null }) { Text("Cancel") } },
         )

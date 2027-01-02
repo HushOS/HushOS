@@ -1,5 +1,7 @@
 package com.hushos.app.data.transfers
 
+import com.hushos.app.data.vault.ChangesShown
+import com.hushos.app.data.shownChanges
 import kotlinx.coroutines.launch
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.VersionListView
@@ -45,14 +47,15 @@ class ImageCleanTest {
 
     private inner class FakeDrive(var file: Opened, versions: List<String> = listOf("v-original"), val mints: Boolean = true) : ImageClean.Drive {
         val versions = versions.toMutableList()
-        val stuck = HashSet<String>()
-        val discarded = ArrayList<String>()
         /* The version each deletion was held to. */
-        val namedCurrent = ArrayList<String>()
-        /* A server from before held deletes: their route answers 404. */
-        var fromBefore = false
-        /* Deletes that land, their answer lost on the way back. */
-        val loseAnswer = HashSet<String>()
+        val deletes = ArrayList<String>()
+        /* What the server answers a delete with, which then deletes nothing; and whether one that did loses its answer. */
+        var refuses: Exception? = null
+        var losesAnswer = false
+        /* The file's changes, as the server counts them. */
+        var changes = versions.size
+        /* A server that doesn't tell of them. */
+        var countless = false
         val files = ArrayList<Triple<String, String, ByteArray>>()
         val made = ArrayList<Pair<String, String?>>()
         var stale = false
@@ -63,7 +66,10 @@ class ImageCleanTest {
         var read = false
         var released = 0
         var clean: suspend () -> Unit = {}
-        var onDiscard: () -> Unit = {}
+        /* Once the history was looked at, before the delete is asked for. */
+        var beforeDelete: () -> Unit = {}
+        /* Whether this person's session, and the file's family, still stand. */
+        var stands = true
         /* Versions this person may not delete. */
         var others: Set<String> = emptySet()
         /* While the bytes go up, before the completion is sent; then, as SaveRun does, the hold is asked. */
@@ -104,6 +110,7 @@ class ImageCleanTest {
                 complete()
                 made += file.id to startedFrom
                 if (stale) return VersionSaved.Stale("v-theirs")
+                changes++
                 return VersionSaved.Saved(file, if (mints) "ver-1" else null)
             }
             override fun end() { ended++ }
@@ -111,25 +118,27 @@ class ImageCleanTest {
             override fun cancel(): SaveRunStopped? { cancelled++; return cancelOutcome }
             override fun holdTo(stillOn: () -> Boolean) { hold = stillOn }
         }
-        override fun versionsNow(item: Opened) = versions.mapIndexed { index, id ->
+        override fun versionsNow(item: Opened) = com.hushos.app.data.vault.FileVersions(versions.mapIndexed { index, id ->
             VersionListView(id, "o-$id", "", "ready", 3u, "n", null, index == 0, "2026-12-01", if (index == 0) null else "2026-12-01", mayDelete = id !in others)
-        }
-        override fun discard(version: VersionListView, item: Opened, whileCurrent: String) {
-            discarded += version.id
-            namedCurrent += whileCurrent
-            if (fromBefore) throw com.hushos.app.data.drive.HeldDeleteUnsupported()
-            onDiscard()
-            // As the server does: refused stale once `whileCurrent` isn't current (under the file's lock), the current
-            // version is never deleted, a stuck one refuses.
-            if (versions.firstOrNull() != whileCurrent) throw com.hushos.app.data.editor.VersionMovedOn()
-            if (version.id in stuck || versions.firstOrNull() == version.id) throw IllegalStateException("refused")
-            versions.remove(version.id)
-            if (version.id in loseAnswer) throw java.io.IOException("No answer.")
+        }, whole = true, changes.takeUnless { countless })
+        override fun mayDelete() = stands
+        override fun history(item: Opened) = object : com.hushos.app.data.vault.FileHistory {
+            override fun now() = com.hushos.app.data.vault.HistoryTop(versions.first(), changes, versions.size == 1)
+            override fun discard(beneath: String, changes: ChangesShown, versions: Int?, allowed: () -> Boolean) {
+                beforeDelete()
+                if (!allowed()) throw IllegalStateException("not any more")
+                deletes += beneath
+                refuses?.let { throw it }
+                val held = this@FakeDrive.versions
+                if (held.first() != beneath || this@FakeDrive.changes != changes.number) throw com.hushos.app.data.drive.ApiError(409, "This file changed. Try again.", "stale")
+                held.retainAll { it == beneath }
+                if (losesAnswer) throw com.hushos.app.data.drive.Unreachable()
+            }
         }
     }
 
-    private suspend fun clean(drive: FakeDrive, mode: ImageClean.Mode, startedFrom: String = "v-original") =
-        ImageClean.make(drive, drive.file, mode, startedFrom)
+    private suspend fun clean(drive: FakeDrive, mode: ImageClean.Mode, startedFrom: String = "v-original", asked: ChangesShown? = shownChanges(drive.changes)) =
+        ImageClean.make(drive, drive.file, mode, startedFrom, asked)
 
     @Test
     fun offeredForTheImagesTheModuleCleansAndNothingElse() {
@@ -184,7 +193,7 @@ class ImageCleanTest {
         assertEquals("folder", drive.files[0].second)
         assertTrue(drive.files[0].third.contentEquals(cleanedBytes))
         assertTrue(drive.made.isEmpty())
-        assertTrue(drive.discarded.isEmpty())
+        assertTrue(drive.deletes.isEmpty())
         assertNotEquals(drive.file.id, cleaned.item.id)
         // The version the grant is held to: the one this save minted.
         assertEquals("ver-1", cleaned.versionId)
@@ -402,7 +411,7 @@ class ImageCleanTest {
         assertTrue("nothing to grant", replaced.exceptionOrNull() === refusal)
         assertEquals("Your family’s managers haven’t turned on sharing for you.", com.hushos.app.ui.sharing.cleanedFailure(refusal, "Couldn’t share."))
         assertEquals("the cleaned version was saved, and stays", listOf("photo" to "v-original"), drive.made)
-        assertTrue(drive.discarded.isEmpty())
+        assertTrue(drive.deletes.isEmpty())
         assertEquals(listOf("ver-1", "v-original", "v-older"), drive.versions)
         assertEquals(listOf(1, 0), listOf(drive.ended, drive.cancelled))
     }
@@ -421,7 +430,7 @@ class ImageCleanTest {
             assertTrue(said === refusal)
             assertEquals("Your family’s managers haven’t turned on sharing for you.", com.hushos.app.ui.sharing.cleanedFailure(said, "Couldn’t share."))
             assertFalse(drive.read)
-            assertTrue(drive.files.isEmpty() && drive.made.isEmpty() && drive.discarded.isEmpty())
+            assertTrue(drive.files.isEmpty() && drive.made.isEmpty() && drive.deletes.isEmpty())
         }
     }
 
@@ -454,7 +463,7 @@ class ImageCleanTest {
         assertEquals(ImageClean.staleWords("quadrants.jpg"), refused.message)
         assertFalse(drive.read)
         assertTrue(drive.made.isEmpty())
-        assertTrue(drive.discarded.isEmpty())
+        assertTrue(drive.deletes.isEmpty())
     }
 
     @Test
@@ -470,7 +479,7 @@ class ImageCleanTest {
         val cleaned = clean(drive, ImageClean.Mode.REPLACE)
         assertEquals(listOf("photo" to "v-original"), drive.made)
         assertTrue(drive.files.isEmpty())
-        assertEquals(listOf("v-original", "v-older"), drive.discarded)
+        assertEquals(listOf("ver-1"), drive.deletes)
         assertEquals(listOf("ver-1"), drive.versions)
         assertEquals("photo", cleaned.item.id)
         assertEquals("ver-1", cleaned.versionId)
@@ -486,7 +495,7 @@ class ImageCleanTest {
         val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
         assertEquals("Only a family manager can delete the original of “quadrants.jpg”. Save a new file instead.", refused.message)
         assertFalse(drive.read)
-        assertTrue(drive.made.isEmpty() && drive.discarded.isEmpty())
+        assertTrue(drive.made.isEmpty() && drive.deletes.isEmpty())
         // A cleaned copy beside it is still theirs to make.
         clean(drive, ImageClean.Mode.COPY)
         assertEquals(1, drive.files.size)
@@ -497,7 +506,7 @@ class ImageCleanTest {
         val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("v-theirs", "v-clean", "v-original"), mints = false)
         val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
         assertEquals(ImageClean.unknownVersionWords("quadrants.jpg"), refused.message)
-        assertTrue(drive.discarded.isEmpty())
+        assertTrue(drive.deletes.isEmpty())
     }
 
     @Test
@@ -506,59 +515,91 @@ class ImageCleanTest {
         val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("v-theirs-2", "v-theirs-1", "ver-1", "v-original"))
         val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
         assertEquals(ImageClean.purgeWords("quadrants.jpg"), refused.message)
-        assertTrue(drive.discarded.isEmpty())
+        assertTrue(drive.deletes.isEmpty())
+    }
+
+    /* The delete is refused, or the file changed since it was looked at: every version stays, nothing is shared, and why is said. */
+    @Test
+    fun earlierVersionsThatWillNotGoStopItSoNothingIsShared() {
+        fun refused(says: String, sent: Int = 1, set: (FakeDrive) -> Unit) {
+            val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-original", "v-older"))
+            set(drive)
+            assertEquals(says, assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }.message)
+            assertTrue(drive.versions.containsAll(listOf("ver-1", "v-original", "v-older")))
+            assertEquals(sent, drive.deletes.size)
+        }
+        refused(ImageClean.purgeWords("quadrants.jpg")) { it.refuses = com.hushos.app.data.drive.ApiError(500, "") }
+        refused(ImageClean.purgeNotYoursWords("quadrants.jpg")) { it.refuses = com.hushos.app.data.drive.ApiError(403, "", "forbidden") }
+        refused(ImageClean.purgeUnsupportedWords("quadrants.jpg")) { it.refuses = com.hushos.app.data.drive.HeldDeleteUnsupported() }
+        // Another device saves as it goes; or saved, and the cleaned version was put back over it, before the history was looked at.
+        refused(ImageClean.purgeWords("quadrants.jpg")) { it.beforeDelete = { it.versions.add(0, "v-theirs"); it.changes++ } }
+        refused(ImageClean.purgeWords("quadrants.jpg"), sent = 0) { it.uploading = { it.changes += 2 } }
+        // Signed out, or out of the family, as it goes.
+        refused(ImageClean.purgeWords("quadrants.jpg"), sent = 0) { it.beforeDelete = { it.stands = false } }
     }
 
     @Test
-    fun anEarlierVersionThatWillNotGoStopsItSoNothingIsShared() = runBlocking {
-        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-original"))
-        drive.stuck += "v-original"
-        val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
-        assertEquals(ImageClean.purgeWords("quadrants.jpg"), refused.message)
-    }
-
-    @Test
-    fun deletingStopsAtTheFirstVersionTheServerRefusesAsStale() = runBlocking {
-        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-a", "v-b", "v-c"))
-        // Between the first deletion and the second, another device saves: theirs is current.
-        var deletions = 0
-        drive.onDiscard = { if (++deletions == 2) drive.versions.add(0, "v-theirs") }
-        val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
-        assertEquals(ImageClean.purgeWords("quadrants.jpg"), refused.message)
-        // Each deletion was held to the cleaned version; the second was refused stale and nothing after it was asked.
-        assertTrue(drive.namedCurrent.all { it == "ver-1" })
-        assertEquals(listOf("v-a", "v-b"), drive.discarded)
-        assertEquals(listOf("v-theirs", "ver-1", "v-b", "v-c"), drive.versions)
-    }
-
-    @Test
-    fun aServerFromBeforeHeldDeletesDeletesNothingSharesNothingAndSaysWhy() = runBlocking {
+    fun aDeleteThatLandedButLostItsAnswerCountsOnceTheHistoryShowsThemGone() = runBlocking {
         val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-a", "v-b"))
-        drive.fromBefore = true
-        val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
-        assertEquals(ImageClean.purgeUnsupportedWords("quadrants.jpg"), refused.message)
-        assertEquals(listOf("v-a"), drive.discarded)
-        assertEquals(listOf("ver-1", "v-a", "v-b"), drive.versions)
-    }
-
-    @Test
-    fun aDeleteThatLandedButLostItsAnswerCountsOnceTheHistoryShowsItGone() = runBlocking {
-        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-a", "v-b"))
-        drive.loseAnswer += "v-a"
+        drive.losesAnswer = true
         val cleaned = clean(drive, ImageClean.Mode.REPLACE)
         assertEquals("ver-1", cleaned.versionId)
         assertEquals(listOf("ver-1"), drive.versions)
+        assertEquals(1, drive.deletes.size)
+    }
+
+    /*
+     * Somebody saved and was restored over after the question: before the cleaning began, and while its version went up. The photo's
+     * version is the one that was asked about each time. Fails if theirs is deleted, or, before it began, if anything is read or saved.
+     */
+    @Test
+    fun aVersionThatCameAfterTheQuestionIsNeverDeleted() = runBlocking {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("v-original", "v-older"))
+        val asked = ImageClean.asks(drive.versionsNow(drive.file), "quadrants.jpg")!!
+        drive.versions.add(1, "v-theirs"); drive.changes += 2
+        val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE, asked = asked) } }
+        assertEquals(ImageClean.staleWords("quadrants.jpg"), refused.message)
+        assertFalse(drive.read || drive.made.isNotEmpty())
+        val late = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-theirs", "v-original"))
+        late.uploading = { late.changes += 2 }
+        val left = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(late, ImageClean.Mode.REPLACE) } }
+        assertEquals(ImageClean.purgeWords("quadrants.jpg"), left.message)
+        assertTrue(late.deletes.isEmpty())
+        assertEquals(listOf("ver-1", "v-theirs", "v-original"), late.versions)
+    }
+
+    /*
+     * The question never got a count: its look had no answer, or the server doesn't count. Fails if anything is read, saved or
+     * deleted all the same, also where the look before saving gets none either.
+     */
+    @Test
+    fun withoutACountNothingIsReplaced() = runBlocking {
+        for (countless in listOf(false, true)) {
+            val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("v-original", "v-older"))
+            drive.countless = countless
+            val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE, asked = null) } }
+            assertEquals(ImageClean.UNCOUNTED, refused.message)
+            assertFalse(drive.read || drive.made.isNotEmpty() || drive.deletes.isNotEmpty())
+        }
+    }
+
+    /* Not every version is this person's to delete. Fails if they are asked about a deletion that can't be. */
+    @Test
+    fun nobodyIsAskedToDeleteWhatTheyCannot() {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("v-original", "v-older")).also { it.others = setOf("v-older") }
+        val refused = assertThrows(ImageConvertRefused::class.java) { ImageClean.asks(drive.versionsNow(drive.file), "quadrants.jpg") }
+        assertEquals(ImageClean.notYoursToReplaceWords("quadrants.jpg"), refused.message)
     }
 
     @Test
-    fun aSheetClosedWhileItDeletesStopsBeforeTheNext() = runBlocking {
+    fun aSheetClosedBeforeTheDeleteGoesDeletesNothing() = runBlocking {
         val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-original", "v-older"))
         val job = Job()
-        drive.onDiscard = { job.cancel() }
+        drive.beforeDelete = { job.cancel() }
         assertThrows(CancellationException::class.java) {
             runBlocking { withContext(job) { clean(drive, ImageClean.Mode.REPLACE) } }
         }
-        assertEquals(1, drive.discarded.size)
+        assertTrue(drive.deletes.isEmpty())
     }
 
     @Test
@@ -594,7 +635,7 @@ class ImageCleanTest {
         assertThrows(Throwable::class.java) { runBlocking { withContext(job) { clean(drive, ImageClean.Mode.REPLACE) } } }
         // No new version became current after the sheet closed, and nothing was deleted.
         assertTrue(drive.made.isEmpty())
-        assertTrue(drive.discarded.isEmpty())
+        assertTrue(drive.deletes.isEmpty())
         assertEquals(listOf("v-original"), drive.versions)
     }
 
@@ -614,7 +655,7 @@ class ImageCleanTest {
         drive.stale = true
         val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
         assertEquals(ImageClean.staleWords("quadrants.jpg"), refused.message)
-        assertTrue(drive.discarded.isEmpty())
+        assertTrue(drive.deletes.isEmpty())
     }
 
     @Test

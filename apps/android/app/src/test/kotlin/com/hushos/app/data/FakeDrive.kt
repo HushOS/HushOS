@@ -298,8 +298,12 @@ class FakeDrive : AutoCloseable {
     ) {
         /* Every version, newest first, as the server lists them: a restore makes an earlier one current and leaves the order. */
         val versions = ArrayList<Version>()
+        /* One more each time another version is the file's, as the server counts them. */
+        var versionChanges = 0
+            private set
         var version: Version? = null
             set(value) {
+                if (field?.id != value?.id) versionChanges++
                 field = value
                 if (value != null && versions.none { it.id == value.id }) versions.add(0, value)
             }
@@ -1327,8 +1331,24 @@ class FakeDrive : AutoCloseable {
                 ok(JSONObject().put("versions", JSONArray(node.versions.map { listed(node, it) })))
             } ?: (404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists."))
             get && at("drive", "nodes", "*", "history") -> past?.let { past ->
-                nodes[segments[2]]?.takeIf { it.kind == "file" && it.workspaceId == query["workspaceId"] }?.let { node -> ok(past.page(node, query["after"], query["lists"] == "once") { listed(node, it) }) }
+                nodes[segments[2]]?.takeIf { it.kind == "file" && it.workspaceId == query["workspaceId"] }?.let { node ->
+                    // As the page's versions are read, whatever comes right after it.
+                    val changes = node.versionChanges
+                    ok(past.page(node, query["after"], query["lists"] == "once") { listed(node, it) }
+                        .apply { if (past.counts) put("versionChanges", if (past.whole) changes else JSONObject.NULL) })
+                }
                     ?: (404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists."))
+            } ?: unserved
+            // As packages/db discardHistory: all of them or none.
+            method == "DELETE" && at("drive", "nodes", "*", "history", "beneath", "*") -> past?.let {
+                val node = nodes[segments[2]] ?: return 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
+                val earlier = node.versions.filter { it.id != node.version?.id }
+                if (node.version?.id != segments[5] || node.versionChanges != body.getInt("versionChanges") || body.has("versions") && body.getInt("versions") != earlier.size)
+                    return 409 to JSONObject().put("code", "stale").put("message", "This file changed. Try again.")
+                if (!holds(node.workspaceId) && earlier.any { it.signer != userId })
+                    return 403 to JSONObject().put("code", "forbidden").put("message", "Only a family manager can delete versions other people saved.")
+                node.versions.removeAll(earlier.toSet())
+                ok(JSONObject().put("discarded", earlier.size))
             } ?: unserved
             // As packages/db restoreAsNew: the same stored bytes, under the record sent.
             post && at("drive", "workspaces", "*", "versions", "restore") -> past?.takeIf { restoresAsNew }?.let { past ->
@@ -1782,3 +1802,11 @@ fun servesFiles() {
     @Suppress("UNCHECKED_CAST")
     (provider.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<String, Any>)[authority] = served
 }
+
+/* A file's changes as a list that said `number` showed them. */
+internal fun shownChanges(number: Int): com.hushos.app.data.vault.ChangesShown =
+    com.hushos.app.data.vault.ChangesShown.of(com.hushos.app.data.vault.FileVersions(emptyList(), whole = true, number))!!
+
+/* Earlier versions as shown by a server that tells no time (null), or that the last was replaced at `upTo`. */
+internal fun shownRemoval(upTo: String? = null): com.hushos.app.data.drive.RemovalShown = com.hushos.app.data.drive.RemovalShown.of(
+    com.hushos.app.data.drive.StorageBreakdown(0, 0, 0, 0, null, upTo?.let { com.hushos.app.data.drive.StorageBreakdown.UpTo.Time(it) } ?: com.hushos.app.data.drive.StorageBreakdown.UpTo.Unsaid), 0, false)!!

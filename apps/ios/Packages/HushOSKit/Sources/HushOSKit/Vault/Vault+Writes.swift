@@ -841,7 +841,7 @@ extension Vault {
      * what the screens know and the ledger doesn't (a session that ended, a family check that got no answer since), asked
      * in that same gate (`SendPermit`), right before the request goes.
      */
-    public func purge(_ item: Opened, from place: TrashPlace, allowed: @escaping @Sendable () async -> Bool = { true }) async throws {
+    public func purge(_ item: Opened, from place: TrashPlace, allowed: @escaping @Sendable () async -> Bool) async throws {
         try await writing {
             let workspaceId = item.node.workspaceId
             try await requireIn(place, item)
@@ -853,7 +853,7 @@ extension Vault {
     }
 
     /* One batch of this account's own Trash; `allowed` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
-    public func emptyTrash(allowed: @escaping @Sendable () async -> Bool = { true }) async throws -> EmptyTrashResult {
+    public func emptyTrash(allowed: @escaping @Sendable () async -> Bool) async throws -> EmptyTrashResult {
         return try await writing {
             let own = try await workspaceId()
             defer { emptyings += 1 }
@@ -866,9 +866,21 @@ extension Vault {
         try await api.storage(workspaceId: try workspaceId())
     }
 
-    public func discardEarlierVersions() async throws -> EmptyTrashResult {
-        return try await writing {
-            try await api.discardSuperseded(workspaceId: try workspaceId())
+    /* One batch of every earlier version in this account's own drive, those replaced by `upTo`; `allowed` as purge's. */
+    public func discardEarlierVersions(upTo: String?, allowed: @escaping @Sendable () async -> Bool) async throws -> EmptyTrashResult {
+        let own = try await workspaceId()
+        return try await deletingForGood(in: own, allowed) { try await api.discardSuperseded(workspaceId: own, upTo: upTo) }
+    }
+
+    /*
+     * A write that takes something away for good: its folder's own gate, and `allowed`, what the screens know and the ledger doesn't
+     * (a session that ended, a family check that got no answer since), asked in that same gate, right before the request goes.
+     */
+    func deletingForGood<T>(in workspaceId: String, _ allowed: @escaping @Sendable () async -> Bool, _ send: () async throws -> T) async throws -> T {
+        try await writing {
+            _ = try await familyTarget(workspaceId)
+            try await sendingIntoFamily(workspaceId)
+            return try await SendPermit.$current.withValue(allowed) { try await send() }
         }
     }
 
@@ -885,13 +897,9 @@ extension Vault {
     }
 
     /* An earlier version deleted now; the current one is never touched. A family folder takes it only while this device may write there. */
-    /* `whileCurrent`: only while that version is still the file's current one (Replace and delete's purge). */
-    public func discardVersion(_ version: VersionListView, of item: Opened, whileCurrent: String? = nil) async throws {
-        try await writing {
-            _ = try await familyTarget(item.node.workspaceId)
-            try await sendingIntoFamily(item.node.workspaceId)
-            try await api.discardVersion(version.id, workspaceId: item.node.workspaceId, whileCurrent: whileCurrent)
-        }
+    public func discardVersion(_ version: VersionListView, of item: Opened, allowed: @escaping @Sendable () async -> Bool) async throws {
+        let workspaceId = item.node.workspaceId
+        try await deletingForGood(in: workspaceId, allowed) { try await api.discardVersion(version.id, workspaceId: workspaceId) }
     }
 
     /*

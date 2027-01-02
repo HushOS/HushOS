@@ -1,5 +1,6 @@
 package com.hushos.app.ui.account
 
+import com.hushos.app.data.drive.RemovalShown
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
@@ -90,6 +91,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.hushos.app.data.drive.StorageParts
+import com.hushos.app.data.drive.parts
 import com.hushos.app.data.account.PhraseCheck
 import com.hushos.app.data.account.PlanDisplay
 import com.hushos.app.data.account.SignupRules
@@ -276,7 +279,7 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit
             SettingsGroup {
                 val plan = plan(state)
                 // The second line only for what somebody has to know without opening the page.
-                SettingsRow("Plan and storage", state.allowance?.let { "${formatSpace(it.usedBytes)} of ${formatQuota(it.quotaBytes)}" }, Icons.Outlined.Storage,
+                SettingsRow("Plan and storage", state.allowance?.let { "${formatSpace(it.used)} of ${formatQuota(it.quotaBytes)}" }, Icons.Outlined.Storage,
                     note = if (plan.overdue || plan.lapsed != null) planLine(state) else null, noteColour = planInk(state)) { page = Page.PLAN }
                 // Beside the family folders' Trash, which isn't read here, My files' size or "Empty" would speak for both; nor does
                 // it speak before this phone knows whether there is a family.
@@ -404,9 +407,9 @@ internal fun AccountPage(title: String, onBack: (() -> Unit)?, actions: @Composa
 @Composable
 private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) {
     val alpine = Alpine.colors
-    val scope = rememberCoroutineScope()
-    var removing by retain { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
+    // As it was shown when Remove was tapped: the question's words, and what goes.
+    var removing by retain { mutableStateOf<RemovalShown?>(null) }
+    val busy = state.removingVersions
     var showingTrash by retain { mutableStateOf(false) }
     LaunchedEffect(Unit) { model.refreshStorage(); model.refreshAccount() }
     if (showingTrash) {
@@ -420,28 +423,29 @@ private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> U
         val storage = state.storage
         val plan = plan(state)
         if (allowance != null) {
-            val trash = storage?.trashBytes ?: 0L
-            val versions = storage?.supersededBytes ?: 0L
-            val files = (allowance.usedBytes - trash - versions).coerceAtLeast(0L)
+            // Then the total is files and the Trash, without them.
+            val makeRoom = allowance.versionsMakeRoom
+            val (files, versions, trash) = storage?.parts(allowance.own, makeRoom) ?: StorageParts(allowance.used, 0L, 0L)
             FlowRow(Modifier.padding(horizontal = AlpineSpace.S4), horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                Text(formatSpace(allowance.usedBytes), style = MaterialTheme.typography.headlineMedium, color = alpine.ink, modifier = Modifier.alignByBaseline())
+                Text(formatSpace(allowance.used), style = MaterialTheme.typography.headlineMedium, color = alpine.ink, modifier = Modifier.alignByBaseline())
                 Text("of ${formatQuota(allowance.quotaBytes)} used", style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted, modifier = Modifier.alignByBaseline())
             }
             // In a pool the total is counted in whole GB, part by part, and the rest is everyone's
             // (the family folders and each member's own files): no Files row or segment, which
             // would take this person's exact bytes off a rounded total.
             val family = plan.family
-            SplitMeter(if (family == null) listOf(files to alpine.primary, versions to alpine.folderBack, trash to alpine.inkMuted) else listOf(allowance.usedBytes to alpine.primary),
+            SplitMeter(if (family == null) listOf(files to alpine.primary, (if (makeRoom) 0L else versions) to alpine.folderBack, trash to alpine.inkMuted) else listOf(allowance.used to alpine.primary),
                 allowance.quotaBytes, Modifier.padding(AlpineSpace.S4))
+            val removal = RemovalShown.of(storage, allowance.own, makeRoom)
             SettingsGroup {
                 if (family == null) SettingsRow("Files", formatSpace(files), leading = { MeterDot(alpine.primary) })
                 // Pressed, it asks before anything goes; with none there is nothing to press.
-                SettingsRow("Earlier versions", if (busy) null else if (versions > 0) formatSpace(versions) else "None", leading = { MeterDot(alpine.folderBack) }, label = "Remove earlier versions",
+                SettingsRow("Earlier versions", if (busy) null else if (removal != null) formatSpace(versions) else "None", leading = if (makeRoom) null else ({ MeterDot(alpine.folderBack) }), label = "Remove earlier versions",
                     trailing = if (busy) ({ CircularProgressIndicator(Modifier.size(18.dp).semantics { contentDescription = "Removing" }, strokeWidth = 2.dp) }) else null,
-                    onClick = if (versions > 0 && !busy) ({ removing = true }) else null)
+                    onClick = if (removal != null && !busy) ({ removing = removal }) else null)
                 SettingsRow(if (family == null) "Trash" else "Your trash", if (trash > 0) formatSpace(trash) else "Empty", leading = { MeterDot(alpine.inkMuted) }) { showingTrash = true }
             }
-            if (family != null) SettingsNote("Shared with $family, in whole GB. Trash and earlier versions count too.")
+            if (family != null) SettingsNote("Shared with $family, in whole GB.${if (makeRoom) "" else " Trash and earlier versions count too."}")
         }
         // The plan's name and storage only: no way to the web's billing page (Google Play's payments policy; Apple's 3.1.3(f)).
         // The renewal date is account information.
@@ -449,23 +453,18 @@ private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> U
         // Said, never linked: the app holds no way to where plans are paid for.
         plan.lapsed?.let { SettingsNote("${it.room} Nothing is deleted, but uploads pause while you’re over it.") }
     }
-    if (removing) AlertDialog(
-        onDismissRequest = { removing = false },
-        title = { Text("Remove earlier versions?") },
-        text = { Text("The ${formatSpace(state.storage?.supersededBytes ?: 0)} of earlier versions is deleted and can’t be restored.") },
-        confirmButton = { TextButton(onClick = {
-            removing = false; busy = true
-            val freed = state.storage?.supersededBytes ?: 0
-            val count = state.storage?.supersededVersions ?: 0
-            scope.launch {
-                if (model.discardEarlierVersions()) model.notify("Removed ${if (count == 1) "1 earlier version" else "$count earlier versions"} · ${formatSpace(freed)} freed")
-                else model.notify("Couldn’t remove the earlier versions. Check your connection and try again.")
-                busy = false
-            }
-        }) { Text("Remove", color = alpine.danger) } },
-        dismissButton = { TextButton(onClick = { removing = false }) { Text("Cancel") } },
-    )
+    removing?.let { shown -> RemoveVersionsQuestion(shown, cancel = { removing = null }) { removing = null; model.removeEarlierVersions(shown) } }
 }
+
+/* Asked wherever a drive's earlier versions can be removed, in the words of what was shown there. */
+@Composable
+internal fun RemoveVersionsQuestion(shown: RemovalShown, cancel: () -> Unit, remove: () -> Unit) = AlertDialog(
+    onDismissRequest = cancel,
+    title = { Text("Remove earlier versions?") },
+    text = { Text(shown.says) },
+    confirmButton = { TextButton(onClick = remove) { Text("Remove", color = Alpine.colors.danger) } },
+    dismissButton = { TextButton(onClick = cancel) { Text("Cancel") } },
+)
 
 /* The meter split by what fills it, no stop dot and no gaps. */
 @Composable

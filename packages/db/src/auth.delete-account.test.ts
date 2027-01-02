@@ -47,6 +47,7 @@ import {
     workspaces,
 } from './schema';
 import { beginSentFile, finishReceiving, startReceiving } from './sent-files';
+import { waitingCounts } from './waiting';
 
 /*
  * Deleting an account someone else's rows still name. Those rows stay, so every key they name the
@@ -71,7 +72,9 @@ async function leaving() {
         userId: user.id,
         email: user.email,
         workspaceId,
-        remove: (options: { rehearse?: 'all' | 'checks' } = {}) =>
+        remove: (
+            options: Pick<Parameters<typeof auth.deleteAccount>[0], 'rehearse' | 'waiting'> = {},
+        ) =>
             auth.deleteAccount({
                 userId: user.id,
                 credentialVersion: 1,
@@ -406,7 +409,11 @@ test('what was sent through their links to My files goes with them, and to a fam
     const own = await sentTo(maker.workspaceId);
     expect(await drive.getStorage(areaIds[0]!)).toMatchObject({ used: MIB, reserved: MIB });
 
-    expect(await maker.remove()).toBe(true);
+    // Told of their own alone: the family's stays, with somebody else in it.
+    const waiting = (await waitingCounts(maker.userId)).filter(
+        ({ workspaceId }) => workspaceId === maker.workspaceId,
+    );
+    expect(await maker.remove({ waiting })).toBe(true);
 
     const ids = (rows: { objectId: string }[]) => rows.map(({ objectId }) => objectId).sort();
     expect(ids(await db.select().from(driveSentFiles))).toEqual([...family].sort());

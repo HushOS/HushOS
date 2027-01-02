@@ -52,6 +52,7 @@ test('nothing sets them on by default, and they answer as routes that are not th
         ['POST', '/add-links/reports', {}],
         ['POST', `/add-links/${id}/undo`, { workspaceId: id }],
         ['GET', '/add-links/waiting'],
+        ['GET', '/add-links/waiting/counts'],
         ['GET', '/add-links/mine'],
         ['GET', `/workspaces/${id}/add-links`],
         ['POST', `/add-links/${id}/keep`, { workspaceId: id }],

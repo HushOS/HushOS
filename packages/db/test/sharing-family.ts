@@ -11,6 +11,7 @@ import type { AddLinkAnswers } from '../src/family-shares';
 import * as groups from '../src/groups';
 import { scopedId } from '../src/ids';
 import { workspaceKeys, type GroupRole } from '../src/schema';
+import type { WaitingTold } from '../src/waiting';
 import { createTestAccount, createTestIdentity } from './helpers';
 import * as signed from './signed';
 
@@ -210,7 +211,8 @@ export async function familyOf(
      * The next roster: these policies, the same members; `expectedRevision` to force a stale one,
      * `left` to mark the plain member as gone, which the first one after they went has to, or 'removed'
      * to remove them, with what the manager said of their links for adding files. `alsoLeft`: others who
-     * went since, which it has to say too.
+     * went since, which it has to say too. `retire`: it deletes this folder, `waiting` what the manager was
+     * told waits there.
      */
     const next = async (
         policies: RosterPolicy[],
@@ -219,19 +221,22 @@ export async function familyOf(
             left?: true | 'removed';
             addLinks?: AddLinkAnswers;
             alsoLeft?: string[];
+            retire?: { workspaceId: string; waiting?: WaitingTold[] };
         } = {},
     ) => {
         const version = head.rosterVersion + 1;
         if (options.left) plainEntry = plain.entry([], version, 'left');
         const statement = await statementAt(version, entries(), policies);
-        const result = await groups.appendChain({
+        const appending = groups.appendChain({
             groupId,
             uploaderUserId: creator.userId,
             expectedRevision: options.expectedRevision ?? head.revision,
             route:
                 options.left === 'removed'
                     ? { kind: 'remove', userId: member.userId, addLinks: options.addLinks }
-                    : { kind: 'roster' },
+                    : options.retire
+                      ? { kind: 'retire', ...options.retire }
+                      : { kind: 'roster' },
             roster: parsed(
                 statement,
                 version,
@@ -240,6 +245,11 @@ export async function familyOf(
                 ),
             ),
             cache: {},
+        });
+        // Refused, by an answer or by an error: that list isn't theirs.
+        const result = await appending.catch((error) => {
+            statements.pop();
+            throw error;
         });
         if (result.status === 'ok') head = result;
         else statements.pop();
