@@ -520,7 +520,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     @Volatile internal var cataloguePulled = false
     /* When the last pull that reached the feed's head began (`ItemsSaid.now`). */
     @Volatile internal var pulledSince = 0L
-    /* Batches of the Trash the server was asked to empty: what one took is in the catalogue until a pull begun after it is filed. */
+    /* Batches of the Trash the server was asked to empty, and times it said otherwise (`trashMoved`): the catalogue still has what went until a pull begun after that is filed. */
     internal val emptyings = java.util.concurrent.atomic.AtomicInteger()
     /* Where this vault's catalogue stands in the feed: its own, since other vaults in this process share the mirror. */
     @Volatile internal var catalogueCursor = 0
@@ -4355,8 +4355,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
     }
 
-    /* One batch of this account's own Trash; `gate` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
-    fun emptyTrash(gate: TrashGate): EmptyTrashResult = try { api.emptyTrash(workspaceId) { requireAllowed(gate.allowed) } } finally {
+    /* One batch of what was `shown` of this account's own Trash; `gate` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
+    fun emptyTrash(shown: com.hushos.app.data.drive.TrashShown, gate: TrashGate): EmptyTrashResult = try { api.emptyTrash(workspaceId, shown) { requireAllowed(gate.allowed) } } finally { trashMoved() }
+
+    /* The server's Trash isn't what the catalogue has: `ownTrash` asks the server, until a pull begun from now on is filed. */
+    fun trashMoved() {
         emptyings.incrementAndGet()
         catalogueFiled = null
     }

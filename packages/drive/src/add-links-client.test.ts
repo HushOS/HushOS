@@ -10,6 +10,8 @@ import {
     type TakeInInput,
 } from './api';
 import type { Rpc } from './client';
+import { SignedTooLongAgo } from './signed-writes';
+import { markUnsent } from './write-gate';
 
 /*
  * A visitor's page as it talks to the server: what it sends before the address and password have
@@ -147,7 +149,11 @@ function maker(waits: string[]) {
             await slow.get(input.name)?.();
             // The same whenever it is asked, as the worker makes them of the link and the object.
             const idOf = (kind: string) => ({ id: `${kind}-${input.objectId}`, seed: '' });
-            return { node: idOf('node'), version: idOf('version') };
+            return {
+                node: idOf('node'),
+                version: idOf('version'),
+                metadataSignature: `name of ${input.name}`,
+            };
         }
         return {};
     }) as unknown as Rpc;
@@ -268,6 +274,25 @@ test('stopped as its request leaves, nothing is sent and it is sealed anew for w
     expect(sent).toEqual([]);
     expect(await takeIn('a', 'b.jpg')).toMatchObject([{ status: 'taken' }]);
     expect(sealed).toEqual(['a.jpg', 'b.jpg']);
+});
+
+test('one that is too old to go again as it was is made anew, and the one beside it goes as it was', async () => {
+    const { takeBoth, files, sealed, sent, next } = maker(['a', 'b']);
+    next.push((ask) => {
+        // Both are in, and nobody hears of it.
+        ask();
+        throw new TypeError('network');
+    });
+    await expect(takeBoth()).rejects.toThrow('network');
+    next.push(() => {
+        throw markUnsent(new SignedTooLongAgo(['name of b.jpg']));
+    });
+    expect(await takeBoth()).toMatchObject([
+        { id: 'a', status: 'taken', node: { id: 'node-object-a' } },
+        { id: 'b', status: 'taken', node: { id: 'node-object-b' } },
+    ]);
+    expect(sealed).toEqual(['a.jpg', 'b.jpg', 'b.jpg']);
+    expect([sent.length, files.size]).toEqual([3, 2]);
 });
 
 test('two batches at once ask for a file in one way, and one that is refused spoils no other', async () => {

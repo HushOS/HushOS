@@ -229,6 +229,7 @@ import { historyKeyId, listSignerOf, type ListCheck, type ListSigner } from './d
 import { listsInVersion2 } from './drive/list-signers';
 import { groupKeptIntegrity, isKeptInVersion2 } from './groups/kept-records';
 import { createHeldHalves } from './drive/held-halves';
+import { createOwnSignatures, type OwnSigner, type SignedNow } from './drive/own-signatures';
 import {
     pastUntold,
     underPastKey,
@@ -236,7 +237,6 @@ import {
     type Listed,
     type PastKey,
 } from './drive/past-versions';
-import { createOwnSignatures, type OwnSigner, type RequestHalves } from './drive/own-signatures';
 import {
     edAlone,
     edHalf,
@@ -1466,7 +1466,7 @@ type BaseResults = {
     driveVerify: { nodes: DriveVerifiedNode[] };
     driveVerifyAs: { nodes: DriveVerifiedNode[] };
     driveOwnSigner: DriveOwnSigner;
-    driveSignatures: { signatures: string[]; halves: RequestHalves | null };
+    driveSignatures: SignedNow;
     driveSignaturesKeep: void;
     driveRewrapNode: { keyEnvelope: string; seen: boolean };
     driveUploadPrepare: {
@@ -3286,8 +3286,10 @@ export function createCryptoSession() {
         hybridKeys,
         async signRecord(record) {
             const signed = await ownSignatures.sign(recordSigner(), record);
-            const { signatures, halves } = await ownSignatures.asNow(recordSigner(), [signed]);
-            return { signature: signatures[0]!, halves };
+            const now = await ownSignatures.asNow(recordSigner(), [signed]);
+            // Made right here, unless a lock came between.
+            if (now.tooOld) throw new CryptoError('Unlock your account first.');
+            return { signature: now.signatures[0]!, halves: now.halves };
         },
         asListed,
         granteeSecrets(keyVersion) {

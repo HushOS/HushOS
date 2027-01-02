@@ -242,13 +242,13 @@ class AskedLoss internal constructor() {
     internal var tries by mutableStateOf(0)
     /* The deletion may be pressed: what it takes is known. */
     val known: Boolean get() = loss is WaitingLoss.Known
-    fun again() { tries++ }
+    fun again() { loss = null; tries++ }
 }
 
 @Composable
 fun rememberLoss(asked: Any?, read: suspend () -> WaitingLoss): AskedLoss {
     val held = remember(asked) { AskedLoss() }
-    LaunchedEffect(held, held.tries) { held.loss = null; held.loss = read() }
+    LaunchedEffect(held, held.tries) { held.loss = read() }
     return held
 }
 

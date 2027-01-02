@@ -207,14 +207,14 @@ function server() {
             return fates;
         },
         /* As packages/db's purgeNodes: only while it is exactly what `made` says (stillAsMade). */
-        purge(ids: string[], made: Record<string, Made & { trashedAt: string }> | null) {
+        purge(ids: string[], made: Record<string, Made & { trashedAt: string }>) {
             const fates = new Map<string, ItemFate>();
             const now = published().map((id) =>
                 asMade(id, nodes.get(id)!.parent, nodes.get(id)!.version),
             );
             for (const id of ids) {
                 const node = nodes.get(id);
-                if (node?.state === 'trash' && !stillMade(now, id, clock.at(id), made && made[id]))
+                if (node?.state === 'trash' && !stillMade(now, id, clock.at(id), made[id]))
                     fates.set(id, 'changed');
                 else if (node?.state === 'trash') {
                     node.state = 'purged';
@@ -426,18 +426,8 @@ function processOf(
                 return 'unknown';
             }
         },
-        // Only looks: how many items the folder holds, or null when it isn't there.
-        lookFolder: (_ws, id) =>
-            call(
-                'listing',
-                () =>
-                    srv.gone(id)
-                        ? null
-                        : [...srv.nodes.values()].filter(
-                              (n) => n.parent === id && n.state !== 'purged',
-                          ).length,
-                refuse,
-            ),
+        // Only looks.
+        isThere: (_ws, id) => call('listing', () => !srv.gone(id), refuse),
         trash: async (_ws, ids, onTrashed) => {
             const told = new Map<string, string>();
             const fates = await call(

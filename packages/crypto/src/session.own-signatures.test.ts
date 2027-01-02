@@ -3,7 +3,7 @@ import { describe, expect, test } from 'vitest';
 import { createDeviceKey, rememberAccountKey } from './account/device';
 import { createIdentity, type IdentityEnvelopeV2 } from './account/identity';
 import { upgradeToV3, type AnyIdentityEnvelope } from './account/identity-v3';
-import { createOwnSignatures } from './drive/own-signatures';
+import { createOwnSignatures, type RequestHalves } from './drive/own-signatures';
 import { createWorkspaceGrant } from './drive/workspace';
 import { decode, encode } from './primitives/keys';
 import type { SignatureForm } from './primitives/signatures';
@@ -21,6 +21,11 @@ type Call = <K extends keyof CryptoRequests>(
     operation: K,
     input: CryptoRequests[K],
 ) => Promise<CryptoResults[K]>;
+class TooOld extends Error {
+    constructor(readonly signatures: string[]) {
+        super('Too old.');
+    }
+}
 type Record = { id: string; metadataEnvelope: string; metadataSignature: string };
 
 async function account() {
@@ -70,9 +75,11 @@ async function account() {
         };
         /* These as one request takes them: signed as the account signs now. */
         const sent = async (records: Record[]) => {
-            const { signatures, halves } = await call('driveSignatures', {
+            const signed = await call('driveSignatures', {
                 signatures: records.map((each) => each.metadataSignature),
             });
+            if (signed.tooOld) throw new TooOld(signed.tooOld);
+            const { signatures, halves } = signed;
             return {
                 halves,
                 records: records.map((each, at) => ({
@@ -84,7 +91,7 @@ async function account() {
         return { call, upgraded, unlock, lock: () => session.reset(), folders, sent };
     };
     /* What another of the account's devices says of them, with these halves: a new one, which knows of none before. */
-    const read = async (records: Record[], halves: CryptoResults['driveSignatures']['halves']) => {
+    const read = async (records: Record[], halves: RequestHalves | null) => {
         const reader = await device(3);
         const { nodes } = await reader.call('driveVerify', {
             workspaceId: WS,
@@ -182,12 +189,14 @@ test('only what this session signed is given a half', async () => {
     for (const signature of [elsewhere!.metadataSignature, encode(changed), ''])
         await expect(
             device.sent([mine!, { ...mine!, metadataSignature: signature }]),
-        ).rejects.toThrow('This is too old to send.');
+        ).rejects.toMatchObject({ signatures: [signature] });
     // A lock leaves what was signed behind, and until the keys are open again nothing is signed.
     device.lock();
     await expect(device.sent([mine!])).rejects.toThrow();
     await device.unlock(3);
-    await expect(device.sent([mine!])).rejects.toThrow('This is too old to send.');
+    await expect(device.sent([mine!])).rejects.toMatchObject({
+        signatures: [mine!.metadataSignature],
+    });
 });
 
 test('a record is signed as it was handed over, by the keys there were, whatever becomes of both', async () => {
@@ -218,7 +227,7 @@ test('a record is signed as it was handed over, by the keys there were, whatever
     const signature = await signing;
     // Made again by the next keys, which are the same pair here, it is over the same record still.
     const again = await own.asNow({ ...signer(), keyVersion: 3 }, [signature]);
-    expect(again.signatures).toEqual([signature]);
+    expect(again).toMatchObject({ signatures: [signature] });
     expect(signature).toBe(await own.sign(signer(), record()));
 });
 
@@ -238,10 +247,7 @@ test('what was signed longest ago is let go first, and what failed isn’t for a
             envelope: new Uint8Array(80),
         });
     const here = (signature: string) =>
-        own.asNow(by, [signature]).then(
-            ({ signatures }) => signatures[0] === signature,
-            () => false,
-        );
+        own.asNow(by, [signature]).then((now) => !now.tooOld && now.signatures[0] === signature);
     const [one, two] = [await signed(1), await signed(2)];
     await signed(1);
     const three = await signed(3);

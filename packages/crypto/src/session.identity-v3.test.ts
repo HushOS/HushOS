@@ -607,11 +607,12 @@ describe('a file signed in version 2, copied or given new keys', () => {
                 versionId: COPY_VERSION,
             });
             // As the request that brings the copy leaves: both are this account's own by then.
-            const { signatures, halves: own } = await call('driveSignatures', {
+            const sent = await call('driveSignatures', {
                 signatures: [made.metadataSignature, made.versionSignature],
             });
-            const [name, version] = signatures as [string, string];
-            return read(COPY, COPY_VERSION, { ...made, name, version }, own ?? undefined);
+            if (sent.tooOld) throw new Error('These were made just now.');
+            const [name, version] = sent.signatures as [string, string];
+            return read(COPY, COPY_VERSION, { ...made, name, version }, sent.halves ?? undefined);
         };
         /* And the file's own, after a key change of it. */
         const rekeyed = async ({ name, version }: Signed, halves?: ServedHalves) => {

@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 import { DriveApiError, type DriveApi, type SignatureHalves } from './api';
-import { signatureTaken, signing, type OwnSignatures } from './signed-writes';
+import { SignedTooLongAgo, signatureTaken, signing, type OwnSignatures } from './signed-writes';
 import { createWriteGate, isUnsent, ROW_UNSETTLED } from './write-gate';
 
 /*
@@ -282,7 +282,9 @@ test('a new folder’s row has the signature it was sent again with, and no othe
     expect(signatureTaken(old(1), now(1))).toBe(now(1));
     for (const served of [old(2), null, undefined])
         expect(signatureTaken(old(1), served)).toBe(old(1));
-    expect(signatureTaken(now(1), now(2))).toBe(now(1));
+    // By later keys, where it was in version 2 already.
+    expect(signatureTaken(now(1), now(2))).toBe(now(2));
+    expect(signatureTaken(now(1), old(1))).toBe(now(1));
 });
 
 test('any other refusal, and no answer, is the caller’s', async () => {
@@ -306,6 +308,20 @@ test('a request whose records can’t be signed any more never left, and says so
     const own = { ...worker().own, asNow: () => Promise.reject(error) };
     const sent = through({ createFolders }, own).createFolders('drive', [folder(1, now(1))]);
     await expect(sent).rejects.toBe(error);
+    expect(isUnsent(error)).toBe(true);
+    expect(createFolders).not.toHaveBeenCalled();
+});
+
+test('one whose records were signed too long ago names them, and never left', async () => {
+    const createFolders = vi.fn<DriveApi['createFolders']>();
+    const own = { ...worker().own, asNow: async () => ({ tooOld: [now(2)] }) };
+    const sent = through({ createFolders }, own).createFolders('drive', [
+        folder(1, now(1)),
+        folder(2, now(2)),
+    ]);
+    const error = await sent.catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(SignedTooLongAgo);
+    expect(error).toMatchObject({ signatures: [now(2)] });
     expect(isUnsent(error)).toBe(true);
     expect(createFolders).not.toHaveBeenCalled();
 });
