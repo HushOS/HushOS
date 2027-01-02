@@ -1910,7 +1910,7 @@ extension OnFakeDrive {
         }
 
         /* A timeout, and a page of something in between, say nothing of the End: what it takes off is owed. Fails if either is taken for a refusal. */
-        @Test(arguments: [(408, "limited"), (403, nil), (404, nil)] as [(Int, String?)])
+        @Test(arguments: [(408, "limited"), (400, nil), (403, nil), (404, nil)] as [(Int, String?)])
         func anEndWithNoWordOfTheServersIsOwed(status: Int, code: String?) async throws {
             let m = try await FamilyManageTests.managed()
             defer { m.phone.done() }
