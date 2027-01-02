@@ -1,0 +1,41 @@
+apps/web/src/lib/api/billing-responses.server.ts
+  s_4677cab5ae2f49::t_9a7cdaeee27b57 382-384
+apps/web/src/lib/api/billing-responses.test.ts
+  s_4677cab5ae2f49::t_afc666fa74b3a0 670
+apps/web/src/lib/billing/own-affiliate.ts
+  s_4677cab5ae2f49::t_1e46f90fa98244 26-29,31-32,37-40
+apps/web/src/routes/affiliate-invite/route.tsx
+  s_4677cab5ae2f49::t_7063777144f13a 4,79-80,93-100,131-132,139-141,147-148,187-209,233,245-247,258,282,287,297,307,341,362-367,369,372,380-381,386-391,409-412
+apps/web/src/test/affiliate-invite.test.tsx
+  s_4677cab5ae2f49::t_8c088fd1ed15e2 240-244,253-255,257-258,289-290,301-308
+packages/billing/src/affiliate-invitations.ts
+  s_4677cab5ae2f49::t_233d23eff0045e 67-68,207-209
+packages/billing/src/affiliate-mails.ts
+  s_4677cab5ae2f49::t_b792927d146bbb 34-38,41-43
+packages/billing/src/affiliate-own.test.ts
+  s_4677cab5ae2f49::t_e4643aa6c48b2b 445-456,579-585
+packages/billing/src/affiliate-own.ts
+  s_4677cab5ae2f49::t_5cf001b7e3d339 39-43,68-69
+packages/billing/src/api.ts
+  s_4677cab5ae2f49::t_79c8e3bd52031d 401-402
+packages/billing/src/growth.ts
+  s_4677cab5ae2f49::t_0867075133522c 321-324,328
+packages/db/src/growth.ts
+  s_4677cab5ae2f49::t_a9d9813d299ccf 978-979,1684-1685,1687,1713,1719-1720
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "80ba385d2ac80a0f7846e4064577517e62d26c21",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
