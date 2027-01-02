@@ -1,0 +1,156 @@
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_ccc15e6efc3e20 2492-2493,2742-2744
+packages/crypto/src/groups/takeover-fixtures.test.ts
+  s_ac1f42eb342b7a::t_bc8198b495484d 78,111-116,119,127-135
+  s_4677cab5ae2f49::t_68f75cb4721d03 4,11,76-77,79-81,83-86,90-93,96-110,136
+  s_4677cab5ae2f49::t_62bb70adf1f85c 1-3,82,87-89,94-95,117-118,120-126
+apps/web/src/components/drive/sharing/check-contact.tsx
+  s_4677cab5ae2f49::t_886bb79c94e322 92-93
+  s_4677cab5ae2f49::t_de5752c4211b80 71-72,74-75,95,229
+  s_4677cab5ae2f49::t_f281b33cf0a268 83-88,90,94,96-100,230-233,287
+  s_4677cab5ae2f49::t_041531170658c3 78,80,82
+  s_4677cab5ae2f49::t_7b098be3fc2d9b 68-70,77,79,81,89,91,121,174,206,268,286,291
+packages/crypto/src/groups/group-trust.ts
+  s_4677cab5ae2f49::t_2f839cb34a254b 18-25
+  s_4677cab5ae2f49::t_123e77939a93f7 1797-1801
+  s_4677cab5ae2f49::t_57dcb4aa584a3b 60-61
+  s_4677cab5ae2f49::t_ecd532f4a44026 1103,1196-1200,1202,1306-1308,1320,1352-1356,1358,1362,1364-1372,1460-1468
+  s_4677cab5ae2f49::t_f6026626bef4bf 1257,1275-1278,1328-1331
+  s_4677cab5ae2f49::t_8e2580ac558bf4 842-899,1528,1626,1636-1645
+  s_4677cab5ae2f49::t_b4a8ecb0b7ee60 67-68,1527,1531
+packages/crypto/src/groups/groups.ts
+  s_4677cab5ae2f49::t_cdc69723248daa 793,819
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_679f5138ef8c6f 962,974
+  s_4677cab5ae2f49::t_cc927787c45019 2188-2189
+apps/web/src/lib/api/larger-keys.db.test.ts
+  s_4677cab5ae2f49::t_1530e88a85a3ff 4-5,18-19,23-24,38,41-44,81,87,89,99,153-156,166-167,174-194,328
+  s_4677cab5ae2f49::t_5cc9dbf42ff0fa 294-322
+  s_4677cab5ae2f49::t_32c3f41f0425eb 108,123,129,131,157-165
+  s_4677cab5ae2f49::t_b99bea8b0889d7 264-267,269-279,281-289,291
+  s_4677cab5ae2f49::t_00390f20c86fc1 1-3,6-17,20-22,25-37,39-40,45-80,82-86,88,90-98,100-107,109-122,125-128,130,132-152,195-263,323-327,329-334,336,340-342,363-386
+  s_4677cab5ae2f49::t_31dcee15ab7bb7 124,168-173,268,280,290,292-293,335,337-339,343-362
+apps/web/src/components/account/own-words-dialog.tsx
+  s_4677cab5ae2f49::t_7708bc8d4461dd 7-9,34-35
+  s_4677cab5ae2f49::t_a4bedd097c605a 45-46
+  s_4677cab5ae2f49::t_e85475b0c04067 36-44,47,54-55
+  s_4677cab5ae2f49::t_f4ad331266db89 56-57
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_911bc79bf13fc5 4001-4004
+  s_4677cab5ae2f49::t_8d6cb300675123 27,33,36,331-332,361-367,430-435,1365,1384,1414-1419,1728-1731,3577,3720-3722,4005-4023
+  s_4677cab5ae2f49::t_44a2030fc4ea4d 26,3998-4000
+apps/web/src/components/account/own-words-dialog.test.tsx
+  s_4677cab5ae2f49::t_4ceaad6abfd08e 7,9,24,40-43,46-49,51-52,54,56-58
+  s_4677cab5ae2f49::t_61db06e53dd174 67-71,80-87
+  s_4677cab5ae2f49::t_054fefe4ea1778 72-79
+  s_4677cab5ae2f49::t_76ce3322f7807c 2-6,8,10-18,23,25-39,44-45,50,53,55,88
+  s_4677cab5ae2f49::t_14e1622006bbec 1,19-22,59-66
+apps/web/src/components/families/family-page.tsx
+  s_4677cab5ae2f49::t_a77fc2c9831b10 19,373
+apps/web/src/lib/api/newest-keys.db.test.ts
+  s_4677cab5ae2f49::t_977710ae222f5d 119
+apps/web/src/components/drive/sharing/check-contact.test.tsx
+  s_4677cab5ae2f49::t_ae05e8d2df0b4f 37,88-102,109,146-148
+  s_4677cab5ae2f49::t_dfa44a18b3becc 103,106-107,110,112
+  s_4677cab5ae2f49::t_b39b95b9b1b607 130-133,137-140
+  s_4677cab5ae2f49::t_a5061e2defc83b 104-105,108,111,113-124,128-129,141-142
+  s_4677cab5ae2f49::t_ee4a068f761ba5 125-127,134-136
+apps/web/src/lib/api/signed-uploads.db.test.ts
+  s_4677cab5ae2f49::t_b7348a92591b82 423-424
+packages/auth/src/client.ts
+  s_4677cab5ae2f49::t_a19e75ad444263 1,87-88,387,1075-1078,1081-1082,1084,1086-1088,1092-1095,1108-1124,1469-1470,2025-2030
+  s_4677cab5ae2f49::t_ce431c0442e5fd 1079-1080,1089-1090
+  s_4677cab5ae2f49::t_f73a436881186a 1083,1085,1091
+packages/crypto/src/session.identity-v3.test.ts
+  s_4677cab5ae2f49::t_3a760ebf80811b 102-126
+packages/auth/src/tokens.ts
+  s_4677cab5ae2f49::t_aeb45d64e735a9 34,69
+packages/drive/src/signed-writes.ts
+  s_4677cab5ae2f49::t_e6e4efcbfc251b 146-150
+  s_4677cab5ae2f49::t_22908749ac6cd1 4,143-145,205,207-209
+apps/web/src/components/families/family-space.tsx
+  s_4677cab5ae2f49::t_71feb40c74cd41 7-12,266
+packages/db/src/auth.v3.test.ts
+  s_4677cab5ae2f49::t_a1f9f53efb54ce 18,80,197-210
+  s_4677cab5ae2f49::t_74fddccddc4d17 196
+apps/web/src/lib/trust/own-identity.test.ts
+  s_4677cab5ae2f49::t_9f06a11e0af47b 13-33,95,222,224-225,246,304
+  s_4677cab5ae2f49::t_5e646d7a850b55 63-70,204-221,223,226-245,247-277,303,305-311
+  s_4677cab5ae2f49::t_4be128cd2bf58a 1,278-288
+  s_4677cab5ae2f49::t_8fcd25659d18ca 289-302
+apps/web/src/lib/auth/auth-api.ts
+  s_4677cab5ae2f49::t_b72ffe67fa62cf 117-118
+  s_4677cab5ae2f49::t_c952a6776ab586 7-8
+apps/web/src/lib/auth/auth-client.ts
+  s_4677cab5ae2f49::t_99975be3dca2ea 13,41
+apps/web/src/lib/groups/refused.ts
+  s_4677cab5ae2f49::t_e03bc38a2a1453 1,21-24
+packages/auth/src/api.ts
+  s_4677cab5ae2f49::t_8b1a5590bd32f6 311-317
+apps/web/src/components/families/family-alerts.test.tsx
+  s_4677cab5ae2f49::t_0ba3bdfbc62fe8 1-18
+apps/web/src/lib/trust/contacts.renewed.test.ts
+  s_4677cab5ae2f49::t_eaedb769a9bb52 48-49,101-104,114,126
+  s_4677cab5ae2f49::t_15d67510c9bc6c 47,50-55,100,105,113,124-125
+apps/web/src/lib/trust/contacts.ts
+  s_4677cab5ae2f49::t_1e4111d328f8f8 182-199,202
+  s_4677cab5ae2f49::t_3d0890bd69c3c2 63-64,117-118,139,159-160,164-165,173,200-201,203-206,211,213-215,257,923-930,935-940
+  s_4677cab5ae2f49::t_dd0a907669cfa0 220-223,227-231
+  s_4677cab5ae2f49::t_5f343aa689965f 119-120,140,166-167,169-172,174,179,207-210,212
+apps/web/src/lib/trust/larger-keys.test.ts
+  s_4677cab5ae2f49::t_acac5bdadc40a7 1-30
+apps/web/src/lib/api/auth.server.ts
+  s_4677cab5ae2f49::t_2ed407f7291b4b 796
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_5979eb5361826d 85
+  s_4677cab5ae2f49::t_fe14d303b56568 84,143
+packages/auth/src/server.identity-v3.test.ts
+  s_4677cab5ae2f49::t_4a64c327f1b510 84
+apps/web/src/components/families/family-alerts.tsx
+  s_4677cab5ae2f49::t_5409b1f9e2733e 4,8,67-82
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_bbf19bb3d02c85 2345-2346
+  s_4677cab5ae2f49::t_1aa25dce1e5582 2330-2331
+packages/crypto/src/protocol.ts
+  s_4677cab5ae2f49::t_8ec2092dca28d2 141-142
+apps/web/src/lib/trust/larger-keys.ts
+  s_4677cab5ae2f49::t_aae776fc284da9 1-19
+packages/drive/src/signed-writes.test.ts
+  s_4677cab5ae2f49::t_1b7e3138b31070 118,128
+  s_4677cab5ae2f49::t_3d069e8cbf9559 110
+  s_4677cab5ae2f49::t_2835e04b56000b 119-126
+  s_4677cab5ae2f49::t_1b9ede24278380 104-109,111-117,127
+packages/crypto/src/groups/family-v3.test.ts
+  s_4677cab5ae2f49::t_21ebd22977071b 158-170,186-187,217-220
+  s_4677cab5ae2f49::t_ac35547b475293 33,156-157,171-185,188-198,221-230
+  s_4677cab5ae2f49::t_6bdffa67bb3022 29,199-216
+apps/web/src/lib/trust/own-identity.ts
+  s_4677cab5ae2f49::t_6c12a75289e4c4 34-35,53-61,93-101,108-109,125-127,129-133,148-149,154,156-157,160,176
+  s_4677cab5ae2f49::t_decb046764ce86 128,150-153,155,158,161-166,171
+  s_4677cab5ae2f49::t_a2de1697aee47b 159
+  s_4677cab5ae2f49::t_378e45356ca31c 167-170,172-175
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e8057a79ae194c5193ce03f1358ed3b259865da9",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_ac1f42eb342b7a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d5e1-9378-7d21-bc6f-2a9b1c77322c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
