@@ -223,7 +223,7 @@ class FamilySyncTest {
         assertEquals(3, marks().size)
         family.notMember = true
         assertEquals(FamilyState.Wiped, phone.sync.sync(family.summary))
-        assertEquals(listOf("${user}_$theirs.marks"), marks())
+        assertEquals(listOf("${user.lowercase()}_$theirs.marks"), marks())
     }
 
     /*
