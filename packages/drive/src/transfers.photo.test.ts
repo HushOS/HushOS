@@ -750,6 +750,8 @@ describe('the record sent with a completion', () => {
             takesOut,
             owedPhotos,
             sealPhotoRecord,
+            // No retry before it is paused.
+            random: () => 1,
             endsAt,
             completeAsked: () => void ends.push(kept[0]?.landsBy),
             send: async (_, index) => {
