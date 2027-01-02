@@ -541,8 +541,14 @@ impl AreaLedger {
         };
         let metadata = metadata_open(named, key.to_vec(), decode("name", &row.metadata_envelope, None)?)?;
         let opened = match read.open(&key) {
-            // Under a past key that whoever changed the file's keys didn't have: a device that does may put it there.
-            Err(_) if read.past_key.as_ref().is_some_and(|past| past.key_envelope.is_none()) => {
+            // Under a past key that whoever changed the file's keys didn't have, which a device that does may put
+            // there; or one whose entry is for another key of the file than this row's, read before or after it.
+            Err(_)
+                if read
+                    .past_key
+                    .as_ref()
+                    .is_some_and(|past| past.key_envelope.is_none() || past.key_epoch != row.key_epoch) =>
+            {
                 return Ok(ReadBack::Unknown);
             }
             opened => opened?,
@@ -1372,6 +1378,9 @@ mod tests {
             // The key is served as one that nobody had at the change: this device can't tell.
             let nobodys = with(PastKey { key_envelope: None, ..key.clone() });
             assert_eq!(ledger.read_back(sent.clone(), nobodys), ReadBack::Unknown);
+            // The file got new keys between its row and its versions.
+            let newer = with(PastKey { key_envelope: Some(random(72)), key_epoch: 5, ..key.clone() });
+            assert_eq!(ledger.read_back(sent.clone(), newer), ReadBack::Unknown);
             let damaged = with(PastKey { key_envelope: Some(random(72)), ..key });
             assert_eq!(ledger.read_back(sent, damaged), ReadBack::Shut);
         }
