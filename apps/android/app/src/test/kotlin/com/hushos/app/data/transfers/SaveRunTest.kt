@@ -1983,10 +1983,12 @@ class SaveRunTest {
     fun aFileThatWaitedForRoomIsSealedForTheFolderAsItIsThen() {
         val writer = FakeWriter().apply {
             waits = RoomWait(rest = {})
-            answers.add { throw MakingRoom.still(1) }
+            // Refused at the begin: nothing is reserved and nothing sent.
+            beginning = { beginning = null; open.clear(); throw MakingRoom.still(1) }
         }
         SaveRun.start(writer, listOf(opened("fam")), emptyList(), journal(), pause = {}).file(byteArrayOf(1), "a", null, own)
         assertEquals(1, writer.refreshes)
+        assertEquals(1, writer.partsSent)
         assertEquals(2, writer.folderEpochs.toSet().size)
     }
 

@@ -3893,7 +3893,8 @@ class DriveViewModelTest {
 
     /*
      * Move takes a folder into a family's, and a file shared with this person is saved to their own; the drive fills up on the way. Fails
-     * if Try again sends nothing, sends it twice, makes the folder a second time, or leaves what moved where it was.
+     * if Try again sends nothing, sends it twice, makes the folder a second time, or leaves what moved where it was; or if it asks a
+     * folder of somebody else's that goes by the id of this person's own.
      */
     @Test
     fun aMoveOrASavedCopyThatDidntFitGoesOn() {
@@ -3925,8 +3926,11 @@ class DriveViewModelTest {
             assertEquals("Not enough room for this $kind.", com.hushos.app.ui.transferReason(model.state.value.transfers.single()))
             val row = setOf(model.state.value.transfers.single().id)
             fits = 9
-            // As after a key change here: the rows are read again, the folder's own too.
-            model.currentVault!!.nodes.forgetRows()
+            // As after a key change here: the rows are read again, the folder's own too, and somebody else's by its id came first.
+            val nodes = model.currentVault!!.nodes
+            val theirs = if (into != server.root) null else nodes.row(server.workspace, into)!!.let { it.copy(node = it.node.copy(workspaceId = server.graceWorkspace)) to nodes.key(it)!! }
+            nodes.forgetRows()
+            theirs?.let { (row, key) -> nodes.put(row, key) }
             model.sendAgain(row)
             model.sendAgain(row)
             eventually("$what: it landed") { model.state.value.transfers.singleOrNull()?.let { it.done && !it.failed } == true }

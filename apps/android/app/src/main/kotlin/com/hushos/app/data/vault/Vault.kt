@@ -3386,12 +3386,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * is held: by its id alone, neither a family's folder nor what somebody shared is found again after a key change.
      */
     fun findAgain(item: Opened, folder: String, drive: String) {
-        if (nodes.row(drive, folder) == null) {
-            if (!ownPlace(drive)) openShareOf(folder, drive)
-            resolve(folder, drive)
-        }
+        findFolder(folder, drive)
         val from = item.node.workspaceId
         nodes.row(from, item.id) ?: foundAgain(item.id, from) ?: throw NotFound("This item no longer exists.")
+    }
+
+    /* The folder alone, for what comes from nowhere in this vault: a link's item. */
+    fun findFolder(folder: String, drive: String) {
+        if (nodes.row(drive, folder) != null) return
+        if (!ownPlace(drive)) openShareOf(folder, drive)
+        resolve(folder, drive)
     }
 
     /* The shares opened again, for `id` of someone's `drive`. Throws the refusal of the one it is, or was last seen in, where none of those opens now. */
