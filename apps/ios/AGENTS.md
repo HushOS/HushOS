@@ -620,7 +620,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - Why restores always load: the server leaves trashed items out, and a change can't say it was a restore.
 - `sharing` is replaced only when the marks changed.
 - `sharingVersion` moves when what the server lists changed (`SharingRefresh.listing`: share ids with roles, link ids). The marks miss a link replaced by another.
-- By me is one row an item (`Outgoing` in HushOSKit, the web's sentence).
+- By me is one row an item (`Outgoing` in HushOSKit, the web's sentence). A tap opens the item, as in With me; who can open it is in the row's menu.
 - Shared reloads By me on `sharingVersion` through one `.task(id:)`, only while its tab is on screen.
 - Tests: `SharingRefreshTests`.
     - A restore loads even when the sync brought nothing.

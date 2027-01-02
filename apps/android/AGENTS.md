@@ -754,8 +754,8 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - `data/trust/Contacts.kt`: pins, owned shares, shared-by-me rows, and the matching `Vault` functions.
 - `Auth.rotateKeys` and `Auth.recoveryKey`.
 - The UI lives in `ui/sharing/LinksUi.kt`: share sheet with People and Links, link browser, report dialog, contacts sheet, phrase grid.
+- By me is one row an item (`outgoingItems`, `sharedWith` in `data/trust/Outgoing.kt`, the web's sentence). A tap opens the item, as in With me; who can open it is in the row's menu.
 - Shared folders open through `BrowseScreen(start = root)`.
-- By me is one row an item (`outgoingItems`, `whoCanOpen` in `data/trust/Outgoing.kt`, the web's sentence).
     - So they get search, select, the paste bar and the add button, in the granter's workspace.
     - While a key change runs in a shared folder, the share carries its key from before (`prevShareEnvelope`, same granter, same checks) and a re-keyed folder below its own (`NodeView.previousKey`): both are kept in `NodeCache.previousKey` by epoch, and what the change hasn't reached opens under them. One that doesn't open costs only what is still under it: those items are left out of the listing until the change reaches them. They go once the server stops serving them. Tests: `VaultAttributesTest`.
     - A share naming this account's own workspace is refused in any letters, before either key is kept: `NodeCache` keys everything by the lowercase workspace id, and `checkShare` compares the same way.

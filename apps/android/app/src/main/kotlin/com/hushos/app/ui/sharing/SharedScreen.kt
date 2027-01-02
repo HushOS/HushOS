@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.appendInlineContent
@@ -101,6 +102,7 @@ import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.OfflineCapsule
 import com.hushos.app.ui.OpeningScreen
+import com.hushos.app.ui.RestoredFolder
 import com.hushos.app.ui.SensitiveClipboard
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.SkeletonRows
@@ -148,6 +150,10 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
     // The shared folder open, saved by id so it comes back after a rotation or a restart.
     var openedId by rememberSaveable { mutableStateOf<String?>(null) }
     val opened = openedId?.let { id -> state.shares?.firstNotNullOfOrNull { it.root?.takeIf { root -> root.id == id } } ?: model.item(id) }
+    // The same for a folder opened from By me, with its workspace: it may be a family's.
+    var openedMine by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
+    // Kept here, above the folders, so Back leads to the same place in the list.
+    val list = rememberLazyListState()
     var pageMenu by remember { mutableStateOf(false) }
     var openingLink by rememberSaveable { mutableStateOf(false) }
     // Saveable, as on Account: a rotation keeps People (and Your twelve words above it) open.
@@ -181,7 +187,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
         val request = state.request ?: return@LaunchedEffect
         if (request.startsWith("link:")) { model.showLink(request.removePrefix("link:")); model.clearRequest() }
         // /app/shared?view=by-me: the By me side, at the top of the tab.
-        if (request.startsWith("shared:")) { byMe = request == "shared:true"; model.closeLink(); openedId = null; model.clearRequest() }
+        if (request.startsWith("shared:")) { byMe = request == "shared:true"; model.closeLink(); openedId = null; openedMine = null; list.requestScrollToItem(0); model.clearRequest() }
     }
     model.link?.let { session ->
         LinkBrowser(model, state, session) { model.closeLink() }
@@ -201,12 +207,18 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
         }
         return
     }
+    openedMine?.let { (workspace, id) ->
+        RestoredFolder(model, id, workspace, onGone = { openedMine = null }) { folder -> BrowseScreen(model, state, start = folder, onLeave = { openedMine = null }) }
+        return
+    }
     LaunchedEffect(Unit) { model.refreshShares() }
     // The top folder reads as Files, as everywhere else in the app.
     fun nameOf(item: Opened?) = when { item == null -> "Item outside this drive"; item.id == state.rootId -> "Files"; else -> item.name }
-    fun open(item: Opened) {
-        if (item.isFolder) openedId = item.id else if (!model.showArchive(item) && !model.showViewer(item, state.shares.orEmpty().mapNotNull { it.root })) scope.launch { model.open(context, item) }
+    fun openFile(item: Opened, among: List<Opened>) {
+        if (!model.showArchive(item) && !model.showViewer(item, among)) scope.launch { model.open(context, item) }
     }
+    fun open(item: Opened) { if (item.isFolder) openedId = item.id else openFile(item, state.shares.orEmpty().mapNotNull { it.root }) }
+    fun openMine(item: Opened, among: List<Outgoing>) { if (item.isFolder) openedMine = item.node.workspaceId to item.id else openFile(item, among.mapNotNull { it.item }) }
     Scaffold(contentWindowInsets = WindowInsets(0), containerColor = alpine.ground, topBar = {
         DestinationBar("Shared") {
             TextButton(onClick = { people = true }) {
@@ -233,7 +245,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                 onRefresh = { if (byMe) scope.launch { loadMine() } else model.refreshShares() },
                 modifier = Modifier.weight(1f),
             ) {
-                LazyColumn(Modifier.fillMaxSize()) {
+                LazyColumn(Modifier.fillMaxSize(), state = list) {
                     if (!byMe) {
                         val shares = state.shares
                         when {
@@ -277,8 +289,11 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                             }
                             rows == null -> item(key = "loading") { SkeletonRows(4) }
                             rows.isEmpty() && adding.isEmpty() -> item(key = "empty") { EmptyState("You haven’t shared anything yet", modifier = Modifier.padding(top = 64.dp)) }
-                            else -> items(outgoingItems(rows, adding), key = { it.id }) { row ->
-                                OutgoingRow(model, state, row, nameOf(row.item), onOpen = { row.item?.let { sharing = it } }, onMore = { outgoing = row })
+                            else -> {
+                                val given = outgoingItems(rows, adding)
+                                items(given, key = { it.id }) { row ->
+                                    OutgoingRow(model, state, row, nameOf(row.item), onOpen = { row.item?.let { openMine(it, given) } }, onMore = { outgoing = row })
+                                }
                             }
                         }
                     }
@@ -497,7 +512,7 @@ private fun ReceivedRow(model: DriveViewModel, state: DriveState, mount: Vault.S
     val thumbnail = state.thumbnails[thumbnailKey(root)]
     val bitmap = remember(thumbnail) { thumbnail?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClick = onOpen, onLongClick = onMore).padding(start = AlpineSpace.S4, end = AlpineSpace.S1),
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClickLabel = "Open", onClick = onOpen, onLongClick = onMore).padding(start = AlpineSpace.S4, end = AlpineSpace.S1),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Mark(root, bitmap) }
@@ -532,7 +547,7 @@ private fun OutgoingRow(model: DriveViewModel, state: DriveState, row: Outgoing,
     val thumbnail = item?.let { state.thumbnails[thumbnailKey(it)] }
     val bitmap = remember(thumbnail) { thumbnail?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(enabled = item != null, onClick = onOpen, onLongClick = onMore).padding(start = AlpineSpace.S4, end = AlpineSpace.S1),
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(enabled = item != null, onClickLabel = "Open", onClick = onOpen, onLongClick = onMore).padding(start = AlpineSpace.S4, end = AlpineSpace.S1),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { if (item != null) Mark(item, bitmap) else Icon(Icons.Outlined.Link, null, tint = alpine.inkMuted) }
@@ -542,6 +557,7 @@ private fun OutgoingRow(model: DriveViewModel, state: DriveState, row: Outgoing,
             // Never cut short at the largest text sizes: this is who can see it.
             AccessText(sharedWith(row.shares, row.links, row.adding, day = ::longDate), linked = row.anyLink(), maxLines = if (large) Int.MAX_VALUE else 2)
         }
-        if (item != null) IconButton(onClick = onMore) { Icon(Icons.Outlined.MoreVert, "More for $name", tint = alpine.inkMuted) }
+        if (item != null && state.opening[item.id] != null) androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.padding(horizontal = 13.dp).size(22.dp), strokeWidth = 2.5.dp)
+        else if (item != null) IconButton(onClick = onMore) { Icon(Icons.Outlined.MoreVert, "More for $name", tint = alpine.inkMuted) }
     }
 }
