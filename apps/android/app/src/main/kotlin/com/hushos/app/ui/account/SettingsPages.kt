@@ -1,5 +1,14 @@
 package com.hushos.app.ui.account
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -127,6 +136,32 @@ internal fun SettingsRow(
         }
         if (trailing != null) trailing()
         else if (onClick != null && !danger) Icon(if (web) Icons.AutoMirrored.Outlined.OpenInNew else Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = alpine.inkMuted, modifier = Modifier.padding(start = AlpineSpace.S2))
+    }
+}
+
+/* One of a few things chosen in a menu on the row: what it is, what is chosen, and a tick beside that. `busy`: a choice is being saved. */
+@Composable
+internal fun <T> SettingsChoice(title: String, choices: List<T>, chosen: T, says: (T) -> String, locked: Boolean, busy: Boolean, pick: (T) -> Unit) {
+    val alpine = Alpine.colors
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Row(Modifier.settingsRow(Modifier.clickable(enabled = !locked, onClickLabel = "Change") { menu = true }), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, modifier = Modifier.padding(end = AlpineSpace.S3))
+                Text(says(chosen), style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted)
+            }
+            if (busy) CircularProgressIndicator(Modifier.padding(start = AlpineSpace.S2).size(16.dp).semantics { contentDescription = "Saving" }, strokeWidth = 2.dp)
+            else Icon(Icons.Outlined.ArrowDropDown, null, tint = if (locked) alpine.inkMuted.copy(alpha = 0.4f) else alpine.inkMuted, modifier = Modifier.padding(start = AlpineSpace.S1))
+        }
+        Box(Modifier.align(Alignment.BottomEnd)) {
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
+                for (choice in choices) DropdownMenuItem(
+                    text = { Text(says(choice)) }, modifier = Modifier.semantics { selected = choice == chosen },
+                    trailingIcon = if (choice == chosen) ({ Icon(Icons.Outlined.Check, null, tint = alpine.primary) }) else null,
+                    onClick = { menu = false; pick(choice) },
+                )
+            }
+        }
     }
 }
 

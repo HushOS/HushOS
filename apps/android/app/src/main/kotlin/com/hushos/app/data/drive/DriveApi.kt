@@ -362,7 +362,7 @@ data class UploadBegun(val uploadId: String, val parts: List<PartUrl>, val expir
 data class VersionListView(
     val id: String, val objectId: String, val contentKeyEnvelope: String, val status: String, val contentSuite: UInt,
     val contentNonce: String, val plaintextSize: String?, val current: Boolean, val createdAt: String,
-    /* When a newer version replaced it; the server deletes it 30 days later. */
+    /* When a newer version replaced it; a server that keeps none longer deletes it 30 days later. */
     val supersededAt: String? = null,
     /* A key change went by it: nothing opened it then. */
     val unopened: Boolean = false,
@@ -377,6 +377,8 @@ data class VersionListView(
     val closer: String? = null,
     /* The file's key as it is now wasn't known when this was read: what opened it says nothing, and it couldn't be checked. */
     val unsure: Boolean = false,
+    /* Until when the server keeps it; null where it doesn't say. */
+    val stays: VersionStays? = null,
 ) {
     /* The epoch of the key its record is under, or of the present one its past key is under, whichever is later; 0 where the server says neither. */
     val seenEpoch: Long by lazy { maxOf(JSONObject(served).optLong("keyEpoch"), pastKey?.let { JSONObject(it).optLong("keyEpoch") } ?: 0) }
@@ -395,7 +397,8 @@ data class VersionListView(
                 row.getInt("contentSuite").toUInt(), row.getString("contentNonce"),
                 row.optString("plaintextSize").takeIf { !row.isNull("plaintextSize") }, row.getBoolean("current"), row.getString("createdAt"),
                 if (row.isNull("supersededAt")) null else row.optString("supersededAt").takeIf { it.isNotEmpty() }, row.optBoolean("unopened"), row.optBoolean("mayDelete", true),
-                row.optJSONObject("signer")?.optString("id")?.ifEmpty { null }, row.toString(), pastKey)
+                row.optJSONObject("signer")?.optString("id")?.ifEmpty { null }, row.toString(), pastKey,
+                stays = VersionStays.from(row.optJSONObject("stays")))
     }
 }
 data class StorageBreakdown(

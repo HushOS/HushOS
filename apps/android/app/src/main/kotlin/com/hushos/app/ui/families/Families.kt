@@ -300,7 +300,12 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
     val plan = FamilyPlanShown.of(families.plans[groupId]) { read ->
         read.plan?.let { FamilyPlanLines.of(it, groupId, me, summary?.roles.orEmpty(), families.details[groupId]?.members, families.details[groupId]?.seats, read.allowance) }
     }
-    val parts = FamilyPart.entries.filter { it != FamilyPart.PLAN || plan != FamilyPlanShown.Nothing }
+    // One of its folders, which answers for how long all of them keep versions; a manager's to see.
+    // One this phone may write to, if there is any: a change goes through that folder's own gate.
+    val keepsIn = view?.areas?.takeIf { manages && !joining }?.let { areas -> (areas.firstOrNull { families.writable(it.workspaceId) } ?: areas.firstOrNull())?.workspaceId }
+    val times by remember { derivedStateOf { drive.value.versionTimes } }
+    LaunchedEffect(keepsIn, families.refreshed[groupId]) { keepsIn?.let { model.refreshVersionTime(it) } }
+    val parts = FamilyPart.entries.filter { it != FamilyPart.PLAN || plan != FamilyPlanShown.Nothing || keepsIn?.let { at -> times[at] }?.shows == true }
     val showing = asked.takeIf { it in parts } ?: FamilyPart.FOLDERS
     families.inviting?.takeIf { it.groupId == groupId }?.let { InviteDialog(model, it) }
     families.turningDown?.takeIf { it.first == groupId }?.let { (_, person) -> TurnDownDialog(model, groupId, person, name) }
@@ -428,6 +433,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                             FamilyPart.PLAN -> {
                                 Spacer(Modifier.height(AlpineSpace.S2))
                                 FamilyPlanPart(plan) { scope.launch { families.begin()?.let { families.loadPlan(groupId, it) } } }
+                                keepsIn?.let { com.hushos.app.ui.account.KeepVersions(model, drive.value, it, mayWrite = families.writable(it)) }
                             }
                         }
                     }

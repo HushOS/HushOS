@@ -2546,6 +2546,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 // A Markdown file of the family's open in the viewer closes with the rest; its copy is deleted below.
                 reading = st.reading?.takeUnless { r -> r.workspace in workspaces || r.node?.lowercase()?.let { it in items || it in ids } == true },
                 versions = st.versions?.takeUnless { it.workspaceId in workspaces || it.id.lowercase() in ids },
+                versionTimes = st.versionTimes.without(workspaces), versionPick = st.versionPick?.takeUnless { it.workspaceId.lowercase() in spaces },
                 versionsJudged = st.versionsJudged?.takeUnless { it.shown.item.node.workspaceId in workspaces || it.shown.item.id.lowercase() in ids },
                 // The viewer too, when it pages through any of the family's files: what it read of them goes with it.
                 viewing = st.viewing?.takeUnless { com.hushos.app.ui.viewers.ViewerPages.inWorkspaces(it, workspaces) },

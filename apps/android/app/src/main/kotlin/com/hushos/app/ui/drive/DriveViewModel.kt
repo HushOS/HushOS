@@ -130,7 +130,15 @@ import com.hushos.app.data.vault.tryAgain
 import com.hushos.app.data.vault.versionsNow
 import com.hushos.app.data.vault.checkKept
 import com.hushos.app.data.vault.keptToCheck
+import com.hushos.app.data.drive.VersionChoice
+import com.hushos.app.data.drive.VersionKeep
 import com.hushos.app.data.drive.VersionListView
+import com.hushos.app.data.drive.VersionTime
+import com.hushos.app.data.drive.VersionsGone
+import com.hushos.app.data.drive.keepVersions
+import com.hushos.app.data.drive.keepsVersions
+import com.hushos.app.data.drive.versionTime
+import com.hushos.app.data.drive.versionsGone
 import com.hushos.app.data.trust.addForShare
 import com.hushos.app.data.trust.changeRole
 import com.hushos.app.ui.account.SignupFlow
@@ -293,6 +301,17 @@ internal fun landingFolders(jobs: List<androidx.work.WorkInfo>, drawn: Set<Strin
     return out.filterTo(HashSet()) { it in drawn }
 }
 
+/*
+ * A time for earlier versions that somebody picked, until the server's answer or the question's is in. It holds the session and the
+ * family it was pressed in, and every step of it goes by those, however long it waited. `asks`: what is asked, once it is known that
+ * it deletes any.
+ */
+data class VersionPick(
+    val workspaceId: String, val keep: VersionKeep,
+    val session: com.hushos.app.ui.families.FamilySession, val mark: com.hushos.app.ui.families.FamiliesModel.TrashMark,
+    val asks: VersionChoice? = null, val question: String = "",
+)
+
 data class DriveState(
     val gate: Gate = Gate.CHECKING,
     /*
@@ -346,6 +365,11 @@ data class DriveState(
     val storage: StorageBreakdown? = null,
     /* Remove earlier versions is on its way (`removeEarlierVersions`). */
     val removingVersions: Boolean = false,
+    /* Whether the server keeps earlier versions for longer than 30 days; null until it said: then nothing is said of how long. */
+    val keepsVersions: Boolean? = null,
+    /* How long each drive that was asked about keeps them, and the time somebody is choosing. */
+    val versionTimes: com.hushos.app.data.drive.VersionTimes = com.hushos.app.data.drive.VersionTimes(),
+    val versionPick: VersionPick? = null,
     val shares: List<Vault.ShareMount>? = null,
     /* Another number with each answer of what is shared with this account. */
     val sharesSeen: Int = 0,
@@ -4794,6 +4818,107 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
+    private val notKept = "Couldn’t change how long versions are kept. Try again."
+    /* Counts the questions and changes of how long versions are kept (`VersionTimes`). */
+    private var timeAsks = 0
+
+    /* How long the drive `workspaceId` keeps versions, for a page that shows it. Not while one is picked there: that asks by itself. */
+    fun refreshVersionTime(workspaceId: String) = viewModelScope.launch {
+        if (state.value.versionPick?.workspaceId != workspaceId) beginDelete(workspaceId)?.let { readVersionTime(workspaceId, it) }
+    }
+
+    /* What this very question brought; null where it wasn't asked, got no answer, or another came after it. `failure` hears of no answer. */
+    private suspend fun readVersionTime(workspaceId: String, run: DeleteRun, failure: (Throwable) -> Unit = {}): VersionTime? {
+        if (!keepsVersions(run.session, failure) || state.value.versionTimes[workspaceId]?.changing == true) return null
+        val ask = ++timeAsks
+        _state.update { it.copy(versionTimes = it.versionTimes.asked(workspaceId, ask)) }
+        val read = families.inVault(run.session) { it.api.versionTime(workspaceId) } ?: return null
+        if (!stands(run)) return null
+        val decides = state.value.versionTimes.decides(workspaceId, ask)
+        val error = read.exceptionOrNull() ?: return read.getOrThrow().takeIf { decides }.also { time -> _state.update { it.copy(versionTimes = it.versionTimes.answered(workspaceId, ask, time)) } }
+        error.rethrowIfCancelled()
+        if (error is NotAuthenticated) { sessionLost(); return null }
+        // Not this account's to know: nothing is shown, and nothing said.
+        val refused = error is com.hushos.app.data.drive.ApiError && error.status == 403 || error is com.hushos.app.data.drive.NotFound && !error.silent
+        _state.update { it.copy(versionTimes = if (refused) it.versionTimes.gone(workspaceId, ask) else it.versionTimes.answered(workspaceId, ask, null)) }
+        if (decides) failure(error)
+        return null
+    }
+
+    /* Asked once a session. */
+    private suspend fun keepsVersions(session: com.hushos.app.ui.families.FamilySession, failure: (Throwable) -> Unit): Boolean {
+        state.value.keepsVersions?.let { return it }
+        val said = families.inVault(session) { it.keepsVersions() } ?: return false
+        if (!families.current(session)) return false
+        said.exceptionOrNull()?.let { it.rethrowIfCancelled(); if (it is NotAuthenticated) sessionLost() else failure(it); return false }
+        _state.update { it.copy(keepsVersions = said.getOrThrow()) }
+        return said.getOrThrow()
+    }
+
+    /*
+     * Picked on a page. What is kept is asked first: whether this deletes any is for that very answer to say, as another device may
+     * have chosen since the page was read. One that does is asked about, and saved only from there.
+     */
+    fun pickVersionTime(workspaceId: String, keep: VersionKeep): Job? {
+        if (state.value.versionPick != null) return null
+        val run = beginDelete(workspaceId) ?: return null
+        val pick = VersionPick(workspaceId, keep, run.session, run.mark)
+        _state.update { it.copy(versionPick = pick) }
+        fun picked() = state.value.versionPick === pick
+        return viewModelScope.launch {
+            var asked = false
+            try {
+                val failed = { error: Throwable -> if (picked()) requestFailed(error, null, notKept) }
+                val choice = readVersionTime(workspaceId, run, failed)?.let { VersionChoice.of(workspaceId, keep, it) } ?: return@launch
+                if (!picked()) return@launch
+                val goes = if (choice.deletes) versionsGone(choice, run) else null
+                if (!picked()) return@launch
+                if (!choice.deletes || goes?.versions == 0) return@launch saveVersionTime(choice, run)
+                asked = true
+                _state.update { if (it.versionPick === pick) it.copy(versionPick = pick.copy(asks = choice, question = choice.question(goes))) else it }
+            } finally {
+                if (!asked) _state.update { if (it.versionPick === pick) it.copy(versionPick = null) else it }
+            }
+        }
+    }
+
+    /* No figure in time, or none at all: the question is asked without one. The server stops counting after three seconds. */
+    private suspend fun versionsGone(choice: VersionChoice, run: DeleteRun): VersionsGone? {
+        val counted = viewModelScope.async { families.inVault(run.session) { it.api.versionsGone(choice.workspaceId, choice.keep) }?.let { read ->
+            // Heard however late: the session is over then, and with it the pick.
+            if (read.exceptionOrNull() is NotAuthenticated) sessionLost()
+            read.getOrNull()
+        } }
+        return withTimeoutOrNull(5_000) { counted.await() }
+    }
+
+    /* The question's answer: `save` what it asked about, and only that. */
+    fun answerVersionPick(asked: VersionPick, save: Boolean): Job? {
+        val choice = asked.asks ?: return null
+        if (state.value.versionPick !== asked) return null
+        if (!save) { _state.update { it.copy(versionPick = null) }; return null }
+        val saving = asked.copy(asks = null)
+        _state.update { it.copy(versionPick = saving) }
+        return viewModelScope.launch {
+            try { saveVersionTime(choice, DeleteRun(asked.session, asked.mark)) } finally { _state.update { if (it.versionPick === saving) it.copy(versionPick = null) else it } }
+        }
+    }
+
+    /* Its page was left: what isn't saved yet isn't asked about somewhere else. */
+    fun leaveVersionPick(workspaceId: String) = _state.update { if (it.versionPick?.workspaceId == workspaceId && it.versionTimes[workspaceId]?.changing != true) it.copy(versionPick = null) else it }
+
+    /* As every delete for good (`deleting`). Refused or unsure, the setting is read again; only the person picks again. */
+    private suspend fun saveVersionTime(choice: VersionChoice, run: DeleteRun) {
+        val at = choice.workspaceId
+        val ask = ++timeAsks
+        _state.update { it.copy(versionTimes = it.versionTimes.changing(at, ask)) }
+        val saved = try { deleting(at, refused = notKept, run = run) { vault, allowed -> vault.keepVersions(choice, allowed) } } finally {
+            _state.update { it.copy(versionTimes = it.versionTimes.unchanged(at, ask)) }
+        }
+        if (saved == null) { readVersionTime(at, run); return }
+        _state.update { it.copy(versionTimes = it.versionTimes.answered(at, ask, saved)) }
+    }
+
     /* Whether none is left (`EarlierVersions.remove`); what is, and why, is said. */
     private suspend fun discardEarlierVersions(shown: RemovalShown, session: com.hushos.app.ui.families.FamilySession): Boolean {
         val stands = { families.current(session) }
@@ -4823,13 +4948,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * `block` against the vault it began in, with what is asked again right before its request goes (`Vault.deletingForGood`).
      * Null when it failed, which is said, or once the session or the family is over, which nobody is told here.
      */
-    private suspend fun <T : Any> deleting(workspaceId: String, failure: ((String) -> Unit)? = null, block: (Vault, () -> Boolean) -> T): T? {
-        val run = beginDelete(workspaceId) ?: return null
+    private suspend fun <T : Any> deleting(workspaceId: String, failure: ((String) -> Unit)? = null, refused: String? = null, run: DeleteRun? = beginDelete(workspaceId), block: (Vault, () -> Boolean) -> T): T? {
+        if (run == null) return null
         val result = families.inVault(run.session) { vault -> block(vault) { families.trashMayWrite(run.mark, run.session, workspaceId) } } ?: return null
         val error = result.exceptionOrNull() ?: return result.getOrThrow()
         error.rethrowIfCancelled()
         if (!stands(run)) return null
-        if (error is NotAuthenticated) sessionLost() else if (error !is com.hushos.app.data.vault.SessionEnded) requestFailed(error, failure)
+        if (error is NotAuthenticated) sessionLost() else if (error !is com.hushos.app.data.vault.SessionEnded) requestFailed(error, failure, refused)
         return null
     }
 

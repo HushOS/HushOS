@@ -10,6 +10,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.time.Instant
 
 /*
  * What is said and reckoned of earlier versions, by the cases the web and the iPhone read too (the web's
@@ -40,6 +41,57 @@ class VersionCasesTest {
             assertEquals(name, case.text("upTo"), RemovalShown.of(drive, account.own, account.versionsMakeRoom)?.upTo)
             case.text("says")?.let { says -> assertEquals(name, says.replace("{size}", formatSpace(case.optLong("size"))), RemovalShown.of(drive, account.own, account.versionsMakeRoom)?.says) }
         }
+    }
+
+    private fun keep(text: String?): VersionKeep? = text?.let(VersionKeep::of)
+    /* A time without a zone is this device's. */
+    private fun here(text: String): Instant = java.time.LocalDateTime.parse(text).atZone(java.time.ZoneId.systemDefault()).toInstant()
+    private fun JSONObject.time() = VersionTime.from(JSONObject(toString()).put("now", opt("now") ?: JSONObject.NULL).put("mayChoose", true).also { sent ->
+        for (name in listOf("changesAt", "goesAt")) text(name)?.let { sent.put(name, here(it).toString()) }
+    })
+
+    @Test
+    fun howLongTheyAreKeptIsSaidAsOnTheOtherDevices() {
+        val now = here("2026-12-30T21:00")
+        val kept = cases.getJSONArray("kept").objects()
+        assertTrue(kept.isNotEmpty())
+        for (case in kept) assertEquals("$case", case.text("says")?.replace("{day}", case.text("day")?.let { AddLinkWords.day(here(it), now) }.orEmpty()), case.getJSONObject("time").time().words(now))
+        for (case in cases.getJSONArray("stays").objects()) {
+            val stays = VersionStays(here(case.getString("until")), case.getBoolean("atLeast"))
+            val at = here(case.getString("now"))
+            assertEquals("$case", case.getString("details").replace("{day}", AddLinkWords.day(stays.until, at)) to case.text("row"), stays.words(at) to stays.goes(at))
+        }
+    }
+
+    /* Whether a time deletes any is for what counts now to say, and the question says what the server counted. */
+    @Test
+    fun aShorterTimeIsAskedAboutAsOnTheOtherDevices() {
+        val asks = cases.getJSONArray("asksFirst").objects()
+        assertTrue(asks.isNotEmpty())
+        for (case in asks) {
+            val choice = VersionChoice.of("w", keep(case.getString("keep"))!!, VersionTime(keep(case.getString("chosen"))!!, keep(case.text("now")), mayChoose = true))
+            // Picking what is chosen already changes nothing.
+            if (case.getString("keep") != case.getString("chosen")) assertEquals("$case", case.getBoolean("asks"), choice!!.deletes)
+        }
+        for (case in cases.getJSONArray("shorter").objects()) {
+            val goes = case.optJSONObject("goes")?.let { VersionsGone(it.getInt("versions"), it.getLong("bytes")) }
+            val choice = VersionChoice.of("w", keep(case.getString("keep"))!!, VersionTime(VersionKeep.DECADE, VersionKeep.DECADE, mayChoose = true))!!
+            assertEquals("$case", case.getString("says").replace("{size}", formatSpace(goes?.bytes ?: 0)), choice.question(goes))
+        }
+    }
+
+    /* Two questions and a change overlap. Fails if an answer from before counts over a later one, a late refusal too, or if the change's own doesn't. */
+    @Test
+    fun anOlderAnswerAboutTheTimeNeverCounts() {
+        val (year, decade) = VersionTime(VersionKeep.YEAR, VersionKeep.YEAR) to VersionTime(VersionKeep.DECADE, VersionKeep.DECADE)
+        val both = VersionTimes().asked("W", 1).asked("w", 2).answered("w", 2, decade)
+        assertEquals(decade, both.answered("w", 1, year).gone("w", 1)["w"]?.time)
+        val changing = both.asked("w", 3).changing("w", 4)
+        assertEquals("nothing is asked meanwhile", 4, changing.asked("w", 5)["w"]?.last)
+        assertEquals(decade, changing.answered("w", 3, year)["w"]?.time)
+        assertEquals(year to false, changing.answered("w", 4, year)["w"]!!.let { it.time to it.changing })
+        assertEquals("one without an answer leaves what was read", decade to true, both.asked("w", 3).answered("w", 3, null)["w"]!!.let { it.time to it.failed })
+        assertEquals(null, both.without(listOf("W"))["w"])
     }
 
     /* Which answers mean that the server makes room, and how long it is left alone then. */

@@ -412,6 +412,7 @@ private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> U
     val busy = state.removingVersions
     var showingTrash by retain { mutableStateOf(false) }
     LaunchedEffect(Unit) { model.refreshStorage(); model.refreshAccount() }
+    LaunchedEffect(state.ownWorkspace) { state.ownWorkspace?.let { model.refreshVersionTime(it) } }
     if (showingTrash) {
         BackHandler { showingTrash = false }
         TrashScreen(model, state) { showingTrash = false; model.refreshStorage(); model.refreshAccount() }
@@ -447,6 +448,7 @@ private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> U
             }
             if (family != null) SettingsNote("Shared with $family, in whole GB.${if (makeRoom) "" else " Trash and earlier versions count too."}")
         }
+        state.ownWorkspace?.let { KeepVersions(model, state, it) }
         // The plan's name and storage only: no way to the web's billing page (Google Play's payments policy; Apple's 3.1.3(f)).
         // The renewal date is account information.
         SettingsGroup { SettingsRow("Plan", listOfNotNull(plan.name, allowance?.let { formatQuota(it.quotaBytes) }).joinToString(", "), note = planLine(state), noteColour = planInk(state)) }

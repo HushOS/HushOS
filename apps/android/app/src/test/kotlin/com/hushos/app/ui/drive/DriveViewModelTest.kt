@@ -1,6 +1,8 @@
 package com.hushos.app.ui.drive
 
 import kotlinx.coroutines.Job
+import com.hushos.app.data.drive.VersionKeep
+import com.hushos.app.data.drive.keepVersions
 import com.hushos.app.data.drive.RemovalShown
 import com.hushos.app.data.drive.StorageBreakdown
 import com.hushos.app.data.drive.TrashShown
@@ -537,6 +539,221 @@ class DriveViewModelTest {
         } finally {
             let.countDown()
         }
+    }
+
+    /* A server that keeps versions for as long as somebody chose, as the routes of it do; `sent`: each change as it was asked for. */
+    private inner class KeepsVersions(@Volatile var chosen: String, @Volatile var on: Boolean = true) {
+        @Volatile var now: String = chosen
+        @Volatile var mayChoose = true
+        @Volatile var goes: org.json.JSONObject? = org.json.JSONObject().put("versions", 12).put("bytes", "0")
+        val sent = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
+        val read = java.util.concurrent.atomic.AtomicInteger()
+
+        init {
+            val before = server.extraRoutes
+            server.extraRoutes = { method, parts, query, body ->
+                when {
+                    parts == listOf("drive", "capabilities") -> 200 to org.json.JSONObject().put("keepVersions", on)
+                    parts.takeLast(2) == listOf("version-time", "shorter") -> 200 to org.json.JSONObject().put("goes", goes ?: org.json.JSONObject.NULL)
+                    parts.lastOrNull() != "version-time" -> before?.invoke(method, parts, query, body)
+                    method == "GET" -> { read.incrementAndGet(); 200 to says() }
+                    else -> {
+                        sent += body.getString("keep") to body.getString("shown")
+                        if (body.getString("shown") != chosen) 409 to org.json.JSONObject().put("code", "stale").put("message", "How long versions are kept has changed. Choose again.")
+                        else { chosen = body.getString("keep"); if (VersionKeep.of(chosen) > VersionKeep.of(now)) now = chosen; 200 to says() }
+                    }
+                }
+            }
+        }
+
+        private fun says() = org.json.JSONObject().put("chosen", chosen).put("now", now).put("changesAt", org.json.JSONObject.NULL).put("goesAt", org.json.JSONObject.NULL).put("mayChoose", mayChoose)
+    }
+
+    private fun timeRow() = page { val state by model.state.collectAsState(); com.hushos.app.ui.account.KeepVersions(model, state, server.workspace) }.also { model.refreshVersionTime(server.workspace) }
+    /* From the row's menu, a pop-up no test here reaches into. */
+    private fun pick(keep: VersionKeep) { eventually("free to pick") { model.state.value.versionTimes[server.workspace]?.time != null && model.state.value.versionPick == null }; model.pickVersionTime(server.workspace, keep) }
+    private val keptNow get() = model.state.value.versionTimes[server.workspace]?.time?.chosen?.says
+
+    /*
+     * The page says 30 days, and another device chose 10 years since. Fails if 1 year is taken for longer and saved without the
+     * question, if Cancel saves it, or if the save isn't held to what the question was asked by.
+     */
+    @Test
+    fun whetherATimeDeletesIsAskedAsItIsPicked() {
+        val there = KeepsVersions("30 days")
+        val page = timeRow()
+        eventually("the row") { page.named("Keep versions") != null }
+        there.chosen = "10 years"; there.now = "10 years"
+        pick(VersionKeep.YEAR)
+        eventually("asked") { page.named("Keep versions for 1 year?") != null }
+        assertTrue(page.named("12 versions older than 1 year go from tomorrow. This can’t be undone.") != null)
+        page.press("Cancel")
+        assertEquals(emptyList<Any>() to null, there.sent.toList() to model.state.value.versionPick)
+        pick(VersionKeep.YEAR); page.press("Keep for 1 year")
+        eventually("saved") { keptNow == "1 year" && model.state.value.versionPick == null }
+        assertEquals(listOf("1 year" to "10 years"), there.sent.toList())
+        // And longer again than what is chosen, but shorter than what is kept until tomorrow: nothing that counts goes unasked.
+        there.now = "10 years"; there.chosen = "30 days"; there.goes = null
+        pick(VersionKeep.YEAR)
+        eventually("asked") { page.named("Versions older than 1 year go from tomorrow. This can’t be undone.") != null }
+        page.press("Keep for 1 year")
+        eventually("saved") { model.state.value.versionPick == null }
+        assertEquals("held to what was chosen, not to what counts", "1 year" to "30 days", there.sent.last())
+    }
+
+    /*
+     * A hotel's page answers in the server's place, then the server is back; then the time can't be read again; then the session turns
+     * out to be over as what goes is counted. Fails if that page is taken for a server that keeps none longer, if an old time is shown
+     * as if it were today's, or if the question is asked in a session that has ended.
+     */
+    @Test
+    fun whatIsNoAnswerAboutTheTimeIsNotTakenForOne() {
+        val there = KeepsVersions("1 year")
+        val answers = server.extraRoutes!!
+        var hotel = "capabilities"
+        server.extraRoutes = { method, parts, query, body ->
+            if (parts.last() == hotel) (if (hotel == "shorter") 401 else 404) to org.json.JSONObject() else answers(method, parts, query, body)
+        }
+        val page = timeRow()
+        settle()
+        assertEquals(null, model.state.value.keepsVersions)
+        hotel = ""
+        model.refreshVersionTime(server.workspace)
+        eventually("the row") { page.named("Keep versions") != null }
+        hotel = "version-time"
+        model.refreshVersionTime(server.workspace)
+        eventually("it is said") { page.named("Couldn’t load how long versions are kept.") != null }
+        assertTrue("and what was read stays", page.named("Keep versions") != null)
+        hotel = "shorter"
+        pick(VersionKeep.MONTH)
+        eventually("signed out") { model.state.value.gate == Gate.SIGNED_OUT }
+        settle()
+        assertEquals(null to emptyList<Any>(), model.state.value.versionPick to there.sent.toList())
+    }
+
+    /* The page is left with the question open. Fails if it is there on the next page, or if its save still goes out. */
+    @Test
+    fun aQuestionGoesWithItsPage() {
+        val there = KeepsVersions("1 year")
+        val open = androidx.compose.runtime.mutableStateOf(true)
+        page { val state by model.state.collectAsState(); if (open.value) com.hushos.app.ui.account.KeepVersions(model, state, server.workspace) }
+        model.refreshVersionTime(server.workspace)
+        pick(VersionKeep.MONTH)
+        eventually("asked") { model.state.value.versionPick?.asks != null }
+        val asked = model.state.value.versionPick!!
+        open.value = false
+        eventually("gone") { model.state.value.versionPick == null }
+        model.answerVersionPick(asked, save = true)
+        settle()
+        assertEquals(emptyList<Any>(), there.sent.toList())
+    }
+
+    /* Another device changes it while the question is open. Fails if the same is sent again by itself, or if the row goes on saying what was. */
+    @Test
+    fun aTimeThatChangedUnderTheQuestionIsReadAgainAndNotSentAgain() {
+        val there = KeepsVersions("1 year")
+        val page = timeRow()
+        pick(VersionKeep.MONTH)
+        eventually("asked") { page.named("Keep versions for 30 days?") != null }
+        there.chosen = "10 years"; there.now = "10 years"
+        page.press("Keep for 30 days")
+        eventually("read again") { keptNow == "10 years" && model.state.value.versionPick == null }
+        settle()
+        assertEquals(listOf("30 days" to "1 year"), there.sent.toList())
+        assertTrue("it is said", model.state.value.error != null)
+    }
+
+    /* The answer to a save is lost, then the save itself. Fails if either is sent twice, or if one that was saved is said to have failed. */
+    @Test
+    fun aTimeWhoseAnswerWasLostIsReadAndNotSentAgain() {
+        val there = KeepsVersions("1 year")
+        val page = timeRow()
+        eventually("the row") { page.named("Keep versions") != null }
+        server.dropReply = { method, path -> method == "PUT" && path.endsWith("/version-time") }
+        pick(VersionKeep.DECADE)
+        eventually("saved") { keptNow == "10 years" && model.state.value.versionPick == null }
+        settle()
+        assertEquals(listOf("10 years" to "1 year") to null, there.sent.toList() to model.state.value.error)
+        // Kept for what it was after all.
+        server.dropReply = { method, path -> (method == "PUT" && path.endsWith("/version-time")).also { if (it) there.chosen = "10 years" } }
+        pick(VersionKeep.MONTH); page.press("Keep for 30 days")
+        eventually("over") { model.state.value.versionPick == null }
+        settle()
+        assertEquals(2 to "10 years", there.sent.size to keptNow)
+    }
+
+    /* The person signs out with the question open. Fails if it is there after it, or if its save goes out then, or without the page's leave. */
+    @Test
+    fun nothingIsKeptForLessAfterASignOut() {
+        val there = KeepsVersions("1 year")
+        val page = timeRow()
+        pick(VersionKeep.MONTH)
+        eventually("asked") { model.state.value.versionPick?.asks != null }
+        val asked = model.state.value.versionPick!!
+        val vault = model.currentVault!!
+        // Whoever asks as it goes out says no: the page's leave, which ends with the session.
+        assertTrue(runCatching { vault.keepVersions(asked.asks!!) { false } }.isFailure)
+        model.signOut()
+        eventually("signed out") { signOutEnded() && model.state.value.gate == Gate.SIGNED_OUT }
+        model.answerVersionPick(asked, save = true)
+        settle()
+        assertEquals(emptyList<Any>() to null, there.sent.toList() to model.state.value.versionPick)
+    }
+
+    /*
+     * The question about a family's folders is open as a check of the family gets no answer, and again as the family closes. Fails if
+     * it is saved without an accepted check, or if the question, or what was read of the family, stays when it went.
+     */
+    @Test
+    fun aFamilysTimeGoesWithTheFamily() {
+        val family = FamilyFixture(server).also { it.storePin(it.pin(listOf(it.r1, it.r2))) }
+        val there = KeepsVersions("1 year")
+        model.currentVault!!.memory.generation.incrementAndGet()
+        eventually("no check is under way") { model.families.syncing[family.groupId] != true }
+        val check = model.viewModelScope.launch { model.families.refreshFamily(family.summary) }
+        eventually("the family is checked") { check.isCompleted }
+        val at = model.families.shown[family.groupId]!!.areas.first().workspaceId
+        model.refreshVersionTime(at)
+        eventually("read") { model.state.value.versionTimes[at]?.time != null }
+        fun asked(): VersionPick {
+            model.pickVersionTime(at, VersionKeep.MONTH)
+            eventually("asked") { model.state.value.versionPick?.asks != null }
+            return model.state.value.versionPick!!
+        }
+        val accepted = model.families.states.getValue(family.groupId)
+        val unchecked = asked()
+        model.families.states[family.groupId] = com.hushos.app.data.families.FamilyState.Failed(com.hushos.app.data.families.FamilyWords.NO_ANSWER, transient = true)
+        model.answerVersionPick(unchecked, save = true)
+        eventually("over") { model.state.value.versionPick == null }
+        assertEquals(emptyList<Any>(), there.sent.toList())
+        model.families.states[family.groupId] = accepted
+        val asked = asked()
+        family.notMember = true
+        val removed = model.viewModelScope.launch { model.families.refreshFamily(family.summary) }
+        eventually("the family went") { removed.isCompleted && model.families.shown[family.groupId] == null }
+        assertEquals(null to null, model.state.value.versionPick to model.state.value.versionTimes[at])
+        model.answerVersionPick(asked, save = true)
+        settle()
+        assertEquals(emptyList<Any>(), there.sent.toList())
+    }
+
+    /*
+     * A file's versions on a server that keeps none longer, and on one that does. Fails if anything else is said where nothing changed, or
+     * if 30 days are said, or counted, where they are kept for a year.
+     */
+    @Test
+    fun theVersionsSheetSaysHowLongTheyStay() {
+        val item = model.state.value.folders[server.root]!!.first().let { _ -> model.refresh(trips); eventually("listed") { model.state.value.folders[trips] != null }; model.state.value.folders[trips]!!.single() }
+        val there = KeepsVersions("1 year", on = false)
+        val sheet = page { val state by model.state.collectAsState(); com.hushos.app.ui.drive.VersionsSheet(model, state, item) {} }
+        eventually("as before") { sheet.named("Older versions stay here for 30 days.") != null }
+        assertEquals("nothing more is asked", 0, there.read.get())
+        there.on = true
+        model.updateState { it.copy(keepsVersions = null) }
+        eventually("nothing is said that isn't known") { sheet.named("Older versions stay here for 30 days.") == null }
+        model.refreshVersionTime(server.workspace)
+        eventually("as it is kept") { sheet.named("Versions are kept for 30 days, then one a month for 1 year, while there’s room.") != null }
+        assertEquals(1, there.read.get())
     }
 
     /*
@@ -1826,6 +2043,11 @@ class DriveViewModelTest {
         assertTrue(model.showViewer(model.currentVault!!.item(server.graceWorkspace, shared)!!, emptyList()))
         val again = model.refreshShares()
         eventually("listed again") { again.isCompleted }
+        // And with the question about how long versions are kept open, which holds the session it was asked in.
+        KeepsVersions("1 year")
+        model.refreshVersionTime(server.workspace)
+        pick(VersionKeep.MONTH)
+        eventually("asked") { model.state.value.versionPick?.asks != null }
         val ended = java.lang.ref.WeakReference(model.currentVault!!)
         model.signOut()
         eventually("signed out") { model.state.value.gate == Gate.SIGNED_OUT && signOutEnded() }

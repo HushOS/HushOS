@@ -708,7 +708,7 @@ fun SendCopy(model: DriveViewModel, state: DriveState, items: List<Opened>, dism
 }
 
 /*
- * Versions: the current one and the earlier one the server keeps for 30 days.
+ * Versions: the current one and the earlier ones, for as long as the server keeps them.
  * An earlier version can be previewed, restored, sent, or deleted (which asks).
  */
 @Composable
@@ -730,6 +730,13 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, close:
     // Once for each row of the file there is, whatever changed in it: also a key with no new epoch, or its name. And when whom this person trusts couldn't be had and now can.
     // The old list stays until the new one is read: a file always has a version. Sizes are sealed in each version, opened for its own.
     val live = model.itemIn(item.node.workspaceId, item.id) ?: place?.seen ?: item
+    LaunchedEffect(item.node.workspaceId) { model.refreshVersionTime(item.node.workspaceId) }
+    // How long they stay: thirty days on a server that keeps none longer, else as this file's drive has it, and nothing until that is known.
+    val kept = when (state.keepsVersions) {
+        null -> null
+        false -> "Older versions stay here for 30 days."
+        true -> state.versionTimes[item.node.workspaceId]?.time?.words()
+    }
     LaunchedEffect(item.id, live.node, state.trust is com.hushos.app.data.trust.TrustState.Failed, reload) {
         model.versions(current)
     }
@@ -752,14 +759,14 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, close:
             list.filter { it.current }.forEach { v -> VersionRow(item, when_(v), sizes[v.id]?.let { formatBytes(it) }, mark = markOf(v)) }
             val earlier = list.filter { !it.current }
             Subheader(if (earlier.size > 1) "Earlier versions" else "Earlier version")
-            if (earlier.isEmpty()) Text("Older versions stay here for 30 days.",
+            if (earlier.isEmpty() && kept != null) Text(kept,
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S3))
             for (v in earlier) {
-                val left = v.supersededAt?.let { runCatching { 30 - ChronoUnit.DAYS.between(Instant.parse(it), Instant.now()) }.getOrNull() }?.coerceAtLeast(0)
+                val stays = if (state.keepsVersions == true) v.stays?.goes() else if (state.keepsVersions == null) null else v.supersededAt?.let { runCatching { 30 - ChronoUnit.DAYS.between(Instant.parse(it), Instant.now()) }.getOrNull() }?.coerceAtLeast(0)?.let { if (it == 1L) "deleted in 1 day" else "deleted in $it days" }
                 val detail = when {
                     restoring == v.id -> "Restoring…"
                     v.status != "ready" -> "Not ready yet"
-                    else -> listOfNotNull(sizes[v.id]?.let { formatBytes(it) }, left?.let { if (it == 1L) "deleted in 1 day" else "deleted in $it days" }).joinToString(" · ")
+                    else -> listOfNotNull(sizes[v.id]?.let { formatBytes(it) }, stays).joinToString(" · ")
                 }
                 VersionRow(item, when_(v), detail, faded = true, mark = markOf(v), onClick = if (v.status == "ready" && restoring == null) ({ menu = v }) else null) {
                     if (restoring == v.id) CircularProgressIndicator(Modifier.padding(end = 12.dp).size(24.dp), strokeWidth = 2.5.dp)
@@ -784,7 +791,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, close:
                     }
                 }
             }
-            if (earlier.isNotEmpty()) Text("Older versions stay here for 30 days.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
+            if (earlier.isNotEmpty() && kept != null) Text(kept, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
                 modifier = Modifier.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, top = AlpineSpace.S4))
         }
     }

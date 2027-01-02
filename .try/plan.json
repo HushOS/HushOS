@@ -1,0 +1,1 @@
+{"commands": ["android: :app:testDebugForeignTraits --tests DriveViewModelTest"], "shown": ["android: :app:testDebugForeignTraits --tests DriveViewModelTest"], "base": [], "jobs": [], "rules": [], "limit": null, "baseLimit": 1500, "types": true, "phones": {"android0": {"kind": "android", "base": [0], "rules": []}}, "apps": {}}

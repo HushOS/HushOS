@@ -1,22 +1,15 @@
 package com.hushos.app.ui.families
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowDropDown
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -33,14 +26,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hushos.app.data.families.FamilyView
 import com.hushos.app.data.families.label
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.account.SettingsChoice
 import com.hushos.app.ui.account.SettingsGroup
 import com.hushos.app.ui.account.SettingsNote
 import com.hushos.app.ui.account.SettingsRow
@@ -72,27 +64,8 @@ internal fun SharingSetting(model: DriveViewModel, groupId: String, view: Family
     val locked = view.unknownPolicies || asking?.busy == true || families.states[groupId] !is com.hushos.app.data.families.FamilyState.Accepted
     // The choice under way shows as chosen until the member list is read again.
     val shown = families.sharing(groupId, view)
-    var menu by remember { mutableStateOf(false) }
     SettingsGroup {
-        Box {
-            Row(Modifier.settingsRow(Modifier.clickable(enabled = !locked, onClickLabel = "Change") { menu = true }), verticalAlignment = Alignment.CenterVertically) {
-                FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(WHO_CAN_SHARE, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, modifier = Modifier.padding(end = AlpineSpace.S3))
-                    Text(shown.label(), style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted)
-                }
-                if (asking?.busy == true) CircularProgressIndicator(Modifier.padding(start = AlpineSpace.S2).size(16.dp).semantics { contentDescription = "Saving" }, strokeWidth = 2.dp)
-                else Icon(Icons.Outlined.ArrowDropDown, null, tint = if (locked) alpine.inkMuted.copy(alpha = 0.4f) else alpine.inkMuted, modifier = Modifier.padding(start = AlpineSpace.S1))
-            }
-            Box(Modifier.align(Alignment.BottomEnd)) {
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
-                    for (choice in listOf(SharingPolicy.OFF, SharingPolicy.MANAGERS, SharingPolicy.EVERYONE)) DropdownMenuItem(
-                        text = { Text(choice.label()) }, modifier = Modifier.semantics { selected = choice == shown },
-                        trailingIcon = if (choice == shown) ({ Icon(Icons.Outlined.Check, null, tint = alpine.primary) }) else null,
-                        onClick = { menu = false; families.askSharing(groupId, choice) },
-                    )
-                }
-            }
-        }
+        SettingsChoice(WHO_CAN_SHARE, listOf(SharingPolicy.OFF, SharingPolicy.MANAGERS, SharingPolicy.EVERYONE), shown, { it.label() }, locked, busy = asking?.busy == true) { families.askSharing(groupId, it) }
     }
     if (view.unknownPolicies) SettingsNote(com.hushos.app.data.families.UPDATE_TO_CHANGE)
     // Narrowing ends what the new setting no longer allows: asked first.
