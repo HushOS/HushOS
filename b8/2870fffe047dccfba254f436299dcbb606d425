@@ -1,0 +1,35 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_e8ea8bb6b58c9b 426-435,835-836,975-976,1508,1529-1531,1536-1537,1542-1543,1931-1933,1937
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_08cc0e7307f16d 116-117,1360
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/UploadWire.kt
+  s_4677cab5ae2f49::t_48d679b7146359 62-65
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/Reservations.kt
+  s_4677cab5ae2f49::t_4964e2abe156d1 96
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/SignedUploads.kt
+  s_4677cab5ae2f49::t_94a492cb15c7ec 13,26,100-102,105-121,123-128,154-167,178-219,221-235,258-259,262-265,267,278-280,286-306,318-321,327,333-336,338,346-347,351,355,374,392,403,409,413,415-416,418-420,429,434,449,452,455,459,471,473
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_c0bfe59aeddc4f 3997,4009-4010,4012,4587-4588,4712-4715,4742,4814-4815,4817-4831,4837-4838,4840,4997,5006-5022
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/UploadWorkerTest.kt
+  s_4677cab5ae2f49::t_8c7d1a6df3144a 661-723
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/SignedUploadsTest.kt
+  s_4677cab5ae2f49::t_ece05c4697fd49 11,311-342
+apps/android/app/src/test/kotlin/com/hushos/app/files/FilesSaveOrderTest.kt
+  s_4677cab5ae2f49::t_227634291d48f2 266-302
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b82870fffe047dccfba254f436299dcbb606d425",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
