@@ -242,15 +242,13 @@ extension Vault {
         let workspaceId = item.node.workspaceId
         try await requireFamilySharing(workspaceId)
         // All that can fail comes before the link is made: after it, only the list is left, and that is said as unlisted.
-        let (link, record, url, grantee) = try await writing { () async throws -> (LinkView, SignedShareRecord, URL, String) in
+        let (link, url, toList) = try await writing { () async throws -> (LinkView, URL, FamilyToList) in
             guard try await familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
             let made = try mint(.link, in: workspaceId)
             let record = try areaLedger.familyShareRecord(workspaceId: workspaceId, nodeId: item.id, grantee: .link(linkId: made.id), role: .viewer, granter: try await listedKeys(workspaceId))
             let nodeKey = try await writableKey(of: item)
             let ctx = LinkContext(workspaceId: workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, linkId: made.id)
             let created = try linkCreate(ctx: ctx, nodeKey: nodeKey, password: password)
-            var body = Self.linkBody(ctx, seed: made.seed, created: created, expiresAt: expiresAt)
-            body["record"] = Self.wire(record)
             let grantee = try linkGrantee(linkId: made.id)
             guard let url = URL(string: try linkUrl(origin: session.origin, token: created.token, secret: created.secret)) else {
                 throw DriveAPIError.server(500, "Bad link URL")
@@ -259,15 +257,18 @@ extension Vault {
             // The last moment a stop can still mean nothing was granted, as in My files.
             try Task.checkCancellation()
             let kept = DriveAPI.Dispatch()
-            let link: LinkView
             do {
-                link = try await sendLink(of: item, versionId: expectedVersionId, body: body, kept: kept)
+                let (link, toList) = try await grantInFamily(record, in: workspaceId, nodeId: item.id, grantee: grantee, kept: kept) {
+                    var body = Self.linkBody(ctx, seed: made.seed, created: created, expiresAt: expiresAt)
+                    body["record"] = Self.wire(record)
+                    return try await sendLink(of: item, versionId: expectedVersionId, body: body, kept: kept)
+                }
+                return (link, url, toList)
             } catch {
                 throw Self.unmade(error, kept, heldTo: expectedVersionId)
             }
-            return (link, record, url, grantee)
         }
-        try await listMade(record, in: workspaceId, nodeId: item.id, grantee: grantee)
+        try await listMade(toList)
         return (link, url)
     }
 

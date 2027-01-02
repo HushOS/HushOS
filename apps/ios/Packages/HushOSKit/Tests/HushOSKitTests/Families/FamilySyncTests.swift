@@ -2285,6 +2285,10 @@ final class FamilyServer: @unchecked Sendable {
             }
             let written = (version: base + 1, envelope: envelope)
             documents[key] = written
+            if manage.losePutAnswers > 0 {
+                manage.losePutAnswers -= 1
+                return (503, ["message": "HushOS is temporarily unavailable."])
+            }
             return (200, ["document": view(written)])
         }
     }
