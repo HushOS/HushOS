@@ -1,0 +1,62 @@
+e2e/account.spec.ts
+  s_98077735526bcb::t_65fa1ada2d55c9 104-109
+apps/web/src/lib/drive/trash-place.ts
+  s_4677cab5ae2f49::t_5d8633399b5e74 483
+  s_4677cab5ae2f49::t_c20d77ecafa944 474-475,480-482,497,502,517,521
+apps/web/src/components/drive/dialogs/storage-full-dialog.tsx
+  s_426fd5db19cf2b::t_ba72130676c125 13-23,50-51,62,64,65-67,113,118,141-145,147-148,157-162,164,167,183-185,189,193,209,212,250-254,256,259,264-266,268-277,287,291-292,294-296,299-304,308-318,320-327
+  s_4677cab5ae2f49::t_9c100fa7a73e06 12,38-40,120,198-208,217,257,297-298,305-307
+apps/web/src/lib/billing/storage.test.ts
+  s_4677cab5ae2f49::t_3176f0184f8124 6,9,21-26,42,53,66-69,74-75,83,85,87,90-94,132-134,144-163,168-171
+apps/web/src/components/account/remove-versions.tsx
+  s_4677cab5ae2f49::t_f3f7a45efc2256 26-28,39,41-79,91,97-99,111,113,127-140
+apps/web/src/routes/_authenticated/app/route.tsx
+  s_4677cab5ae2f49::t_c8fc4207ce2b83 290
+apps/web/src/components/drive/dialogs/storage-full-dialog.test.tsx
+  s_98077735526bcb::t_687935352451ff 1-3,5-16,31-32,39-70,72-87,89-90,92-95,97,99-183
+  s_4677cab5ae2f49::t_a0b478f15f63dd 17-20,22-26,28-30,88,96,184,241-245
+apps/web/src/lib/billing/storage.ts
+  s_4677cab5ae2f49::t_f5d1b0a520f64e 13,22,73-79,91-96,112-116,124-125,136,139-141,146,148,157-161,169-170,172-173,187-188,190,193
+apps/web/src/components/drive/command-palette.tsx
+  s_4677cab5ae2f49::t_a46e3bf9bf9066 89,207,635-636,643
+apps/web/src/components/drive/trash-view.test.tsx
+  s_4677cab5ae2f49::t_a28b7093d989cb 8,27-28,39-43,124,142,331-332,333-351
+apps/web/src/components/drive/trash-view.tsx
+  s_4677cab5ae2f49::t_8767111aa237e5 52,536,939
+apps/web/src/lib/drive/trash-place.test.ts
+  s_4677cab5ae2f49::t_7ae776d6e23d83 12,805,807
+e2e/palette.spec.ts
+  s_4677cab5ae2f49::t_b9b5fefd927c65 57-63,65-71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "364b2426d2472ce66fcfb47e371fec8ff6225c1b",
+  "prompts": {},
+  "sessions": {
+    "s_426fd5db19cf2b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "68782fcd-37f3-40d7-a369-afe080b8c7d5",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_98077735526bcb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3220ee35-0032-4027-8287-61192a98a4cb",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
