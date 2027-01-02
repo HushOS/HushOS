@@ -1,0 +1,27 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_4677cab5ae2f49::t_aa4fd6efa44ba3 971-972
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyTakeoverTest.kt
+  s_4677cab5ae2f49::t_2628e45caf09cf 113-119,123
+apps/web/src/lib/families/taking-over.db.test.ts
+  s_4677cab5ae2f49::t_440b3ba3eb04a3 11,162-224
+apps/web/src/lib/groups/outbox.ts
+  s_4677cab5ae2f49::t_69c5def09f9b3e 38,679-680,683-690,696,706,710-719,724,760-761
+apps/web/src/lib/groups/sync.ts
+  s_4677cab5ae2f49::t_123ae18c8b39ca 999
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "50a2ed04807ed03664c34904a79393075df0e585",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
