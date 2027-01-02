@@ -6496,7 +6496,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (moved == 0) return@launch
         val text = if (moving.size == 1) "Moved “${moving[0].name}” to “$folderName”" else "Moved $moved items to “$folderName”"
         // Only a move inside one drive can be taken back exactly; a copy across drives has a new identity.
-        if (back.size == moved) notify(text) { viewModelScope.launch { for ((item, parent) in back) write(folder, refused = "Couldn’t move it back. Try again.", drive = targetWorkspace) { movedWithin(it, item, parent) }; refresh(folder) } }
+        if (back.size == moved) notify(text) { viewModelScope.launch { for ((item, parent) in back) write(parent, refused = "Couldn’t move it back. Try again.", drive = targetWorkspace) { movedWithin(it, item, parent) }; refresh(folder) } }
         else notify(text)
     }
 

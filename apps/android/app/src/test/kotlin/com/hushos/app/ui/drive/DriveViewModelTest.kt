@@ -3516,7 +3516,7 @@ class DriveViewModelTest {
 
     /*
      * Moves within a folder Grace shared, by Move to, back by Undo, and by Cut and Paste, while this phone holds own items by the same ids.
-     * Fails if one of them is asked of this person's own drive.
+     * Fails if one of them is asked of this person's own drive, or if the file isn't drawn in the folder it is in by then.
      */
     @Test
     fun aMoveInASharedFolderTakesNothingOfTheOwnDrive() {
@@ -3545,6 +3545,7 @@ class DriveViewModelTest {
             settle()
             assertEquals(what, listOf(server.graceWorkspace to to), asked.toList())
             assertEquals(what, to, server.node(photo).parentId)
+            eventually("$what: drawn where it is now") { model.state.value.folders[to]?.singleOrNull()?.node?.workspaceId == server.graceWorkspace }
         }
         moves("Move to", into) { model.moveAll(listOf(hers[0]), into, "Into") }
         eventually("it can be undone") { model.state.value.notice?.undo != null }
