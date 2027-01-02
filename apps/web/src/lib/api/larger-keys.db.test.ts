@@ -278,14 +278,17 @@ describe('an account on version 2', () => {
             if (operation === 'identityOpen') opened();
             return answer;
         });
+        let signedIn: Promise<void> | undefined;
         before = async (call) => {
             if (call !== 'GET /drive/capabilities') return;
             before = () => {};
             await open;
             await new Promise((resolve) => setTimeout(resolve, 200));
-            await signInAgain(next);
+            await (signedIn = signInAgain(next));
         };
         await expect(contacts.openIdentity(first.id)).rejects.toThrow('Unlock your account first.');
+        // The opening may give up before that sign-in is through.
+        await signedIn;
         expect(isOpen(next.id)).toBe(true);
         expect(upgrades()).toEqual([]);
         expect(contacts.identityInUse(first.id)).toBeUndefined();
@@ -300,6 +303,7 @@ describe('an account on version 2', () => {
         // Signed in again while the opening from before reads what this browser remembers of the keys.
         const { rpc } = authClient;
         let fetched = false;
+        let signedIn: Promise<void> | undefined;
         const opens: unknown[] = [];
         before = (call) => {
             fetched ||= call === 'GET /auth/identity';
@@ -310,11 +314,13 @@ describe('an account on version 2', () => {
             if (fetched && operation === 'rollbackMarksUpdate') {
                 fetched = false;
                 before = () => {};
-                await signInAgain(user);
+                await (signedIn = signInAgain(user));
             }
             return answer;
         });
         await expect(contacts.openIdentity(user.id)).rejects.toThrow('Unlock your account first.');
+        // The opening may give up before that sign-in is through.
+        await signedIn;
         expect(upgrades()).toEqual([]);
         expect(opens).toEqual([]);
         expect(await contacts.openIdentity(user.id)).toMatchObject({ identityVersion: 3 });
