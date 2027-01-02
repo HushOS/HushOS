@@ -48,36 +48,39 @@ import Testing
         }
     }
 
-    /* A file in a linked folder is saved again while the folder is open. Fails if the next look at the folder still has the earlier version. */
-    @Test func aFileSavedAgainIsListedWithItsNewVersion() async throws {
-        let link = try #require(try Self.links().first { link in
-            (link["answers"] as? [String: Any])?.values.contains { Self.file(in: $0) != nil } == true && link["password"] as? String == nil
-        })
+    /*
+     * Somebody goes back to a folder inside a link with a password, in which a file was saved again meanwhile. Fails if the
+     * password is asked for again, if the folder doesn't open from the link alone, or if the file is listed as it was.
+     */
+    @Test func aLinkOpenedAnewShowsAFolderInItAsItIsNow() async throws {
+        let link = try #require(try Self.links().first { $0["password"] is String })
         var answers = try #require(link["answers"] as? [String: Any])
         let objects = try #require(link["objects"] as? [String: String])
         VisitedServer.serve(answers: answers, objects: objects)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [VisitedServer.self]
         let vault = try LinkVault(api: PublicAPI(origin: "https://drive.test", configuration: configuration), url: try #require(link["url"] as? String))
-        let top = try await vault.open(password: nil)
-        let before = try #require(try await vault.contents(of: top.id).items.first { !$0.isFolder })
+        #expect(try await vault.anew().root == nil)
+        let top = try await vault.open(password: link["password"] as? String)
+        let inner = try #require(try await vault.contents(of: top.id).items.first { $0.isFolder })
+        let before = try #require(try await vault.contents(of: inner.id).items.first)
 
-        let newer = UUID().uuidString.lowercased()
-        for (path, answer) in answers {
-            guard var listing = answer as? [String: Any], var children = listing["children"] as? [[String: Any]],
-                  let at = children.firstIndex(where: { $0["id"] as? String == before.id }), var version = children[at]["currentVersion"] as? [String: Any] else { continue }
-            version["id"] = newer
-            children[at]["currentVersion"] = version
-            listing["children"] = children
-            answers[path] = listing
-        }
+        let path = "/links/nodes/\(inner.id)/children", newer = UUID().uuidString.lowercased()
+        var listing = try #require(answers[path] as? [String: Any]), children = try #require(listing["children"] as? [[String: Any]])
+        let at = try #require(children.firstIndex { $0["id"] as? String == before.id })
+        var version = try #require(children[at]["currentVersion"] as? [String: Any])
+        version["id"] = newer
+        children[at]["currentVersion"] = version
+        listing["children"] = children
+        answers[path] = listing
         VisitedServer.serve(answers: answers, objects: objects)
-        let after = try #require(try await vault.contents(of: top.id).items.first { $0.id == before.id })
-        #expect(before.node.currentVersion?.id != newer && after.node.currentVersion?.id == newer)
-    }
 
-    private static func file(in answer: Any) -> [String: Any]? {
-        ((answer as? [String: Any])?["children"] as? [[String: Any]])?.first { $0["currentVersion"] is [String: Any] }
+        let (again, root) = try await vault.anew()
+        #expect(root?.id == top.id)
+        let after = try await again.contents(of: inner.id)
+        #expect(after.unreadable.isEmpty)
+        #expect(after.items.first { $0.id == before.id }?.node.currentVersion?.id == newer)
+        #expect(await again.item(inner.id)?.name == inner.name)
     }
 }
 

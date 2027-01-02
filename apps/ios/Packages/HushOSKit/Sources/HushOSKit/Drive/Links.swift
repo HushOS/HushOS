@@ -334,6 +334,8 @@ public actor LinkVault {
     public let token: String
     private let secret: String
     private var link: OpenedLink?
+    /* The one that opened it, in memory for as long as somebody looks at the link (`anew`). */
+    private var password: String?
     private var nodeKeys: [String: Data] = [:]
     private var opened: [String: Opened] = [:]
 
@@ -345,6 +347,21 @@ public actor LinkVault {
         token = parts.token
         secret = parts.secret
     }
+
+    private init(as other: LinkVault) { (api, token, secret) = (other.api, other.token, other.secret) }
+
+    /*
+     * The link asked for and opened anew, its rows and keys as they are now, in a vault of its own: this one goes on for who
+     * still reads from it. Without a root, the link wants a password that this one doesn't have.
+     */
+    public func anew() async throws -> (vault: LinkVault, root: Opened?) {
+        let vault = LinkVault(as: self)
+        let locked = try await vault.needsPassword()
+        if locked, password == nil { return (vault, nil) }
+        do { return (vault, try await vault.open(password: locked ? password : nil)) } catch where locked && !(error is LinkItemUnreadable) { return (vault, nil) }
+    }
+
+    public func item(_ id: String) -> Opened? { opened[id] }
 
     /* Whether the link wants a password; fetches the link once. */
     public func needsPassword() async throws -> Bool {
@@ -390,11 +407,12 @@ public actor LinkVault {
         nodeKeys[node.id] = key
         let root = Opened(node: node, metadata: metadata, nodeKey: key)
         opened[node.id] = root
+        self.password = password
         return root
     }
 
     private func open(_ node: NodeView) throws -> Opened {
-        if let done = opened[node.id], done.node == node { return done }
+        if let done = opened[node.id] { return done }
         // One workspace, the link's: a row naming another is not below the linked item.
         guard let link, node.workspaceId.lowercased() == link.link.workspaceId.lowercased(),
               let parentId = node.parentId, let parentKey = nodeKeys[parentId] else {
@@ -419,6 +437,8 @@ public actor LinkVault {
         var found = FolderContents()
         repeat {
             let page = try await api.linkChildren(token: token, nodeId: folderId, after: after)
+            // The way down to it from the linked item, when the link was opened anew (`anew`).
+            for row in page.ancestors + [page.folder] where nodeKeys[row.id] == nil { _ = try open(row) }
             for child in page.children {
                 do { found.items.append(try open(child)) } catch where Damage.explains(error) { found.unreadable.append(UnreadableItem(child)) }
             }
