@@ -1457,6 +1457,7 @@ class FakeDrive : AutoCloseable {
                 refusesRenames?.let { return it }
                 if (body.getLong("metadataVersion") != node.metadataVersion) return conflict("Changed since you read it")
                 if (body.getLong("keyEpoch") != node.keyEpoch) return conflict("Wrong key epoch")
+                if (me.keys.identityVersion >= 3u && !halved(listOf(body.getString("metadataSignature")), body.optJSONObject("halves"))) return conflict("Wrong signature")
                 val seen = asSeen(node, body) ?: return 409 to JSONObject().put("code", "stale").put("message", "This item changed.")
                 shelf?.keepName(node, userId, owner = true, seen = seen)
                 node.metadataEnvelope = body.getString("metadataEnvelope")
@@ -1573,6 +1574,8 @@ class FakeDrive : AutoCloseable {
                     uploads[segments[2]] = upload
                     return 409 to JSONObject().put("code", "parts-due").put("message", "Parts are missing.").put("data", JSONObject().put("status", "open"))
                 }
+                // One that is refused below is still there, for its app to let go of.
+                if (b.optInt("contentSuite") == 4) uploads[segments[2]] = upload
                 val listed = body.optJSONArray("parts") ?: JSONArray(upload.parts.keys.sorted().map { JSONObject().put("partNumber", it) })
                 val parts = (0 until listed.length()).map { upload.parts.getValue(listed.getJSONObject(it).getInt("partNumber")) }
                 // In one piece at once: a large video's would not fit in the tests' memory twice.
@@ -1616,6 +1619,7 @@ class FakeDrive : AutoCloseable {
                 node.version = version
                 nodes[node.id] = node
                 move?.let { nodes.remove(it.getString("nodeId")) }
+                uploads.remove(segments[2])
                 completedUploads[segments[2]] = node.id
                 ok(JSONObject().put("node", node.json()))
             }

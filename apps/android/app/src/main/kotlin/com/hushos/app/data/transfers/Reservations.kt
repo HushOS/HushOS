@@ -41,9 +41,13 @@ object Reservations {
 
     /*
      * The file an upload in content suite 4 makes. `mayBeThere`: its signature was sent, or is about to be. From then on the server
-     * may finish it without this phone, so an answer that it has no such upload doesn't say that it never was a file.
+     * may finish it without this phone, so an answer that it has no such upload doesn't say that it never was a file. `looked`:
+     * neither the upload nor the file is there any more. Only the person's Retry lets go of that one (`sendAnew`).
      */
-    data class SignedFile(val nodeId: String, val versionId: String, val mayBeThere: Boolean)
+    data class SignedFile(val nodeId: String, val versionId: String, val mayBeThere: Boolean, val looked: Boolean = false)
+
+    /* Whether a file's version is there. CLOSED: this account may not see the file any more, so nobody here can tell. */
+    enum class Look { THERE, GONE, CLOSED, UNKNOWN }
 
     const val FILE = "upload-reservations.tsv"
     const val NEXT = "$FILE.next"
@@ -111,9 +115,9 @@ object Reservations {
             val fields = line.split("\t")
             val expires = fields.getOrNull(3)?.toLongOrNull()
             if (fields.size !in setOf(5, 8) || fields[0].isBlank() || expires == null || fields[4] !in setOf("landed", "reserved") ||
-                fields.size == 8 && fields[7] !in setOf("signed", "unsigned"))
+                fields.size == 8 && fields[7] !in setOf("signed", "unsigned", "looked"))
                 throw LedgerUnreadable(java.io.IOException("A ledger line doesn't parse."))
-            Record(fields[0], fields[1], fields[2], expires, fields[4] == "landed", if (fields.size == 8) SignedFile(fields[5], fields[6], fields[7] == "signed") else null)
+            Record(fields[0], fields[1], fields[2], expires, fields[4] == "landed", if (fields.size == 8) SignedFile(fields[5], fields[6], fields[7] != "unsigned", fields[7] == "looked") else null)
         }
         stored + unwritten.values.filter { held -> stored.none { it.uploadId == held.uploadId } }
     }
@@ -127,7 +131,7 @@ object Reservations {
             val next = File(target.parentFile, NEXT)
             next.writeText(records.joinToString("") {
                 "${it.uploadId}\t${it.workspaceId}\t${it.job}\t${it.expiresAt}\t${if (it.landed) "landed" else "reserved"}" +
-                    it.file?.let { file -> "\t${file.nodeId}\t${file.versionId}\t${if (file.mayBeThere) "signed" else "unsigned"}" }.orEmpty() + "\n"
+                    it.file?.let { file -> "\t${file.nodeId}\t${file.versionId}\t${if (file.looked) "looked" else if (file.mayBeThere) "signed" else "unsigned"}" }.orEmpty() + "\n"
             })
             // Moved over whole or not at all: a refused move leaves the ledger as it was, and the write fails.
             if (!rename(next, target)) { next.delete(); throw java.io.IOException("The upload ledger wasn't replaced.") }
@@ -161,6 +165,20 @@ object Reservations {
     fun heldUntil(context: Context, uploadId: String, expiresAt: Long, generation: Long) {
         runCatching { change(context, uploadId, generation) { it.copy(expiresAt = maxOf(it.expiresAt, expiresAt)) } }
     }
+
+    /* It was looked for, and is nowhere. One the disk refuses is looked for again. */
+    fun lookedFor(context: Context, uploadId: String, generation: Long = this.generation) {
+        runCatching { change(context, uploadId, generation) { it.copy(file = it.file?.copy(looked = true)) } }
+    }
+
+    /* The person had its row say that it may have uploaded already, and pressed Retry: what was looked for and not found goes. */
+    fun sendAnew(context: Context, job: String) {
+        all(context).filter { it.job == job && !it.landed && it.file?.looked == true }.forEach { settled(context, it.uploadId) }
+    }
+
+    /* Whether the queue still has what was reserved under `job` (WaitingCopies, or a file's slot), and could send it again. */
+    private fun stillHere(context: Context, job: String) = job.isNotEmpty() && File(context.filesDir, "queue/${job.substringBefore('#')}").exists()
+    private fun Record.ranOut() = now() >= expiresAt + GRACE_MS
 
     private fun change(context: Context, uploadId: String, generation: Long, to: (Record) -> Record) = synchronized(lock) {
         if (generation != this.generation) throw SessionEnded()
@@ -209,8 +227,8 @@ object Reservations {
         when (answer) {
             Abort.RELEASED -> { settled(context, uploadId); true }
             Abort.COMPLETED -> completed(context, uploadId)
-            // Only a look for the file settles it (`settleJob`).
-            Abort.GONE -> if (record?.file?.mayBeThere == true) false else if (record == null || now() >= record.expiresAt + GRACE_MS) { settled(context, uploadId); true } else false
+            // A signed one that could still be sent again is settled by a look for its file alone (`settleJob`).
+            Abort.GONE -> if (record == null || record.ranOut() && !(record.file?.mayBeThere == true && stillHere(context, record.job))) { settled(context, uploadId); true } else false
             Abort.PENDING -> false
         }
     }
@@ -226,21 +244,22 @@ object Reservations {
     }
 
     /*
-     * Settles what `job` left reserved (an earlier run, a process that died, an earlier look of a key-change wait). `found`: whether
-     * the version of one that was signed is there, asked where the server has no such upload; null where nobody can tell. Throws
-     * Unsure where it isn't.
+     * Settles what `job` left reserved (an earlier run, a process that died, an earlier look of a key-change wait). `look`: for
+     * the version of one that was signed, asked where the server has no such upload. Throws Unsure where that isn't there either,
+     * or where nobody here can tell any more once its time is over.
      */
-    fun settleJob(context: Context, job: String, found: (workspaceId: String, file: SignedFile) -> Boolean?,
+    fun settleJob(context: Context, job: String, look: (workspaceId: String, file: SignedFile) -> Look,
                   abort: (uploadId: String, workspaceId: String) -> Abort): Settle {
         var unsure = false
         for (record in all(context).filter { it.job == job && !it.landed && it.uploadId !in active }) {
             val said = abort(record.uploadId, record.workspaceId)
             val file = record.file?.takeIf { it.mayBeThere && said == Abort.GONE }
             if (file == null) aborted(context, record.uploadId, said)
-            else when (found(record.workspaceId, file)) {
-                true -> completed(context, record.uploadId)
-                false -> unsure = true
-                null -> {}
+            else when (look(record.workspaceId, file)) {
+                Look.THERE -> completed(context, record.uploadId)
+                Look.GONE -> { lookedFor(context, record.uploadId); unsure = true }
+                Look.CLOSED -> if (record.ranOut()) { lookedFor(context, record.uploadId); unsure = true }
+                Look.UNKNOWN -> {}
             }
         }
         if (unsure) throw Unsure()
@@ -253,7 +272,7 @@ object Reservations {
     }
 
     /* The same by one that can't look for a file: a signed one that the server has no more stays as it is. */
-    fun settleJob(context: Context, job: String, abort: (uploadId: String, workspaceId: String) -> Abort): Settle = settleJob(context, job, { _, _ -> null }, abort)
+    fun settleJob(context: Context, job: String, abort: (uploadId: String, workspaceId: String) -> Abort): Settle = settleJob(context, job, { _, _ -> Look.UNKNOWN }, abort)
 
     /* Read before any `begin`, whatever the job: a ledger that can't be read reserves nothing (LedgerUnreadable). */
     fun requireReadable(context: Context) { all(context) }
@@ -280,7 +299,7 @@ object Reservations {
     class Landed(cause: Throwable? = null) : Exception("Uploaded.", cause)
 
     /* It was signed, and neither the upload nor its file is there any more: somebody may have deleted it since. Only the person sends it again. */
-    class Unsure : Exception("This may have uploaded already. Check before you retry.")
+    class Unsure : com.hushos.app.data.drive.Refused("Check your files", "This may have uploaded already. Check before you retry.")
 
     /*
      * Settles every record no upload in this process is still running (another job's leftovers, a dead process's). Never a photo
