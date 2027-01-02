@@ -47,6 +47,11 @@ class FamilySessionState internal constructor(val userId: String, before: Family
     internal fun checkEnded(groupId: String, ok: Boolean) {
         if (ok) accepted[groupId.lowercase()] = checks.incrementAndGet() else accepted.remove(groupId.lowercase())
     }
+    /* The folders of families that ended, with their family, until it is accepted again: nothing is owed their lists (FamilySharesStore.end). */
+    private val ended = ConcurrentHashMap<String, String>()
+    internal fun endLists(workspaces: Collection<String>, groupId: String) = workspaces.forEach { ended[it.lowercase()] = groupId.lowercase() }
+    internal fun listsStand(groupId: String) { ended.values.removeAll { it == groupId.lowercase() } }
+    internal fun listsEnded(workspaceId: String): Boolean = ended.containsKey(workspaceId.lowercase())
     /* Route 2 itself got no answer: no family was checked. */
     internal fun noneChecked() = accepted.clear()
     internal fun acceptedCheck(groupId: String): Long? = accepted[groupId.lowercase()]

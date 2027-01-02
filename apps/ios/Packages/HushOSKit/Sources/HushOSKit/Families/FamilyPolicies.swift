@@ -84,31 +84,42 @@ extension Vault {
     }
 
     /*
+     * The same for an End in a family folder, a page put in HushOS's place included (`unsaid`). Never a 429: that comes before
+     * anything is ended.
+     */
+    private static func familyEndMayHaveLanded(_ error: Error, _ kept: DriveAPI.Dispatch) -> Bool {
+        if case DriveAPIError.server(429, _) = error { return false }
+        return kept.unsaid || endMayHaveLanded(error)
+    }
+
+    /*
      * End a share or link made from a family folder (the share sheet, a link turned off, the managers'
      * list; docs/family-sharing-design.md 4): the server deletes it (only its maker or a manager may)
-     * and marks the item due for new keys; its record's digest leaves the folder's list, best effort
-     * (the served `recordDigest`, whoever made it); then the item gets new keys (`rekeyFamilyItem`).
-     * Copies already saved stay with them.
+     * and marks the item due for new keys; what the list held for it (`endsOf`) leaves the folder's
+     * list, best effort; then the item gets new keys (`rekeyFamilyItem`). `look`: how long the list
+     * may take before the end is sent all the same. Copies already saved stay with them.
      */
     @discardableResult
-    public func endFamilyShare(_ row: FamilyShareRow) async throws -> FamilyRekey {
+    public func endFamilyShare(_ row: FamilyShareRow, look: Duration = .seconds(3)) async throws -> FamilyRekey {
         let workspaceId = row.workspaceId
         // Who it is with, as the row pressed says it: an ended share isn't served any more.
         let grant = FamilyGrantee.of(row).map { FamilyGrant(nodeId: row.nodeId, grantee: $0) }
+        let off = if let grant { await endsOf(grant, row, within: look) } else { FamilyOwed() }
+        let kept = DriveAPI.Dispatch()
         do {
             try await writing {
                 guard try await familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
-                if row.isLink { try await api.revokeLink(row.id, workspaceId: workspaceId) } else { try await api.revokeShare(row.id, workspaceId: workspaceId) }
+                try await api.endGrant(row.isLink ? "/links/\(row.id)" : "/shares/\(row.id)", workspaceId: workspaceId, kept: kept)
             }
         } catch {
             // It may have ended all the same, and its row is then gone at the next look, so nobody can press End again: the
-            // removal is owed. A refusal ended nothing, and owes nothing.
-            if let grant, Self.endMayHaveLanded(error) { try? sharesPending.owe(grant, in: workspaceId) }
+            // removal is owed. A refusal ended nothing, and owes nothing, nor does one that never went out.
+            if kept.went, Self.familyEndMayHaveLanded(error, kept) { _ = await FamilySharesList.owing(off, in: workspaceId, on: self) }
             throw error
         }
-        // Every entry of the (item, grantee) pair leaves the list, whatever record the server serves for it.
-        var unlisted = false
-        if let grant { unlisted = try await unlistFamilyShare(grant, in: workspaceId) }
+        // Owed before the list is asked, so an app stopped in between still takes it off later.
+        let change = await FamilySharesList.owing(off, in: workspaceId, on: self)
+        let unlisted = grant == nil ? false : try await unlistFamilyShare(change, in: workspaceId)
         let rekey: FamilyRekey
         do {
             rekey = try await rekeyFamilyItem(row.nodeId, in: workspaceId)

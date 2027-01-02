@@ -256,6 +256,10 @@ public final class DriveAPI: Sendable {
         private var no = false
         var refused: Bool { lock.withLock { no } }
         func refuse() { lock.withLock { no = true } }
+        /* It was answered without a word of HushOS's own (`DriveAPIError.saysNothing`), by the answer's code and not by its words. */
+        private var nothing = false
+        var unsaid: Bool { lock.withLock { nothing } }
+        func saidNothing() { lock.withLock { nothing = true } }
     }
 
     /* Sent in the same turn as the last look at the task's cancel, and deaf to it from then on. */
@@ -374,6 +378,7 @@ public final class DriveAPI: Sendable {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let message = body?["message"] as? String
             if let sent, DriveAPI.isItsOwn(status, body) { sent.refuse() }
+            if let kept, DriveAPIError.saysNothing(status, code: DriveAPIError.ownCode(body)) { kept.saidNothing() }
             // Only this server says `ended`.
             if status == 404, request.httpMethod == "DELETE", body?["code"] as? String == "ended" { throw GrantEnded() }
             // `certain`: a no takes something away here (the drive's rows, a kept copy), so only the server's own is one.
@@ -431,9 +436,9 @@ public final class DriveAPI: Sendable {
     }
 
     /* DELETE of a share or link: done too when it has ended already (GrantEnded). A 404 that isn't the server's own is no answer. */
-    func endGrant(_ path: String, workspaceId: String) async throws {
+    func endGrant(_ path: String, workspaceId: String, kept: Dispatch? = nil) async throws {
         struct Revoked: Decodable { let revoked: Bool }
-        do { _ = try await perform(try mutation(path, method: "DELETE", body: ["workspaceId": workspaceId]), as: Revoked.self, certain: true) } catch is GrantEnded {}
+        do { _ = try await perform(try mutation(path, method: "DELETE", body: ["workspaceId": workspaceId]), as: Revoked.self, kept: kept, certain: true) } catch is GrantEnded {}
     }
 
     private func query(_ workspaceId: String, _ more: [URLQueryItem] = []) -> [URLQueryItem] {

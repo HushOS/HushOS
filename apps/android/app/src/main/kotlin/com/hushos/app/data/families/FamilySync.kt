@@ -686,6 +686,7 @@ class FamilySync(
     private fun acceptedNow(groupId: String) {
         if (vault.closed) return
         vault.familyState.checkEnded(groupId, ok = true)
+        vault.familyState.listsStand(groupId)
         val user = vault.api.session.userId
         if (groupId.lowercase() !in vault.familyState.leaving) KeptRemovals.clearLeaving(vault.context, user, groupId)
         val gone = unlisted.remove(groupId).orEmpty()
@@ -1135,6 +1136,9 @@ class FamilySync(
         for (id in outbox.ids(userId, groupId)) carriesEnded(id, landed = false)
         outbox.deleteGroup(userId, groupId)
         if (!vault.rowsGone(areas)) throw FamilyRecords.Unsaved()
+        // What its folders' lists were owed goes too, and what answers late owes them nothing.
+        vault.familyState.endLists(areas, groupId)
+        if (runCatching { areas.forEach { vault.familyShares.end(user, it) } }.isFailure) throw FamilyRecords.Unsaved()
         step?.invoke("record")
         records.delete(userId, groupId)
         accepted.remove(groupId.lowercase())
