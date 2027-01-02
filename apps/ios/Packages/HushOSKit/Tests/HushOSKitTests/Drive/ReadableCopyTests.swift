@@ -293,6 +293,27 @@ import Testing
         withExtendedLifetime((first, second, third, late)) {}
     }
 
+    /*
+     * A file is still coming down in a folder two levels in, and one goes back from there: the page before it goes on. Fails if that
+     * file is shown, and kept, after its page; if the page before loses what it waits for; if the next folder opened there can show
+     * nothing; or if any page takes one once the first is gone.
+     */
+    @MainActor @Test func aFolderLeftTakesNoCopyAndTheOneBeforeGoesOn() async throws {
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let pages = PageCopies(), before = pages.page(1), left = pages.page(2)
+        let shown = try await opened(), late = try await opened("v2"), here = try await opened("v3"), next = try await opened("v4"), last = try await opened("v5")
+        #expect(left.show(shown))
+        pages.end(from: 2)
+        #expect(!has(shown.file))
+        #expect(!left.show(late) && !has(late.file))
+        #expect(before.show(here) && has(here.file))
+        #expect(pages.page(2).show(next) && has(next.file))
+        pages.end(from: 0)
+        #expect(!has(here.file) && !has(next.file))
+        #expect(!pages.page(1).show(last) && !has(last.file))
+        withExtendedLifetime((shown, late, here, next, last)) {}
+    }
+
     /* Whoever named it. Fails if a copy is written, or takes something with it, outside its own folder. */
     @Test func aNameIsNeverAPathOutOfTheCopysFolder() async throws {
         defer { try? FileManager.default.removeItem(at: temporary) }
