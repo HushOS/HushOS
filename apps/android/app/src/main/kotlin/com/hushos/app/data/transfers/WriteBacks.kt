@@ -60,8 +60,12 @@ object WriteBacks {
     fun recordOf(context: Context, save: Pending) = recordOf(File(dir(context, save.slot), save.id + BIN), save.target.replaces)
 
     /* Whether a save of the slot waits out a key change (the panel's row): the pending one, or an earlier one still being sent. */
-    fun waitsForKeyChange(context: Context, slot: String): Boolean = dir(context, slot).listFiles { f -> f.name.endsWith(SETTLED) }.orEmpty()
-        .any { file -> runCatching { SaveRecord(file).keyChangeSince }.getOrNull() != null }
+    fun waitsForKeyChange(context: Context, slot: String): Boolean = says(context, slot) { it.keyChangeSince != null }
+    /* The same while the server makes room for one. */
+    fun waitsForRoom(context: Context, slot: String): Boolean = says(context, slot) { it.waitsForRoom }
+
+    private fun says(context: Context, slot: String, what: (SaveRecord) -> Boolean): Boolean = dir(context, slot).listFiles { f -> f.name.endsWith(SETTLED) }.orEmpty()
+        .any { file -> runCatching { what(SaveRecord(file)) }.getOrDefault(false) }
 
     /* A save's files of the slot, gone. */
     private fun remove(dir: File, id: String) { for (kind in listOf(BIN, META, SETTLED)) File(dir, id + kind).delete() }

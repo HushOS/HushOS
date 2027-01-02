@@ -2876,13 +2876,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * The app starts or comes to the front: a server that no longer served this version is asked again, and what waited for that
-     * goes on once it does (AppUpdate, TransferQueue.goOn).
+     * goes on once it does (AppUpdate, TransferQueue.goOn). So does what waits for room, which is asked about at once.
      */
     suspend fun askAboutUpdate() {
         val origin = vault?.api?.session?.origin ?: return
         withContext(Dispatchers.IO) {
             com.hushos.app.data.platform.AppUpdate.ask(origin)
             runCatching { com.hushos.app.data.TransferQueue.goOn(context) }
+            runCatching { com.hushos.app.data.TransferQueue.askForRoom(context) }
         }
     }
 

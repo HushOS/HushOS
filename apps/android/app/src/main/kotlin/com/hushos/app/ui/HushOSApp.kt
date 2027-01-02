@@ -247,11 +247,15 @@ private fun Opened(model: DriveViewModel, state: DriveState) {
                     if (owed) { model.askAboutUpdate(); return@repeatOnLifecycle }
                     // What came through links is taken in only while the app is on screen.
                     model.addLinks.takingIn.inFront = true
+                    com.hushos.app.data.TransferQueue.onScreen = true
                     try {
                         // Back in front: kept folders (shared ones too) are looked at now, not at the next tick.
                         model.onForeground()
                         while (true) { kotlinx.coroutines.delay(10_000); model.liveSync() }
-                    } finally { model.addLinks.takingIn.inFront = false }
+                    } finally {
+                        model.addLinks.takingIn.inFront = false
+                        com.hushos.app.data.TransferQueue.onScreen = false
+                    }
                 }
             }
             // Its screen takes the tabs' place once nothing is open over them: an editor, or a sheet, dialog or menu (each a

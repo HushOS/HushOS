@@ -1,0 +1,472 @@
+package com.hushos.app.data.transfers
+
+import androidx.work.Configuration
+import androidx.work.ListenableWorker
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.testing.SynchronousExecutor
+import androidx.work.testing.TestListenableWorkerBuilder
+import androidx.work.testing.WorkManagerTestInitHelper
+import com.hushos.app.data.FakeDrive
+import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.TransferQueue
+import com.hushos.app.data.UploadWorker
+import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.DriveApi
+import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.families.FamilyFailure
+import com.hushos.app.data.families.FamilyState
+import com.hushos.app.data.families.FamilyWords
+import com.hushos.app.data.freshMirror
+import com.hushos.app.data.trust.Prior
+import com.hushos.app.data.trust.Trust
+import com.hushos.app.data.vault.CopiedInPart
+import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.SessionEnded
+import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.forgetWorkspaces
+import com.hushos.core.Integrity
+import com.hushos.core.randomBytes
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/*
+ * The server makes room in a drive that is full of earlier versions, and says when to ask again (MakingRoom): a queued upload, a
+ * save another app made and a copy wait for it, for as long as it takes, and go once; whatever may not go any more by then doesn't.
+ * Through the real Vault, DriveApi and queue against FakeDrive.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class MakingRoomTest {
+    private val server = FakeDrive()
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val trips = server.folder(server.root, "Trips")
+    private val plan = server.file(trips, "Plan.txt", "the plan".toByteArray())
+    private lateinit var vault: Vault
+    private var clock = 1_000_000L
+
+    @Before
+    fun signIn() {
+        Resumable.pause = {}
+        freshMirror()
+        FamilyFixture.signIn(server, "making-room-test")
+        vault = Vault(app, DriveApi(Shared.session(app)!!))
+        vault.listChildren(server.root)
+        vault.listChildren(trips)
+        WorkManagerTestInitHelper.initializeTestWorkManager(app, Configuration.Builder().setExecutor(Executors.newSingleThreadExecutor()).setTaskExecutor(SynchronousExecutor()).build())
+    }
+
+    @After
+    fun close() {
+        Resumable.pause = Thread::sleep
+        TransferQueue.onScreen = false
+        Reservations.forgetHeld()
+        server.close()
+        assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
+    }
+
+    private val begins get() = server.requests.count { it == "POST /api/drive/uploads" }
+    private val copies get() = server.requests.count { it.startsWith("POST /api/drive/nodes/") && it.endsWith("/copy") }
+    private fun names(folder: String) = server.children(folder).map { server.record(it.id).name }.sorted()
+
+    private fun room(seconds: Any? = 60) = 503 to JSONObject().put("code", "unavailable").put("message", "HushOS is making room in this drive.")
+        .put("data", JSONObject().apply { if (seconds != null) put("retryInSeconds", seconds) })
+
+    /* What the server says to what would put bytes in the drive, in order; nothing said, it takes it. Returns what each ask sent. */
+    private fun answers(vararg said: Pair<Int, JSONObject>?): List<JSONObject> {
+        val asked = ArrayList<JSONObject>()
+        val before = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            val lets = method == "POST" && (segments == listOf("drive", "uploads") || segments.size == 4 && segments[1] == "nodes" && segments[3] == "copy")
+            if (!lets) before?.invoke(method, segments, query, body) else { asked.add(body); said.getOrNull(asked.size - 1) ?: before?.invoke(method, segments, query, body) }
+        }
+        return asked
+    }
+
+    /* What the job keeps of itself on disk, read again at each run. */
+    private fun record(job: String) = SaveRecord(File(app.cacheDir, "$job.save"))
+
+    /* One run of a queued upload of Notes.txt into `folder`. */
+    private fun run(job: String = "job", folder: String = trips, replacing: String? = null, family: TransferQueue.Family? = null, keeping: (() -> Unit) -> Boolean = { it(); true },
+                    moot: () -> Boolean = { false }, pause: (Long) -> Unit = {}): Opened =
+        TransferQueue.runUpload(app, vault, job, File(app.cacheDir, "Notes.txt").apply { writeText("packing list") }, if (replacing == null) "Notes.txt" else "Plan.txt", "text/plain", folder,
+            replacing, family, record(job), pause = { clock += it; pause(it) }, waiting = {}, progress = {}, now = { clock }, keeping = keeping, moot = moot)
+
+    /*
+     * Ten times the server has no room yet. Fails if the upload gives up, if it is asked for more often than the server said, if it
+     * asks with another size (the server makes room for that one), if its row stops saying that it waits between two runs, if a run
+     * never ends and keeps the others from their turn, or if it lands twice.
+     */
+    @Test
+    fun anUploadWaitsForRoomForAsLongAsItTakesAndLandsOnce() {
+        val asked = answers(*Array(10) { room() })
+        val from = clock
+        var runs = 1
+        while (true) {
+            try { run(); break } catch (full: MakingRoom) {
+                assertTrue("its row doesn't say that it waits", record("job").waitsForRoom)
+                assertEquals(60_000L, full.waitMs)
+                clock += 60_000L
+                runs++
+            }
+        }
+        assertEquals(11, asked.size)
+        assertEquals(600_000L, clock - from)
+        assertEquals("one run has the others wait for ten minutes", 2, runs)
+        assertEquals(1, asked.map { it.getString("ciphertextSize") }.toSet().size)
+        assertEquals(listOf("Notes.txt", "Plan.txt"), names(trips))
+        assertFalse("it says that it waits, and it is there", record("job").waitsForRoom)
+    }
+
+    /* Nothing is asked for any more where the job was cancelled, its account signed out, the app locked, or the folder put in the Trash while it waited. */
+    @Test
+    fun nothingIsSentThatMayNotGoAnyMoreAfterTheWait() {
+        answers(*Array(40) { room() })
+        var here = true
+        val ends = listOf<Pair<String, () -> Unit>>(
+            "cancelled" to { assertThrows(JobStopped::class.java) { run("a", pause = { throw JobStopped() }) } },
+            "signed out" to { assertThrows(JobStopped::class.java) { run("b", keeping = { write -> if (here) write(); here }, pause = { here = false }) } },
+            "a newer save" to { var newer = false; assertThrows(MakingRoom::class.java) { run("c", moot = { newer }, pause = { newer = true }) } },
+            "in the trash" to { assertFalse(assertThrows(Exception::class.java) { run("d", pause = { server.trash(trips) }) } is MakingRoom); server.putBack(trips) },
+            "locked" to { assertThrows(SessionEnded::class.java) { run("e", pause = { vault.close() }) } },
+        )
+        for ((why, end) in ends) {
+            val before = begins
+            end()
+            assertEquals(why, 1, begins - before)
+        }
+        assertEquals(listOf("Plan.txt"), names(trips))
+    }
+
+    /* The folder, and the file, got new keys while the upload waited. Fails if it goes under the old ones, or is refused for them. */
+    @Test
+    fun whatWaitedGoesUnderTheKeysOfByThen() {
+        fun changed(ms: Long) { server.startRun(trips, maxOf(server.node(trips).keyEpoch, server.node(plan).keyEpoch) + 1); server.finishedElsewhere(trips); assertEquals(60_000L, ms) }
+        answers(room())
+        val made = run(pause = ::changed)
+        assertEquals(server.node(trips).keyEpoch, server.node(made.id).parentKeyEpoch)
+        assertEquals("Notes.txt", server.record(made.id).name)
+        val first = server.node(plan).version!!.id
+        answers(room())
+        run("again", replacing = plan, pause = ::changed)
+        assertFalse("no new version", server.node(plan).version!!.id == first)
+    }
+
+    /* The answer that there is room is lost on its way, then there is none, then there is. Fails if the file is there twice, or not at all. */
+    @Test
+    fun aLostAnswerBeforeTheWaitMakesNoSecondFile() {
+        answers(null, room())
+        server.dropReply = { method, path -> (method == "POST" && path == "drive/uploads").also { if (it) server.dropReply = null } }
+        assertThrows(Unreachable::class.java) { run() }
+        run()
+        assertEquals(listOf("Notes.txt", "Plan.txt"), names(trips))
+        assertEquals(3, begins)
+    }
+
+    /* It waited, and then the server is in trouble. Fails if its row goes on to say that room is made. */
+    @Test
+    fun aWaitThatEndsInTroubleIsNoWaitForRoomAnyMore() {
+        answers(room(), 500 to JSONObject())
+        assertEquals(500, assertThrows(ApiError::class.java) { run() }.status)
+        assertFalse(record("job").waitsForRoom)
+    }
+
+    /* A drive that is full for good, a server in trouble and one that asks for patience in general are what they were: said, or tried again by the job. */
+    @Test
+    fun anythingElseIsNoWaitForRoom() {
+        val others = listOf(402 to JSONObject().put("code", "quota").put("message", "Storage is full."), room(seconds = null), room(seconds = "60"), 500 to room().second, 429 to room().second,
+            503 to JSONObject().put("data", JSONObject().put("retryInSeconds", 60)))
+        for ((at, said) in others.withIndex()) {
+            val asked = answers(said)
+            val error = assertThrows(ApiError::class.java) { run("job-$at", pause = { throw AssertionError("it waited") }) }
+            assertFalse("$said", error is MakingRoom)
+            assertEquals(said.first, error.status)
+            assertEquals(1, asked.size)
+            assertFalse(record("job-$at").waitsForRoom)
+            assertEquals(said.first, assertThrows(ApiError::class.java) { answers(said); vault.copy(plan, server.root, room = RoomWait(rest = { throw AssertionError("it waited") })) }.status)
+        }
+        assertEquals(listOf("Plan.txt"), names(trips))
+    }
+
+    /* A wait for a key change has its half hour from its own start: one that came after two hours without room isn't given up at once. */
+    @Test
+    fun aKeyChangeAfterALongWaitHasItsOwnHalfHour() {
+        val rotating = 409 to JSONObject().put("code", "rotating").put("message", "Keys are changing.")
+        answers(rotating, room(), rotating)
+        var pauses = 0
+        run(pause = { if (++pauses == 2) clock += 2 * 3_600_000L })
+        assertEquals(listOf("Notes.txt", "Plan.txt"), names(trips))
+    }
+
+    /* Records of an app from before this one don't say whether they wait for room, and are read all the same. */
+    @Test
+    fun aRecordOfAnEarlierVersionIsStillRead() {
+        val file = File(app.cacheDir, "earlier.save").apply { writeText("""{"replaces":"v1","keyChangeSince":5}""") }
+        val read = SaveRecord(file)
+        assertEquals(Triple("v1", 5L, false), Triple(read.replaces, read.keyChangeSince, read.waitsForRoom))
+        read.waitsForRoom()
+        assertEquals(Triple("v1", null, true), SaveRecord(file).let { Triple(it.replaces, it.keyChangeSince, it.waitsForRoom) })
+    }
+
+    private fun queued(): UUID = TransferQueue.upload(app, File(app.cacheDir, "staged-${System.nanoTime()}").apply { writeText("packing list") }, "Notes.txt", "text/plain", trips, null)
+    private fun info(job: UUID): WorkInfo = WorkManager.getInstance(app).getWorkInfoById(job).get()!!
+
+    /* Lets `job` run once on the test WorkManager, and how long it rests then. */
+    private fun rests(job: UUID): Long {
+        val runs = info(job).runAttemptCount
+        val from = System.currentTimeMillis()
+        WorkManagerTestInitHelper.getTestDriver(app)!!.setAllConstraintsMet(job)
+        while (info(job).let { it.runAttemptCount == runs || it.state != WorkInfo.State.ENQUEUED }) {
+            if (System.currentTimeMillis() > from + 15_000) throw AssertionError("the job is ${info(job)}")
+            Thread.sleep(20)
+        }
+        Thread.sleep(200)
+        return info(job).nextScheduleTimeMillis - from
+    }
+
+    /*
+     * A job that waits for room rests between two runs, longer each time while the app is closed. Fails if it rests like that while
+     * the app is on screen, if an app that is opened doesn't bring its next run near, or if the job that goes on isn't the same one.
+     */
+    @Test
+    fun anOpenedAppAsksAtOnceAndAnOpenOneKeepsAsking() {
+        // Longer than a run waits, so each run ends at its first answer.
+        answers(*Array(3) { room(600) })
+        val closed = queued()
+        assertTrue(rests(closed) >= 30_000)
+        assertTrue(TransferQueue.waitsForRoom(app, info(closed)))
+        val tags = info(closed).tags
+        TransferQueue.askForRoom(app)
+        assertTrue("the opened app leaves it at its rest", info(closed).nextScheduleTimeMillis - System.currentTimeMillis() <= 10_000)
+        assertEquals(WorkInfo.State.ENQUEUED to tags, info(closed).let { it.state to it.tags })
+        TransferQueue.onScreen = true
+        assertTrue(rests(queued()) < 15_000)
+    }
+
+    /* A save from another app waits for room as a newer one of the same file is made. Fails if the older one is waited for and sent first. */
+    @Test
+    fun aNewerSaveIsSentInPlaceOfTheOneThatWaits() {
+        val target = WriteBacks.Target(server.workspace, plan, "Plan.txt", "text/plain", trips)
+        fun saved(text: String) = WriteBacks.save(app, Reservations.generation, target, File(app.cacheDir, "save-${System.nanoTime()}").apply { writeText(text) })!!
+        val slot = saved("first save").slot
+        val before = server.extraRoutes
+        val first = server.node(plan).versions.size
+        server.extraRoutes = { method, segments, _, _ ->
+            if (method == "POST" && segments == listOf("drive", "uploads")) { server.extraRoutes = before; saved("second save"); room(1) } else null
+        }
+        val session = TransferQueue.accountTag(Shared.session(app)!!)
+        val id = UUID.randomUUID()
+        val request = TransferQueue.slotRequest(id, slot, WriteBacks.contentOf(app, slot), session = session)
+        val worker = TestListenableWorkerBuilder<UploadWorker>(app).setId(id).setInputData(request.workSpec.input).setTags(request.tags.toList()).build()
+        assertEquals(ListenableWorker.Result.success(), runBlocking { worker.doWork() })
+        assertEquals("the older save was sent too", first + 1, server.node(plan).versions.size)
+        val out = File(app.cacheDir, "read-${System.nanoTime()}")
+        Vault(app, DriveApi(Shared.session(app)!!)).apply { listChildren(server.root); listChildren(trips) }.download(plan, out)
+        assertEquals("second save", out.readText())
+        assertNull(WriteBacks.pending(app, slot))
+    }
+
+    /*
+     * A folder of three files is copied, and the second has to wait, twice. Fails if a file is copied twice or left out, if the wait
+     * isn't said and its end neither, or if a change made here meanwhile waits for it.
+     */
+    @Test
+    fun aCopiedFolderWaitsAtOneFileAndGoesOnThere() {
+        for (name in listOf("A.txt", "B.txt")) server.file(trips, name, name.toByteArray())
+        vault.list(trips, fresh = true)
+        answers(null, room(), room(), null)
+        val said = ArrayList<Boolean>()
+        var rests = 0
+        val copy = vault.copy(trips, server.root, "Trips copy", room = RoomWait(rest = { ms ->
+            assertEquals(60_000L, ms)
+            assertEquals(1, names(server.children(server.root).single { it.id != trips && it.kind == "folder" }.id).size)
+            if (++rests == 1) assertTrue(Executors.newSingleThreadExecutor().submit { vault.rename(plan, "Plans.txt") }.runCatching { get(10, TimeUnit.SECONDS) }.isSuccess)
+        }, making = { said.add(it) }))
+        assertEquals(listOf(true, false), said)
+        assertEquals(2, rests)
+        assertEquals(5, copies)
+        assertEquals(names(trips).size, names(copy.id).size)
+        assertEquals(setOf("A.txt", "B.txt"), names(copy.id).toSet() - setOf("Plan.txt", "Plans.txt"))
+    }
+
+    /*
+     * While a folder's copy waits at a file, a file still to come is deleted on another device, and the folder it goes into and the
+     * one it is from get new keys. Fails if the rest is sealed under the old ones, if what still opens is left out, or if what went
+     * isn't said.
+     */
+    @Test
+    fun whatIsStillToBeCopiedIsLookedUpAgainAfterTheWait() {
+        val files = listOf(plan) + listOf("A.txt", "B.txt", "C.txt").map { server.file(trips, it, it.toByteArray()) }
+        val into = server.folder(server.root, "Into")
+        vault.list(server.root, fresh = true); vault.list(into, fresh = true); vault.list(trips, fresh = true)
+        var gone: String? = null
+        val asked = answers(room())
+        val inPart = assertThrows(CopiedInPart::class.java) {
+            vault.copy(trips, into, room = RoomWait(rest = {
+                for (folder in listOf(trips, into)) {
+                    server.startRun(folder, server.node(folder).keyEpoch + 1 + asked.size)
+                    server.finishedElsewhere(folder)
+                }
+                gone = files.last { it != waitingWith(asked) }
+                server.trash(gone!!)
+            }))
+        }
+        assertTrue(inPart.message!!, inPart.message!!.startsWith("One item"))
+        val made = server.children(into).single()
+        assertEquals(names(trips).toSet() - server.record(gone!!).name, names(made.id).toSet())
+        for (file in server.children(made.id)) assertEquals(server.node(made.id).keyEpoch, file.parentKeyEpoch)
+    }
+
+    private fun waitingWith(asked: List<JSONObject>): String = asked.last().getString("sourceVersionId").let { version ->
+        server.children(trips).single { it.version?.id == version }.id
+    }
+
+    /* Nothing is copied any more once it was cancelled, the app was locked or the folder it goes into went to the Trash during the wait. */
+    @Test
+    fun nothingIsCopiedThatMayNotGoAnyMoreAfterTheWait() {
+        val into = server.folder(server.root, "Into")
+        vault.list(server.root, fresh = true); vault.list(into, fresh = true)
+        answers(*Array(10) { room() })
+        fun ends(why: String, what: (RoomWait) -> Unit): Throwable {
+            lateinit var wait: RoomWait
+            wait = RoomWait(rest = { what(wait) })
+            val before = copies
+            return assertThrows(why, Exception::class.java) { vault.copy(plan, into, room = wait) }.also { assertEquals(why, 1, copies - before) }
+        }
+        assertTrue(ends("cancelled") { it.end() } is RoomWaitEnded)
+        assertEquals("trashed", (ends("in the trash") { server.trash(into) } as ApiError).code)
+        server.putBack(into)
+        assertTrue(ends("locked") { vault.close() } is SessionEnded)
+        assertEquals(emptyList<String>(), names(into))
+    }
+
+    /* Cancelled as the file that waited goes in. Fails if the next one of its folder is still sent. */
+    @Test
+    fun aCancelledCopySendsNoFileAfterTheOneUnderWay() {
+        server.file(trips, "A.txt", "a".toByteArray())
+        vault.list(trips, fresh = true)
+        answers(room())
+        lateinit var wait: RoomWait
+        wait = RoomWait(rest = {}, making = { if (!it) wait.end() })
+        assertThrows(RoomWaitEnded::class.java) { vault.copy(trips, server.root, "Trips copy", room = wait) }
+        assertEquals(2, copies)
+    }
+
+    /*
+     * Whom this phone trusts is asked again after the wait, since it may have changed by then. Fails if the copy is signed by what it
+     * knew before.
+     */
+    @Test
+    fun aCopyIsSignedByWhomThisPhoneTrustsAfterTheWait() {
+        val now = vault.trust()
+        val before = Trust.of(UUID.randomUUID().toString(), randomBytes(32u), emptyList(), emptyList())
+        fun signed(vararg said: Pair<Int, JSONObject>) = answers(*said).let {
+            val made = vault.copy(plan, server.root, "Copy ${said.size}.txt", trust = before, room = RoomWait(rest = {}))
+            vault.list(server.root, fresh = true)
+            Prior.of(vault.inFull(vault.resolve(made.id)).node, now)
+        }
+        assertEquals(Prior(Integrity.RESEALED, Integrity.RESEALED), signed())
+        assertEquals(Prior(Integrity.VERIFIED, Integrity.VERIFIED), signed(room()))
+    }
+
+    /* The phone has no connection as the wait ends. Fails if the copy is given up for that. */
+    @Test
+    fun aCopyWaitsOnWhileNothingAnswers() {
+        answers(room())
+        var rests = 0
+        vault.copy(plan, server.root, room = RoomWait(rest = { server.dropReply = if (++rests < 3) { _, _ -> true } else null }))
+        assertEquals(3, rests)
+        assertEquals(2, copies)
+    }
+
+    private fun inFamily(): FamilyFixture {
+        val family = FamilyFixture(server).apply { storePin(pin(listOf(r1, r2))) }
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        vault = phone.vault
+        vault.listChildren(family.rootId, family.workspaceId)
+        return family
+    }
+
+    /* The family's folder was let go of here during the wait and is open again after it. Fails if the copy goes by what it decided before. */
+    @Test
+    fun aCopyInAFamilyDecidesAgainAfterTheWait() {
+        val family = inFamily()
+        answers(room())
+        val made = vault.copy(family.fileId, family.rootId, "Copy.txt", room = RoomWait(rest = { vault.forgetWorkspaces(listOf(family.workspaceId)) }))
+        assertEquals(family.rootId, server.node(made.id).parentId)
+        assertEquals(2, copies)
+    }
+
+    /* This person was taken out of the family while an upload, or a copy, waited. Fails if either is sent once more. */
+    @Test
+    fun nothingGoesIntoAFamilyThisPersonIsNoLongerIn() {
+        val family = inFamily()
+        answers(*Array(4) { room() })
+        assertThrows(FamilyFailure::class.java) { vault.copy(family.fileId, family.rootId, "Copy.txt", room = RoomWait(rest = { family.notMember = true })) }
+        assertEquals(1, copies)
+        family.notMember = false
+        vault = inFamilyAgain(family)
+        val end = assertThrows(FamilyFailure::class.java) { run(folder = family.rootId, family = TransferQueue.Family(family.groupId, family.workspaceId), pause = { family.notMember = true }) }
+        assertEquals(FamilyWords.NOT_IN_FAMILY, end.message)
+        assertEquals(1, begins)
+    }
+
+    private fun inFamilyAgain(family: FamilyFixture): Vault = family.phone().also { assertTrue(it.sync.sync(family.summary) is FamilyState.Accepted) }.vault
+
+    /*
+     * In a family's folder every new file takes a key number. Fails if a refused upload, or a copy, asks for another one at each look,
+     * or if what it lands with isn't the one it asked for.
+     */
+    @Test
+    fun aFamilysFileAsksForOneNumberHoweverLongItWaits() {
+        val family = inFamily()
+        val numbers = { server.requests.count { it == "POST /api/drive/workspaces/${family.workspaceId}/epochs" } }
+        val of = TransferQueue.Family(family.groupId, family.workspaceId)
+        for (send in listOf({ run(folder = family.rootId, family = of) }, { vault.copy(family.fileId, family.rootId, "Copy.txt", room = RoomWait(rest = {})) })) {
+            val asked = answers(*Array(4) { room() })
+            val before = numbers()
+            val made = send()
+            assertEquals(5, asked.size)
+            assertEquals(1, numbers() - before)
+            assertEquals(1, asked.map { it.getJSONObject("node").getLong("keyEpoch") }.toSet().size)
+            assertEquals(asked.last().getJSONObject("node").getLong("keyEpoch"), server.node(made.id).keyEpoch)
+            assertEquals("each ask is for a file of its own", 5, asked.map { it.getJSONObject("node").getString("id") }.toSet().size)
+        }
+    }
+
+    /* A number drawn before the folder got a new key, or before its family was let go of here, is older than that key. Fails if it is used after. */
+    @Test
+    fun aNumberFromBeforeAKeyChangeIsNeverUsedAfterIt() {
+        val folder = vault.resolve(trips)
+        val kept = UnusedNumbers()
+        fun number() = UnusedNumbers.Number(folder, 2L, 7uL)
+        assertEquals(7uL, number().ifFor(vault.resolve(trips), 2L))
+        assertNull(number().ifFor(folder.copy(node = folder.node.copy(keyEpoch = folder.node.keyEpoch + 1uL)), 2L))
+        assertNull(number().ifFor(vault.resolve(server.root), 2L))
+        assertNull(number().ifFor(folder, 3L))
+        kept.keep("a", number())
+        kept.take("a")
+        assertNull("used, or asked for in vain, it is gone", kept.take("a"))
+        kept.keep("a", number())
+        kept.clear()
+        assertNull(kept.take("a"))
+    }
+}
