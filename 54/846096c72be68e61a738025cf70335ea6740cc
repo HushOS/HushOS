@@ -1,0 +1,19 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/MakingRoomTest.kt
+  s_3cd822ee08a593::t_35a444cfe11ad3 28,511
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "54846096c72be68e61a738025cf70335ea6740cc",
+  "prompts": {},
+  "sessions": {
+    "s_3cd822ee08a593": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a582b024eda5edc7b",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
