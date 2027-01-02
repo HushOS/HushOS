@@ -57,7 +57,8 @@ data class FamilyPlan(
             if (json.opt("enabled") != true) return null
             fun JSONObject?.bytes(key: String) = (this?.opt(key) as? String)?.toLongOrNull()?.takeIf { it >= 0 }
             val storage = json.optJSONObject("storage")
-            val used = storage.bytes("usedBytes")
+            // Files and the Trash, which is what a plan has to hold; everything where the server doesn't tell them apart.
+            val used = storage.bytes("filesBytes") ?: storage.bytes("usedBytes")
             val quota = storage.bytes("quotaBytes")
             val usage = json.optJSONObject("usage")?.let { sent ->
                 Usage(sent.bytes("ownBytes"), sent.bytes("foldersBytes"), sent.optJSONArray("members")?.let { rows ->
