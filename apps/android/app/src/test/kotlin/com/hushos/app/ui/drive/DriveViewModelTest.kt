@@ -3713,6 +3713,36 @@ class DriveViewModelTest {
     }
 
     /*
+     * Two pasted files didn't fit, and go on as one paste: the first waits for room, and the second for its turn. Fails if the second is
+     * asked for beside it, or still goes after Cancel.
+     */
+    private fun oneCancelEndsWhatGoesOn(again: (Set<String>) -> Unit) {
+        val into = server.folder(server.root, "Into")
+        val rows = pasteThatDoesntFit(into) { true }
+        val before = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "POST" && segments.lastOrNull() == "copy") 503 to org.json.JSONObject().put("code", "unavailable")
+                .put("message", "HushOS is making room in this drive.").put("data", org.json.JSONObject().put("retryInSeconds", 600))
+            else before?.invoke(method, segments, query, body)
+        }
+        again(rows)
+        eventually("one waits") { model.state.value.transfers.any { it.makingRoom } }
+        settle()
+        assertEquals("the first alone is asked for", 3 to listOf("Trip.txt"), copies to model.state.value.transfers.filter { it.makingRoom }.map { it.name })
+        model.state.value.transfers.single { it.makingRoom }.cancel!!()
+        eventually("it ended") { model.state.value.transfers.none { !it.done } }
+        settle()
+        assertEquals(3, copies)
+        assertEquals(emptyList<String>(), server.children(into).map { it.id })
+    }
+
+    @Test
+    fun oneCancelEndsWhatTryAgainSent() = oneCancelEndsWhatGoesOn(model::sendAgain)
+
+    @Test
+    fun oneCancelEndsWhatAnEmptiedTrashSent() = oneCancelEndsWhatGoesOn(model::roomMade)
+
+    /*
      * Two pasted files didn't fit, and the Trash is emptied from Not enough room while more files come in through a link. Fails if either
      * goes while the question is asked again, or after Cancel where nothing was deleted, if the sheet loses them by then, or if they don't
      * go once each when the Trash is empty.
