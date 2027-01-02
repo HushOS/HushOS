@@ -1,0 +1,37 @@
+docs/photos-design.md
+  s_4677cab5ae2f49::t_a7f3459653b599 63-64
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/BackupPasses.swift
+  s_4677cab5ae2f49::t_0dc2ad4de4b3b5 15-38,53-55,64,82-85,103-104,113-115,161,167,172-214,218-222,232-243,275,279-282,297,310-311,320,325,338,473-474,481,484-485,488-489,493-495
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_19e533c21c9d3a 165-167
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_22735b300688a2 582
+apps/ios/App/Info.plist
+  s_4677cab5ae2f49::t_eb6bfb75e5fdd1 9
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/BackupPassesTests.swift
+  s_4677cab5ae2f49::t_39de42ddac140c 47,49,67-73,687-877
+apps/ios/project.yml
+  s_4677cab5ae2f49::t_2038fc4bc23f42 117
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/BackupRunTests.swift
+  s_4677cab5ae2f49::t_ee43931d28da41 3866-3890
+apps/ios/App/Photos/BackupPages.swift
+  s_4677cab5ae2f49::t_83a8f8aedbc211 1,33,46-78,82
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/BackupDesk.swift
+  s_4677cab5ae2f49::t_de900ff4acc648 355-362
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bcc8df4eac6bde22cf88a09db954fe3a03ff1205",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
