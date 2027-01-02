@@ -245,7 +245,7 @@ export function readPending(userId: string, workspaceId: string): FamilyEnd[] {
 }
 function endOf(kept: unknown): FamilyEnd[] {
     if (typeof kept !== 'object' || kept === null) return [];
-    const { nodeId, grantee, digest, addedAt, except, look, from } = kept as Record<
+    const { nodeId, grantee, digest, addedAt, except, look, from, sent } = kept as Record<
         string,
         unknown
     >;
@@ -253,9 +253,10 @@ function endOf(kept: unknown): FamilyEnd[] {
     const reads = (value: unknown) => value === undefined || (typeof value === 'string' && !!value);
     // A look the device still owes the list, and that alone, is at no version.
     const at = look === undefined ? addedAt === undefined || isListVersion(addedAt) : addedAt === 0;
-    const sent = from === undefined || (look !== undefined && isListVersion(from));
-    if (!reads(digest) || !reads(except) || !reads(look) || !at || !sent) return [];
-    return [{ nodeId, grantee, digest, addedAt, except, look, from } as FamilyEnd];
+    const waits = from === undefined || (look !== undefined && isListVersion(from));
+    const out = sent === undefined || (look !== undefined && Number.isFinite(sent));
+    if (!reads(digest) || !reads(except) || !reads(look) || !at || !waits || !out) return [];
+    return [{ nodeId, grantee, digest, addedAt, except, look, from, sent } as FamilyEnd];
 }
 export function writePending(
     userId: string,
@@ -275,6 +276,18 @@ export function writePending(
     } catch {
         // Storage refused: the removal is tried at once only, and the ending says it didn't finish.
     }
+}
+
+/*
+ * A folder whose family ended here is owed nothing: what was goes, and an answer that comes after it
+ * to a client made before it owes nothing either (`familySharing`). A family that comes back gets new
+ * clients.
+ */
+const endedAt = new Map<string, number>();
+let endings = 0;
+export function endPending(userId: string, workspaceId: string) {
+    endedAt.set(`${userId}:${workspaceId}`, ++endings);
+    writePending(userId, workspaceId, []);
 }
 
 /*
@@ -394,13 +407,17 @@ export function familySharing(
 ): FamilySharing {
     // The session this folder's client was made in: an answer that comes after it ended writes nothing.
     const session = sessionNow();
+    const madeAt = endings;
     return {
         rosters: () => familyRosters(groupId),
         ...(refresh ? { refresh } : {}),
         readMark: (workspaceId) => readMark(userId, workspaceId),
         writeMark: (workspaceId, mark, seen) => writeMark(userId, workspaceId, mark, seen, session),
         readPending: (workspaceId) => readPending(userId, workspaceId),
-        writePending: (workspaceId, ends) => writePending(userId, workspaceId, ends, session),
+        writePending: (workspaceId, ends) => {
+            if ((endedAt.get(`${userId}:${workspaceId}`) ?? 0) <= madeAt)
+                writePending(userId, workspaceId, ends, session);
+        },
         onCarried: (change) => {
             if (stillOn(session)) keepCarried(groupId, session, change);
         },

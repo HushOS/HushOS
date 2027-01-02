@@ -71,6 +71,8 @@ final class ManageStub: @unchecked Sendable {
     /* Ends carried out whose answer is lost (503 after), counted down; and an answer given instead of ending anything. */
     var loseEndAnswers = 0
     var endRefusal: (Int, Any)?
+    /* Runs while a share or an End is under way, before the server does anything of it. */
+    var underWay: (@Sendable () -> Void)?
     /* Items due for new keys (GET /workspaces/:id/rekeys), until a key change of theirs finishes. */
     var due: [String] = []
     /* Key changes started (POST /nodes/:id/rotation), by node, and scripted answers by node instead of starting one. */
@@ -516,6 +518,8 @@ extension FamilyServer {
             }
             return refusal ?? sharingRoute(method: method, path: "/api/drive/nodes/\(parts[3])/\(parts[6])", sent: sent)
         }
+        let grants = method == "POST" && parts.count == 5 && parts[2] == "nodes" && parts[4] == "shares"
+        if grants || (method == "DELETE" && parts.count == 4 && ["shares", "links"].contains(parts[2])) { lock.withLock { manage.underWay }?() }
         // A share or a link names the item's change number as its maker saw it, and moves it (packages/db createShare, createLink).
         if method == "POST", parts.count == 5, parts[0] == "api", parts[2] == "nodes", ["shares", "links"].contains(parts[4]) {
             let stale = lock.withLock { () -> Bool in

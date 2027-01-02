@@ -473,7 +473,7 @@ class FamilySharesListTest {
             val kept = FamilySharesMark(listOf(SeenList(3uL, 4uL, "d4", listOf("r1", "r2")), SeenList(5uL, 6uL, "d6", null)))
             kept.seen.forEach { store.keepSeen(user, ws, it) }
             val ends = listOf(endFor(Grant("n", "sam")), endFor(Grant("n", "ana"), addedAt = 7uL, except = "e"), endFor(Grant("n", "link:l"), digest = "d"))
-            val looks = listOf(FamilyLook(Grant("n", "sam")), FamilyLook(Grant("n", "ana"), "e", from = 7))
+            val looks = listOf(FamilyLook(Grant("n", "sam")), FamilyLook(Grant("n", "ana"), "e", from = 7), FamilyLook(Grant("n", "ana"), sent = 9), FamilyLook(Grant("n", "ana"), from = 7, sent = 9))
             store.pend(user, ws) { FamilyOwed(ends, looks) }
             val again = FamilySharesStore(folder).read(user, ws)
             assertEquals(kept, again.mark)

@@ -1161,6 +1161,8 @@ class FamilySync(
         // Roster calls kept for a family this account is no longer in can never land: they go with it, before the
         // record (a delete that fails stops the wipe with the record kept, and the next cleanup finds them again).
         step?.invoke("calls")
+        // The marks held for them first: with a call gone nobody finds those again.
+        if (runCatching { outbox.ids(userId, groupId).forEach { vault.familyShares.letGo(userId, it) } }.isFailure) throw FamilyRecords.Unsaved()
         outbox.deleteGroup(userId, groupId)
         if (!vault.rowsGone(areas)) throw FamilyRecords.Unsaved()
         // What its folders' lists were owed goes too, and what answers late owes them nothing.

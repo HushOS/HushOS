@@ -267,6 +267,7 @@ describe('what this browser still owes a folder’s list', () => {
             { ...at, addedAt: 7, except: 'e' },
             { ...at, addedAt: 0, look: 'one' },
             { ...at, addedAt: 0, look: 'two', from: 7 },
+            { ...at, addedAt: 0, look: 'three', sent: 1_800_000_000_000 },
         ];
         writePending(USER, WS, ends);
         expect(readPending(USER, WS)).toEqual(ends);
@@ -292,6 +293,7 @@ describe('what this browser still owes a folder’s list', () => {
             { addedAt: 0, look: 5 },
             { look: 'one' },
             { addedAt: 0, look: 'one', from: 'x' },
+            { addedAt: 0, look: 'one', sent: 'x' },
             { addedAt: 2, from: 7 },
         ]) {
             keep([{ ...at, ...damaged }, other]);

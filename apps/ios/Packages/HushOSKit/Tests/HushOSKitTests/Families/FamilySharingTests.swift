@@ -520,8 +520,9 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
                     FamilyEnd(FamilyGrant(nodeId: "n", grantee: "link:l"), digest: "d", addedAt: 7, except: "x")]
         for end in ends { #expect(FamilyEnd(kept: end.kept) == end, "\(end.kept)") }
         #expect(FamilyEnd(Self.sam).kept == "n|sam")
-        for look in [FamilyLook(grant: Self.sam), FamilyLook(grant: Self.sam, except: "x"), FamilyLook(grant: Self.sam, from: 7)] { #expect(FamilyLook(kept: look.kept) == look) }
-        for damaged in ["n|sam||", "n|sam||one|0", "n|sam||one|x"] { #expect(FamilyLook(kept: damaged) == nil, "\(damaged)") }
+        for look in [FamilyLook(grant: Self.sam), FamilyLook(grant: Self.sam, except: "x"), FamilyLook(grant: Self.sam, from: 7),
+                     FamilyLook(grant: Self.sam, sent: 9), FamilyLook(grant: Self.sam, except: "x", from: 7, sent: 9)] { #expect(FamilyLook(kept: look.kept) == look) }
+        for damaged in ["n|sam||", "n|sam||one|0", "n|sam||one|x", "n|sam||one||", "n|sam||one|0|9", "n|sam||one||x"] { #expect(FamilyLook(kept: damaged) == nil, "\(damaged)") }
         for damaged in ["n|sam|0||", "n|sam|-1||", "n|sam|x||", "n|sam|3", "n|sam|3|d", "|sam", "n", ""] { #expect(FamilyEnd(kept: damaged) == nil, "\(damaged)") }
     }
 
@@ -1913,6 +1914,7 @@ extension OnFakeDrive {
             #expect(m.server.lock.withLock { m.server.manage.rotationStarts } == [file.id])
             // The first press's look is the next family check's to pay.
             #expect(FamilySharesPending.shared(for: m.me).of(m.family.workspaceId).ends.isEmpty)
+            Self.requestsOver(m)
             #expect(try await m.phone.vault.retryPendingRemovals(try await Self.view(m)) == false)
             #expect(FamilySharesPending.shared(for: m.me).of(m.family.workspaceId).isEmpty)
         }
@@ -1927,8 +1929,54 @@ extension OnFakeDrive {
             let (_, _, row) = try await Self.sharedWithGrace(m)
             m.server.lock.withLock { m.server.manage.loseEndAnswers = 1 }
             await #expect(throws: DriveAPIError.self) { try await m.phone.vault.endFamilyShare(row) }
+            Self.requestsOver(m)
             #expect(try await m.phone.vault.retryPendingRemovals(try await Self.view(m)) == false)
             #expect(try await Self.listed(m).isEmpty)
+        }
+
+        /* Every request this phone sent is over by now: what is owed for one is as old as that. */
+        static func requestsOver(_ m: Managed) {
+            m.phone.vault.sharesPending.pend(m.family.workspaceId) { owed in
+                owed.looks = owed.looks.map { look in
+                    var look = look
+                    look.sent = look.sent.map { $0 - 300 }
+                    return look
+                }
+            }
+        }
+
+        /*
+         * An app stopped while a new role or an End is under way: what it kept by then is all there is. Once the request must be
+         * over, the family's check takes off what it replaced or ended; not sooner, for a request may still land. Fails if the look
+         * isn't on the disk before the request goes, or is paid while it may be under way.
+         */
+        @Test(arguments: [false, true])
+        func anAppStoppedWhileItsRequestIsOutStillOwesTheLook(ends: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, _, row) = try await Self.sharedWithGrace(m)
+            let (grace, pending, folder) = (try await Self.grace(m), m.phone.vault.sharesPending, m.family.workspaceId)
+            let was = try await Self.listed(m)
+            let kept = Mutex<FamilyOwed?>(nil)
+            m.server.lock.withLock {
+                m.server.manage.underWay = { kept.withLock { $0 = pending.of(folder) } }
+                if ends { m.server.manage.loseEndAnswers = 1 }
+                // The list can't be written by what comes after the answer.
+                m.server.manage.failDocumentPuts = 100
+            }
+            if ends { _ = try? await m.phone.vault.endFamilyShare(row) } else { _ = try? await m.phone.vault.share(file, with: grace, role: "editor") }
+            m.server.lock.withLock { m.server.manage.failDocumentPuts = 0 }
+            let left = try #require(kept.withLock { $0 })
+            #expect(left.looks.count == 1)
+            pending.pend(folder) { $0 = left }
+            let view = try await Self.view(m)
+            _ = try await m.phone.vault.retryPendingRemovals(view)
+            #expect(try await Self.listed(m) == was)
+            #expect(pending.of(folder) == left)
+            Self.requestsOver(m)
+            #expect(try await m.phone.vault.retryPendingRemovals(view) == false)
+            #expect(try await Self.listed(m).isEmpty)
+            #expect(pending.of(folder).isEmpty)
         }
 
         /* A timeout, and a page of something in between, say nothing of the End: what it takes off is owed. Fails if either is taken for a refusal. */
@@ -1969,6 +2017,11 @@ extension OnFakeDrive {
             let stopped = await m.phone.sync.sync(m.summary)
             try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file)
             #expect(stopped != .wiped)
+            // Nor is one that can't be read now taken for one that owes nothing.
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file)
+            let unread = await m.phone.sync.sync(m.summary)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
+            #expect(unread != .wiped)
             #expect(await m.phone.sync.sync(m.summary) == .wiped)
             #expect(pending.all().isEmpty)
             owe()

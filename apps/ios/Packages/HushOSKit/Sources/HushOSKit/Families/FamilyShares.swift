@@ -240,24 +240,34 @@ extension FamilyEnd {
  * A look owed at what a folder's list holds for a pair, once this device ended or shared it: what the server, asked after the
  * list was read, doesn't serve as live comes off too (`FamilySharesList.compared`). It takes nothing off itself. `except`: the
  * record shared here. Each has a `name` of its own, so an earlier edit's answer never settles a later one. `from`: the version
- * of the document a share's list was sent as; only a list read or stored at that version or later pays it.
+ * of the document a share's list was sent as; only a list read or stored at that version or later pays it. `sent`: when the
+ * share or end it is for went out. It is kept as that goes, so that an app stopped meanwhile still owes it, and let go of only
+ * when the server refuses. While the request may be under way it waits: the server's word would be from before it landed.
  */
 struct FamilyLook: Sendable, Hashable {
     let grant: FamilyGrant
     var except: String? = nil
     var name = UUID().uuidString.lowercased()
     var from: Int? = nil
+    var sent: Int? = nil
 
-    var kept: String { "\(grant.nodeId)|\(grant.grantee)|\(except ?? "")|\(name)" + (from.map { "|\($0)" } ?? "") }
+    /* No client waits this long for an answer. A clock that was set since counts as over. */
+    static let requestSeconds = 120
+    func going() -> FamilyLook { FamilyLook(grant: grant, except: except, name: name, from: from, sent: Int(Date().timeIntervalSince1970)) }
+    func underWay(at now: Date = Date()) -> Bool { sent.map { abs(Int(now.timeIntervalSince1970) - $0) < Self.requestSeconds } ?? false }
+
+    var kept: String {
+        "\(grant.nodeId)|\(grant.grantee)|\(except ?? "")|\(name)" + (sent.map { "|\(from.map(String.init) ?? "")|\($0)" } ?? from.map { "|\($0)" } ?? "")
+    }
 }
 
 extension FamilyLook {
     init?(kept: String) {
         let parts = kept.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 4 || parts.count == 5, !parts[0].isEmpty, !parts[1].isEmpty, !parts[3].isEmpty else { return nil }
-        let from = parts.count == 5 ? Int(parts[4]) : nil
-        guard parts.count == 4 || (from ?? 0) > 0 else { return nil }
-        self.init(grant: FamilyGrant(nodeId: parts[0], grantee: parts[1]), except: parts[2].isEmpty ? nil : parts[2], name: parts[3], from: from)
+        guard (4 ... 6).contains(parts.count), !parts[0].isEmpty, !parts[1].isEmpty, !parts[3].isEmpty else { return nil }
+        let (from, sent) = (parts.count > 4 ? Int(parts[4]) : nil, parts.count == 6 ? Int(parts[5]) : nil)
+        guard parts.count == 4 || (from ?? 0) > 0 || (parts.count == 6 && parts[4].isEmpty), parts.count < 6 || sent != nil else { return nil }
+        self.init(grant: FamilyGrant(nodeId: parts[0], grantee: parts[1]), except: parts[2].isEmpty ? nil : parts[2], name: parts[3], from: from, sent: sent)
     }
 }
 
@@ -266,8 +276,8 @@ struct FamilyOwed: Sendable, Equatable {
     var ends: [FamilyEnd] = []
     var looks: [FamilyLook] = []
     var isEmpty: Bool { ends.isEmpty && looks.isEmpty }
-    /* Whether trying again soon may settle something. A look that waits for a later list is asked again at each family check. */
-    var isDue: Bool { !ends.isEmpty || looks.contains { $0.from == nil } }
+    /* Whether trying again soon may settle something. A look that waits, for a later list or its request, is asked again at each family check. */
+    var isDue: Bool { !ends.isEmpty || looks.contains { $0.from == nil && !$0.underWay() } }
 
     /* Each once: an end by all it says, a look by its name, as it is owed for the latest list. */
     mutating func merge() {
@@ -361,10 +371,11 @@ enum FamilySharesList {
      * was sent, and a look at the rest, for one listed later may be a newer share. Nothing owed for the pair takes the record
      * itself off.
      */
-    static func made(_ add: FamilyListEntry, before: UInt64, in workspaceId: String, on ledger: some FamilySharesLedger) async -> FamilyListChange {
+    static func made(_ add: FamilyListEntry, before: UInt64, in workspaceId: String, on ledger: some FamilySharesLedger,
+                     than: [FamilyLook] = []) async -> FamilyListChange {
         let grant = FamilyGrant(add)
         var change = await owing(FamilyOwed(ends: before > 0 ? [FamilyEnd(grant, addedAt: before, except: add.digest)] : [],
-                                            looks: [FamilyLook(grant: grant, except: add.digest)]), in: workspaceId, on: ledger, excepting: add)
+                                            looks: [FamilyLook(grant: grant, except: add.digest)]), in: workspaceId, on: ledger, than: than, excepting: add)
         change.add = add
         return change
     }
@@ -892,11 +903,12 @@ struct FamilySharesPending: Sendable {
     /*
      * These folders' family ended for this account: nothing is owed their lists any more, and no answer that comes late owes
      * anything again until the family is accepted here (`stands`). Their marks stay: they refuse an older list should it come
-     * back. False while what was owed couldn't be let go of.
+     * back. False while what was owed couldn't be let go of, also where the file can't be read now; one that is damaged owes
+     * nothing.
      */
     func end(_ workspaces: [String], of groupId: String) -> Bool {
         _ = session?.whileOpen { for id in workspaces { session?.account.listsEnded[id.lowercased()] = groupId.lowercased() } }
-        do { try change { _ in } } catch GuardError.unsaved { return session?.stands != true } catch {}
+        do { try change { _ in } } catch GuardError.unsaved { return session?.stands != true } catch { return file.flatMap { try? Data(contentsOf: $0) } != nil }
         return true
     }
     func stands(_ groupId: String) {
@@ -1234,9 +1246,9 @@ extension Vault: FamilySharesLedger {
     /*
      * A share or link (a role change included) with this `record` made by `send`, one request (`kept`). What its folder's list
      * comes to owe goes by here alone, in one order: the newest list version this phone has seen is taken right
-     * before it is sent; what it replaces and its look are kept as soon as it is made, before anything waits for the list; and
-     * one with no definite answer, which may stand in place of one the list holds, owes a look. A link's id is new: it replaces
-     * nothing. Then `listMade`.
+     * before it is sent; a look at its pair is kept as it goes out, for one that lands may stand in place of one the list holds;
+     * what it replaces is kept as soon as it is made, before anything waits for the list. A refused one owes nothing. A link's
+     * id is new: it replaces nothing. Then `listMade`.
      */
     func grantInFamily<Made: Sendable>(_ record: SignedShareRecord, in workspaceId: String, nodeId: String, grantee: String, kept: DriveAPI.Dispatch,
                                        _ send: () async throws -> Made) async throws -> (made: Made, toList: FamilyToList) {
@@ -1244,16 +1256,34 @@ extension Vault: FamilySharesLedger {
         let entry = FamilyListEntry(digest: try shareRecordDigest(record: record), nodeId: grant.nodeId, grantee: grant.grantee)
         let isLink = grant.grantee.hasPrefix("link:")
         let before = isLink ? 0 : newestSeen(workspaceId).version
+        let owed = FamilyOwed(looks: isLink ? [] : [FamilyLook(grant: grant)])
+        owe(owed.looks, in: workspaceId, asGoes: kept)
         let made: Made
         do {
             made = try await send()
         } catch {
-            if !isLink, kept.went, kept.unsaid || Self.endMayHaveLanded(error) {
-                _ = await FamilySharesList.owing(FamilyOwed(looks: [FamilyLook(grant: grant)]), in: workspaceId, on: self)
-            }
+            await notDone(owed, in: workspaceId, kept, error, mayHaveLanded: kept.unsaid || Self.endMayHaveLanded(error))
             throw error
         }
-        return (made, FamilyToList(workspaceId: workspaceId, change: await FamilySharesList.made(entry, before: before, in: workspaceId, on: self)))
+        let change = await FamilySharesList.made(entry, before: before, in: workspaceId, on: self, than: owed.looks)
+        return (made, FamilyToList(workspaceId: workspaceId, change: change))
+    }
+
+    /* These looks kept in the very step the request `kept` goes out in. One that can't be kept holds nothing up. */
+    func owe(_ looks: [FamilyLook], in workspaceId: String, asGoes kept: DriveAPI.Dispatch) {
+        let pending = sharesPending
+        kept.whenGoing { pending.pend(workspaceId) { $0.looks += looks.map { $0.going() } } }
+    }
+
+    /*
+     * A share or end that failed, once it went out: one that may have landed is owed all it would take off, its look waiting
+     * from now on. A refusal lets go of the look. A session that ended meanwhile says neither, and can keep nothing any more:
+     * the look kept as it went stays.
+     */
+    func notDone(_ owed: FamilyOwed, in workspaceId: String, _ kept: DriveAPI.Dispatch, _ error: any Error, mayHaveLanded: Bool) async {
+        guard kept.went, !(error is SessionOver) else { return }
+        let left = mayHaveLanded ? FamilyOwed(ends: owed.ends, looks: owed.looks.map { $0.going() }) : FamilyOwed()
+        _ = await FamilySharesList.owing(left, in: workspaceId, on: self, than: owed.looks)
     }
 
     /*
@@ -1332,7 +1362,7 @@ extension Vault: FamilySharesLedger {
         var owed = false
         for area in view.areas where area.openable && area.write == .writable && !sharesPending.of(area.workspaceId).isEmpty {
             do {
-                try await FamilySharesList.update(area.workspaceId, on: self, change: FamilyListChange(looks: sharesPending.of(area.workspaceId).looks))
+                try await FamilySharesList.update(area.workspaceId, on: self, change: FamilyListChange(looks: sharesPending.of(area.workspaceId).looks.filter { !$0.underWay() }))
             } catch {
                 if endsSession(error) { throw error }
             }

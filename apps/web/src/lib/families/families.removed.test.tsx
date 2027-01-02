@@ -185,6 +185,56 @@ test('its clients, mirrors, listings, tags, thumbnails, uploads and drafts go, a
     expect(onGone).toHaveBeenCalledTimes(1);
 }, 20_000);
 
+test('an End answered after the family went from this browser owes its folder nothing, and one in a family found here again does', async () => {
+    const state = {
+        workspaceId: AREA,
+        name: 'Photos',
+        write: 'writable',
+        opened: true,
+        view: { root: null, rotation: null, changeSeq: 1, workspaceKeyVersion: 1 },
+    } as never;
+    const grant = {
+        kind: 'share',
+        id: 's1',
+        nodeId: 'their-file',
+        granteeUserId: 'someone',
+        record: null,
+    } as const;
+    // The server's answer to the next End, held until it is given.
+    const held = () => {
+        let answer!: () => void;
+        const sent = new Promise<void>((went) => {
+            vi.spyOn(driveApi, 'revokeShare').mockImplementationOnce(
+                () =>
+                    (went(),
+                    new Promise((resolve) => (answer = () => resolve({ revoked: true })))) as never,
+            );
+        });
+        return { sent, answer: () => answer() };
+    };
+    const first = held();
+    const ending = areaClient(USER, GROUP, state)
+        .endFamilyGrant(AREA, grant)
+        .catch(() => {});
+    await first.sent;
+    world.rotations!.wiped!(GROUP);
+    await forgetFolders(USER, [AREA]);
+    first.answer();
+    await ending;
+    expect(readPending(USER, AREA)).toEqual([]);
+
+    const again = held();
+    const next = areaClient(USER, GROUP, state)
+        .endFamilyGrant(AREA, grant)
+        .catch(() => {});
+    await again.sent;
+    again.answer();
+    await next;
+    expect(readPending(USER, AREA)).toContainEqual(
+        expect.objectContaining({ nodeId: 'their-file', grantee: 'someone', look: undefined }),
+    );
+}, 20_000);
+
 test('a folder’s mirror another tab deleted is not made again by this tab’s next pull, until the family is found here again', async () => {
     const workspaceId = 'c4c4c4c4-0000-4000-8000-000000000004';
     const state = {

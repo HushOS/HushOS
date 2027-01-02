@@ -1,5 +1,5 @@
 import { forgetTransfers } from '@/lib/drive/transfers/transfers';
-import { writePending } from '@/lib/families/family-sharing';
+import { endPending } from '@/lib/families/family-sharing';
 import { forgetCopies } from './forget-copies';
 
 /*
@@ -13,7 +13,7 @@ import { forgetCopies } from './forget-copies';
 export async function forgetFolders(userId: string, workspaceIds: readonly string[]) {
     for (const workspaceId of workspaceIds) {
         await forgetTransfers(workspaceId);
-        writePending(userId, workspaceId, []);
+        endPending(userId, workspaceId);
     }
     await forgetCopies(workspaceIds);
 }

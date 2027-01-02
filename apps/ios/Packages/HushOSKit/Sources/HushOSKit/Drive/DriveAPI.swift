@@ -251,7 +251,10 @@ public final class DriveAPI: Sendable {
         private let lock = NSLock()
         private var gone = false
         var went: Bool { lock.withLock { gone } }
-        func go() { lock.withLock { gone = true } }
+        /* Done as its bytes go, after everything that could still stop it. */
+        private var going: (@Sendable () -> Void)?
+        func whenGoing(_ body: @escaping @Sendable () -> Void) { lock.withLock { going = body } }
+        func go() { lock.withLock { gone = true; return going }?() }
         /* The server itself said no to it (`isItsOwn`). After any other answer nobody knows what became of it. */
         private var no = false
         var refused: Bool { lock.withLock { no } }

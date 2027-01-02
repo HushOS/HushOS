@@ -113,6 +113,7 @@ extension Vault {
         let grant = FamilyGrantee.of(row).map { FamilyGrant(nodeId: row.nodeId, grantee: $0) }
         let off = if let grant { await endsOf(grant, row, within: look) } else { FamilyOwed() }
         let kept = DriveAPI.Dispatch()
+        owe(off.looks, in: workspaceId, asGoes: kept)
         do {
             try await writing {
                 guard try await familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
@@ -121,11 +122,11 @@ extension Vault {
         } catch {
             // It may have ended all the same, and its row is then gone at the next look, so nobody can press End again: the
             // removal is owed. A refusal ended nothing, and owes nothing, nor does one that never went out.
-            if kept.went, Self.familyEndMayHaveLanded(error, kept) { _ = await FamilySharesList.owing(off, in: workspaceId, on: self) }
+            await notDone(off, in: workspaceId, kept, error, mayHaveLanded: Self.familyEndMayHaveLanded(error, kept))
             throw error
         }
         // Owed before the list is asked, so an app stopped in between still takes it off later.
-        let change = await FamilySharesList.owing(off, in: workspaceId, on: self)
+        let change = await FamilySharesList.owing(off, in: workspaceId, on: self, than: off.looks)
         let unlisted = grant == nil ? false : try await unlistFamilyShare(change, in: workspaceId)
         let rekey: FamilyRekey
         do {

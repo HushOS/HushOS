@@ -1253,9 +1253,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
             .put("expiresAt", expiresAt?.toString() ?: JSONObject.NULL)
         record?.let { body.put("record", it.json()) }
         val url = linkUrl(api.session.origin, created.token, created.secret)
-        val send = { grant(item, body) { api.createLink(item.id, it, expectedVersionId, onSend) } }
+        val send = { going: () -> Unit -> grant(item, body) { api.createLink(item.id, it, expectedVersionId) { onSend(); going() } } }
         val (link, toList) = try {
-            if (record == null) send() to null else grantInFamily(item.node.workspaceId, record, item.id, linkGrantee(linkId.id), send)
+            if (record == null) send {} to null else grantInFamily(item.node.workspaceId, record, item.id, linkGrantee(linkId.id), send)
         } catch (refused: ApiError) {
             // The item's cap on links (1,000), in the person's words.
             throw com.hushos.app.data.families.familyShareRefusal(refused) ?: refused
@@ -1674,9 +1674,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val body = JSONObject().put("workspaceId", item.node.workspaceId).put("granteeUserId", if (family) contact.userId.lowercase() else contact.userId).put("role", role)
             .put("keyEpoch", item.node.keyEpoch.toLong()).put("shareEnvelope", base64urlEncode(envelope))
         record?.let { body.put("record", it.json()) }
-        val send = { grant(item, body) { api.createShare(item.id, it, expectedVersionId, onSend) } }
+        val send = { going: () -> Unit -> grant(item, body) { api.createShare(item.id, it, expectedVersionId) { onSend(); going() } } }
         val (share, toList) = try {
-            if (record == null) send() to null else grantInFamily(item.node.workspaceId, record, item.id, contact.userId, send)
+            if (record == null) send {} to null else grantInFamily(item.node.workspaceId, record, item.id, contact.userId, send)
         } catch (error: Exception) {
             // A family share's own refusals, in the person's words: someone in the family, or someone another member shared it with.
             throw (error as? ApiError)?.let { com.hushos.app.data.families.familyShareRefusal(it) } ?: error

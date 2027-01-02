@@ -855,6 +855,8 @@ export const FAMILY_SHARES_DOCUMENT = 'family-shares';
 /* A list is repaired, read again, or edited once more for what the server no longer serves (`compared`), this often. */
 const LIST_TRIES = 3;
 const LIST_CHANGING = 'This is changing somewhere else. Try again.';
+/* What is owed a list couldn't be kept first: nothing is sent, and it stays owed. */
+const NOT_KEPT = 'This browser has no room left. Free some space, then try again.';
 /* A list refused against this device's mark as one a manager's device repairs (@hushos/crypto family-shares.ts). */
 const repairable = (error: unknown) =>
     error instanceof Error && REPAIRABLE_LISTS.has(error.message);
@@ -892,6 +894,15 @@ const lookAt = (end: FamilyEnd): FamilyEnd => ({
     look: crypto.randomUUID(),
 });
 const isLook = (end: FamilyEnd) => end.look !== undefined;
+/*
+ * A look is kept before the share or end it is for goes out (`sent`), so that a page closed meanwhile
+ * still owes it, and stays unless the server refuses. While that request may be under way it waits:
+ * the server's word would be from before it landed. No client waits this long for an answer; a clock
+ * that was set since counts as over.
+ */
+const UNDER_WAY_MS = 120_000;
+const underWay = ({ sent }: FamilyEnd) =>
+    sent !== undefined && Math.abs(Date.now() - sent) < UNDER_WAY_MS;
 /*
  * Whether a request that failed may have landed all the same: it was sent, and no word of HushOS's own
  * came back. As the app has it (`noAnswer`, apps/web/src/lib/platform/no-answer.ts): no connection, a
@@ -3614,12 +3625,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         bound: GrantOptions,
         startedIn: number,
         send: () => Promise<T>,
+        /* Done as it goes out, after every check that could still stop it. */
+        going?: () => void,
     ): Promise<T> {
         return sendAdmitted(ws, undefined, send, {
             check: () => {
                 if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
                 bound.signal?.throwIfAborted();
                 bound.onSend?.();
+                going?.();
             },
         });
     }
@@ -5934,18 +5948,26 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // server did is what this resolves with.
         await ready(ws);
         const [before] = newestSeen(ws);
-        const { share, changeSeq: moved } = await atDispatch(ws, bound, startedIn, () =>
-            bound.versionId
-                ? server.shareVersion(ws, node.id, bound.versionId, input)
-                : server.share(ws, node.id, input),
+        // It may replace one the list still holds: a look at the two, kept as it goes out.
+        const look = add ? [lookAt({ nodeId: node.id, grantee: contact.userId })] : [];
+        let [sent, kept]: [FamilyEnd[], boolean] = [[], true];
+        const { share, changeSeq: moved } = await atDispatch(
+            ws,
+            bound,
+            startedIn,
+            () =>
+                bound.versionId
+                    ? server.shareVersion(ws, node.id, bound.versionId, input)
+                    : server.share(ws, node.id, input),
+            () => void ({ sent, kept } = sending(ws, look)),
         ).catch((error: unknown) => {
-            // It may have replaced one the list still holds.
-            if (record && noAnswer(error))
-                pend(ws, (owed) => [...owed, lookAt({ nodeId: node.id, grantee: contact.userId })]);
+            if (!noAnswer(error)) lookRefused(ws, sent);
+            // There was no room for it as it went out.
+            else if (!kept) pend(ws, (owed) => [...owed, ...sent]);
             throw error;
         });
         // Kept before anything else is asked.
-        const change = add && replacing(ws, add, before);
+        const change = add && replacing(ws, add, before, sent);
         grantMoved(node, changeSeq, moved);
         // A family share goes on the folder's list, which every key change carries it by, in place
         // of whatever the list held for this item and person (the share it replaces, a new role).
@@ -6199,11 +6221,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /*
      * Ends a share or link on the server. `ended` is the answer to one that has ended already (a
      * try whose answer was lost), so it is done. What it takes off a family folder's list is owed
-     * from here, before the list is asked, so a page closed in between still takes it off later.
-     * With no definite answer (`noAnswer`) it may have landed, and the row may never be shown again to
-     * end it once more: owed too, before the failure is said. One that never went out ended nothing,
-     * whatever kept it back, and leaves the list alone; so does a refusal, and a 429, given before
-     * anything is ended. `end`, `beforeSend` and `how` as for `sendAdmitted`.
+     * from here, before the list is asked, so a page closed in between still takes it off later; its
+     * look from before it is sent, for a page closed before the answer. With no definite answer
+     * (`noAnswer`) it may have landed, and the row may never be shown again to end it once more: owed
+     * too, before the failure is said. One that never went out ended nothing, whatever kept it back,
+     * and leaves the list alone; so does a refusal, and a 429, given before anything is ended. `end`,
+     * `beforeSend` and `how` as for `sendAdmitted`.
      */
     async function endOnServer(
         ws: string,
@@ -6212,17 +6235,21 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         beforeSend?: () => Promise<void>,
         how: { commits?: boolean; waits?: boolean } = {},
     ) {
-        let went = false;
+        let sent: FamilyEnd[] = [];
+        const check = () => void ({ sent } = sending(ws, off.filter(isLook)));
         try {
-            await sendAdmitted(ws, beforeSend, end, { ...how, check: () => void (went = true) });
+            await sendAdmitted(ws, beforeSend, end, { ...how, check });
         } catch (error) {
             if (!(error instanceof DriveApiError && error.code === 'ended')) {
                 const early = error instanceof DriveApiError && error.status === 429;
-                if (went && noAnswer(error) && !early) owing(ws, off);
+                if (noAnswer(error) && !early) {
+                    if (sent.length > 0)
+                        owing(ws, [...off.filter((at) => !isLook(at)), ...sent], sent);
+                } else lookRefused(ws, sent);
                 throw error;
             }
         }
-        return owing(ws, off);
+        return owing(ws, off, sent);
     }
 
     /*
@@ -6262,7 +6289,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * seen as it was sent, and a look at the rest: one listed later may be a newer share, and only the
      * server can say which of the two stands. Nothing owed for the pair takes the record itself off.
      */
-    function replacing(ws: string, add: FamilyListEntry, before: number): ListChange {
+    function replacing(
+        ws: string,
+        add: FamilyListEntry,
+        before: number,
+        sent: FamilyEnd[] = [],
+    ): ListChange {
         const { digest, nodeId, grantee } = add;
         const others: FamilyEnd = { nodeId, grantee, except: digest };
         pend(ws, (owed) =>
@@ -6272,7 +6304,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             }),
         );
         const replaced = before > 0 ? [{ ...others, addedAt: before }] : [];
-        return { ...owing(ws, [lookAt(others), ...replaced]), add };
+        return { ...owing(ws, [lookAt(others), ...replaced], sent), add };
     }
     /*
      * A new family share's or link's record onto the folder's list, in place of what it replaces
@@ -6329,6 +6361,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             looks: ends.filter(isLook),
         };
     }
+    /* These looks kept as the share or end they are for goes out, and let go of again once it is refused. */
+    function sending(ws: string, looks: FamilyEnd[]) {
+        const sent = looks.map((at) => ({ ...at, sent: Date.now() }));
+        const kept = sent.length === 0 || pend(ws, (owed) => [...owed, ...sent]);
+        return { sent, kept };
+    }
+    function lookRefused(ws: string, sent: FamilyEnd[]) {
+        const names = new Set(sent.map(({ look }) => look));
+        if (sent.length > 0)
+            pend(ws, (owed) => owed.filter((at) => !isLook(at) || !names.has(at.look)));
+    }
     const owedTo = (ws: string) => options.familyShares?.readPending?.(ws) ?? [];
     /* Of what was owed as a list was read, what still is, unchanged. */
     function stillOwed(ws: string, asked: FamilyEnd[]) {
@@ -6364,8 +6407,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      */
     async function retryFamilyRemovals(ws: string) {
         const owed = owedTo(ws);
-        const looks = owed.filter(isLook);
-        if (owed.length > 0)
+        const looks = owed.filter((at) => isLook(at) && !underWay(at));
+        if (looks.length > 0 || owed.some((at) => !isLook(at)))
             await listed(ws, { ends: [], closed: new Map(), looks }).catch(() => {});
         return owedTo(ws).length;
     }
@@ -6751,7 +6794,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // shared its record again, since then has the say.
             const owed = stillOwed(ws, current.owed).filter((at) => !isLook(at));
             const ends = eachOnce([...closing(owed), ...change.ends]);
-            const { given } = turn(ws, owed, (at) => closing([at]));
+            const { given, kept } = turn(ws, owed, (at) => closing([at]));
+            // Not kept, an end would be closed again at a later list, and take off what is listed by then.
+            if (!kept && owed.some((at) => at.addedAt === undefined)) throw new Error(NOT_KEPT);
             const off = new Set(endedEntries(ends, current.entries).map((at) => at.digest));
             let entries = current.entries.filter(
                 (at) => at.digest !== add?.digest && !off.has(at.digest),
