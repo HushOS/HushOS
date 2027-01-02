@@ -188,12 +188,12 @@ export function createLookedAt(lookAt: DriveClient['lookAt']) {
             () => {},
         );
     }
-    /* Whoever shows it waits from now on. */
+    /* Whoever shows it waits from now on. After ten seconds it is judged by what came, unless nothing is asked any more. */
     function begin(entry: Entry) {
         stop(entry);
         entry.timer = setTimeout(() => {
             become(entry, { ...entry.look, asked: null });
-            judge(entry);
+            if (entry.asking) judge(entry);
         }, SHOWN_AFTER_MS);
         become(entry, { ...entry.look, asked: Date.now() });
     }

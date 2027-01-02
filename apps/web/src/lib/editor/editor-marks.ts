@@ -48,12 +48,20 @@ export function markedRow<Row extends DriveNode = DriveNode>(
 ): Row {
     const row = judged(checkedRow(listed, target, read));
     if (!read.contentUnknown) return row;
-    // Text from another version than this row's: no verdict of this row's version speaks for it.
+    // Text from another version than this row's: no verdict of this row's version speaks for it, nor does anything said
+    // beside that one. The name's stands, with all that is said beside it.
+    const found = shownIntegrity(row.integrity);
+    const nameOnly = <T>(of: { metadata: T } | undefined) =>
+        of && { metadata: of.metadata, version: null };
     return {
         ...row,
         integrity: {
-            metadata: shownIntegrity(row.integrity)?.metadata ?? 'unchecked',
+            ...found,
+            metadata: found?.metadata ?? 'unchecked',
             version: 'unchecked',
+            via: nameOnly(found?.via),
+            waits: nameOnly(found?.waits),
+            rekeyed: nameOnly(found?.rekeyed),
         },
     };
 }

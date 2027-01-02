@@ -232,9 +232,9 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
         if (session !== startedIn) throw new Error('Your account was locked.');
         // Of an item somebody looks at, what came before stays until another comes.
         const halves = wait.look?.halves ?? came;
-        const short =
-            needed(nodes).some((id) => !halves.has(id)) ||
-            [...(known?.values() ?? [])].includes('no answer');
+        const lacking = needed(nodes).filter((id) => !halves.has(id));
+        for (const id of lacking) wait.check?.without.add(id);
+        const short = lacking.length > 0 || [...(known?.values() ?? [])].includes('no answer');
         return {
             ...(halves.size ? { halves: served(halves) } : {}),
             ...writers(workspaceId, whose),

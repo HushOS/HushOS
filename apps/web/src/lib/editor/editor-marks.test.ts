@@ -62,6 +62,19 @@ describe('the marks while editing', () => {
         expect(integrityIssues(draft)).toMatchObject([
             { record: 'version', integrity: 'unchecked' },
         ]);
+        // The name's own warning stands: whoever changed its keys can't be confirmed.
+        const by = { id: 'maya', name: 'Maya' };
+        const note = { writer: by, by, integrity: 'bad-signature', bound: true } as const;
+        const rekeyed = { metadata: note, version: { ...note, by: null } };
+        const renamed = headerRow(read, read, editing(true), (one) =>
+            withLook(one, { asked: null, answer: { checks: { ...good, rekeyed }, whole: true } }),
+        );
+        expect(
+            integrityIssues(renamed!).map((issue) => [issue.record, issue.rekey?.cause]),
+        ).toEqual([
+            ['metadata', 'unattested'],
+            ['version', undefined],
+        ]);
         // A mark that looks for itself would take that back, so it doesn't take such a row.
         // @ts-expect-error The look is in it already.
         draft satisfies Listed;

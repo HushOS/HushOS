@@ -174,6 +174,7 @@ export function createRecordWriters(ask: DriveApi['writers']) {
                 // An item somebody looked at is judged by what came for it, also once it is no longer held here.
                 const kept = now === 'no answer' ? (wait?.look?.people.get(id) ?? now) : now;
                 wait?.look?.people.set(id, kept);
+                if (kept === 'no answer') wait?.check?.without.add(id);
                 return [id, kept];
             }),
         );

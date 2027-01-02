@@ -105,6 +105,7 @@ import {
     newWait,
     stillIn,
     type ActWait,
+    type LookCheck,
     type LookEvidence,
 } from './act-wait';
 import { createEvidence, hasAllOf, unanswered, type Evidence } from './evidence';
@@ -1688,7 +1689,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 ...(wait ? { wait, whole, listing } : {}),
             });
             const look = wait?.look;
-            if (wait) wait.made = true;
+            if (wait?.check) wait.check.made = true;
             for (const [index, node] of nodes.entries()) {
                 // Matched by id as well as place: a verifier that answers out of order checks nothing.
                 const result = verified[index]?.id === node.id ? verified[index] : undefined;
@@ -4496,8 +4497,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * `signal`: nobody looks any more. `judge` says what the item checks as by what came until then and by whom this
      * person trusts now, and asks for nothing: a request made as they trust somebody else would tell the server whom. A
      * verdict that still waits in it is `unanswered`: none came, late, refused or offline alike; with an answer that
-     * left something out it is `unchecked`. It throws once the session is over. `whole` beside it: that check could be made,
-     * and nothing was missing for it, neither as it began nor for whom it then turned out to name.
+     * left something out it is `unchecked`. It throws once the session is over. `whole` beside it: that check could be made
+     * and had all it asked for, by its own word. What came while it ran isn't in it.
      *
      * `whole`: there is nothing left to ask. A check has to have been made once for that, as only one knows whom a family
      * has to ask about; that a later one fails takes nothing away from what is here.
@@ -4515,13 +4516,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const begunIn = new Map<string, object>();
         let everMade = false;
         const check = async (longest: number, signal?: AbortSignal) => {
-            const wait: ActWait = { ...newWait(longest), begunIn, look, signal };
-            // What comes while it is checked may not be in that check.
-            const before = hasAllOf(signed, look);
+            const how: LookCheck = { made: false, without: new Set() };
+            const wait: ActWait = { ...newWait(longest), begunIn, look, check: how, signal };
             const found = await inAct(wait, node.workspaceId, () => verify([row], { wait }));
-            const made = wait.made === true;
-            everMade ||= made;
-            return { checks: found.get(node.id)!, whole: made && before && hasAllOf(signed, look) };
+            everMade ||= how.made;
+            return { checks: found.get(node.id)!, whole: how.made && !how.without.size };
         };
         return {
             ask: (signal: AbortSignal) =>

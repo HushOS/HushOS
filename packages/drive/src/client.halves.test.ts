@@ -463,6 +463,33 @@ describe('one item somebody looks at', () => {
         await asking;
     });
 
+    test('whose writer’s keys come while it is checked isn’t said to have been checked with them', async () => {
+        const drive = await driveInVersionTwo();
+        const { client, put, top, friend, server } = drive;
+        const row = await drive.listed((await put('file', 'a.txt', top, friend, 2)).id);
+        let [answer, go] = [() => {}, () => {}];
+        server.writers = () => new Promise<void>((resolve) => (answer = resolve));
+        const item = client.lookAt(row);
+        const asking = item.ask(new AbortController().signal);
+        await vi.waitFor(() => expect(askedFor(drive)).toEqual({ halves: 1, writers: 1 }));
+        // The halves are here, and nothing is known of the person yet.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const { driveVerify } = server.worker;
+        const held = new Promise<void>((resolve) => (go = resolve));
+        server.worker.driveVerify = async (input: CryptoRequests['driveVerify']) => {
+            server.worker.driveVerify = driveVerify;
+            await held;
+            return drive.call('driveVerify', input);
+        };
+        const judging = item.judge();
+        await vi.waitFor(() => expect(server.worker.driveVerify).toBe(driveVerify));
+        answer();
+        await asking;
+        go();
+        expect([(await judging).whole, item.whole()]).toEqual([false, true]);
+        expect(await item.judge()).toMatchObject({ checks: { version: 'verified' }, whole: true });
+    });
+
     test('and any row says at which trust its check began, whoever is trusted by the time it is over', async () => {
         let now = 1;
         const drive = await driveInVersionTwo(() => ({ trustAt: () => now }));

@@ -277,8 +277,8 @@ describe('with others trusted than before', () => {
     });
 
     test('a check that can’t be made is none: the next that can counts, and whoever opens it waits for one', async () => {
-        const { at, asked, answer, is, fail } = setUp();
-        const close = at.show(file());
+        const { at, asked, answer, is, fail, hold } = setUp();
+        let close = at.show(file());
         await answer();
         close();
         fail(true);
@@ -287,11 +287,27 @@ describe('with others trusted than before', () => {
         expect(at.look(file())?.answer?.whole).toBe(false);
         fail(false);
         is.set('file', wrong);
-        at.show(file());
+        close = at.show(file());
         // All of it is here: nothing is asked for, and it isn't shown as it was said to be before.
         expect([asked.length, waits(at)]).toEqual([1, true]);
         await settle();
         expect([waits(at), at.look(file())]).toEqual([false, found(wrong)]);
+
+        // One that takes longer than that is waited for no more, and counts all the same: no other takes its place.
+        fail(true);
+        at.judgeAgain();
+        await settle();
+        close();
+        fail(false);
+        let go = () => {};
+        hold(new Promise((resolve) => (go = resolve)));
+        at.show(file());
+        fail(true);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect([waits(at), at.look(file())?.answer?.whole]).toEqual([false, false]);
+        go();
+        await settle();
+        expect(at.look(file())).toEqual(found(wrong));
     });
 
     test('a row listed before that says what is found since, and one listed after it speaks for itself', async () => {
