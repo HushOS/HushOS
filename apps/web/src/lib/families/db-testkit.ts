@@ -175,6 +175,16 @@ export async function deviceOf(who: Person, pins: Person[]) {
     const served = {
         capabilities: async () => drive.capabilities(),
         allocateEpochs: asDrive((ws: string, count: number) => drive.allocateEpochs(me, ws, count)),
+        beginUpload: asDrive((ws: string, input: object, halves?: SignatureHalves) =>
+            drive.beginUpload(me, ws, { ...input, halves } as never),
+        ),
+        completeUpload: asDrive(
+            (ws: string, id: string, parts: never, name?: never, halves?: SignatureHalves) =>
+                drive.completeUpload(me, ws, id, parts, name, halves),
+        ),
+        history: asDrive((ws: string, id: string, after?: string | null, once?: boolean) =>
+            drive.listHistory(me, ws, id, after ?? undefined, true, once),
+        ),
         children: asDrive((ws: string, id: string, query: never) =>
             drive.listChildren(me, ws, id, query),
         ),
@@ -195,14 +205,13 @@ export async function deviceOf(who: Person, pins: Person[]) {
         ),
         startRotation: asDrive((ws: string, id: string) => drive.startRotation(me, ws, id)),
         rotationWork: asDrive((ws: string, id: string, after?: string | null) =>
-            drive.rotationWork(me, ws, id, after),
+            drive.rotationWork(me, ws, id, after, undefined, true),
         ),
-        rotateNodes: asDrive(
-            (ws: string, id: string, nodes: never, halves?: SignatureHalves) =>
-                drive.rotateNodes(me, ws, id, nodes, undefined, halves),
+        rotateNodes: asDrive((ws: string, id: string, nodes: never, halves?: SignatureHalves) =>
+            drive.rotateNodes(me, ws, id, nodes, true, halves),
         ),
         rotationItems: asDrive((ws: string, id: string, items: string[]) =>
-            drive.rotationItems(me, ws, id, items),
+            drive.rotationItems(me, ws, id, items, true),
         ),
         signatureHalves: asDrive((ws: string, ids: string[]) => drive.signatureHalves(me, ws, ids)),
         writers: asDrive((ws: string, records: never) => drive.recordWriters(me, ws, records)),
@@ -215,7 +224,7 @@ export async function deviceOf(who: Person, pins: Person[]) {
         kept: asDrive((ws: string, ask: never) => drive.kept(me, ws, ask)),
         replaced: asDrive((ws: string, ask: never) => drive.replaced(me, ws, ask)),
         confirmReplaced: asDrive((ws: string, items: never) =>
-            drive.confirmReplaced(me, ws, items),
+            drive.confirmReplaced(me, ws, items, true),
         ),
     } as unknown as DriveApi;
     const driveApi = createWriteGate().wrap(

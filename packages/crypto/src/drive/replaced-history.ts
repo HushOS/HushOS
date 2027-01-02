@@ -1,6 +1,7 @@
 import { sameBytes } from '../primitives/canonical';
 import { CryptoError } from '../primitives/errors';
 import { decode, encode } from '../primitives/keys';
+import { SIGNED_CONTENT_SUITE } from './drive';
 import {
     historyKeyId,
     isListed,
@@ -81,6 +82,8 @@ export type PastInput = {
     here: (userId: string) => boolean;
     /* The version of the lists this account signs; 1 if it isn't there. */
     signs?: 1 | 2;
+    /* The records of every earlier version the file has now: what the lines in an entry's `rest` are of. */
+    records?: readonly UnnamedVersion[];
 };
 /* A file's past keys as they opened here, until `close`. */
 export type OpenedPast = {
@@ -180,7 +183,7 @@ export async function openPast(
 }
 
 export async function judgePast(input: PastInput, from?: OpenedPast): Promise<PastVerdict> {
-    const { workspaceId, nodeId, past, present, missing, signs = 1 } = input;
+    const { workspaceId, nodeId, past, present, missing, signs = 1, records = [] } = input;
     const at = { workspaceId, nodeId };
     const { kept, known, read, ...opened } = from ?? (await openPast(input));
     // What nothing may be written before; and a version nothing here opens, which hinders nothing.
@@ -235,6 +238,40 @@ export async function judgePast(input: PastInput, from?: OpenedPast): Promise<Pa
                 });
         }
 
+        /* Each of those records by its line on a list of version 1. */
+        let byLine: Promise<Map<string, UnnamedVersion>> | undefined;
+        const recordsByLine = async () => {
+            // One of a link's, or that can't be read, is on no such list.
+            const lineAs = (record: UnnamedVersion) =>
+                lineOn(record, 1).catch((error: unknown) => {
+                    if (error instanceof CryptoError) return null;
+                    throw error;
+                });
+            const lines = await Promise.all(records.map(lineAs));
+            return new Map(
+                lines.flatMap((line, at) => (line ? [[encode(line), records[at]!] as const] : [])),
+            );
+        };
+        /*
+         * The lines of version 2 for what a list of version 1 has to have, or null where one can't be told. A device
+         * says nothing of a version because the server has a line of it: each is made of the record whose line that is,
+         * and the record is on the list somebody signed, or opens under this key as one named since has to.
+         */
+        const linesAgain = async (key: Uint8Array, has: Uint8Array, listed: Uint8Array | null) => {
+            const again: Uint8Array[] = [];
+            for (let from = 0; from < has.length; from += LISTED_BYTES) {
+                const line = has.subarray(from, from + LISTED_BYTES);
+                const record = (await (byLine ??= recordsByLine())).get(encode(line));
+                // A line of version 1 has no word for the stored bytes one in suite 4 is signed for, also where the server
+                // gives some.
+                if (!record || record.contentSuite >= SIGNED_CONTENT_SUITE) return null;
+                if (!(listed && isListed(listed, line)) && !(await opensUnder(at, record, key)))
+                    return null;
+                again.push((await lineOn(record, 2))!);
+            }
+            return listOf(new Uint8Array(0), again);
+        };
+
         for (const entry of past.entries) {
             const { keyId } = entry;
             const { own, first, closed } = read.get(keyId)!;
@@ -271,15 +308,12 @@ export async function judgePast(input: PastInput, from?: OpenedPast): Promise<Pa
                 wait ??= 'list';
                 continue;
             }
-            const linesIn = async (version: 1 | 2, rest: string | null) => {
-                const found: Uint8Array[] = [];
-                for (const each of under.get(keyId) ?? []) {
-                    const line = await lineOn(each, version);
-                    if (line) found.push(line);
-                }
-                return listOf(listedBytes(rest ?? ''), found);
-            };
-            const right = await linesIn(listVersion, entry.rest);
+            const found: Uint8Array[] = [];
+            for (const version of under.get(keyId) ?? []) {
+                const line = await lineOn(version, listVersion);
+                if (line) found.push(line);
+            }
+            const right = listOf(listedBytes(entry.rest ?? ''), found);
             const listed = listedBytes(entry.listed);
             let whole = list !== null;
             for (let line = 0; whole && line < right.length; line += LISTED_BYTES)
@@ -289,16 +323,17 @@ export async function judgePast(input: PastInput, from?: OpenedPast): Promise<Pa
             // Nothing is left under it that a list could say: the server drops it once the file is confirmed.
             if (!whole && !right.length && own) continue;
             if (!whole && right.length) {
-                // The lines of the others are here as digests alone, in this list's version. What they are in another
-                // one nobody could show this device, so it makes that of versions it has whole, or not at all. And what
-                // was closed by both halves is never closed again by one.
-                const changes = signs !== listVersion;
-                const has = !changes || (signs === 2 && entry.rest === '');
-                if (!has || under.get(keyId)?.some((version) => lineUntold(version, signs))) {
+                // What was closed by both halves is never closed again by one: that waits for somebody on version 3 keys.
+                const lines =
+                    signs === listVersion
+                        ? right
+                        : signs === 2
+                          ? await linesAgain(key, right, list && listed)
+                          : null;
+                if (!lines) {
                     wait ??= 'list';
                     continue;
                 }
-                const lines = changes ? await linesIn(signs, null) : right;
                 repair.sign.set(keyId, {
                     count: lines.length / LISTED_BYTES,
                     digest: await digestOf(lines),
