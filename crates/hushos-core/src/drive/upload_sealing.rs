@@ -30,7 +30,7 @@ use crate::drive::drive::{
     CONTENT_NONCE_BYTES, CONTENT_SUITE,
 };
 use crate::drive::photo::{photo_seal, PhotoContext, PhotoDetails, PhotoOwner};
-use crate::drive::signed_records::{record_sign, record_statement, RecordForm, SignedRecord, StoredBytes};
+use crate::drive::signed_records::{record_statement, RecordForm, SignedRecord, StoredBytes};
 use crate::drive::upload_steps::{AddressedPart, PartHeader};
 use crate::primitives::bytes::{decode, encode, random, KEY_BYTES, TAG_BYTES};
 use crate::primitives::error::{input, upgrade_first, CoreError, CoreResult};
@@ -99,7 +99,7 @@ fn no_hash() -> CoreError {
     input("This part isn't sealed yet.")
 }
 /* What was kept is damaged, or another's: of another account, drive or version, or from before the account key changed. */
-fn cannot_go_on() -> CoreError {
+pub(crate) fn cannot_go_on() -> CoreError {
     CoreError::Sealed("This upload can’t go on. Upload the file again.".into())
 }
 
@@ -157,23 +157,17 @@ impl UploadVersion {
 }
 
 /// What an upload's version is signed as: its envelope and the root over the very parts its sealer sealed. Nothing else
-/// makes one, so no root that a server answers is ever signed.
+/// makes one, so no root that a server answers is ever signed. [`crate::sign_records`] signs it.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct UploadRecord {
-    record: SignedRecord,
+    pub(crate) record: SignedRecord,
 }
 
-#[cfg_attr(feature = "uniffi", uniffi::export)]
 impl UploadRecord {
-    /// What the ML-DSA half is over, for [`crate::batch_sign`].
+    /// What its signatures are over. Not for the apps, which sign with [`crate::sign_records`].
     pub fn statement(&self, form: RecordForm, writer: RecordWriter) -> CoreResult<Vec<u8>> {
         record_statement(self.record.clone(), form, writer)
-    }
-
-    /// The Ed25519 half.
-    pub fn sign(&self, signing_seed: Vec<u8>, form: RecordForm, writer: RecordWriter) -> CoreResult<Vec<u8>> {
-        record_sign(signing_seed, self.record.clone(), form, writer)
     }
 }
 
@@ -201,7 +195,8 @@ impl UploadRecord {
 /// // Now, and no sooner, whatever could still stop it has been asked.
 /// let record = upload.record_to_publish(&version)?;
 /// let me = RecordWriter::Account { user_id: "00000001-abcd-4abc-8abc-abcdefabcdef".into(), key_version: 1 };
-/// assert_eq!(record.sign(random_bytes(32)?, RecordForm::Written, me)?.len(), 64);
+/// let record = RecordToSign::Upload { record, form: RecordForm::Written };
+/// assert_eq!(sign_records(random_bytes(32)?, random_bytes(32)?, me, vec![record])?.signatures.len(), 1);
 ///
 /// // With the hashes of the file's parts, the same part may be sealed again, and no other.
 /// let upload = UploadSealer::new(UploadFile { part_hashes: Some(chunk_hash(b"hello".to_vec())), ..file })?;

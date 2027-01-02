@@ -15,6 +15,7 @@ const auth = vi.hoisted(() => ({
     succeedIdentity: vi.fn(),
     settings: vi.fn(),
     saveSettings: vi.fn(),
+    saveSettingsKey: vi.fn(),
 }));
 vi.mock('@/lib/auth/auth-client', () => ({
     authClient: {
@@ -33,7 +34,7 @@ describe('replacing this account’s identity', () => {
     test('sends the successor’s consent the worker signed, with the link', async () => {
         auth.settings.mockResolvedValue({
             settings: null,
-            settingsKey: { nonce: 'n', ciphertext: 'c' },
+            settingsKey: null,
             settingsVersion: 0,
         });
         auth.saveSettings.mockResolvedValue({ settingsVersion: 1 });
@@ -55,14 +56,28 @@ describe('replacing this account’s identity', () => {
                     changed: true,
                 };
             if (operation === 'identitySucceed')
-                return { identity: { keyVersion: 2 }, signature: 'link', consent: 'both-halves' };
+                return {
+                    identity: { keyVersion: 2 },
+                    signature: 'link',
+                    consent: 'both-halves',
+                    accountKeyVersion: 4,
+                };
+            if (operation === 'settingsKeyCreate')
+                return { settingsKey: { nonce: 'n', ciphertext: 'c' }, accountKeyVersion: 4 };
             return {};
         });
         await succeedIdentity(new QueryClient(), USER);
+        // Each names the account key it is sealed under, as the worker said.
+        expect(auth.saveSettingsKey).toHaveBeenCalledWith({
+            nonce: 'n',
+            ciphertext: 'c',
+            accountKeyVersion: 4,
+        });
         expect(auth.succeedIdentity).toHaveBeenCalledWith({
             identity: { keyVersion: 2 },
             signature: 'link',
             consent: 'both-halves',
+            accountKeyVersion: 4,
         });
     });
 });

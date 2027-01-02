@@ -2062,6 +2062,19 @@ export async function lookupIdentity(normalizedEmail: string) {
     return row ?? null;
 }
 
+/*
+ * Whether `version`, of the account key that what a request brings is sealed under, is the one
+ * the account has now; a request that names none passes. Read under the account's row lock.
+ */
+async function underAccountKey(tx: Tx, userId: string, version: number | undefined) {
+    if (version === undefined) return true;
+    const [key] = await tx
+        .select({ version: accountKeys.keyVersion })
+        .from(accountKeys)
+        .where(eq(accountKeys.userId, userId));
+    return key?.version === version;
+}
+
 export type SuccessionResult =
     | { status: 'ok'; keyVersion: number }
     | {
@@ -2161,6 +2174,8 @@ export async function succeedIdentity(input: {
      * client sends it (docs/groups-server.md 5); one that is sent must hold.
      */
     consent?: Buffer | null;
+    /* Of the account key the new keys are sealed under. Not every app names it. */
+    accountKeyVersion?: number;
 }): Promise<SuccessionResult> {
     return db.transaction(async (tx) => {
         const [user] = await tx
@@ -2179,6 +2194,8 @@ export async function succeedIdentity(input: {
         if (current.version < input.identity.version || !current.mlDsaPublicKey)
             return { status: 'not-upgraded' };
         if (input.identity.keyVersion !== current.keyVersion + 1) return { status: 'stale' };
+        if (!(await underAccountKey(tx, user.id, input.accountKeyVersion)))
+            return { status: 'stale' };
         const [earlier] = await tx
             .select({ count: count() })
             .from(accountIdentityHistory)
@@ -2700,8 +2717,10 @@ export async function putSettingsKey(
         userId: string;
         credentialVersion: number;
         sessionTokenHash: Buffer;
+        /* Of the account key it is wrapped under. Not every app names it. */
+        accountKeyVersion?: number;
     } & SettingsKeyInput,
-): Promise<'stored' | 'exists' | 'session'> {
+): Promise<'stored' | 'exists' | 'stale' | 'session'> {
     const { userId, nonce, ciphertext } = input;
     return db.transaction(async (tx) => {
         const [user] = await tx
@@ -2710,6 +2729,7 @@ export async function putSettingsKey(
             .where(eq(users.id, userId))
             .for('update');
         if (!user || !(await sessionIsCurrent(tx, input))) return 'session';
+        if (!(await underAccountKey(tx, userId, input.accountKeyVersion))) return 'stale';
         const [row] = await tx
             .insert(accountSettingsKeys)
             .values({ userId, nonce, ciphertext })
