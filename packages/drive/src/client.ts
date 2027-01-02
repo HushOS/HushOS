@@ -39,6 +39,7 @@ import {
     KEY_CHANGE_PENDING,
     KEY_UNOPENED,
     NOT_CARRIED,
+    KEYS_MOVED,
     SHARED_IN_FAMILY,
 } from '@hushos/crypto/protocol';
 import {
@@ -137,7 +138,7 @@ import {
     type Naming,
     type WriteGate,
 } from './write-gate';
-import { signatureTaken } from './signed-writes';
+import { isUpgraded, KeysMovedError, signatureTaken } from './signed-writes';
 import {
     GranteeRefusedError,
     PENDING,
@@ -249,6 +250,11 @@ export function versionsOfWork(node: Pick<RotationWorkNode, 'versions' | 'histor
     };
 }
 /* The signatures of the lists a key change may seal a past key with that was closed by a device without it. */
+/* What became of each item of a batch whose answer is a refusal. */
+const resultsIn = (error: unknown) => {
+    const { data } = error as { data?: { results?: { id: string; status: string }[] } };
+    return data?.results ?? [];
+};
 const listsOfWork = (work: readonly Pick<RotationWorkNode, 'history'>[]) =>
     work.flatMap(({ history }) =>
         [...(history?.entries ?? []), ...(history?.before?.entries ?? [])].flatMap(({ closed }) =>
@@ -740,6 +746,8 @@ export type DriveClientOptions = {
     renewIdentity?: (userId: string) => Promise<boolean>;
     /* Which identity the worker has open now, for telling whether what was sealed or opened went by another. */
     identityInUse?: (userId: string) => string | undefined;
+    /* Whether that identity is on version 3 keys: a key change then names whoever wrote each record (kept-writer.ts). */
+    signsVersion2?: (userId: string) => boolean;
     /* Grantees whose pin followed a succession: what was shared with them waits to be sealed to their new keys. */
     resealPending?: () => Promise<string[]>;
     /* Called once every share to them was sealed again, so the pin can stop asking for it. */
@@ -1341,6 +1349,7 @@ const OPERATIONS: { [K in DriveOperation]: KindOf<K> } = {
     driveReadBackup: 'reads',
     driveReplacedReach: 'reads',
     driveRotateCommit: 'reads',
+    driveRotateHalves: 'reads',
     driveRotateDrop: 'reads',
     driveSentForget: 'reads',
     driveSentOpen: 'reads',
@@ -7163,16 +7172,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * What a page of a walk is checked with, its kept names included. Nothing where that can't be had, which is never
      * said of a session that is over: the rest would be signed as re-sealed for good.
      */
-    async function evidenceOfWork(ws: string, work: RotationWorkNode[], wait: ActWait) {
-        const nodes = work.flatMap((n) => {
+    const signedOfWork = (work: RotationWorkNode[]) =>
+        work.flatMap((n) => {
             const { versions } = versionsOfWork(n);
             const own = { ...signedNodeOf(n, []), versions };
             return n.nameBefore
                 ? [own, { ...signedNodeOf({ ...n, ...n.nameBefore }, []), versions: [] }]
                 : [own];
         });
+    async function evidenceOfWork(ws: string, work: RotationWorkNode[], wait: ActWait) {
         try {
-            return await evidenceOf(ws, nodes, wait, listsOfWork(work));
+            return await evidenceOf(ws, signedOfWork(work), wait, listsOfWork(work));
         } catch {
             stillIn(wait, ws, sitting);
             return {};
@@ -7227,6 +7237,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         await trustedSigners();
         // A family folder's walk is checked against its member list (the worker requires it).
         const group = options.rotationTrust ? await options.rotationTrust() : null;
+        /*
+         * The same with the keys of whoever wrote these, for a change signed in version 2: it says under which of them
+         * a record is. Without them it goes by the member list alone, for no record holds a key change up.
+         */
+        const groupFor = async (work: RotationWorkNode[]) => {
+            if (!group || !currentUserId || !options.signsVersion2?.(currentUserId)) return group;
+            const records = namedInNodes(signedOfWork(work));
+            return inAct(wait, ws, () => options.rotationTrust!(true, records, wait)).catch(() => {
+                stillIn(wait, ws, sitting);
+                return group;
+            });
+        };
+        // The identity this walk's work was asked for with: what it has of lists is of the version that one signs.
+        let asked = identityUsed();
         // And carries the shares and links whose record verifies and whose digest is on the
         // folder's list (docs/family-sharing-design.md 3), read after every page of work, so a share
         // or link the page holds that was listed while the walk runs is carried, not ended. Every
@@ -7960,7 +7984,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // A family's walk keeps every record as its writer signed it, and judges none: only whose a list of
             // past versions is that it may seal a key with.
             const evidence = group
-                ? { group: { ...group, ...(await halvesOfLists(ws, sending, wait)) } }
+                ? {
+                      group: {
+                          ...(await groupFor(sending))!,
+                          ...(await halvesOfLists(ws, sending, wait)),
+                      },
+                  }
                 : await evidenceOfWork(ws, sending, wait);
             await trustedSigners();
             // The keys the worker made become the nodes' own only for what the server applied:
@@ -7970,6 +7999,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const refused = new Set<string>();
             // Whether a share of this batch may have been sealed by keys somebody has replaced.
             let outdated = false;
+            // Whether this account's own were, which nothing is sent or taken for.
+            let moved: unknown = null;
             // Those of this batch that something goes back of.
             const putting = new Set<string>();
             // From the first fresh key to the last one committed or dropped, no write in this tab
@@ -8023,6 +8054,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     if (result.error !== undefined) {
                         if (result.error === NOT_CARRIED) notCarried = true;
                         if (result.error === SHARED_IN_FAMILY) shared = true;
+                        if (result.error === KEYS_MOVED) moved ??= new KeysMovedError();
                         if (result.unopened) {
                             pages.shut(source, result.unopened, result);
                             wants(source);
@@ -8121,10 +8153,19 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         heldKeys = true;
                         keyChanges++;
                     }
-                    const { results } = await rotating;
+                    let results;
+                    try {
+                        ({ results } = await rotating);
+                    } catch (error) {
+                        if (!(error instanceof KeysMovedError) && !isUpgraded(error)) throw error;
+                        // Those before the refused one are in: the error says which.
+                        moved = error;
+                        results = resultsIn(error);
+                    }
                     for (const r of results)
                         if (r.status === 'ok' || r.status === 'already') kept.add(r.id);
-                        else refused.add(r.id);
+                        // Of these nothing was looked at.
+                        else if (!moved) refused.add(r.id);
                     for (const { id, status } of results) {
                         const source = sending.find((each) => each.id === id);
                         if (status === 'stale' && source?.shares.length) outdated = true;
@@ -8141,6 +8182,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         else unsupported.delete(id);
                     }
                     applied = kept.size;
+                    // The other parts are signed by the same keys.
+                    if (moved) break;
                 }
             } catch (error) {
                 if (!isBehind(error) || applied) throw error;
@@ -8223,10 +8266,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             }
             letGo(giving);
             // This account's own, upgraded since the walk began: read again from the top, by the new ones.
-            if (outdated && (await identityMoved())) {
-                pages = createWalkPages(rootId);
-                listed.clear();
-                continue;
+            if (outdated || moved) {
+                if (await identityMoved(moved ? asked : undefined)) {
+                    asked = identityUsed();
+                    pages = createWalkPages(rootId);
+                    listed.clear();
+                    // What a comparison found was to be signed by those as well.
+                    lookedAt.clear();
+                    continue;
+                }
+                // The same keys there were: made with them again, it would be refused again.
+                if (moved) throw moved;
             }
             if ((await lookedAgain()) || giving.length) continue;
             pages.walked(work, kept);

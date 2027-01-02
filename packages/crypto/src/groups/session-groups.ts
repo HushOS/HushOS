@@ -95,6 +95,7 @@ import {
     type RosterFork,
     type ServedIdentity,
     type WriterPin,
+    type Vouched,
 } from './group-trust';
 import {
     activeWith,
@@ -303,6 +304,8 @@ export type RotationWire = {
     toVersion: number;
     targetEpoch: number;
     root: RotatedNodeWire;
+    /* The lattice halves of what the root is signed with, from an account on version 3 keys. */
+    halves?: RequestHalves;
     /*
      * The root's old key wrapped under the new area key, under the
      * previous-root label of its own (previousRootKeyContext in drive.ts:
@@ -1320,6 +1323,8 @@ export type GroupHost = {
     hybridKeys(): HybridSigningKey;
     /* A record as this account's own writing, with the lattice half that goes with it on version 3 keys. */
     signRecord(record: SignedRecord): Promise<{ signature: string; halves: RequestHalves | null }>;
+    /* The halves of an item that `rekeyNode` just made, which goes out by itself with the member list. */
+    rekeyedHalves(node: RekeyedNode): Promise<RequestHalves | null>;
     /* `sign` with the keys this account's entry on `chain` names: before a roster names an upgraded account's new ones, the ones they replaced. */
     asListed<T>(chain: AcceptedRosters, sign: (signer: ListedSigner) => Promise<T>): Promise<T>;
     granteeSecrets(keyVersion: number): GranteeSecrets;
@@ -1352,6 +1357,7 @@ export type GroupHost = {
         fresh: Uint8Array;
         parentKey: Uint8Array;
         carried?: ReadonlySet<string>;
+        writers: (userId: string) => Promise<Vouched | null>;
     }): Promise<RekeyedNode>;
 };
 
@@ -2774,8 +2780,20 @@ export function createGroupSession(host: GroupHost) {
                 old,
                 fresh: rootKey,
                 parentKey: areaKey,
+                // By the member list this very change makes, whoever it removes among them.
+                writers: async (userId) =>
+                    verdicts(
+                        groupId,
+                        workspaceId,
+                        { status: 'accepted', chain: carryChain },
+                        [],
+                        host.personalSigners({}),
+                        () => null,
+                        true,
+                    ).known(userId),
                 ...(carried ? { carried } : {}),
             });
+            const halves = await host.rekeyedHalves(rekeyed);
             const current = {
                 workspaceId,
                 nodeId: root.id,
@@ -2829,6 +2847,7 @@ export function createGroupSession(host: GroupHost) {
                 previousRootKeyEnvelope: encode(previousRootKeyEnvelope),
                 selfGrant,
                 documents,
+                ...(halves ? { halves } : {}),
             };
         } finally {
             old.fill(0);

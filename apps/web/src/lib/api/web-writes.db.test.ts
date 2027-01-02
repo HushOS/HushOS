@@ -127,6 +127,8 @@ async function someone() {
         const { call } = await keys.device();
         web.signWith({
             asNow: (signatures) => call('driveSignatures', { signatures }),
+            ofKeyChange: async (signatures) =>
+                (await call('driveRotateHalves', { signatures })).halves,
             keep: (signatures) => call('driveSignaturesKeep', { signatures }),
             renew: () => call('identityOpen', { userId, ...keys.now, refresh: true }),
         });

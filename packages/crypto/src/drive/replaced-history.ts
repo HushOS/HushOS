@@ -12,7 +12,6 @@ import {
 } from './history';
 import {
     digestOf,
-    LIST_VERSION,
     lineOn,
     lineUntold,
     listOf,
@@ -80,6 +79,8 @@ export type PastInput = {
     checked: (entry: ServedPast['entries'][number]) => Promise<Uint8Array | 'unchecked' | null>;
     /* Whether that person is on the family's member list now. */
     here: (userId: string) => boolean;
+    /* The version of the lists this account signs; 1 if it isn't there. */
+    signs?: 1 | 2;
 };
 /* A file's past keys as they opened here, until `close`. */
 export type OpenedPast = {
@@ -98,7 +99,8 @@ export type PastRepair = {
     keys: Map<string, { key: Uint8Array; epoch: number }>;
     /* What an entry has to hold, in place of what the one there does. */
     entries: Map<string, HistoryEntry>;
-    /* The lists to sign again. */
+    /* The lists to sign again, and the version their lines are of. Absent: 1. */
+    list?: 2;
     sign: Map<string, { count: number; digest: Uint8Array }>;
     names: Map<string, { version: UnnamedVersion; key: { id: string; epoch: number } | null }>;
 };
@@ -178,7 +180,7 @@ export async function openPast(
 }
 
 export async function judgePast(input: PastInput, from?: OpenedPast): Promise<PastVerdict> {
-    const { workspaceId, nodeId, past, present, missing } = input;
+    const { workspaceId, nodeId, past, present, missing, signs = 1 } = input;
     const at = { workspaceId, nodeId };
     const { kept, known, read, ...opened } = from ?? (await openPast(input));
     // What nothing may be written before; and a version nothing here opens, which hinders nothing.
@@ -187,6 +189,7 @@ export async function judgePast(input: PastInput, from?: OpenedPast): Promise<Pa
 
     try {
         const repair: PastRepair = {
+            ...(signs === 2 ? { list: signs } : {}),
             keys: new Map(),
             entries: new Map(),
             sign: new Map(),
@@ -268,12 +271,15 @@ export async function judgePast(input: PastInput, from?: OpenedPast): Promise<Pa
                 wait ??= 'list';
                 continue;
             }
-            const found: Uint8Array[] = [];
-            for (const version of under.get(keyId) ?? []) {
-                const line = await lineOn(version, listVersion);
-                if (line) found.push(line);
-            }
-            const right = listOf(listedBytes(entry.rest ?? ''), found);
+            const linesIn = async (version: 1 | 2, rest: string | null) => {
+                const found: Uint8Array[] = [];
+                for (const each of under.get(keyId) ?? []) {
+                    const line = await lineOn(each, version);
+                    if (line) found.push(line);
+                }
+                return listOf(listedBytes(rest ?? ''), found);
+            };
+            const right = await linesIn(listVersion, entry.rest);
             const listed = listedBytes(entry.listed);
             let whole = list !== null;
             for (let line = 0; whole && line < right.length; line += LISTED_BYTES)
@@ -282,16 +288,22 @@ export async function judgePast(input: PastInput, from?: OpenedPast): Promise<Pa
             whole &&= input.here(entry.signerId);
             // Nothing is left under it that a list could say: the server drops it once the file is confirmed.
             if (!whole && !right.length && own) continue;
-            // Only a device that signs lists of that version can make one of these lines.
-            if (!whole && right.length && listVersion !== LIST_VERSION) {
-                wait ??= 'list';
-                continue;
-            }
-            if (!whole && right.length)
+            if (!whole && right.length) {
+                // The lines of the others are here as digests alone, in this list's version. What they are in another
+                // one nobody could show this device, so it makes that of versions it has whole, or not at all. And what
+                // was closed by both halves is never closed again by one.
+                const changes = signs !== listVersion;
+                const has = !changes || (signs === 2 && entry.rest === '');
+                if (!has || under.get(keyId)?.some((version) => lineUntold(version, signs))) {
+                    wait ??= 'list';
+                    continue;
+                }
+                const lines = changes ? await linesIn(signs, null) : right;
                 repair.sign.set(keyId, {
-                    count: right.length / LISTED_BYTES,
-                    digest: await digestOf(right),
+                    count: lines.length / LISTED_BYTES,
+                    digest: await digestOf(lines),
                 });
+            }
             repair.entries.set(keyId, {
                 key: key.slice(),
                 list: whole ? list : null,

@@ -257,6 +257,7 @@ test.each([
         workspaceId: at.workspaceId,
         targetEpoch: 4,
         granterUserId: OWNER,
+        writers: async () => null,
         node: {
             id: at.nodeId,
             kind,

@@ -101,6 +101,8 @@ export const KEY_UNOPENED =
  */
 export const NOT_CARRIED =
     'This item was added under a key the key change replaces, so it is not carried over.';
+/* A key change was asked for with other keys than this account signs with now: it is asked for again. */
+export const KEYS_MOVED = 'Your keys changed. Try again.';
 /*
  * What the worker (and the Rust core) answers a walk handed a family-folder
  * node with a share or link it was not told to carry

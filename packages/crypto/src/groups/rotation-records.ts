@@ -20,7 +20,12 @@ import {
 } from '../drive/drive';
 import { readName } from '../drive/kept';
 import type { ListSigner } from '../drive/history';
-import { recordOfRow } from '../drive/signed-records';
+import { edHalf } from '../drive/half-id';
+import { FORMS, type InVersion2, type SignedAgain } from '../drive/own-signatures';
+import { longerSignature } from '../drive/row-verdict';
+import { recordOfRow, recordStatement } from '../drive/signed-records';
+import { keptWriter } from './kept-writer';
+import type { Vouched } from './group-trust';
 import { openPastKey } from '../drive/past-versions';
 import type { PastRepair } from '../drive/replaced-history';
 import { rekeyRing, type Ring, type ServedHistory } from '../drive/ring';
@@ -313,12 +318,27 @@ export type RotationSigner = () => {
     signingKey: Uint8Array;
     keyVersion: number;
     hybridKeys(): HybridSigningKey;
+    /* On version 3 keys, which sign version 2 and nothing else (docs/identity-v3-design.md 4). */
+    inVersion2?: InVersion2 | null;
 };
 
 /* A statement signed by the rotation's identity, base64url. */
 async function sign(signer: RotationSigner, statement: Uint8Array) {
     return encode(await signStatement(statement, signer().signingKey));
 }
+/* The same of a statement of version 2, which its batch is made of later. */
+async function signInVersion2(
+    { signingKey, inVersion2 }: ReturnType<RotationSigner>,
+    statement: Uint8Array,
+    as: SignedAgain,
+) {
+    return inVersion2!.kept(await signStatement(statement, signingKey), statement, as);
+}
+const writerOf = ({ userId, keyVersion }: ReturnType<RotationSigner>) => ({
+    kind: 'account' as const,
+    userId: userId.toLowerCase(),
+    keyVersion,
+});
 /* The statement of `form` (see SignatureForm) over a record, signed by the rotation's identity. */
 async function signMetadata(
     signer: RotationSigner,
@@ -326,7 +346,14 @@ async function signMetadata(
     envelope: Uint8Array,
     form: SignatureForm = 'ordinary',
 ) {
-    return sign(signer, await metadataStatementAs(form, ctx, envelope));
+    const by = signer();
+    if (!by.inVersion2) return sign(signer, await metadataStatementAs(form, ctx, envelope));
+    const as = { form: FORMS[form], writer: writerOf(by) };
+    return signInVersion2(
+        by,
+        await recordStatement(recordOfRow('metadata', ctx, envelope), as),
+        as,
+    );
 }
 async function signVersion(
     signer: RotationSigner,
@@ -334,7 +361,10 @@ async function signVersion(
     envelope: Uint8Array,
     form: SignatureForm = 'ordinary',
 ) {
-    return sign(signer, await versionStatementAs(form, ctx, envelope));
+    const by = signer();
+    if (!by.inVersion2) return sign(signer, await versionStatementAs(form, ctx, envelope));
+    const as = { form: FORMS[form], writer: writerOf(by) };
+    return signInVersion2(by, await recordStatement(recordOfRow('version', ctx, envelope), as), as);
 }
 
 /*
@@ -396,6 +426,8 @@ type ResealInput = {
     judge: RecordJudge;
     /* The identity that signs what the rotation writes. */
     by: RotationSigner;
+    /* What is known here of somebody who wrote a record: version 2 names them by their key version. */
+    writers: (userId: string) => Promise<Vouched | null>;
     /* Suite 1 versions only: the size the row carries, which the legacy path re-seals. */
     plaintextSize?: number | null;
 };
@@ -624,6 +656,42 @@ export async function rekeyRecord(
             opening.fill(0);
         }
     } else return resealed(false);
+    const me = by();
+    if (me.inVersion2) {
+        const kept = await keptWriter(
+            recordOfRow(record, statement, origin.envelope),
+            { signerId: origin.signerId!, signature: origin.signature! },
+            input.writers,
+        );
+        // Nobody who can be named in words that are signed: it says that it was locked again, and no more.
+        if (!kept) return resealed(!!input.rekey);
+        const { writer, version: originVersion, held } = kept;
+        const as = {
+            form: 'rekeyed' as const,
+            writer: writerOf(me),
+            origin: {
+                writer,
+                envelope: origin.envelope,
+                signature: edHalf(origin.signature!),
+                keyEpoch: targetEpoch,
+                keyEnvelope: origin.keyEnvelope,
+                held,
+            },
+        };
+        const again = await recordStatement(recordOfRow(record, statement, next), as);
+        return {
+            envelope: next,
+            signature: null,
+            rekey: {
+                originKeyEnvelope: encode(origin.keyEnvelope),
+                signature: await signInVersion2(me, again, {
+                    form: 'rekeyed',
+                    originVersion,
+                    held,
+                }),
+            },
+        };
+    }
     const bytes =
         record === 'metadata'
             ? await metadataRekeyedStatement(
@@ -707,6 +775,8 @@ export async function rekeyNode(input: {
     parentKey: Uint8Array;
     ownerKind: 'group' | 'personal';
     signer: RotationSigner;
+    /* As in ResealInput. */
+    writers: (userId: string) => Promise<Vouched | null>;
     /* Whose signature may close a past key here (ring.ts). */
     closer: (userId: string) => ListSigner | Promise<ListSigner>;
     /* `old` is a key it had before the one it has now, going back in this change. */
@@ -764,7 +834,22 @@ export async function rekeyNode(input: {
         node.againAt && rekey?.origin.signerId && rekey.origin.signature ? rekey.origin : null;
     // The one switch (rekeyedFor): outside it, exactly what rotations wrote before.
     const inScope = rekeyedFor({ ownerKind: input.ownerKind });
-    const resealRecord = inScope ? rekeyRecord : legacyRecord;
+    /*
+     * And in every scope what version 2 has signed, or signs now: who wrote it rests on what they signed, which is
+     * carried along, and the change is signed by itself with nothing beside it that could be tried instead.
+     */
+    const resealRecord = (record: Omit<ResealInput, 'writers'>) => {
+        const { writers } = input;
+        if (inScope) return rekeyRecord({ ...record, writers });
+        const signatures = [
+            record.signature,
+            record.rekey?.signature,
+            record.rekey?.origin.signature,
+        ];
+        return by().inVersion2 || signatures.some((each) => each && longerSignature(each))
+            ? rekeyRecord({ ...record, judge: async () => null, writers })
+            : legacyRecord({ ...record, writers });
+    };
     const metadataAad = metadataContext({
         workspaceId,
         nodeId,

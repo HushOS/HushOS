@@ -477,6 +477,8 @@ export async function driveInVersionTwo(
     const trust: DriveSigners = { [friend.userId]: await pinned(friend) };
     const own = {
         asNow: (signatures: string[]) => rpc('driveSignatures', { signatures }),
+        ofKeyChange: async (signatures: string[]) =>
+            (await call('driveRotateHalves', { signatures })).halves,
         renew: async () => {},
         keep: (signatures: string[]) => call('driveSignaturesKeep', { signatures }),
     };

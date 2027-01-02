@@ -2140,6 +2140,8 @@ export interface DriveApi {
         workspaceId: string,
         nodeId: string,
         nodes: RotateNodeWire[],
+        /* Of what an account on version 3 keys signs: every signature of it in `nodes`. */
+        halves?: SignatureHalves,
     ): Promise<{ results: { id: string; status: RotateOutcome }[] }>;
     /* Sets aside items of the running change that nothing opens, each at its change number as it was looked at. */
     freezeNodes(
