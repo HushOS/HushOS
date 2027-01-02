@@ -1427,8 +1427,12 @@ describe('a save run', () => {
         w.put('made');
         w.put('node-a');
         w.put('unknown', 'made');
-        expect(await cleanUpInterrupted(w.deps, left)).toBe('kept-in-trash');
-        expect([...w.server.purged]).toEqual([]);
+        // Not left to the server to refuse: nothing is asked of it.
+        const deps = {
+            ...w.deps,
+            purge: () => Promise.reject(new Error('Asked to delete something forever.')),
+        };
+        expect(await cleanUpInterrupted(deps, left)).toBe('kept-in-trash');
         expect([...w.server.trash]).toEqual(['made', 'node-a']);
         expect(w.runs.rows.size).toBe(0);
         // As the version before wrote a folder it had found later, and counted.
@@ -1436,8 +1440,7 @@ describe('a save run', () => {
             const old = { ...left, nodeIds: ['made'], ...counted };
             await w.runs.put(old);
             w.put('made');
-            expect(await cleanUpInterrupted(w.deps, old)).toBe('kept-in-trash');
-            expect([...w.server.purged]).toEqual([]);
+            expect(await cleanUpInterrupted(deps, old)).toBe('kept-in-trash');
             expect(w.server.trash.has('made')).toBe(true);
             expect(w.runs.rows.size).toBe(0);
         }

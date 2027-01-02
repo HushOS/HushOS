@@ -777,6 +777,8 @@ class SaveRunTest {
             val row = SaveRuns.interrupted(rows, writer).single()
             assertEquals(case.cleanup, SaveRuns.cleanUp(row, writer, rows))
             assertEquals(if (case.cleanup == SaveCleanup.DELETED) setOf(made.id) else emptySet<String>(), writer.purged)
+            // Not left to the server to refuse: a row that doesn't say asks nothing of it.
+            assertEquals(case.says, "purge" in writer.sent)
             assertTrue(rows.list().isEmpty())
         }
     }

@@ -1012,6 +1012,8 @@ let own = SaveSources.ownWriting
             if added { await writer.add("theirs", in: made.id) }
             #expect(await SaveRuns.cleanUp(row, writer: writer, journal: rows) == cleanup)
             #expect(await writer.purged == (cleanup == .deleted ? [made.id] : []))
+            // Not left to the server to refuse: a row that doesn't say asks nothing of it.
+            #expect(await writer.sent.contains("purge") == says)
             #expect(rows.list().isEmpty)
         }
     }
