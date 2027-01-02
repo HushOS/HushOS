@@ -58,8 +58,14 @@ const idsOf = (record: Signed, of: (signature: string) => boolean = () => true) 
     signaturesOf(record).flatMap((signature) =>
         signature && of(signature) ? (halfId(signature) ?? []) : [],
     );
+/* The list an earlier version has to be on is a record of its own, signed by whoever closed the version's key. */
 const recordsOf = (nodes: readonly DriveSignedNode[]): Signed[] =>
-    nodes.flatMap((node) => [nameOf(node), ...(node.versions ?? [])]);
+    nodes.flatMap(({ versions = [], ...node }) => [
+        nameOf(node),
+        ...versions.flatMap((version) =>
+            version.pastKey ? [version, { signature: version.pastKey.signature }] : [version],
+        ),
+    ]);
 /* What each lattice half of these records is asked for by, once. */
 export const halfIdsIn = (nodes: readonly DriveSignedNode[]) => [
     ...new Set(recordsOf(nodes).flatMap((record) => idsOf(record))),
@@ -75,7 +81,7 @@ const needed = (nodes: readonly DriveSignedNode[]) => recordsOf(nodes).flatMap(n
 /*
  * Whether whoever wrote a record, or changed its keys, still waits for an answer: not where one left out something of
  * theirs, whatever else is missing. Where nothing of the writer's is, theirs hangs on the other's: only a change of
- * keys that is good tells whether it kept what was written.
+ * keys that is good tells whether it kept what was written. An earlier version hangs on its list as well.
  */
 export function unanswered(
     node: DriveSignedNode,
@@ -100,7 +106,9 @@ export function unanswered(
     };
     const theirs = rekey ? why(rekey.signature, signer) : [];
     const own = rekey ? why(rekey.origin.signature, rekey.origin.signerId) : why(signature, signer);
-    const whys = who === 'rekeyer' || !own.length ? theirs : own;
+    const pastKey = record === 'version' ? version?.pastKey : null;
+    const list = pastKey ? why(pastKey.signature, pastKey.signerId) : [];
+    const whys = [...(who === 'rekeyer' || !own.length ? theirs : own), ...list];
     return !whys.includes('left out') && whys.includes('no answer');
 }
 
@@ -216,8 +224,12 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
         nodes: readonly DriveSignedNode[],
         me: string | null,
         wait: ActWait,
+        /* Signatures beside them that are checked with their halves alone. */
+        also: readonly string[] = [],
     ): Promise<Evidence> {
-        const ids = halfIdsIn(nodes);
+        const ids = [
+            ...new Set([...halfIdsIn(nodes), ...also.flatMap((each) => halfId(each) ?? [])]),
+        ];
         if (!ids.length) return {};
         const startedIn = session;
         const whose = me === null ? null : namedBy(nodes, me);

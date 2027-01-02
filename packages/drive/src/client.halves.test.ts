@@ -931,6 +931,43 @@ describe('a key change', () => {
         expect(never.took).toBeLessThan(19_000);
     });
 
+    test.each([
+        ['one’s own drive', false],
+        ['a family folder', true],
+    ])('in %s asks for the halves of the lists its past keys were closed by', async (_, family) => {
+        const drive = await driveInVersionTwo(() =>
+            family
+                ? {
+                      rotationTrust: async () => ({ groupId: 'family', staged: null, writers: [] }),
+                  }
+                : {},
+        );
+        const { top, owner, rows } = drive;
+        const file = await drive.put('file', 'a.txt', top, owner, 1);
+        // Any two signatures that have a half: the worker is asked no further than what it is handed.
+        const lists = [
+            (await drive.put('folder', 'One', top, owner, 2)).metadataSignature!,
+            (await drive.put('folder', 'Two', top, owner, 2)).metadataSignature!,
+        ];
+        const [now, before] = lists.map((signature) => ({
+            entries: [{ keyEnvelope: null, closed: { signature } }, { closed: null }],
+            open: [],
+        }));
+        const history = { ...now, unnamed: [], before: { ...before, keyEpoch: 1 } };
+        rows.set(file.id, { ...rows.get(file.id)!, history } as never);
+        const handed: string[][] = [];
+        drive.server.worker.driveRotateNodes = (input: CryptoRequests['driveRotateNodes']) => {
+            const { halves } = family ? input.group! : input;
+            handed.push((halves?.records ?? []).map(({ id }) => id));
+            throw new Error('Far enough.');
+        };
+        await expect(drive.client.rotate(await drive.listed(file.id))).rejects.toThrow(
+            'Far enough.',
+        );
+        expect(handed).toHaveLength(1);
+        expect(new Set(handed[0])).toEqual(new Set(lists.map((each) => halfId(each))));
+    });
+
     test('that goes on after a lock signs nothing as if it couldn’t be checked', async () => {
         const drive = await driveInVersionTwo();
         const { client, put, top, friend, owner } = drive;

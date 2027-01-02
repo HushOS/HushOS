@@ -71,10 +71,11 @@ export function namedInNodes(nodes: readonly DriveSignedNode[]): NamedRecord[] {
     });
 }
 
-/* Every signature of an item's records and of what a member's batch replaced of it. */
+/* Every signature of an item's records, of the lists of its past keys and of what a member's batch replaced of it. */
 export const signaturesInReplaced = (page: ReplacedPage) =>
-    page.items.flatMap(({ node, versions, replaced }) =>
+    page.items.flatMap(({ node, versions, replaced, past }) =>
         [
+            ...(past?.entries ?? []).map(({ signature }) => ({ signature, rekey: null })),
             { signature: node.metadataSignature, rekey: node.metadataRekey },
             ...versions,
             ...replaced.parts,
@@ -82,11 +83,11 @@ export const signaturesInReplaced = (page: ReplacedPage) =>
     );
 /* Whom an item's records name and what a member's batch replaced of it, all of which its holder is told of the item. */
 export function namedInReplaced(page: ReplacedPage): NamedRecord[] {
-    return page.items.map(({ node, versions, replaced }) => ({
+    return page.items.map(({ node, versions, replaced, past }) => ({
         kind: 'node',
         id: node.id,
-        people: peopleOf(
-            [
+        people: peopleOf([
+            ...[
                 {
                     signer: node.metadataSigner,
                     signature: node.metadataSignature,
@@ -95,6 +96,10 @@ export function namedInReplaced(page: ReplacedPage): NamedRecord[] {
                 ...versions,
                 ...replaced.parts,
             ].map(({ signer, signature, rekey }) => ({ signer: signer?.id, signature, rekey })),
-        ),
+            ...(past?.entries ?? []).map(({ signerId: signer, signature }) => ({
+                signer,
+                signature,
+            })),
+        ]),
     }));
 }

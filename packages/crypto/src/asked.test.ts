@@ -1069,7 +1069,7 @@ const OWED: Record<string, string> = {
     'drive/replaced': 'judgeReplaced',
     'drive/reports-v3': 'openReportKeyV3 sealReportKeyV3',
     'drive/reports': 'openReportKey openReportWithAny sealPageReport sealReportKey sealToOperators',
-    'drive/ring': 'digestOf lineOf opensUnder rekeyRing',
+    'drive/ring': 'digestOf lineOf lineOn opensUnder rekeyRing',
     'drive/share-form': 'granterKeysFor openShareWithAny sealShareTo',
     'drive/shares-v3': 'openShareKeyV5 sealShareKeyV5',
     'drive/shares': 'openShareKey sealShareKey',

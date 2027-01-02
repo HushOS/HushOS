@@ -39,7 +39,7 @@ import {
     type NodeMetadata,
 } from '../drive/drive';
 import { ADD_LINKS_DOCUMENT, emptyAddLinks } from '../drive/add-links-document';
-import { pastUntold, underPastKey, type Listed } from '../drive/past-versions';
+import { pastUntold, underPastKey, waitsStill, type Listed } from '../drive/past-versions';
 import { namesSide } from '../account/consent-due';
 import { CryptoError } from '../primitives/errors';
 import {
@@ -4849,6 +4849,7 @@ export function createGroupSession(host: GroupHost) {
                           key,
                           { ...version, pastKey: version.pastKey },
                           verdict.listSigner,
+                          (userId) => (alone ??= by(edAlone)).listSigner(userId),
                       ).catch(pastUntold)
                     : null;
                 const under = past ? { listed: past.listed } : {};
@@ -4868,10 +4869,11 @@ export function createGroupSession(host: GroupHost) {
                         ),
                     );
                     past?.key?.fill(0);
+                    const open = waitsStill({ ...origin, ...waits }, past);
                     versions.push({
                         id: version.id,
                         ...origin,
-                        ...waits,
+                        ...(open ? { waits: true } : {}),
                         rekey: checked.rekey,
                         ...under,
                     });
@@ -4887,9 +4889,15 @@ export function createGroupSession(host: GroupHost) {
                         () => recordOfRow('version', statement, decode(version.contentKeyEnvelope)),
                     );
                 const result = await check(verdict);
-                const open = await waiting(result, check, version.signature);
+                const own = await waiting(result, check, version.signature);
                 past?.key?.fill(0);
-                versions.push({ id: version.id, ...result, ...open, ...under });
+                const open = waitsStill({ ...result, ...own }, past);
+                versions.push({
+                    id: version.id,
+                    ...result,
+                    ...(open ? { waits: true } : {}),
+                    ...under,
+                });
             }
             nodes.push({
                 id: node.id,
