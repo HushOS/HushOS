@@ -42,7 +42,6 @@ public enum FamilySharingWords {
     /* The server's 409 `member` and `shared-by-other`. */
     public static let member = "They’re in your family, so they can already open this."
     public static let tooManyShares = "It’s shared with as many people as it can be. Stop sharing with someone first."
-    public static let tooManyLinks = "This has as many links as it can have. Turn one off first."
     public static let sharedByOther = "Someone in your family already shared this with them. Only they or a family manager can change it."
 
     /* What a key change's walk did with a folder's shares, for the manager running it. */

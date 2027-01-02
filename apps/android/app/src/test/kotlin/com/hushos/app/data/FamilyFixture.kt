@@ -184,6 +184,7 @@ class FamilyFixture(val server: FakeDrive) {
     @Volatile var leaveRefusal: Pair<Int, JSONObject>? = null
     /* What each leave asked to end (`endsLapsed`). */
     val leaves = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
+    val leaveBodies = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
     @Volatile var notMember = false
     /* Route 25 lists the family folder (false: deleted elsewhere, the family still listed). */
     @Volatile var areaListed = true
@@ -372,6 +373,7 @@ class FamilyFixture(val server: FakeDrive) {
             method == "POST" && path == "groups/$groupId/leave" -> {
                 if (notMember) return notMemberAnswer()
                 val ends = body.optJSONArray("endsLapsed")
+                leaveBodies.add(JSONObject(body.toString()))
                 leaves.add((0 until (ends?.length() ?: 0)).map { ends!!.getString(it) })
                 leaveRefusal?.let { return it }
                 // Left: from now on the server answers not-member and lists the family nowhere.

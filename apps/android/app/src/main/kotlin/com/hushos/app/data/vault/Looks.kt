@@ -2,7 +2,9 @@ package com.hushos.app.data.vault
 
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.BatchRefusal
+import com.hushos.app.data.drive.FilesWaiting
 import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotCaughtUp
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Purged
@@ -10,6 +12,7 @@ import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.families.Rekey
 import com.hushos.app.data.families.rekeyFamilyItem
+import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.trust.unjudgedPrior
 import com.hushos.core.CoreException
 import com.hushos.core.ItemAt
@@ -20,6 +23,7 @@ import com.hushos.core.LookPaths
 import com.hushos.core.LookStep
 import com.hushos.core.LookedParts
 import com.hushos.core.SetAsideResult
+import com.hushos.core.WaitingTold
 import com.hushos.core.WalkLooks
 import com.hushos.core.judgeLook
 import com.hushos.core.keptPageRefusal
@@ -216,6 +220,12 @@ fun Vault.opensNowhere(node: NodeView): Boolean =
 enum class DeletedForever { GONE, OPENS, IN_TRASH }
 
 /*
+ * More files came in through links than was told, so it wasn't deleted, and is where it was again. `row`: it as it is now, for the
+ * next answer to be about; null where that can't be told, or where it opens by now.
+ */
+class WaitsInside(val row: NodeView?, val refusal: FilesWaiting) : Exception("Files wait in it.")
+
+/*
  * What one look at one item said: its row as the server has it, in the Trash too, and at which change number that was judged.
  * `shut`: nothing opens it, for certain.
  */
@@ -246,9 +256,9 @@ private fun Vault.lookAtOne(node: NodeView): LookedAtOne? {
 /*
  * Deleted forever, from where it is said not to open: only what a look here found nothing opens, as it was listed. Another device
  * may have given it a key that opens since, so it is looked at again in the Trash, and goes only as that look found it.
- * `allowed` as `deletingForGood`'s.
+ * `allowed` as `deletingForGood`'s, `waiting` as `purge`'s: refused for those, `WaitsInside` is thrown.
  */
-fun Vault.deleteForever(node: NodeView, allowed: () -> Boolean): DeletedForever {
+fun Vault.deleteForever(node: NodeView, waiting: List<WaitingTold> = emptyList(), allowed: () -> Boolean): DeletedForever {
     fun changed() = ApiError(409, "This item changed. Refresh and try again.", "stale")
     fun left(inTrash: Boolean) = if (inTrash) ApiError(409, "It’s in the Trash.", "stale") else changed()
     if (!opensNowhere(node)) throw changed()
@@ -270,13 +280,32 @@ fun Vault.deleteForever(node: NodeView, allowed: () -> Boolean): DeletedForever 
             return try { restoreUnread(node); DeletedForever.OPENS } catch (_: ApiError) { DeletedForever.IN_TRASH } catch (_: Unreachable) { DeletedForever.IN_TRASH }
         }
         if (!now.shut) throw left(inTrash)
-        val answer = deletingForGood(node.workspaceId, allowed) { family, last ->
-            api.purgeFrozen(node.workspaceId, ItemAt(node.id, now.changeSeq), last).also {
-                if (it is Purged) {
-                    if (!family) cataloguePurged.add(node.id)
-                    remove(node.workspaceId, node.id)
+        val answer = try {
+            deletingForGood(node.workspaceId, allowed) { family, last ->
+                api.purgeFrozen(node.workspaceId, ItemAt(node.id, now.changeSeq), waiting, last).also {
+                    if (it is Purged) {
+                        if (!family) cataloguePurged.add(node.id)
+                        remove(node.workspaceId, node.id)
+                    }
                 }
             }
+        } catch (error: ApiError) {
+            val refusal = FilesWaiting.of(error) ?: throw error
+            // Put in the Trash for this alone, so taken out again before they are asked again, and looked at where it is then, or
+            // the next answer would be about a row that has changed.
+            if (trashedAt != null && now.row.trashedAt == trashedAt) {
+                try { restoreUnread(node) } catch (failed: Exception) {
+                    if (failed is NotAuthenticated || failed is SessionEnded) throw failed
+                    failed.rethrowIfCancelled()
+                    throw left(inTrash = true)
+                }
+            }
+            val again = try { lookAtOne(node) } catch (failed: Exception) {
+                if (failed is NotAuthenticated || failed is SessionEnded) throw failed
+                failed.rethrowIfCancelled()
+                null
+            }
+            throw WaitsInside(again?.takeIf { it.shut }?.row, refusal)
         }
         when {
             answer is Purged -> {

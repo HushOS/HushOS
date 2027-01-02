@@ -112,6 +112,14 @@ function plainContact(named: Extract<Named, { kind: 'contact' }>) {
     return named.vouched ? `${named.vouched.name} (${named.vouched.email})` : named.name;
 }
 
+/* Somebody as the middle of a sentence names them; null for a person nobody can name. */
+export function plainNamed(named: Named): string | null {
+    if (named.kind === 'you') return 'you';
+    if (named.kind === 'contact')
+        return named.vouched ? plainContact(named) : firstName(named.name);
+    return named.kind === 'member' ? memberWords(named, named.name) : null;
+}
+
 /* A member as a sentence names them: a checked contact by their pin, anyone else as the server does. */
 function memberWords(named: Named, fallback: string) {
     if (named.kind === 'contact') return firstName(named.name);
@@ -544,7 +552,7 @@ export function droppedLines(
  * never have verified (an unchecked re-key carries no mark), so a server
  * could put any pinned member's id there. Null when nobody can be named.
  */
-function verdictSigner(current: Signer | null, note: RekeyNote | null | undefined) {
+export function verdictSigner(current: Signer | null, note: RekeyNote | null | undefined) {
     return note ? (note.bound === true ? note.writer : null) : current;
 }
 

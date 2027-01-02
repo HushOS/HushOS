@@ -2,6 +2,7 @@ package com.hushos.app.ui.families
 
 import com.hushos.app.UnconfinedScopes
 import com.hushos.app.data.drive.DriveApi
+import com.hushos.app.data.drive.asJson
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.families.FamilyState
@@ -74,6 +75,38 @@ class LeaveDialogStateTest {
         val until = System.currentTimeMillis() + 10_000
         while (model.leaving?.busy == true && System.currentTimeMillis() < until) Thread.sleep(20)
         assertFalse("the request settled", model.leaving?.busy == true)
+    }
+
+    /*
+     * The last one in a family leaves, and the server refuses for files that came in since, its plan stopped by then. Fails if the first
+     * press turns the links off already, if the next doesn't or doesn't send what was said then, if the plans named before are confirmed
+     * again though they are over, or if the plan isn't read again.
+     */
+    @Test
+    fun theLinksGoOffOnlyOnceLeavingWasAskedAgain() {
+        val app = RuntimeEnvironment.getApplication()
+        val host = Host(Vault(app, DriveApi(Shared.session(app)!!)))
+        val model = FamiliesModel(host)
+        runBlocking { model.refreshFamilies() }
+        fun told(files: UInt, until: String) = listOf(com.hushos.core.WaitingTold("5f0c0b1e-0000-4000-8000-000000000001", files, until))
+        val (before, after) = told(2u, "2026-12-30T10:11:12.123456Z") to told(4u, "2026-12-30T10:11:12.123457Z")
+        family.leaveRefusal = 409 to JSONObject().put("code", "ends-lapsed").put("message", "You pay for a lapsed plan.")
+            .put("data", JSONObject().put("plans", org.json.JSONArray().put(JSONObject().put("id", "sub_1").put("name", "Family Pro").put("standing", "paused"))))
+        model.askLeave(family.groupId)
+        assertTrue(model.confirmLeave("Lindqvist family", before))
+        settled(model)
+        val words = "Your plan was stopped, but you didn’t leave the family: more files came in."
+        family.leaveRefusal = 409 to JSONObject().put("code", "files-waiting").put("message", words).put("data", JSONObject().put("waiting", after.asJson()).put("planStopped", true))
+        assertTrue(model.confirmLeave("Lindqvist family", before))
+        settled(model)
+        assertEquals(Triple(after, true, words), model.leaving?.let { Triple(it.again?.refusal?.waiting, it.again?.since, it.error) })
+        assertEquals(1, host.accountReloads)
+        family.leaveRefusal = 409 to JSONObject().put("code", "organizer").put("message", "No.")
+        assertTrue(model.confirmLeave("Lindqvist family", after))
+        settled(model)
+        assertEquals(listOf(false, false, true), family.leaveBodies.map { it.optBoolean("endLinks") })
+        assertEquals(listOf(before, before, after).map { it.asJson().toString() }, family.leaveBodies.map { it.getJSONArray("waiting").toString() })
+        assertEquals(listOf(emptyList(), listOf("sub_1"), emptyList()), family.leaves.toList())
     }
 
     /*

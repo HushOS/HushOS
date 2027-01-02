@@ -39,6 +39,7 @@
         "./record-writers": "./src/record-writers.ts",
         "./act-wait": "./src/act-wait.ts",
         "./downloads": "./src/downloads.ts",
+        "./file-address": "./src/file-address.ts",
         "./finish-uploads": "./src/finish-uploads.ts",
         "./jobs": "./src/jobs.ts",
         "./part-check": "./src/part-check.ts",

@@ -69,8 +69,10 @@ struct DeleteFolderAsk: Identifiable, Equatable {
     let workspaceId: String
     let name: String
     let family: String
-    /* What was sent through this person's links into it and isn't added yet, read as it was asked. */
-    var loss: WaitingLoss = .known(0)
+    /* What was sent through links into it and isn't added yet, read as it was asked. */
+    var loss: WaitingLoss = .nothing
+    /* The server refused the last answer, for what came in since. */
+    var after: AskedAgain?
     var id: String { "\(groupId)|\(workspaceId)" }
 }
 
@@ -643,6 +645,8 @@ extension DriveStore {
                 case .refused(let words):
                     creatingFolder?.busy = false
                     creatingFolder?.error = words
+                // Only said of a deletion.
+                case .filesWaiting: creatingFolder?.busy = false
                 case .wiped:
                     creatingFolder = nil
                     await refreshFamilies(force: true, session: session)
@@ -716,13 +720,14 @@ extension DriveStore {
 
     /*
      * Delete family folder, as the session's own work: said once it lands, kept on this phone when no answer came, its
-     * refusal said; the family is read again so the row goes.
+     * refusal said; the family is read again so the row goes. Refused for files that came in through links since, `asking` puts
+     * the question again, or can't.
      */
-    func deleteFamilyFolder(_ ask: DeleteFolderAsk) {
+    func deleteFamilyFolder(_ ask: DeleteFolderAsk, asking: @escaping (DeleteFolderAsk) -> Bool) {
         guard let summary = familyList?.first(where: { $0.id == ask.groupId }), let session = beginSession() else { return }
         Task {
             do {
-                let answer = try await familyChange(session, of: summary.id, { try await $0.deleteFolder(summary, workspaceId: ask.workspaceId) })
+                let answer = try await familyChange(session, of: summary.id, { try await $0.deleteFolder(summary, workspaceId: ask.workspaceId, waiting: ask.loss.told) })
                 // What the gate's kept calls came to, before this one's own words.
                 await sayKeptEnds(session)
                 guard current(session), case .answered(let end) = answer else { return }
@@ -734,6 +739,10 @@ extension DriveStore {
                     notify("Saved on this phone. \(words)")
                 case .refused(let words):
                     notify("Couldn’t delete “\(ask.name)”. \(words)")
+                case .filesWaiting(let refusal):
+                    var again = ask
+                    (again.loss, again.after) = (.of(refusal.waiting), AskedAgain(refusal, told: ask.loss.told))
+                    if !asking(again) { notify("Couldn’t delete “\(ask.name)”. \(AddLinkWords.moreCame)") }
                 case .wiped:
                     await refreshFamilies(force: true, session: session)
                 }
@@ -1196,6 +1205,7 @@ struct LetInDialog: ViewModifier {
 /* What the family page adds for its managers: the dialogs, the changed-account steps and the notices to read. */
 struct FamilyManageDialogs: ViewModifier {
     @Environment(DriveStore.self) private var store
+    @State private var onScreen = false
     let groupId: String
     /* Whether the page is the one on screen: only it presents (FamilyPage.shown). */
     let shown: Bool
@@ -1217,16 +1227,20 @@ struct FamilyManageDialogs: ViewModifier {
             } message: { ask in
                 Text("They’ll need a new invitation to join \(ask.family).")
             }
-            .alert(store.deletingFolder.map { "Delete “\($0.name)”?" } ?? "",
-                   isPresented: Binding(get: { shown && store.deletingFolder?.groupId == groupId }, set: { if !$0 { store.deletingFolder = nil } }),
-                   presenting: store.deletingFolder) { ask in
-                if ask.loss == .failed { Button("Try again") { store.askDeleteFolder(ask) } } else {
-                    Button("Delete", role: .destructive) { store.deleteFamilyFolder(ask) }
+            .alert(store.deletingFolder.what.map { "Delete “\($0.name)”?" } ?? "",
+                   isPresented: Binding(get: { shown && store.deletingFolder.shown && store.deletingFolder.what?.groupId == groupId }, set: { if !$0 { store.deletingFolder.shown = false } }),
+                   presenting: store.deletingFolder.what) { ask in
+                if ask.loss == .failed { Button("Try again") { store.askDeleteFolder(ask) } } else if ask.loss.isKnown {
+                    Button("Delete", role: .destructive) {
+                        store.deleteFamilyFolder(ask) { onScreen && store.deletingFolder.follow($0) }
+                    }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { ask in
-                Text(["Everyone in \(ask.family) loses it now, and it can’t be restored. Copies people kept stay with them.", ask.loss.words("your links")].compactMap(\.self).joined(separator: " "))
+                Text(["Everyone in \(ask.family) loses it now, and it can’t be restored. Copies people kept stay with them.", ask.loss.words(after: ask.after)].compactMap(\.self).joined(separator: " "))
             }
+            .onAppear { onScreen = true }
+            .onDisappear { onScreen = false }
             .alert(store.cancellingInvitation.map { $0.invitation.email.isEmpty ? "Cancel this invitation?" : "Cancel the invitation to \($0.invitation.email)?" } ?? "",
                    isPresented: Binding(get: { shown && store.cancellingInvitation?.groupId == groupId }, set: { if !$0 { store.cancellingInvitation = nil } }),
                    presenting: store.cancellingInvitation) { ask in

@@ -1,5 +1,7 @@
-import type { ReplacedLook, ReplacedVerdict } from '@hushos/crypto';
+import type { CryptoRequests, ReplacedLook, ReplacedVerdict } from '@hushos/crypto';
+import type { FileAddress } from '@hushos/crypto/stored-pieces';
 import { DriveApiError, type DriveApi, type NodeView, type ReplacedPage } from './api';
+import { addressOf } from './file-address';
 import { chainOf, foldersOf, pageOf, type KeptOptions, type RestoredItem } from './kept';
 import { CHUNK_SIZE } from '@hushos/crypto/drive';
 import { GUARD_LATE, GUARD_NOT_KEPT } from '@hushos/crypto/protocol';
@@ -83,7 +85,7 @@ export function createReplacedPass(does: {
         item: {
             id: string;
             changeSeq: number;
-            files: { versionId: string; url: string | null; contentNonce: string }[];
+            files: CryptoRequests['driveSettleReplaced']['files'];
         },
     ) => Promise<ReplacedVerdict>;
 }) {
@@ -206,18 +208,19 @@ export function createReplacedPass(does: {
             { id, changeSeq, files }: Extract<ReplacedLook, { files: unknown }>,
             item: Item,
         ) {
-            const urls = new Map<string, string>();
+            const addresses = new Map<string, FileAddress>();
             for (let at = 0; at < files.length; at += THUMBNAIL_BATCH) {
                 const some = files.slice(at, at + THUMBNAIL_BATCH).map((file) => file.versionId);
                 const given = await does.api.downloadUrls(workspaceId, some);
-                for (const { versionId, url } of given.urls) urls.set(versionId, url);
+                for (const { versionId, ...address } of given.urls)
+                    addresses.set(versionId, addressOf(address));
             }
             return does.settle(workspaceId, {
                 id,
                 changeSeq,
                 files: files.map(({ versionId }) => ({
                     versionId,
-                    url: urls.get(versionId) ?? null,
+                    ...(addresses.get(versionId) ?? { url: null }),
                     contentNonce: item.versions.find((each) => each.id === versionId)!.contentNonce,
                 })),
             });

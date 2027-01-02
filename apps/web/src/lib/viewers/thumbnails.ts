@@ -1,4 +1,5 @@
 import { versionEnvelopeOf, type DriveNode } from '@hushos/drive/client';
+import { addressOf } from '@hushos/drive/file-address';
 import { THUMBNAIL_BATCH, THUMBNAIL_MAX_BYTES } from '@hushos/drive/protocol';
 import type { Rendered } from '@hushos/drive/transfers';
 import { useSyncExternalStore } from 'react';
@@ -267,7 +268,7 @@ async function fetchWorkspaceBatch(workspaceId: string, nodes: DriveNode[]) {
         const { urls } = await driveApi.thumbnailUrls(workspace.workspaceId, [...byVersion.keys()]);
         const seen = new Set<string>();
         await Promise.all(
-            urls.map(async ({ versionId, url }) => {
+            urls.map(async ({ versionId, ...address }) => {
                 seen.add(versionId);
                 const node = byVersion.get(versionId);
                 const version = node?.currentVersion;
@@ -278,7 +279,7 @@ async function fetchWorkspaceBatch(workspaceId: string, nodes: DriveNode[]) {
                         nodeId: node.id,
                         version: versionEnvelopeOf(version),
                         contentNonce: version.contentNonce,
-                        url,
+                        ...addressOf(address),
                     });
                     const blob = new Blob([plaintext as BlobPart], { type: 'image/webp' });
                     keep(version.id, () => ({ workspaceId, url: URL.createObjectURL(blob) }));
@@ -319,14 +320,14 @@ export async function thumbnailBytes(node: DriveNode): Promise<Uint8Array | null
     if (!version || !hasThumbnail(node)) return null;
     try {
         const { urls } = await driveApi.thumbnailUrls(node.workspaceId, [version.id]);
-        const url = urls.find((entry) => entry.versionId === version.id)?.url;
-        if (!url) return null;
+        const address = urls.find((entry) => entry.versionId === version.id);
+        if (!address) return null;
         const { plaintext } = await authClient.rpc('driveThumbnailFetch', {
             workspaceId: node.workspaceId,
             nodeId: node.id,
             version: versionEnvelopeOf(version),
             contentNonce: version.contentNonce,
-            url,
+            ...addressOf(address),
         });
         return plaintext;
     } catch {
