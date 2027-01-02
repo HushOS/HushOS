@@ -196,7 +196,7 @@ import Testing
         #expect(TrashWords.emptyTitle(plan) == "Delete 2 items forever?")
         #expect(TrashWords.emptying(plan, in: "g") ==
             "Everything inside goes too, for everyone in the family. This can’t be undone. 1 item this device can’t change stays.")
-        #expect(TrashWords.stays(plan) ==
+        #expect(TrashWords.stays(plan, waits: false) ==
             "Items this device can’t change stay up to 30 days. If a folder’s keys changed, check it again.")
         #expect(TrashWords.emptied(plan, gone: ["loose", "Trips"]) == "1 item this device can’t change is still there.")
     }
@@ -211,7 +211,7 @@ import Testing
         #expect(plan.changeable.map(\.id) == ["loose", "theirs"] && plan.going.map(\.id) == ["loose"])
         #expect(plan.stays == 1 && plan.others == 1)
         #expect(!TrashWords.empties(plan, in: .family("g")))
-        #expect(TrashWords.stays(plan)?.hasSuffix("Only a family manager can delete what others added or changed.") == true)
+        #expect(TrashWords.stays(plan, waits: false)?.hasSuffix("Only a family manager can delete what others added or changed.") == true)
         #expect(TrashWords.delete(picked: [loose, theirs], in: .family("g")) ==
             "It’s deleted for everyone in the family. This can’t be undone. 1 item others added or changed stays.")
         #expect(TrashWords.emptied(plan, gone: ["loose"]) != "Trash emptied")
@@ -226,12 +226,12 @@ import Testing
         #expect(TrashWords.emptyTitle(plan) == "Delete 2 items forever?")
         #expect(TrashWords.emptying(plan, in: "g").hasSuffix("Trash in family folders that couldn’t be opened stays."))
         #expect(TrashWords.emptied(plan, gone: ["loose", "Trips"]) == "Trash in family folders that couldn’t be opened is still there.")
-        #expect(TrashWords.stays(EmptyTrashPlan(TrashList(unopened: true), refused: { _ in nil })) ==
+        #expect(TrashWords.stays(EmptyTrashPlan(TrashList(unopened: true), refused: { _ in nil }), waits: true) ==
             "Some family folders couldn’t be opened, so their Trash isn’t shown.")
         let whole = EmptyTrashPlan(TrashList(rows: [loose, trips]), refused: { _ in nil })
         #expect(TrashWords.emptyTitle(whole) == "Delete all 2 items forever?")
         #expect(TrashWords.emptied(whole, gone: ["loose", "Trips"]) == "Trash emptied")
-        #expect(TrashWords.stays(whole) == nil)
+        #expect(TrashWords.stays(whole, waits: true) == nil)
     }
 
     /*
@@ -247,7 +247,7 @@ import Testing
     /* Fails if what waits from links is counted before the figures are there, so that a folder trashed meanwhile is missed. */
     @Test @MainActor func whatWaitsIsCountedAfterTheFigures() async {
         var steps: [String] = []
-        _ = await EmptyTrashAsk.of(figures: { steps.append("figures"); return nil }, waiting: { steps.append("waiting"); return 3 })
+        _ = await EmptyTrashAsk.of(figures: { steps.append("figures"); return nil }, waiting: { _ in steps.append("waiting"); return .nothing })
         #expect(steps == ["figures", "waiting"])
     }
 
@@ -307,7 +307,7 @@ import Testing
         let gone = EmptyTrashPlan(TrashList(rows: [trips], unread: [inside]), refused: { _ in nil })
         #expect(!TrashWords.emptying(gone, in: "g").contains("stay"))
         #expect(TrashWords.emptied(gone, gone: ["Trips"]) == "Trash emptied")
-        #expect(TrashWords.stays(gone) == "1 item couldn’t be opened on this phone, so it isn’t shown here.")
+        #expect(TrashWords.stays(gone, waits: true) == "1 item couldn’t be opened on this phone, so it isn’t shown here.")
         // Its folder kept (this phone can't change it): it stays with it.
         let kept = EmptyTrashPlan(list, refused: { $0.id == "Trips" ? .readOnly : nil })
         #expect(TrashWords.emptying(kept, in: "g").contains("2 items this phone couldn’t open stay."))

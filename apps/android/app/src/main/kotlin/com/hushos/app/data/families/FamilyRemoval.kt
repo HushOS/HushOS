@@ -2,6 +2,7 @@ package com.hushos.app.data.families
 
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.drive.ADD_LINKS_KIND
+import com.hushos.app.data.drive.FilesWaiting
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.trust.AccountChange
@@ -1260,15 +1261,18 @@ private fun FamilySync.takingKeys(groupId: String, view: FamilyView, identities:
 sealed interface FolderEnd {
     data object Landed : FolderEnd
     data class Pending(val words: String) : FolderEnd
-    data class Refused(val words: String) : FolderEnd
+    /* `waiting`: more files wait in it, sent through links, than was told. */
+    data class Refused(val words: String, val waiting: FilesWaiting? = null) : FolderEnd
     data object Wiped : FolderEnd
 }
 
 /*
  * Delete family folder (the web's deleteFamilyFolder, groups design 2.10): the folder's tombstone on the member list, its own
  * change, kept and sent. A deletion of it kept unanswered goes first; another manager's change (`stale`) is built over.
+ * `waiting`: what the question said waits in it, sent through links. It is kept with the change, so one sent again later still
+ * says what was told, and a kept one goes with its own: refused for what came since, it is dropped and the question asked again.
  */
-fun FamilySync.deleteFolder(summary: GroupSummary, workspaceId: String): FolderEnd = exclusive(summary.id) {
+fun FamilySync.deleteFolder(summary: GroupSummary, workspaceId: String, waiting: List<com.hushos.core.WaitingTold> = emptyList()): FolderEnd = exclusive(summary.id) {
     notMemberLetsGo(summary.id, { FolderEnd.Wiped }) {
         val ws = workspaceId.lowercase()
         for (kept in outbox.list(userId, summary.id)) {
@@ -1279,7 +1283,7 @@ fun FamilySync.deleteFolder(summary: GroupSummary, workspaceId: String): FolderE
         }
         repeat(3) {
             when (val sent = rotatingCall(summary, { null }) { _, revision, identities ->
-                ledger.areaDeleteBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), summary.id, revision, ws, null, identities.kems())
+                ledger.areaDeleteBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), summary.id, revision, ws, waiting, identities.kems())
             }) {
                 is Rotated.Refused -> return@notMemberLetsGo FolderEnd.Refused(sent.words)
                 Rotated.Wiped -> return@notMemberLetsGo FolderEnd.Wiped
@@ -1329,7 +1333,7 @@ fun FamilySync.createFolder(summary: GroupSummary, name: String): FolderEnd = ex
 private fun folderEnd(end: CallEnd, family: String): FolderEnd? = when (end) {
     CallEnd.Landed -> null
     is CallEnd.Pending -> FolderEnd.Pending(end.reason)
-    is CallEnd.Refused -> FolderEnd.Refused(end.words)
+    is CallEnd.Refused -> FolderEnd.Refused(end.words, FilesWaiting.of(end.code, end.data, end.said))
     CallEnd.Wiped -> FolderEnd.Wiped
     CallEnd.Stale -> FolderEnd.Refused("$family changed while you were working on it. Try again.")
     CallEnd.OtherKeys, CallEnd.Other, CallEnd.Withheld -> FolderEnd.Refused("Nothing was changed.")

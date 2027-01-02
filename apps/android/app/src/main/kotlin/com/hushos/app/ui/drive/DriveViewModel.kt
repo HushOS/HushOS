@@ -3787,6 +3787,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     private suspend fun readTrash(place: TrashPlace) {
         val session = families.begin() ?: return
+        readTrash(place, session)
+        // Beside the list, which doesn't wait for it: what of it waits from links, whichever Trash is read.
+        viewModelScope.launch { addLinks.readTrashed(state.value.trashes.values.flatMap { it.rows }) }
+    }
+
+    private suspend fun readTrash(place: TrashPlace, session: com.hushos.app.ui.families.FamilySession) {
         if (place is TrashPlace.Family) { families.refreshTrash(place.groupId, session); return }
         val failed = { words: String -> updateTrash(place) { it.copy(problem = words) } }.takeIf { state.value.trashes[place]?.loaded != true }
         // Beside the read, never before it: a large drive's copy may open after the server has answered.
@@ -4614,13 +4620,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    fun deleteAccount(password: String, twoStep: com.hushos.app.data.account.StepAnswer? = null, done: (Throwable?) -> Unit) = viewModelScope.launch {
+    /*
+     * `waiting`: what they were told waits in the folders that go with it; `endLinks`: turn those links off first, once asked again.
+     * `done` is told here, not in the screen's own scope, which ends as the phone is turned.
+     */
+    fun deleteAccount(
+        password: String, twoStep: com.hushos.app.data.account.StepAnswer? = null, waiting: List<com.hushos.core.WaitingTold> = emptyList(), endLinks: Boolean = false,
+        done: suspend (Throwable?) -> Unit,
+    ) = viewModelScope.launch {
         val asked = Shared.session(context)
         val ending = vault
         var deleted = false
         val result = try {
             change {
-                Auth.deleteAccount(context, password, twoStep)
+                Auth.deleteAccount(context, password, twoStep, waiting, endLinks)
                 deleted = true
                 endFamilyCleanups()
             // What is drawn goes first, unless somebody signed in here meanwhile.
@@ -4791,17 +4804,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * It goes on when its screen or sheet closes. `forRoom`: the uploads that waited for room as it was pressed. They go again at once:
      * the server says what fits, so none waits for the list, Settings' figures or the invite, which are only read again. The next one
      * can begin once the list and the figures are here, so that neither comes late over what that one says, or after `afterMs`: figures
-     * that take longer are never shown.
+     * that take longer are never shown. Refused for files that came in through links since, it stops, and `asking` puts the question
+     * again: until that is answered no upload goes again.
      */
-    fun emptyOwnTrash(shown: TrashShown, forRoom: Set<String> = emptySet()) = viewModelScope.launch {
+    fun emptyOwnTrash(shown: TrashShown, forRoom: Set<String> = emptySet(), asking: com.hushos.app.ui.sharing.AskingAgain<TrashAgain>? = null) = viewModelScope.launch {
         val place = TrashPlace.Mine
         if (shown.nothing || state.value.trashes[place]?.emptying != null) return@launch
         val run = beginTrash(place) ?: return@launch
         updateTrash(place) { it.copy(emptying = 0 to 0) }
-        val left = families.drainOwnTrash(run.session, shown) { requestFailed(it, null) }
+        val (left, gone, refused) = families.drainOwnTrash(run.session, shown) { requestFailed(it, null) }
         // Said by the server, so it stands before anything is read again, and if that fails.
         if (!left && stands(run)) families.ownTrashEmptied(shown)
-        if (stands(run)) { roomMade(forRoom); refreshAccount() }
+        if (stands(run)) { if (refused == null) roomMade(forRoom); refreshAccount() }
         val settled = viewModelScope.launch { settleTrash(run) }
         // The server leaves what came or, held to the question, changed since, and only newer figures tell of that.
         val figures = viewModelScope.async { readFigures(run.session) }
@@ -4810,6 +4824,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val now = read?.now
         if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(emptying = null) }
         if (!stands(run)) return@launch
+        if (refused != null) {
+            val again = TrashAgain.Everything(shown.upTo, com.hushos.app.ui.sharing.AskedAgain(refused, shown.waiting, gone), forRoom)
+            if (asking?.ask(place, again) == true) return@launch
+            notify("Some items are still in the Trash. ${com.hushos.app.data.drive.AddLinkWords.MORE_CAME}")
+            return@launch roomMade(forRoom)
+        }
         if (!left || now?.trashItems == 0) notify(TrashWords.emptied(now)) else if (!state.value.unreachable) notify("Some items are still in the Trash. Try again.")
     }
 
@@ -4817,7 +4837,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private val afterMs = 10_000L
 
     /* What didn't fit as room was asked for, and still waits, goes again. Never by itself into somebody else's drive. */
-    private fun roomMade(waiting: Set<String>) = noRoom(waiting).filter { !it.intoShare }.forEach { it.retry?.invoke() }
+    internal fun roomMade(waiting: Set<String>) = noRoom(waiting).filter { !it.intoShare }.forEach { it.retry?.invoke() }
 
     /* The same, pressed: nothing is deleted for it, and all of them go. */
     fun sendAgain(waiting: Set<String>) = noRoom(waiting).forEach { it.retry?.invoke() }
@@ -5053,13 +5073,22 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         } finally { tryingAgain.remove(node.id) }
     }
 
-    /* Deleted forever, once asked: only what a look on this phone found nothing opens. */
-    fun deleteUnreadForever(node: com.hushos.app.data.drive.NodeView) = viewModelScope.launch {
+    /*
+     * Deleted forever, once asked: only what a look on this phone found nothing opens. `waiting`: what the question said waits in it.
+     * Refused for what came since, it is where it was, and `asking` puts the next question, about it as it is now.
+     */
+    fun deleteUnreadForever(
+        node: com.hushos.app.data.drive.NodeView, waiting: List<com.hushos.core.WaitingTold> = emptyList(),
+        asking: com.hushos.app.ui.sharing.AskingAgain<UnreadAgain>? = null,
+    ) = viewModelScope.launch {
         if (node.id in state.value.trashing) return@launch
         val asked = vault
         _state.update { it.copy(trashing = it.trashing + node.id) }
         try {
-            val outcome = deleting(node.workspaceId, { why -> notify("Couldn’t delete it. $why") }) { vault, allowed -> vault.deleteForever(node, allowed) }
+            var waits: com.hushos.app.data.vault.WaitsInside? = null
+            val outcome = deleting(node.workspaceId, { why -> notify("Couldn’t delete it. $why") }) { vault, allowed ->
+                try { java.util.Optional.of(vault.deleteForever(node, waiting, allowed)) } catch (refused: com.hushos.app.data.vault.WaitsInside) { waits = refused; java.util.Optional.empty() }
+            }?.orElse(null)
             if (vault !== asked) return@launch
             when (outcome) {
                 DeletedForever.GONE -> { dropRows(setOf(node.id)); notify("Deleted forever") }
@@ -5068,6 +5097,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 null -> {}
             }
             settle(setOfNotNull(node.parentId))
+            val refused = waits ?: return@launch
+            if (vault !== asked) return@launch
+            val again = refused.row?.let { UnreadAgain(it, com.hushos.app.ui.sharing.AskedAgain(refused.refusal, waiting)) }
+            if (again == null || asking?.ask(node.parentId.orEmpty(), again) != true) notify("Couldn’t delete it. ${com.hushos.app.data.drive.AddLinkWords.MORE_CAME}")
         } finally { _state.update { it.copy(trashing = it.trashing - node.id) } }
     }
 
@@ -6505,6 +6538,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val error = result.exceptionOrNull() ?: return TrashRuns.Sent.Done
         error.rethrowIfCancelled()
         if (error is NotAuthenticated) { sessionLost(); return TrashRuns.Sent.Stopped }
+        com.hushos.app.data.drive.FilesWaiting.of(error)?.let { return TrashRuns.Sent.Waiting(it) }
         if (com.hushos.app.data.platform.Problems.offline(error)) {
             _state.update { it.copy(unreachable = true) }
             return TrashRuns.Sent.Offline(com.hushos.app.data.platform.Problems.OFFLINE)
@@ -6553,32 +6587,59 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     fun clearRestoreProblem(place: TrashPlace) { if (state.value.trashes[place]?.restoreProblem != null) updateTrash(place) { it.copy(restoreProblem = null) } }
 
-    /* Deletes rows forever, one or several; what sits inside a picked folder goes with it, so it is not asked for twice. */
-    fun purgeTrash(place: TrashPlace, asked: List<TrashItem>) = viewModelScope.launch {
+    /*
+     * Once the list is read again: the question about the rows that stayed for what came in through links since. Where the Trash isn't on
+     * screen any more, that is said instead.
+     */
+    private fun askAgain(run: TrashRun, asked: List<TrashItem>, result: TrashRuns.Purged, waiting: List<com.hushos.core.WaitingTold>, asking: com.hushos.app.ui.sharing.AskingAgain<TrashAgain>?) {
+        if (result.refusals.isEmpty() || !stands(run)) return
+        val still = state.value.trashes[run.place]?.list?.rows.orEmpty().filter { it.item.id in result.kept }
+        // Put back or deleted elsewhere meanwhile.
+        if (still.isEmpty()) return
+        val again = com.hushos.app.ui.sharing.AskedAgain(com.hushos.app.data.drive.FilesWaiting.together(result.refusals), waiting, result.gone.size)
+        if (asking?.ask(run.place, TrashAgain.Rows(still, again)) == true) return
+        val what = if (asked.size == 1) "Couldn’t delete “${asked[0].item.name}”." else "${still.size} of ${asked.size} couldn’t be deleted."
+        notify("$what ${com.hushos.app.data.drive.AddLinkWords.MORE_CAME}")
+    }
+
+    /*
+     * Deletes rows forever, one or several; what sits inside a picked folder goes with it, so it is not asked for twice. `waiting`: what
+     * the question said waits in them, which every request carries; `asking`: where the next question goes, about those refused.
+     */
+    fun purgeTrash(
+        place: TrashPlace, asked: List<TrashItem>, waiting: List<com.hushos.core.WaitingTold> = emptyList(),
+        asking: com.hushos.app.ui.sharing.AskingAgain<TrashAgain>? = null,
+    ) = viewModelScope.launch {
         val rows = forRun(place, asked)
         val run = beginTrash(place) ?: return@launch
         if (rows.isEmpty()) return@launch
         val ids = rows.map { it.item.id }.toSet()
         updateTrash(place) { it.copy(working = it.working + ids) }
-        val result = TrashRuns.purge(rows, landed = { gone -> updateTrash(place) { it.without(gone).copy(working = it.working - gone) } }) { row -> sendTrash(run, row) { vault, gate -> vault.purge(row.item, gate); markRestored(vault) { it.without(row.item.node.workspaceId, listOf(row.item.id)) } } }
+        val result = TrashRuns.purge(rows, landed = { gone -> updateTrash(place) { it.without(gone).copy(working = it.working - gone) } }) { row -> sendTrash(run, row) { vault, gate -> vault.purge(row.item, gate, waiting); markRestored(vault) { it.without(row.item.node.workspaceId, listOf(row.item.id)) } } }
         if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(working = it.working - ids) }
         if (result.stopped) return@launch
-        val failed = rows.size - result.gone.size
+        val failed = result.failed(rows)
         val why = result.reason ?: "Try again."
-        notify(when {
+        // With some to ask about again, the question says what went.
+        if (failed > 0 || result.refusals.isEmpty()) notify(when {
             failed == 0 && rows.size == 1 -> "Deleted “${rows[0].item.name}” forever"
             failed == 0 -> "${rows.size} items deleted forever"
             rows.size == 1 -> "Couldn’t delete “${rows[0].item.name}”. $why"
             else -> "$failed of ${rows.size} couldn’t be deleted. $why"
         })
         settleTrash(run)
+        askAgain(run, rows, result, waiting, asking)
     }
 
     /*
      * Empties the family folders' Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with
      * it), so the bar can say "3 of 12". Nothing is asked for that isn't listed here, nor that the question didn't count (`counted`).
+     * `waiting` and `asking` as `purgeTrash`'s: what was refused is asked about as picked rows, since that is all that is left.
      */
-    fun emptyTrash(place: TrashPlace.Family, counted: List<TrashItem>) = viewModelScope.launch {
+    fun emptyTrash(
+        place: TrashPlace.Family, counted: List<TrashItem>, waiting: List<com.hushos.core.WaitingTold> = emptyList(),
+        asking: com.hushos.app.ui.sharing.AskingAgain<TrashAgain>? = null,
+    ) = viewModelScope.launch {
         if (state.value.trashes[place]?.emptying != null) return@launch
         val run = beginTrash(place) ?: return@launch
         val asked = counted.mapTo(HashSet()) { it.item.id }
@@ -6590,12 +6651,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val result = TrashRuns.purge(
             plan.going, starting = { row, done, of -> updateTrash(place) { it.copy(working = setOf(row.item.id), emptying = done to of) } },
             landed = { gone -> updateTrash(place) { it.without(gone) } },
-        ) { row -> sendTrash(run, row) { vault, gate -> vault.purge(row.item, gate); markRestored(vault) { it.without(row.item.node.workspaceId, listOf(row.item.id)) } } }
+        ) { row -> sendTrash(run, row) { vault, gate -> vault.purge(row.item, gate, waiting); markRestored(vault) { it.without(row.item.node.workspaceId, listOf(row.item.id)) } } }
         val left = result.gone.size < plan.going.size
         if (!result.stopped) settleTrash(run)
         if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(working = emptySet(), emptying = null) }
         if (result.stopped || !stands(run)) return@launch
-        if (!left || !state.value.unreachable) notify(TrashWords.emptied(plan, result.gone))
+        // What is asked about again isn't said to have failed.
+        if (result.refusals.isEmpty() || result.failed(plan.going) > 0) { if (!left || !state.value.unreachable) notify(TrashWords.emptied(plan, result.gone + result.kept)) }
+        askAgain(run, plan.going, result, waiting, asking)
     }
     fun restoreVersion(version: VersionListView, item: Opened) = viewModelScope.launch { restoreVersionNow(version, item) }
     /*

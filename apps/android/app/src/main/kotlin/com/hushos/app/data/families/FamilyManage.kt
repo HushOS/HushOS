@@ -3,6 +3,7 @@ package com.hushos.app.data.families
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.drive.ADD_LINKS_KIND
 import com.hushos.app.data.drive.FamilyCopies
+import com.hushos.app.data.drive.FilesWaiting
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.trust.AccountChange
@@ -568,6 +569,8 @@ internal fun callWords(answer: CallAnswer, first: String?, family: String = "thi
         ?: "This family can’t have more folders here."
     "grants-due" -> GRANTS_DUE
     "already-member" -> "That person is already in the family."
+    // Only a folder's deletion is refused with this, and only one sent again later says it: the question comes up again otherwise.
+    FilesWaiting.CODE -> "A family folder wasn’t deleted: more files came in."
     "too-large" -> "That change is too large for this server."
     "rate-limited" -> "Too many tries. Try again later."
     "unavailable" -> "Something went wrong. Try again in a moment."
