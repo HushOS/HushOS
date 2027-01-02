@@ -5,6 +5,7 @@ import { authClient } from '@/lib/auth/auth-client';
 import { BREAKDOWN, emptyTrashText } from '@/lib/billing/storage';
 import { driveClient, driveKeys, driveOpenQueryOptions } from '@/lib/drive/drive';
 import { myTrashWords } from '@/lib/drive/trash-place';
+import { NO_LOSS, useWaitingLoss, waitingInMyTrash } from '@/lib/drive/waiting-loss';
 import {
     activeFamily,
     familiesQueryOptions,
@@ -21,6 +22,9 @@ export const NOTHING_THERE = 'The Trash is empty.';
  * that reading. `upTo` is that reading's, for the emptying: what comes in after it stays. Without one (no reading, or
  * a server up to 1.16.0) everything goes, and no count is said. `ready`: whether it may be answered yet. What it said
  * stays as it closes, and through a refresh.
+ * `loss`: what waits in what it counted, sent through links; also part of `ready`. `refused` as useWaitingLoss's:
+ * the Trash is then read anew for the question after it too, this one where it stays open. Where the server can't be
+ * asked what waits, that question is of what was refused, and says no count.
  * `end` closes it when the session it was asked in is over; `stands` is whether that one is still here.
  */
 export function useTrashQuestion(open: boolean, end: () => void) {
@@ -47,6 +51,20 @@ export function useTrashQuestion(open: boolean, end: () => void) {
         networkMode: 'always',
     });
     const { data } = now;
+    const nothing = data?.trashItems === 0;
+    const read = data?.trashUpTo ?? undefined;
+    const waiting = useWaitingLoss(open, undefined, (client) => waitingInMyTrash(client, read), {
+        id: opening.count,
+        ready: !now.isPending && !nothing,
+        upTo: read,
+    });
+    const { by } = waiting;
+    const upTo = by ? by.upTo : read;
+    const refused = async (error: unknown, gone: number) => {
+        if (!(await waiting.refused(error, gone))) return false;
+        setOpening((at) => (at.open ? { ...at, count: at.count + 1 } : at));
+        return true;
+    };
     useEffect(() => {
         // The figures beside the question are then these too. Not once it is closed: they may be older, or nobody's here.
         if (!open || !data || !stands()) return;
@@ -55,13 +73,18 @@ export function useTrashQuestion(open: boolean, end: () => void) {
         if (data.trashItems === 0)
             void queryClient.invalidateQueries({ queryKey: driveKeys.trash });
     }, [open, data, stands, queryClient]);
-    const nothing = data?.trashItems === 0;
-    const upTo = data?.trashUpTo ?? undefined;
+    const loss = nothing ? { ...NO_LOSS, again: waiting.loss.again } : waiting.loss;
     return {
         stands,
         upTo,
-        says: nothing ? NOTHING_THERE : data && upTo ? emptyTrashText(data) : EVERYTHING_GOES,
-        ready: !now.isPending && !nothing,
+        says: nothing
+            ? NOTHING_THERE
+            : data && upTo && !by
+              ? emptyTrashText(data)
+              : EVERYTHING_GOES,
+        ready: !now.isPending && !nothing && loss.state === 'known',
+        loss,
+        refused,
     };
 }
 

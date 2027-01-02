@@ -1,3 +1,4 @@
+import { waitingNow, type WaitingNow } from '@hushos/drive/api';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useState } from 'react';
@@ -24,7 +25,7 @@ import { GroupApiError, lapsedPlansIn } from '@/lib/groups/api';
 import { errorCopy } from '@/lib/groups/copy';
 import { leaveFamily } from '@/lib/groups/sync';
 import { WaitingLossLine } from '@/components/drive/waiting-loss';
-import { useWaitingLoss, waitingInFamily } from '@/lib/drive/waiting-loss';
+import { NO_LOSS, useWaitingLoss, waitingInFamily } from '@/lib/drive/waiting-loss';
 import { backsUp, backupRecord } from '@/lib/drive/backup-here';
 import { driveKeys, groupOfSpace } from '@/lib/drive/drive';
 import { cue } from '@/lib/platform/sounds';
@@ -64,10 +65,31 @@ export function LeaveDialog({
         gcTime: 0,
         retry: false,
     }).data;
-    // Sent through their own links into its folders and not added yet: nobody else can open them.
-    const lost = useWaitingLoss(open, undefined, () => waitingInFamily(groupId));
+    // Its folders go only with the last one in it, and what waits in them, sent through links, with them.
+    // Refused because of those, they are the last one, whatever this page knew.
+    // Of this question alone: somebody may have joined by the next.
+    const [last, setLast] = useState(false);
+    const [wasOpen, setWasOpen] = useState(open);
+    if (wasOpen !== open) {
+        setWasOpen(open);
+        if (open) setLast(false);
+    }
+    const ends = alone || last;
+    const { loss, refused } = useWaitingLoss(open && ends, undefined, () =>
+        waitingInFamily(groupId),
+    );
+    const lost = ends ? loss : NO_LOSS;
+    // Asked again, the links go off first: somebody who goes on sending can't keep them in the family.
+    const endLinks = lost.state === 'known' && lost.again !== undefined;
+    const { queryKey: billingKey } = familyBillingQueryOptions(userId, groupId);
     const billing = useQuery(familyBillingQueryOptions(userId, groupId));
-    const planShown = lapsedPlanShown(billing.data, { userId, you: true });
+    // The answer that was here when the server said it had stopped their plan: it names that plan still, and
+    // stays if it can't be read again.
+    const [outdated, setOutdated] = useState<number | null>(null);
+    const planShown =
+        billing.dataUpdatedAt === outdated
+            ? null
+            : lapsedPlanShown(billing.data, { userId, you: true });
     // The plans the server named when the leave asked (`ends-lapsed`): said, and confirmed by id.
     const [asked, setAsked] = useState<{ line: string; ids: string[] } | null>(null);
     const planLine =
@@ -87,6 +109,9 @@ export function LeaveDialog({
             // the settings pin stays as a mark (D7). Its folders' clients go too.
             const { wiped } = await leaveFamily(familyContext(userId), groupId, {
                 endsLapsed: asked?.ids ?? planShown?.ids ?? [],
+                // A count that can't be had doesn't keep them here: the server says it as it refuses.
+                waiting: lost.state === 'known' ? lost.told : [],
+                ...(endLinks ? { endLinks } : {}),
             });
             cue('close');
             // The leave landed either way; a wipe that failed is said, not hidden behind it.
@@ -118,6 +143,19 @@ export function LeaveDialog({
                 });
                 return;
             }
+            const { data, message } = cause as GroupApiError & { data?: Partial<WaitingNow> };
+            const stopped = waitingNow(cause) !== null && data?.planStopped === true;
+            if (stopped) {
+                setAsked(null);
+                setOutdated(queryClient.getQueryState(billingKey)?.dataUpdatedAt ?? null);
+            }
+            // Its plan may have ended before the refusal: what is said of it is read again too.
+            if (waitingNow(cause)) await queryClient.invalidateQueries({ queryKey: billingKey });
+            if (await refused(cause)) {
+                setLast(true);
+                if (stopped) setError(message);
+                return;
+            }
             cue('error');
             setError(errorCopy(cause, { family }));
         } finally {
@@ -131,7 +169,7 @@ export function LeaveDialog({
                 <AlertDialogHeader>
                     <AlertDialogTitle>Leave {family}?</AlertDialogTitle>
                     <AlertDialogDescription>
-                        {alone
+                        {ends
                             ? `You’re the only one in ${family}. Leaving ends it, and you lose the family folders.`
                             : 'You’ll lose the family folders.'}
                     </AlertDialogDescription>
@@ -139,12 +177,10 @@ export function LeaveDialog({
                 {backup && backup.length > 0 && (
                     <p className="text-sm" data-leave-backup>
                         {backsUp(backup)}{' '}
-                        {alone
-                            ? 'You lose those photos too.'
-                            : 'Those photos stay with the family.'}
+                        {ends ? 'You lose those photos too.' : 'Those photos stay with the family.'}
                     </p>
                 )}
-                <WaitingLossLine loss={lost} through="your links" />
+                <WaitingLossLine loss={lost} families />
                 {ownLine && (
                     <p className="text-sm" data-leave-storage={over ? 'over' : 'fits'}>
                         {ownLine}
@@ -164,10 +200,14 @@ export function LeaveDialog({
                     <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
                     <Button
                         variant="destructive"
-                        disabled={busy || lost.state !== 'known'}
+                        disabled={busy || lost.state === 'asking'}
                         onClick={() => void leave()}
                     >
-                        <PendingLabel pending={busy} idle="Leave family" busy="Leaving" />
+                        <PendingLabel
+                            pending={busy}
+                            idle={endLinks ? 'Turn off links and leave' : 'Leave family'}
+                            busy="Leaving"
+                        />
                     </Button>
                 </AlertDialogFooter>
             </AlertDialogContent>

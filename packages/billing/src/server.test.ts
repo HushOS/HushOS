@@ -1797,7 +1797,7 @@ describe('revokeForDeletion', () => {
         const { userId } = await createTestAccount();
         subscribe(userId, { id: 'sub_f' });
         await billing.reconcileCustomer(userId);
-        await billing.revokeForDeletion(userId);
+        expect(await billing.revokeForDeletion(userId)).toBe(true);
         expect(polar.calls).toContain('subscriptions.revoke:sub_f');
         expect(polar.calls).toContain(`customers.deleteExternal:${userId}`);
     });
@@ -1825,7 +1825,7 @@ describe('revokeForDeletion', () => {
 
     test('does nothing for an account that never bought anything', async () => {
         const { userId } = await createTestAccount();
-        await billing.revokeForDeletion(userId);
+        expect(await billing.revokeForDeletion(userId)).toBe(false);
         expect(polar.calls).toEqual([]);
     });
 });
@@ -7368,7 +7368,7 @@ describe('a family plan whose payment failed, or that is paused', () => {
         'deleting the payer’s account revokes the family’s %s plan first, so it can’t charge their card once they’re gone',
         async (status) => {
             const { payer, groupId, subscription } = await lapsedFamily(status);
-            await billing.revokeForDeletion(payer.id);
+            expect(await billing.revokeForDeletion(payer.id)).toBe(true);
             expect(callsTo('subscriptions.revoke')).toEqual([
                 `subscriptions.revoke:${subscription.id}`,
             ]);
@@ -7376,6 +7376,29 @@ describe('a family plan whose payment failed, or that is paused', () => {
                 userId: groupId,
                 revokedAt: expect.any(Date),
             });
+        },
+    );
+
+    test.each([
+        ['ended', { status: 'canceled', ended_at: '2026-12-30T09:00:00.000Z' }],
+        ['came back, set to end', { status: 'active', cancel_at_period_end: true }],
+    ])(
+        'a family plan that %s by itself as the deletion looked at it isn’t said to have been stopped',
+        async (_how, now) => {
+            const { payer, subscription } = await lapsedFamily('paused');
+            const original = fakeClient.orders.list.bind(fakeClient.orders);
+            const spy = vi
+                .spyOn(fakeClient.orders, 'list')
+                .mockImplementationOnce(async (query: Parameters<typeof original>[0]) => {
+                    Object.assign(subscription, now);
+                    return original(query);
+                });
+            try {
+                expect(await billing.revokeForDeletion(payer.id)).toBe(false);
+            } finally {
+                spy.mockRestore();
+            }
+            expect(callsTo('subscriptions.revoke')).toEqual([]);
         },
     );
 
@@ -10540,7 +10563,7 @@ describe('cancelling and payers', () => {
         subscription.cancel_at_period_end = true;
         await billing.reconcileGroup(groupId);
         expect(await billingRepository.listGroupsPaidBy(payer.id)).toEqual([]);
-        await expect(billing.revokeForDeletion(payer.id)).resolves.toBeUndefined();
+        await expect(billing.revokeForDeletion(payer.id)).resolves.toBe(false);
         expect(await seatLimit(groupId)).toBe(7);
         expect((await driveRepository.getStorage(areaIds[0]!))?.allowance).toBe(FAMILY_POOL);
     });

@@ -1,5 +1,6 @@
 import { DeviceStorageUnreadable } from '@hushos/auth/client';
 import type { SessionUser } from '@hushos/auth/protocol';
+import type { WaitingNow } from '@hushos/drive/api';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '@hushos/auth/protocol';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
@@ -11,7 +12,9 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { authClient } from '@/lib/auth/auth-client';
 import { succeedIdentity } from '@/lib/trust/contacts';
+import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { driveClient, driveError, driveOpenQueryOptions } from '@/lib/drive/drive';
+import { useWaitingLoss, waitingWithAccount } from '@/lib/drive/waiting-loss';
 import { authError, newPasswordError } from '@/lib/platform/form';
 import { cue } from '@/lib/platform/sounds';
 import { showNewPhrase } from '@/lib/account/show-new-phrase';
@@ -432,7 +435,12 @@ export function DeleteAccountDialog({
     const [pending, setPending] = useState(false);
     const [error, setError] = useState('');
     const step = useStepUp('delete');
-    const ready = password.length > 0 && typed === 'DELETE';
+    const { loss: lost, refused } = useWaitingLoss(open, undefined, waitingWithAccount);
+    // Asked again, the links go off first: somebody who goes on sending can't keep the account here.
+    const endLinks = lost.state === 'known' && lost.again !== undefined;
+    // A count that can't be had doesn't keep them here either: the server says it as it refuses.
+    const told = lost.state === 'known' ? lost.told : [];
+    const ready = password.length > 0 && typed === 'DELETE' && lost.state !== 'asking';
     async function submit() {
         if (!ready) return;
         setPending(true);
@@ -447,7 +455,10 @@ export function DeleteAccountDialog({
                 setPending(false);
                 return;
             }
-            await authClient.deleteAccount(password, twoStep);
+            await authClient.deleteAccount(password, twoStep, {
+                waiting: told,
+                ...(endLinks ? { endLinks } : {}),
+            });
             // The account is gone; what Drive kept of it on this device goes too.
             await forgetDevice();
             router.options.context.queryClient.clear();
@@ -455,7 +466,9 @@ export function DeleteAccountDialog({
             await router.navigate({ to: '/account-deleted', replace: true });
         } catch (cause) {
             cue('error');
-            if (!(await step.failed(cause))) setError(authError(cause));
+            const { data } = cause as { data?: Partial<WaitingNow> | null };
+            if (await refused(cause)) setError(data?.planStopped ? authError(cause) : '');
+            else if (!(await step.failed(cause))) setError(authError(cause));
             setPending(false);
         }
     }
@@ -486,11 +499,16 @@ export function DeleteAccountDialog({
                         Cancel
                     </Button>
                     <Button type="submit" variant="destructive" disabled={!ready || pending}>
-                        {pending ? 'Deleting…' : 'Delete forever'}
+                        {pending
+                            ? 'Deleting…'
+                            : endLinks
+                              ? 'Turn off links and delete'
+                              : 'Delete forever'}
                     </Button>
                 </>
             }
         >
+            <WaitingLossLine loss={lost} families />
             <DialogField
                 label="Password"
                 type="password"

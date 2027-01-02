@@ -27,6 +27,14 @@ import { copyWhenRetired, publishedWhenRetired } from './retire-objects';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
 import {
+    asked,
+    FilesWaitingError,
+    lookAtFolders,
+    lookAtTrash,
+    settle,
+    type WaitingTold,
+} from './waiting';
+import {
     checkShareRecord,
     familySharing,
     inFamily,
@@ -5941,10 +5949,13 @@ export async function purgeNode(input: {
     unchangedSince?: number;
     /* The sweep's: refused where something in it is still to be compared (purgeExpiredTrash). */
     expired?: boolean;
+    /* What the person was told waits, in it at least (waiting.ts). */
+    waiting?: WaitingTold[];
 }) {
     return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.writer);
-        switch (purgeRefusal(await walk(tx, input.nodeId), input.workspaceId)) {
+        const chain = await walk(tx, input.nodeId);
+        switch (purgeRefusal(chain, input.workspaceId)) {
             case 'not-found':
                 return { status: 'not-found' as const };
             case 'root':
@@ -5969,9 +5980,49 @@ export async function purgeNode(input: {
             if (await hasReplacedIn(tx, input.workspaceId, input.nodeId))
                 return { status: 'waits' as const };
         }
+        if (input.writer)
+            await askAboutWaiting(tx, input.workspaceId, foldersOf([chain]), input.waiting);
         await purgeOne(tx, input.workspaceId, input.nodeId, changeSeq);
         return { status: 'ok' as const };
     });
+}
+
+/* Nothing is sent to a file. */
+const foldersOf = (chains: (Walk | null | undefined)[]) =>
+    new Set(chains.flatMap((chain) => (chain?.node.kind === 'folder' ? [chain.node.id] : [])));
+/* Throws where more waits in these folders, sent through links, than the person was told of (waiting.ts). */
+async function askAboutWaiting(
+    tx: Tx,
+    workspaceId: string,
+    folders: ReadonlySet<string>,
+    told: WaitingTold[] | undefined,
+) {
+    if (!folders.size) return;
+    const ask = asked(told);
+    await lookAtFolders(tx, ask, workspaceId, folders);
+    settle(ask);
+}
+/* Which of some items emptying the Trash leaves, asked with `upTo`: as liveTrashRoots leaves them out. */
+export const staysSince =
+    (tx: Tx, workspaceId: string, upTo: number | undefined) =>
+    async (ids: string[]): Promise<ReadonlySet<string>> => {
+        if (upTo === undefined) return new Set();
+        const { rows } = await tx.execute<{ id: string }>(sql`
+            with recursive ${changedSince(workspaceId, upTo)}
+            select id from changed
+            where id = any(string_to_array(${ids.join(',')}, ',')::uuid[])`);
+        return new Set(rows.map(({ id }) => id));
+    };
+/* The same of all that emptying the Trash takes. */
+async function askAboutTrash(
+    tx: Tx,
+    workspaceId: string,
+    upTo: number | undefined,
+    told: WaitingTold[] | undefined,
+) {
+    const ask = asked(told);
+    await lookAtTrash(tx, ask, workspaceId, staysSince(tx, workspaceId, upTo));
+    settle(ask);
 }
 
 /* Why a node may not be deleted forever, by its walk; null when it may. */
@@ -6137,6 +6188,8 @@ export async function purgeNodes(input: {
     writer: string;
     made?: ReadonlyMap<string, MadeAndTrashed>;
     frozen?: number;
+    /* What the person was told waits in all they delete (waiting.ts): with more in these, none of them goes. */
+    waiting?: WaitingTold[];
     /* How long it may keep purging once it holds the lock; tests set it low. */
     budgetMs?: number;
 }) {
@@ -6234,6 +6287,9 @@ export async function purgeNodes(input: {
                 else going.push(id);
             }
         }
+        const folders = foldersOf(going.map((id) => walks.get(id)));
+        await askAboutWaiting(tx, workspaceId, folders, input.waiting);
+        inTime();
         const left = new Set<string>();
         let purged = 0;
         for (const id of going) {
@@ -6355,22 +6411,43 @@ async function liveTrashRoots(workspaceId: string, limit: number, upTo?: number)
  * `upTo`: the change number the question was read at (getStorageBreakdown). Only what was there then and is as it
  * was goes: what came in since stays, and so does a folder or file with something newer in it, and neither is
  * counted as remaining. Without it, as apps from before it ask, whatever is there.
+ * Where more files wait in what goes, sent through links, than they were told of (`waiting`), it is refused with
+ * all that waits there: asked of all of it before anything goes, and of each as it goes. One that holds more only
+ * by then ends the batch before it, and the next request is the one refused.
  */
 export async function emptyTrash(
     workspaceId: string,
-    { limit = 100, writer, upTo }: { limit?: number; writer?: string; upTo?: number } = {},
+    {
+        limit = 100,
+        writer,
+        upTo,
+        waiting,
+    }: { limit?: number; writer?: string; upTo?: number; waiting?: WaitingTold[] } = {},
 ) {
+    const askOfAll = async () => {
+        if (writer) await db.transaction((tx) => askAboutTrash(tx, workspaceId, upTo, waiting));
+    };
+    await askOfAll();
     const { roots, at } = await liveTrashRoots(workspaceId, limit, upTo);
     let purged = 0;
     for (const root of roots) {
-        const result = await purgeNode({
-            workspaceId,
-            nodeId: root,
-            writer,
-            emptying: true,
-            // Up to that read they are as asked about; from there on it is looked at under the lock.
-            unchangedSince: upTo === undefined ? undefined : at,
-        });
+        let result;
+        try {
+            result = await purgeNode({
+                workspaceId,
+                nodeId: root,
+                writer,
+                emptying: true,
+                // Up to that read they are as asked about; from there on it is looked at under the lock.
+                unchangedSince: upTo === undefined ? undefined : at,
+                waiting,
+            });
+        } catch (error) {
+            if (!(error instanceof FilesWaitingError)) throw error;
+            if (purged) break;
+            await askOfAll();
+            throw error;
+        }
         if (result.status === 'forbidden') return { status: 'forbidden' as const, purged };
         if (result.status === 'ok') purged++;
     }

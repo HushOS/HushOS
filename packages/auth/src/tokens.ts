@@ -49,7 +49,8 @@ export type TokenKind = 'session' | 'enrollment';
  * - `enrollment-changed`: the browser has since verified another address or email, in another
  *   tab, so what this page was about to finish is no longer this browser's to finish;
  * - `approval-over`, `approval-taken`, `approval-refused`: a request an approving device
- *   can no longer answer, one another device is answering, and a signature that did not verify.
+ *   can no longer answer, one another device is answering, and a signature that did not verify;
+ * - `files-waiting`: as Drive's code of that name (@hushos/drive/protocol), to an account's deletion.
  */
 export type AuthErrorCode =
     | 'current'
@@ -83,7 +84,8 @@ export type AuthErrorCode =
     | 'enrollment-changed'
     | 'approval-over'
     | 'approval-taken'
-    | 'approval-refused';
+    | 'approval-refused'
+    | 'files-waiting';
 
 export class AuthError extends Error {
     readonly code?: AuthErrorCode;

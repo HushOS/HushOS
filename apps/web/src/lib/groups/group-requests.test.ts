@@ -5,6 +5,7 @@ import {
     MAX_ROSTER_BODY_BYTES,
     ROTATION_DOCUMENTS_BODY_BYTES,
     ROTATION_GRANTS_BODY_BYTES,
+    LEAVE_BODY_BYTES,
     SMALL_BODY_BYTES,
     rosterBodyLimit,
 } from '@hushos/groups/protocol';
@@ -358,17 +359,17 @@ describe('small routes', () => {
         const response = await handle(request('POST', `groups/${GROUP}/leave`, body));
         expect(response.status).toBe(413);
         expect(((await response.json()) as { code: string }).code).toBe('too-large');
-        expect(state.pulled).toBeLessThanOrEqual(SMALL_BODY_BYTES + 2 * CHUNK);
+        expect(state.pulled).toBeLessThanOrEqual(LEAVE_BODY_BYTES + 2 * CHUNK);
         expect(seen.handled).toEqual([]);
     });
 
     test('a body at the cap reaches the handler intact', async () => {
         const { handle, seen } = setup();
         const response = await handle(
-            request('POST', `groups/${GROUP}/leave`, streamed(SMALL_BODY_BYTES).body),
+            request('POST', `groups/${GROUP}/leave`, streamed(LEAVE_BODY_BYTES).body),
         );
         expect(response.status).toBe(200);
-        expect(seen.handled[0]?.bytes).toBe(SMALL_BODY_BYTES);
+        expect(seen.handled[0]?.bytes).toBe(LEAVE_BODY_BYTES);
     });
 
     test('the previous-root repair is a small route: one byte past 16 KiB is 413, before the handler', async () => {

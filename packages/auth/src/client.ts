@@ -1352,7 +1352,11 @@ export function createAuthClient(
         verifySignupCode: (input: { email: string; handle: string; code: string }) =>
             api.verifySignupCode(input),
         enrollment: (purpose: 'register' | 'recover' = 'register') => api.enrollment(purpose),
-        deleteAccount: (password: string, twoStep?: StepInput) =>
+        deleteAccount: (
+            password: string,
+            twoStep?: StepInput,
+            waiting: Pick<Parameters<AuthApi['deleteFinish']>[0], 'waiting' | 'endLinks'> = {},
+        ) =>
             exclusive(async () => {
                 const asked = epoch;
                 const { result } = await withTypedPassword(
@@ -1370,6 +1374,7 @@ export function createAuthClient(
                     attemptToken: challenge.attemptToken,
                     ...finish,
                     ...(twoStep ? { twoStep } : {}),
+                    ...waiting,
                 });
                 if (!readDone(reply)) throw lostChange('your account was deleted');
                 lock();

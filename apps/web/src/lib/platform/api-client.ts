@@ -85,6 +85,8 @@ export async function unwrapUnread<R extends { data: unknown; error: unknown }>(
         throw Object.assign(
             new Error(message),
             code ? { code } : {},
+            // What the refusal says beside its words, where it says anything (`files-waiting`).
+            value && typeof value === 'object' && 'data' in value ? { data: value.data } : {},
             typeof status === 'number' ? { status } : {},
             answered ? { answered: true } : {},
             // What `fetch` threw, or a network's own page: nobody answered (`passing`, @hushos/drive/api).
