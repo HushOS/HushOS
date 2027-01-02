@@ -48,6 +48,7 @@ import {
     describeAddLink,
     takesNothing,
     endedOf,
+    headingOf,
     tellApart,
     type TitledAddLink,
 } from '@/components/drive/sharing/add-link-words';
@@ -2064,7 +2065,7 @@ function AddLinkCard({
                     window.location.origin,
                 )
             }
-            heading={title || 'Anyone with the link can add files'}
+            heading={headingOf(entry)}
             detail={describeAddLink(link, Boolean(title), {
                 by: link.maker ? null : nameOf(link.madeById),
                 decides,

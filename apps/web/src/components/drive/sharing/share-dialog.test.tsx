@@ -1707,6 +1707,7 @@ describe('links that let people add files', () => {
         family.mockResolvedValue(people([]));
         const { unmount } = open(theirs);
         expect(await screen.findByText(/waiting for a manager/i)).toBeVisible();
+        expect(screen.queryByText(/can add files/i)).toBeNull();
         expect(screen.queryByRole('button', { name: 'Keep' })).toBeNull();
         unmount();
         family.mockResolvedValue(people(['members']));
