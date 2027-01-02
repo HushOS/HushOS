@@ -33,6 +33,11 @@ const WS = '11111111-1111-4111-8111-111111111111';
 const USER = '22222222-2222-4222-8222-222222222222';
 const GRANTEE = '33333333-3333-4333-8333-333333333333';
 const N1 = '44444444-4444-4444-8444-444444444444';
+/* Long enough for any request to be over, on either side. */
+const requestsOver = () =>
+    void vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 5 * 60_000 });
+afterEach(() => vi.useRealTimers());
+
 const node = { id: N1, workspaceId: WS, keyEpoch: 5, kind: 'file', parentId: null } as DriveNode;
 
 /* Every record made here, by its digest: what the server serves of a share another device listed. */
@@ -125,6 +130,13 @@ function harness(start: Entry[]) {
     // The next share or End lands, but this comes in place of its answer; or the server refuses it.
     let loseAnswer: Error | null = null;
     let refuse: DriveApiError | null = null;
+    // The next share or End stays under way: nothing of it is done until `land`, and no answer comes.
+    let wayUnder: 'next' | (() => void) | null = null;
+    const underWay = (lands: () => void) => {
+        if (wayUnder !== 'next') return false;
+        wayUnder = lands;
+        return true;
+    };
     // The account's identity, which every write waits for, can't be read.
     let unreachable = false;
     const versions: string[] = [];
@@ -265,6 +277,8 @@ function harness(start: Entry[]) {
         // A live share to the same person is replaced: same row, the new record.
         share: async (_ws: string, _node: string, body: { record: Rec['record'] }) => {
             if (refuse) throw refuse;
+            if (underWay(() => (row = { id: 's1', record: body.record })))
+                return new Promise<never>(() => {});
             row = { id: 's1', record: body.record };
             answered();
             return { share: { id: 's1' } };
@@ -305,6 +319,7 @@ function harness(start: Entry[]) {
         revokeShare: async () => {
             seen.push('end');
             if (refuse) throw refuse;
+            if (underWay(() => (row = null))) return new Promise<never>(() => {});
             // Ended before: the server says so, as it does to whoever may end it.
             if (!row) throw new DriveApiError('This share no longer exists.', 'ended', 404);
             row = null;
@@ -406,6 +421,11 @@ function harness(start: Entry[]) {
         loseNextAnswer: (instead: Error = new TypeError('Failed to fetch')) =>
             void (loseAnswer = instead),
         refuse: (error: DriveApiError) => void (refuse = error),
+        /* The next share or End never answers; what this gives back has it land. */
+        leaveNextUnderWay: () => {
+            wayUnder = 'next';
+            return () => (wayUnder as () => void)();
+        },
         noIdentity: () => void (unreachable = true),
         /* End pressed on the share's row, as the page last showed it. */
         end: () =>
@@ -626,6 +646,7 @@ describe('a share listed after the end it follows', () => {
                 }),
             ).rejects.toThrow('Failed to fetch');
             h.replaceList([after.entry]);
+            requestsOver();
             expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
             expect(h.stored()).toEqual([after.digest]);
         }
@@ -1373,6 +1394,7 @@ describe('a share and an end that cross', () => {
         await h.share(viewer);
         h.loseNextAnswer(new DriveApiError('Please try again.', code, status));
         await expect(h.share(editor)).rejects.toThrow('Please try again.');
+        requestsOver();
         expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
         expect(h.stored()).toEqual([]);
     });
@@ -1402,6 +1424,7 @@ describe('a share and an end that cross', () => {
         await h.share(editor).catch(() => {});
         h.listAnswers('served');
         expect(h.stored()).toEqual([viewer.digest]);
+        requestsOver();
         expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
         expect(h.stored()).toEqual([]);
     });
@@ -1496,6 +1519,7 @@ describe('ending a family share whose answer is lost', () => {
         h.loseNextAnswer();
         await h.end().catch(() => {});
         // The page reloads without the share, so nobody can end it again.
+        requestsOver();
         expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
         expect(h.stored()).toEqual([]);
     });
@@ -1510,6 +1534,7 @@ describe('ending a family share whose answer is lost', () => {
         await h.share(a);
         h.loseNextAnswer(new DriveApiError('Please try again.', code, status));
         await expect(h.end()).rejects.toThrow('Please try again.');
+        requestsOver();
         expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
         expect(h.stored()).toEqual([]);
     });
@@ -1529,6 +1554,44 @@ describe('ending a family share whose answer is lost', () => {
             await h.client.retryFamilyRemovals(WS);
             expect(h.stored()).toEqual([a.digest]);
             expect(h.pending()).toEqual([]);
+        }
+    });
+});
+
+/* The page closed, the app locked or stopped while a request is under way: nothing after it runs here. */
+describe('a request no answer comes to any more', () => {
+    test('an end is looked at once it must be over, not while it may still land', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        const land = h.leaveNextUnderWay();
+        void h.end();
+        await vi.waitFor(() => expect(h.asked).toContain('end'));
+        expect(h.looks()).toHaveLength(1);
+        // Still served: a look now would find nothing to take off, and be paid.
+        await h.client.retryFamilyRemovals(WS);
+        expect(h.looks()).toHaveLength(1);
+        land();
+        expect(h.stored()).toEqual([a.digest]);
+        requestsOver();
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
+    });
+
+    test('a new role takes the one it replaced off, or leaves it where it never landed', async () => {
+        for (const lands of [true, false]) {
+            const [a, b] = [await recordOf('viewer'), await recordOf('editor')];
+            const h = harness([]);
+            await h.client.open(USER);
+            await h.share(a);
+            const land = h.leaveNextUnderWay();
+            void h.share(b);
+            await vi.waitFor(() => expect(h.looks()).toHaveLength(1));
+            if (lands) land();
+            requestsOver();
+            expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+            expect(h.stored()).toEqual(lands ? [] : [a.digest]);
         }
     });
 });

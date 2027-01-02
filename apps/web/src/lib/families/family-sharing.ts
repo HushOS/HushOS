@@ -245,7 +245,7 @@ export function readPending(userId: string, workspaceId: string): FamilyEnd[] {
 }
 function endOf(kept: unknown): FamilyEnd[] {
     if (typeof kept !== 'object' || kept === null) return [];
-    const { nodeId, grantee, digest, addedAt, except, look, from } = kept as Record<
+    const { nodeId, grantee, digest, addedAt, except, look, from, sent } = kept as Record<
         string,
         unknown
     >;
@@ -253,9 +253,10 @@ function endOf(kept: unknown): FamilyEnd[] {
     const reads = (value: unknown) => value === undefined || (typeof value === 'string' && !!value);
     // A look the device still owes the list, and that alone, is at no version.
     const at = look === undefined ? addedAt === undefined || isListVersion(addedAt) : addedAt === 0;
-    const sent = from === undefined || (look !== undefined && isListVersion(from));
-    if (!reads(digest) || !reads(except) || !reads(look) || !at || !sent) return [];
-    return [{ nodeId, grantee, digest, addedAt, except, look, from } as FamilyEnd];
+    const waits = from === undefined || (look !== undefined && isListVersion(from));
+    const out = sent === undefined || (look !== undefined && Number.isFinite(sent));
+    if (!reads(digest) || !reads(except) || !reads(look) || !at || !waits || !out) return [];
+    return [{ nodeId, grantee, digest, addedAt, except, look, from, sent } as FamilyEnd];
 }
 export function writePending(
     userId: string,
