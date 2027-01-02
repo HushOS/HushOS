@@ -213,6 +213,14 @@ The rules are `docs/family-sharing-design.md`'s ("A list written out of turn").
 - A walk a removal has to finish walks again on a wait, ending what the list can't vouch for and leaving the list as it is.
 - Shares still live that a repair left off are said once to that manager: "Some shares of “Beach” in “Family” will end. If someone loses access, share with them again.", or "Some shares in “Family” will end. …" when an item can't be named or there are more than three. Nothing when none. Said once the edit the repair was part of is through, without the shares that edit lists: one just made is live before the list names it. The phones keep them on disk until the family is on screen, since a check with the app closed may do the repair, and wipe them with the account.
 
+### The folder's links for adding files
+
+`docs/editable-links-design.md` 19. Their list is the folder's `add-links` document.
+
+- Every key change of a folder reads it and carries it on, built again after a refusal included.
+- A device keeps the highest version of it that it read, per account and folder, until sign-out. Only a list that opened raises it, whether or not the change lands or can be made at all (the core's `links_read_here`), never a number the server said. Where the store can't be read at that moment it stays as it is.
+- A key change is given that version (`links_seen`), taken before the folder is read. An older list goes on empty, as one that doesn't open does. Nobody is told: its makers' devices put the links back.
+
 ### Shares in a walk
 
 - The list is read again for every batch, after that batch's page of work, so a share listed meanwhile is carried.

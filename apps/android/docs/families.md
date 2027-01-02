@@ -495,9 +495,10 @@ Then the family's own key: with nothing else due and no folder's key change runn
 - `gather` puts route 29's top folder, as a walk maps it (`rotating`), under the next key version. Its shares and links go whole, with their records (`AreaRotation.familyShares`), and `family-shares` is among the documents carried.
 - The epoch is drawn after it was read (`Vault.drawFamilyEpoch`, a family write decided at its entry).
 - Document kinds come from `folderKinds`, the one answer for staging, rebuilds and rechecks:
-    - `tags`;
+    - `tags`, `family-shares` and `add-links`;
     - every kind the call's rotation of that folder already carries;
     - any kind a 409 names. A kind once named is never dropped by a later rebuild or recheck.
+- The version of `add-links` this phone keeps is `LinksSeen` (`<user>_<workspace>.links-seen` among the family records), by [the shared rule](../../../docs/families-clients.md#the-folders-links-for-adding-files): read first in `gather`, raised after each `build` of the staging gate and each rebuild, a failed one too.
 - Live folders are the committed chain's (`FamilySync.liveAreas`), never route 25's list.
 - The rotating builders get `Vault.accountKeyVersion()`, never the identity's.
 
