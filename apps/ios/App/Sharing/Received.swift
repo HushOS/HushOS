@@ -25,6 +25,8 @@ struct SharedView: View {
     @State private var path = NavigationPath()
     /* The link on `path`, and how much was on it with the link. Set by `open` alone. */
     @State private var link: (page: OpenLink, depth: Int)?
+    /* The family of the folder opened from By me; nil for this account's own. */
+    @State private var openFamily: String?
     /* Shared has finished appearing: a link may push onto its stack. */
     @State private var onScreen = false
     @State private var showingPeople = false
@@ -125,8 +127,15 @@ struct SharedView: View {
                 onScreen = true
                 // Back on the list: no folder is open over it.
                 store.openFromByMe = nil
+                openFamily = nil
             }
             .onChange(of: onScreen) { _, _ in handle(store.route) }
+            // Left the family whose folder is open here: back to the list, as Files does.
+            .onChange(of: store.leftFamily) { _, left in
+                guard let left, left.groupId == openFamily, !path.isEmpty else { return }
+                open(nil)
+                path = NavigationPath()
+            }
             .onChange(of: store.route, initial: true) { _, link in handle(link) }
             .refreshable { await load() }
             // One load at a time, the last one asked: switching sides, and By me again whenever what this
@@ -397,6 +406,7 @@ struct SharedView: View {
     private func open(_ item: Opened) {
         guard item.isFolder else { Opener.open(item, store: store) { viewingMine = $0 }; return }
         store.openFromByMe = item
+        openFamily = store.familyGroup(ofFolder: item.id)
         path.append(item)
     }
 

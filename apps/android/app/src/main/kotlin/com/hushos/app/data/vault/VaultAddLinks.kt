@@ -65,10 +65,15 @@ fun Vault.addLinks(folder: Opened): FolderAddLinks = api.addLinks(folder.id, fol
 fun Vault.myAddLinks(): List<MyAddLinkEntry> {
     val rows = api.myAddLinks()
     return rows.zip(titled(rows.map { (link, node) -> link to node.workspaceId })) { (_, node), titled ->
-        // Its folder may not have been opened yet since the app started.
-        val folder = item(node.workspaceId, node.id) ?: run { openAnywhere(node); item(node.workspaceId, node.id) }
-        MyAddLinkEntry(titled, node, folder)
+        MyAddLinkEntry(titled, node, item(node.workspaceId, node.id) ?: openInPlace(node))
     }
+}
+
+/* A row not opened yet since the app started: under the folders above it, which are asked for only where they aren't open either. */
+private fun Vault.openInPlace(node: NodeView): Opened? {
+    fun opens() = runCatching { open(node) }.isSuccess
+    if (!opens()) runCatching { node.parentId?.let { openChain(it, node.workspaceId) } }.onSuccess { opens() }
+    return item(node.workspaceId, node.id)
 }
 
 /* Titles that can't be opened leave the links all the same: they are there. */

@@ -2290,7 +2290,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* Opens a node by listing the folder it sits in, which opens the whole chain above: in the node's own workspace, a family's too. */
-    internal fun openAnywhere(node: NodeView): Opened? {
+    private fun openAnywhere(node: NodeView): Opened? {
         nodes.row(node.workspaceId, node.id)?.let { return it }
         runCatching { node.parentId?.let { listChildren(it, node.workspaceId) } ?: listChildren(rootId) }
         return nodes.row(node.workspaceId, node.id) ?: runCatching { open(node) }.getOrNull()
