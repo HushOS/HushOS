@@ -244,6 +244,39 @@ public final class CopyUse: Sendable {
     deinit { letGo() }
 }
 
+/*
+ * The copy a page shows, held outside the page: whoever takes the page away ends it (`end`). One that still comes down then is refused
+ * and goes.
+ */
+@MainActor
+public final class PageCopy {
+    private var use: CopyUse?
+    private var over = false
+    nonisolated public init() {}
+
+    /* In place of the one before. False once the page was taken away. */
+    public func show(_ copy: CopyUse) -> Bool {
+        closed()
+        guard !over else {
+            copy.letGo()
+            return false
+        }
+        use = copy
+        return true
+    }
+
+    /* The file was closed; the page stays. */
+    public func closed() {
+        use?.letGo()
+        use = nil
+    }
+
+    public func end() {
+        over = true
+        closed()
+    }
+}
+
 extension TemporaryCopies {
     /*
      * A use of the copy of this version under this name (`openedFolder`, `linkFolder`), taken before it is looked for: of the one there is, also while
