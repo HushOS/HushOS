@@ -365,9 +365,9 @@ extension Vault {
      * once it holds only folders (the web's lib/drive/move-across.ts). Into or out of someone's share
      * nothing moves: the server refuses `moveOf` there. Older versions stay behind and are deleted
      * with the source (docs/families-shared-pool.md 3.8). `item` is nil for a file that landed but
-     * whose row doesn't open here.
+     * whose row doesn't open here. `room`: who waits while the server makes room for a file (`copy`).
      */
-    public func relocate(_ nodeId: String, to parentId: String, progress: @Sendable (Double) -> Void = { _ in }) async throws -> (item: Opened?, across: Bool) {
+    public func relocate(_ nodeId: String, to parentId: String, room: RoomWait? = nil, progress: @Sendable (Double) -> Void = { _ in }) async throws -> (item: Opened?, across: Bool) {
         return try await writing {
             guard try await movesAcross(nodeId, to: parentId) else { return (try await move(nodeId, to: parentId), false) }
             var source = try await resolve(nodeId)
@@ -385,7 +385,7 @@ extension Vault {
             }
             // Under a name free where it lands (the web's nextName): two "Trips" side by side can't be told apart.
             let name = UploadNames.freeName(source.name, among: try await namesNow(in: parent))
-            return (try await moveAcross(source, into: parent.id, name: name, moved: MovedFolders(), progress: progress), true)
+            return (try await moveAcross(source, into: parent.id, name: name, moved: MovedFolders(), room: room, progress: progress), true)
         }
     }
 
@@ -412,18 +412,9 @@ extension Vault {
         now.parentId == folder.node.parentId && now.metadataVersion == folder.node.metadataVersion && now.trashedAt == nil
     }
 
-    private func moveAcross(_ source: Opened, into parentId: String, name: String? = nil, moved: MovedFolders, progress: @Sendable (Double) -> Void) async throws -> Opened? {
-        // Signed by each record's verdict, as a copy is: out of a family folder as its member list judges it (a former
-        // member's file is re-sealed as the mover's), out of one's own files by the trust set. Without either, nothing moves.
-        let family = isFamilyWorkspace(source.node.workspaceId)
-        let trusted: TrustedSigners? = family ? nil : try await copySigners()
-        let metadata: Signing
-        if let trusted {
-            metadata = .copy(trusted.metadata(of: source.node))
-        } else {
-            metadata = .copy(try await familyPrior(FamilySync.metadataRecord(of: source.node), in: source.node.workspaceId, copying: true))
-        }
+    private func moveAcross(_ source: Opened, into parentId: String, name: String? = nil, moved: MovedFolders, room: RoomWait?, progress: @Sendable (Double) -> Void) async throws -> Opened? {
         if source.isFolder {
+            let metadata = try await movedSigning(source).metadata
             // What the server lists in it now, never the catalogue, which may not have a file another device added yet.
             let page = try await listChildren(of: source.id, in: source.node.workspaceId)
             guard unmoved(source, page.folder) else { throw DriveAPIError.notMoved(Self.movedMeanwhile(source.name), changed: true) }
@@ -431,15 +422,15 @@ extension Vault {
             let made = try await createFolder(in: parentId, name: name ?? source.name, signing: metadata, attributes: source.metadata.attributes)
             moved.refs.insert(source.ref)
             // Every item is tried, as the web does: one that fails stays, with the folder, and the rest still move. Only no
-            // answer, a signed-out session or a cancel stops the walk: every other item would fail the same way.
+            // answer, no room yet, a signed-out session or a cancel stops the walk: every other item would fail the same way.
             var failures: [Error] = []
             for row in listed {
                 do {
                     // One that doesn't open here, or only as it was before, can't be read to be moved: it stays, with the folder.
                     guard let child = asServed(row) else { throw DriveAPIError.server(409, Self.folderStayed(source.name, count: 1)) }
-                    _ = try await moveAcross(child, into: made.id, moved: moved, progress: progress)
+                    _ = try await moveAcross(child, into: made.id, moved: moved, room: room, progress: progress)
                 } catch {
-                    if error is CancellationError { throw error }
+                    if error is CancellationError || error is MakingRoom || error is SessionOver { throw error }
                     if case DriveAPIError.transport = error { throw error }
                     if case DriveAPIError.notAuthenticated = error { throw error }
                     failures.append(error)
@@ -454,6 +445,44 @@ extension Vault {
             if let now = try? await listChildren(of: source.id, in: source.node.workspaceId).folder, unmoved(source, now) { try? await trash(source.id) }
             return made
         }
+        let fetched = FetchedFile("move-")
+        defer { fetched.drop() }
+        // Each look decides anew, as a write's entry does, whether the source may still be given up; the file came down once.
+        return try await onceRoom(room, into: parentId, copying: source.id) {
+            try await writing {
+                _ = try await familyTarget(source.node.workspaceId)
+                return try await moveFile(source, into: parentId, name: name, fetched, progress: progress)
+            }
+        }
+    }
+
+    /*
+     * A file on its way into another drive, readable and outside every backup: once its version is here it isn't fetched again for a
+     * look that waited. Unchecked: one move or copy has it, whose looks follow each other, all of them in the vault.
+     */
+    private final class FetchedFile: @unchecked Sendable {
+        let directory: URL
+        var version: String?
+        var thumbnail: Data?
+
+        init(_ kind: String) { directory = AppGroup.temporary.appendingPathComponent(kind + UUID().uuidString, isDirectory: true) }
+        func drop() { try? FileManager.default.removeItem(at: directory) }
+    }
+
+    /*
+     * What a move signs with. By each record's verdict, as a copy is: out of a family folder as its member list judges it (a former
+     * member's file is re-sealed as the mover's), out of one's own files by the trust set. Without either, nothing moves.
+     */
+    private func movedSigning(_ source: Opened) async throws -> (metadata: Signing, trusted: TrustedSigners?) {
+        guard !isFamilyWorkspace(source.node.workspaceId) else {
+            return (.copy(try await familyPrior(FamilySync.metadataRecord(of: source.node), in: source.node.workspaceId, copying: true)), nil)
+        }
+        let trusted = try await copySigners()
+        return (.copy(trusted.metadata(of: source.node)), trusted)
+    }
+
+    private func moveFile(_ source: Opened, into parentId: String, name: String?, _ fetched: FetchedFile, progress: @Sendable (Double) -> Void) async throws -> Opened? {
+        let (metadata, trusted) = try await movedSigning(source)
         // A file without a version has nothing to move; one whose version changes from here on fails the move `stale`.
         guard let current = source.node.currentVersion else { throw DriveAPIError.notFound("“\(source.name)” has no content yet, so it can’t move.") }
         let version: Signing
@@ -462,14 +491,15 @@ extension Vault {
         } else {
             version = .copy(try await familyPrior(FamilySync.versionRecord(current, of: source.node), in: source.node.workspaceId, copying: true))
         }
-        let directory = AppGroup.temporary.appendingPathComponent("move-" + UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appendingPathComponent(source.name)
-        // The bytes of the version named in `moveOf`, never a newer one a listing learned meanwhile.
-        // Read only (a key that doesn't open fails the read; nothing is wrapped): outside the write's turn, as an upload's parts are.
-        try await outsideWriteTurn { try await download(source.id, ref: source.ref, expectedVersionId: current.id, to: file) { progress($0 / 2) } }
-        let thumbnail = try? await self.thumbnail(source.id)
+        let file = fetched.directory.appendingPathComponent(source.name)
+        if fetched.version != current.id {
+            try FileManager.default.createDirectory(at: fetched.directory, withIntermediateDirectories: true)
+            // The bytes of the version named in `moveOf`, never a newer one a listing learned meanwhile.
+            // Read only (a key that doesn't open fails the read; nothing is wrapped): outside the write's turn, as an upload's parts are.
+            try await outsideWriteTurn { try await download(source.id, ref: source.ref, expectedVersionId: current.id, to: file) { progress($0 / 2) } }
+            (fetched.version, fetched.thumbnail) = (current.id, try? await self.thumbnail(source.id))
+        }
+        let thumbnail = fetched.thumbnail
         let from = MoveSource(workspaceId: source.node.workspaceId, nodeId: source.id, versionId: current.id, changeSeq: source.node.changeSeq)
         func send() async throws -> Opened {
             try await upload(fileURL: file, name: name ?? source.name, mime: source.metadata.mime, in: parentId, replacing: nil, thumbnail: thumbnail,
@@ -562,9 +592,102 @@ extension Vault {
      * Each record is checked as it was first and signed by that verdict (see
      * `Signing`): a copy never makes a record this person vouches for out of one
      * they couldn't confirm. Without whom to trust, nothing is copied.
+     *
+     * `room`: who waits with a file the server has no room for yet, for as long as that takes (MakingRoom); what was copied so far
+     * stays, and the copy goes on with that same file. Without, it is refused.
      */
-    public func copy(_ nodeId: String, to parentId: String, name: String? = nil, progress: @Sendable (Int) -> Void = { _ in }) async throws -> Opened {
+    public func copy(_ nodeId: String, to parentId: String, name: String? = nil, room: RoomWait? = nil, progress: @Sendable (Int) -> Void = { _ in }) async throws -> Opened {
+        try await onceRoom(room, into: parentId, copying: nodeId) { try await copyOnce(nodeId, to: parentId, name: name, room: room, progress: progress) }
+    }
+
+    /* `step`, which puts a file into `parentId`, and again each time the server had no room for it yet. Without `room` nobody waits, and it is refused. */
+    func onceRoom<T>(_ room: RoomWait?, into parentId: String, of drive: String? = nil, copying nodeId: String? = nil, _ step: () async throws -> T) async throws -> T {
+        var waits = false
+        defer { if waits { room?.making(false) } }
+        while true {
+            // Cancelled in a pause, in the look after it, or since: nothing more is sent, nor the next one in a folder.
+            try room?.going()
+            do { return try await step() } catch let full as MakingRoom {
+                guard let room else { throw full }
+                room.making(true)
+                waits = true
+                try await waitForRoom(full.wait, room, into: parentId, of: drive, copying: nodeId)
+            }
+        }
+    }
+
+    /*
+     * The pause of a file the server has no room for, outside the write's turn, which holds nothing up meanwhile. It may be hours, so
+     * the folder it goes into, the file and this person's right there are as the server has them by then, and what follows decides
+     * anew (a write's entry of its own). One whose file is gone by then ends. A look that gets no answer waits on.
+     */
+    private func waitForRoom(_ wait: TimeInterval, _ room: RoomWait, into parentId: String, of drive: String?, copying nodeId: String?) async throws {
+        while true {
+            try await outsideWriteTurn { try await api.calls.resting { try await room.rest(wait) } }
+            try Task.checkCancellation()
+            try refuseEndedSession()
+            do {
+                try await inWriteTurn {
+                    let parent = try await resolve(parentId, in: drive)
+                    try await lookAgain([parent.id], changedIn: parent.node.workspaceId)
+                    if let nodeId { try await requireStillThere(try await resolve(nodeId), lookedAt: parent.ref) }
+                }
+                return
+            } catch where MakingRoom.waitsOn(error) {}
+        }
+    }
+
+    /*
+     * What is copied or moved: its bytes may be here from before a long wait, and a row held says nothing of its going. Listed in its
+     * folder it is there, its row as it is now. Else only the server's answer for the item itself ends it, wherever it is by now: it may
+     * be shared by itself and with a folder above it, or moved. In the Trash its versions are still served, and what is in it isn't.
+     */
+    private func requireStillThere(_ item: Opened, lookedAt parent: NodeRef) async throws {
+        let space = item.node.workspaceId
+        // What stands at the top of somebody's share has no folder here to look in: its row comes with the shares (DriveStore.room).
+        if let folder = item.node.parentId.map({ NodeRef(workspaceId: space, nodeId: $0) }), self.item(folder) != nil {
+            // Listed a moment ago; and a copy within a drive is the server's to refuse.
+            if folder == parent { return }
+            if isFamilyWorkspace(space) { try await outsideWriteTurn { await familyJudge?.recheck(space) } }
+            do {
+                if try await openListing(of: folder.nodeId, in: space).listing.children.contains(where: { $0.ref == item.ref }) { return }
+            } catch DriveAPIError.trashed {} catch DriveAPIError.notFound {}
+        }
+        // Every version is told of, which may be many: nothing else is held up by it.
+        let gone = try await outsideWriteTurn {
+            if try await answersGone(item.ref, isFolder: item.isFolder) { return true }
+            if item.isFolder { return false }
+            do { _ = try await api.children(of: item.id, workspaceId: space, after: nil, certain: true) } catch DriveAPIError.trashed { return true } catch DriveAPIError.notFound {}
+            return false
+        }
+        if gone { throw notThere("This item no longer exists.") }
+    }
+
+    /*
+     * `each` for what is in `source`. Once one waited for room, what is still to come is what the server has in the folder by then:
+     * one gone from it since is left out.
+     */
+    private func copyInside(_ source: Opened, _ room: RoomWait?, each: (Opened, RoomWait?) async throws -> Void) async throws {
+        let waits = Counter()
+        var seen = waits.now, still: Set<String>?
+        func isStill(_ child: Opened) async throws -> Bool {
+            if waits.now != seen { (seen, still) = (waits.now, Set(try await listChildren(of: source.id, in: source.node.workspaceId).children.map(\.id))) }
+            return still?.contains(child.id) != false
+        }
+        let inside = room.map { room in RoomWait(rest: { _ = waits.next(); try await room.rest($0) }, going: room.going, making: room.making) }
+        try await ItemsLeftOut.copying(try await contents(of: source.id), of: source.name) { child in
+            guard try await isStill(child) else { throw ItemsLeftOut(of: source.name, count: 1) }
+            do { try await each(child, inside) } catch let refused as DriveAPIError where waits.now != seen {
+                // The one that waited is gone itself; anything else (the folder copied into went) ends the copy.
+                if try await isStill(child) { throw refused }
+                throw ItemsLeftOut(of: source.name, count: 1)
+            }
+        }
+    }
+
+    private func copyOnce(_ nodeId: String, to parentId: String, name: String?, room: RoomWait?, progress: @Sendable (Int) -> Void) async throws -> Opened {
         return try await writing {
+            let unused = unusedNumbers.removeValue(forKey: "copy \(nodeId) \(parentId)")
             let source = try await resolve(nodeId)
             let parent = try await resolve(parentId)
             // A family folder's records are judged by its member list, not the personal trust set; the server copies
@@ -588,8 +711,8 @@ extension Vault {
                                                   attributes: source.metadata.attributes)
                 done += 1
                 progress(done)
-                try await ItemsLeftOut.copying(try await contents(of: source.id), of: source.name) { child in
-                    _ = try await copy(child.id, to: made.id) { _ in }
+                try await copyInside(source, room) { child, room in
+                    _ = try await copy(child.id, to: made.id, room: room) { _ in }
                     done += 1
                     progress(done)
                 }
@@ -597,7 +720,8 @@ extension Vault {
             }
             guard let version = source.node.currentVersion else { throw DriveAPIError.notFound("This file has no content yet.") }
             let opened = try openVersion(source)
-            let keyEpoch = try await newNodeEpoch(in: workspace.workspaceId, family: family)
+            let number = try await newNumber(in: parent, family: family, unused: unused)
+            let keyEpoch = number.number
             // The object stays the source's (the server shares it), so only the node and version are new.
             let made = try mint(.node, in: workspace.workspaceId)
             let madeVersion = try mint(.version, in: workspace.workspaceId)
@@ -621,7 +745,7 @@ extension Vault {
                                                          suite: version.contentSuite, envelope: contentKeyEnvelope,
                                                          signing: .copy(versionPrior))
             try await sendingIntoFamily(workspace.workspaceId)
-            let node = try await api.copy(sourceNodeId: source.id, workspaceId: workspace.workspaceId, body: [
+            let body: [String: Any] = [
                 "sourceVersionId": version.id,
                 "node": ["id": id, "idSeed": made.seed, "parentId": parent.id, "parentKeyEpoch": parent.node.keyEpoch, "keyEpoch": keyEpoch,
                          "keyEnvelope": base64urlEncode(bytes: keyEnvelope), "metadataEnvelope": base64urlEncode(bytes: metadataEnvelope),
@@ -629,7 +753,12 @@ extension Vault {
                 "versionId": versionId, "versionIdSeed": madeVersion.seed,
                 "contentKeyEnvelope": base64urlEncode(bytes: contentKeyEnvelope), "keyId": base64urlEncode(bytes: try historyKeyId(key: key)),
                 "versionSignature": versionSignature,
-            ])
+            ]
+            let node: NodeView
+            do { node = try await api.copy(sourceNodeId: source.id, workspaceId: workspace.workspaceId, body: body) } catch let full as MakingRoom {
+                unusedNumbers["copy \(nodeId) \(parentId)"] = number
+                throw full
+            }
             progress(done + 1)
             return try adopt(node, nodeKey: key, metadata: metadata, in: workspace.workspaceId)
         }
@@ -1094,11 +1223,14 @@ extension Vault {
      * `expected`: the version a new version must find current at begin; the replaced file's as
      * held unless the save path names the one its work started from.
      * `photo`: what `source`'s bytes say of themselves (PhotoValue.swift), sealed into the record.
+     * `asking`: what one and the same upload is called at each of its looks, for the key number a look without room leaves (UnusedNumber).
      */
     private func begin(source: PlainSource, photo: PhotoSaid, name: String, mime: String?, parentId: String, replacing given: Opened?, thumbnailBytes: UInt32,
                        signing: (metadata: Signing, version: Signing), attributes: [String: String] = [:], waited: Bool = false,
                        moveOf: MoveSource? = nil, expected: String?? = nil, keepName: Bool = false, held: NodeRef? = nil,
-                       drive: String? = nil, editSession: EditSessionSave? = nil) async throws -> Begun {
+                       drive: String? = nil, editSession: EditSessionSave? = nil, asking: String? = nil) async throws -> Begun {
+        let unused = asking.flatMap { unusedNumbers.removeValue(forKey: $0) }
+        var number: UnusedNumber?
         _ = try await loadWorkspace()
         var replacing = given
         // The folder the replaced file was written into, as the caller named it: taken before a family's look again
@@ -1216,7 +1348,9 @@ extension Vault {
             // The folder's key as the ledger holds it, before anything is asked of the server: a key change that hasn't
             // reached the folder is a wait (KEY_CHANGE_PENDING), not an epoch allocated for nothing.
             if family { _ = try areaLedger.writableNodeKey(workspaceId: workspace.workspaceId, nodeId: parent.id) }
-            let keyEpoch = try await newNodeEpoch(in: workspace.workspaceId, family: family)
+            let drawn = try await newNumber(in: parent, family: family, unused: unused)
+            number = drawn
+            let keyEpoch = drawn.number
             let made = try mint(.node, in: workspace.workspaceId)
             nodeId = made.id
             let wrapped: Data
@@ -1255,7 +1389,11 @@ extension Vault {
         ]
         // A move: the server deletes the source when this completes, in the same transaction (packages/db `moveSourceAtBegin`).
         if let moveOf { body["moveOf"] = moveOf.wire }
-        let begun = try await api.beginUpload(workspaceId: workspace.workspaceId, body: body)
+        let begun: UploadBegun
+        do { begun = try await api.beginUpload(workspaceId: workspace.workspaceId, body: body) } catch let full as MakingRoom {
+            if let asking, let number { unusedNumbers[asking] = number }
+            throw full
+        }
         begunHere = true
         if let mark = WriteMarks.upload { WriteMarks.event(.begun, mark) }
         var urls: [Int: PartUrl] = [:]
@@ -1428,16 +1566,19 @@ extension Vault {
      * A new version keeps the replaced file's attributes whatever is passed. Never the photo value: that is always the new bytes'.
      * `moveOf`: the file this upload moves here from another of this person's workspaces, which the
      * server deletes as the upload completes (see `relocate`).
+     * `room`: who waits while the server makes room for it; a file replaced is then still the version named here, or it is refused.
      * `ready`: waited for once every byte is at the server and nothing has landed; what it throws gives the upload up.
      */
     public func upload(
         fileURL: URL, name: String, mime: String?, in parentId: String, replacing: Opened?,
         thumbnail: Data? = nil, signing: (metadata: Signing, version: Signing) = (.own, .own), attributes: [String: String] = [:],
-        copied: PhotoSaid? = nil, half: PhotoHalf? = nil, moveOf: MoveSource? = nil, progress: @Sendable (Double) -> Void = { _ in },
+        copied: PhotoSaid? = nil, half: PhotoHalf? = nil, moveOf: MoveSource? = nil, room: RoomWait? = nil, progress: @Sendable (Double) -> Void = { _ in },
         ready: LivePhoto.Ready? = nil
     ) async throws -> Opened {
-        try await upload(source: .file(fileURL), name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail,
-                         signing: signing, attributes: attributes, copied: copied, half: half, moveOf: moveOf, ready: ready, progress: progress)
+        try await onceRoom(room, into: parentId) {
+            try await upload(source: .file(fileURL), name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail,
+                             signing: signing, attributes: attributes, copied: copied, half: half, moveOf: moveOf, ready: ready, progress: progress)
+        }
     }
 
     /* The ids a result's upload was begun under, for its run's row (SaveRuns.swift). */
@@ -1735,10 +1876,12 @@ extension Vault {
      * person's own drive: the folder looked up again and the upload sealed afresh after each pause,
      * a family checked again between, until it goes or half an hour from `since` has passed. Nothing refused is sent
      * again: its envelopes were under keys the change replaces. Without it, the wait is an error.
-     * `drive`: the one the folder is in, where the caller knows it.
+     * `drive`: the one the folder is in, where the caller knows it. `again`: looked at before, maybe hours ago (MakingRoom), so what
+     * it goes into is looked up anew. What its file says is kept between two looks.
      */
     public func sealUpload(fileURL: URL, name: String, mime: String?, in parentId: String, of drive: String? = nil, replacing: Opened?,
-                           thumbnail: Data?, half: PhotoHalf? = nil, into directory: URL, waiting: KeyChangeWait.Policy? = nil) async throws -> SealedUpload {
+                           thumbnail: Data?, half: PhotoHalf? = nil, into directory: URL, again: Bool = false,
+                           waiting: KeyChangeWait.Policy? = nil) async throws -> SealedUpload {
         return try await writing {
             let target: String
             if let replacing { target = replacing.node.workspaceId } else { target = try await resolve(parentId, in: drive).node.workspaceId }
@@ -1751,8 +1894,9 @@ extension Vault {
             while true {
                 do {
                     let sealed = try await sealUploadOnce(fileURL: fileURL, photo: photo.as(half), name: name, mime: mime, in: parentId, of: drive, replacing: replacing,
-                                                          thumbnail: thumbnail, into: directory, waited: since != nil)
+                                                          thumbnail: thumbnail, into: directory, waited: again || since != nil)
                     photosRead[fileURL] = nil
+                    QueuedFile.dropPreview(of: fileURL)
                     return sealed
                 } catch is SourceChanged {
                     photo = photoUnread(name: name, mime: mime)
@@ -1761,7 +1905,7 @@ extension Vault {
                     // In a family folder, or this person's own drive while a key change (another device's walk, or this one's)
                     // hasn't reached the folder or the file yet: the server's 409 `rotating`.
                     let family = isFamilyWorkspace(target)
-                    guard let waiting, KeyChangeWait.meets(error, waited: since != nil) else { throw error }
+                    guard let waiting, KeyChangeWait.meets(error, waited: again || since != nil) else { throw error }
                     let gaveUp = family ? KeyChangeWait.gaveUp : KeyChangeWait.gaveUpOwn
                     let start = since ?? waiting.now()
                     since = start
@@ -1781,10 +1925,11 @@ extension Vault {
         }
     }
 
-    /* What one look at a queued upload came to: sealed, or waiting for a key change since then. */
+    /* What one look at a queued upload came to: sealed, waiting for a key change since then, or for the server to make room. */
     public enum QueuedSeal: Sendable {
         case sealed(SealedUpload)
         case waits(since: Date)
+        case makingRoom(MakingRoom)
     }
 
     /*
@@ -1792,14 +1937,15 @@ extension Vault {
      * the same id (what goes into a share is never queued). A key change that hasn't reached the folder or the file yet is
      * never waited out here: `waits` comes back at once, so the queue's other files go on, with nothing sealed and the
      * plaintext copy where it was. The queue keeps `since` and looks again at a later pass, which seals afresh under the keys
-     * the folder has then; one still held half an hour after `since` is thrown as given up.
+     * the folder has then; one still held half an hour after `since` is thrown as given up. One the server makes room for is looked at
+     * again the same way, `again`, without an end.
      *
      * A replacement goes over one version alone, whatever comes meanwhile: `replacingVersionId`, the one the person chose, or for
      * a record that names none, the one its first look finds, which `goesOver` keeps on the record before anything is sent (it
      * throws when it can't). A newer one refuses it.
      */
     public func sealQueued(fileURL: URL, name: String, mime: String?, in parentId: String, replacingId: String?, replacingVersionId version: String?,
-                           goesOver: @Sendable (String) async throws -> Void, thumbnail: Data?, half: PhotoHalf? = nil, into directory: URL, since: Date?,
+                           goesOver: @Sendable (String) async throws -> Void, thumbnail: Data?, half: PhotoHalf? = nil, into directory: URL, since: Date?, again: Bool = false,
                            now: @escaping @Sendable () -> Date = { Date() }) async throws -> QueuedSeal {
         struct NextPass: Error {}
         let mine = try await workspaceId()
@@ -1810,13 +1956,13 @@ extension Vault {
             // row held here is at another version than that one (this phone may be the one behind). No row held: one look too,
             // never two, or a version saved between them would be taken for the one to replace.
             let ref = NodeRef(workspaceId: mine, nodeId: replacingId), held = opened[ref]
-            if let held, since == nil, let version, held.node.currentVersion?.id == version {
+            if let held, since == nil, !again, let version, held.node.currentVersion?.id == version {
                 found = held
             } else {
                 // Where it was last, and where it was chosen: where an id was last seen says no drive.
                 do { found = try await servedNow(ref, in: held.map(\.node.parentId) ?? lastSeen(replacingId), or: parentId) } catch let shut as RowShut {
                     // It doesn't open as it is served, while a key change is on its way through: looked at again as long as that is.
-                    guard let since else { throw shut.reason }
+                    guard let since = since ?? (again ? now() : nil) else { throw shut.reason }
                     guard now().timeIntervalSince(since) < KeyChangeWait.giveUp else { throw DriveAPIError.server(409, KeyChangeWait.gaveUpOwn) }
                     return .waits(since: since)
                 }
@@ -1830,10 +1976,12 @@ extension Vault {
         }
         let began = KeyChangeWait.Began(since)
         do {
-            return .sealed(try await sealUpload(fileURL: fileURL, name: name, mime: mime, in: parentId, of: mine, replacing: replacing, thumbnail: thumbnail, half: half, into: directory,
+            return .sealed(try await sealUpload(fileURL: fileURL, name: name, mime: mime, in: parentId, of: mine, replacing: replacing, thumbnail: thumbnail, half: half, into: directory, again: again,
                                                 waiting: .init(since: since, pause: { _ in throw NextPass() }, waiting: { began.set($0) }, now: now)))
         } catch is NextPass {
             return .waits(since: began.value ?? now())
+        } catch let full as MakingRoom {
+            return .makingRoom(full)
         }
     }
 
@@ -1870,7 +2018,7 @@ extension Vault {
     private func sealUploadOnce(fileURL: URL, photo: PhotoSaid, name: String, mime: String?, in parentId: String, of drive: String?, replacing: Opened?,
                                 thumbnail: Data?, into directory: URL, waited: Bool) async throws -> SealedUpload {
         let begun = try await begin(source: .file(fileURL), photo: photo, name: name, mime: mime, parentId: parentId, replacing: replacing,
-                                    thumbnailBytes: UInt32(thumbnail?.count ?? 0), signing: (.own, .own), waited: waited, drive: drive)
+                                    thumbnailBytes: UInt32(thumbnail?.count ?? 0), signing: (.own, .own), waited: waited, drive: drive, asking: "upload \(fileURL.path)")
         do {
             // Sealed to disk under the upload's own content key, with the parts' addresses.
             // It has all it needs by now, so the app locking meanwhile doesn't stop it.
@@ -2227,9 +2375,9 @@ extension Vault {
      * file is fetched and uploaded again, thumbnail and all. Folders go node by
      * node, as `copy` takes them. Signed by each record's verdict as a copy is: a share from a checked
      * contact that verifies is copied as this person's own, anything else is
-     * re-sealed, and without whom to trust nothing is copied.
+     * re-sealed, and without whom to trust nothing is copied. `room`: as in `copy`.
      */
-    public func copyAcross(_ nodeId: String, to parentId: String, name: String? = nil,
+    public func copyAcross(_ nodeId: String, to parentId: String, name: String? = nil, room: RoomWait? = nil,
                            progress: @Sendable (Double) -> Void = { _ in }) async throws -> Opened {
         // Copy stays within its place: never between one's own files and a family folder, or two family folders (Move crosses).
         let from = try await resolve(nodeId).node.workspaceId
@@ -2242,7 +2390,7 @@ extension Vault {
         // Bound to what was checked: every write of the copy, a folder made on the way included, is refused at the final gate
         // if either side was classed otherwise since (a sync proving one a family's while the source came down).
         return try await CopyBinding.$current.withValue(bound) {
-            try await copyAcrossTree(nodeId, to: parentId, name: name, progress: progress)
+            try await copyAcrossTree(nodeId, to: parentId, name: name, room: room, progress: progress)
         }
     }
 
@@ -2252,8 +2400,17 @@ extension Vault {
         guard bound.holds(bound.destination, isFamily: isFamilyWorkspace) else { throw DriveAPIError.server(400, FolderCapabilities.copyCrossRefused) }
     }
 
-    private func copyAcrossTree(_ nodeId: String, to parentId: String, name: String? = nil,
+    private func copyAcrossTree(_ nodeId: String, to parentId: String, name: String? = nil, room: RoomWait?,
                                 progress: @Sendable (Double) -> Void = { _ in }) async throws -> Opened {
+        let fetched = FetchedFile("copy-")
+        defer { fetched.drop() }
+        return try await onceRoom(room, into: parentId, copying: nodeId) {
+            try await copyAcrossOnce(nodeId, to: parentId, name: name, room: room, fetched, progress: progress)
+        }
+    }
+
+    private func copyAcrossOnce(_ nodeId: String, to parentId: String, name: String?, room: RoomWait?, _ fetched: FetchedFile,
+                                progress: @Sendable (Double) -> Void) async throws -> Opened {
         return try await writing {
             let source = try await resolve(nodeId)
             // Out of a family folder each record is judged by the family's member list (`copy_form`): a former member's
@@ -2269,9 +2426,7 @@ extension Vault {
             if source.isFolder {
                 try copyStillBound()
                 let made = try await createFolder(in: parentId, name: name ?? source.name, signing: metadata, attributes: source.metadata.attributes)
-                try await ItemsLeftOut.copying(try await contents(of: source.id), of: source.name) { child in
-                    _ = try await copyAcrossTree(child.id, to: made.id, progress: progress)
-                }
+                try await copyInside(source, room) { child, room in _ = try await copyAcrossTree(child.id, to: made.id, room: room, progress: progress) }
                 return made
             }
             // A file without a version has nothing to vouch for: whatever it is, it isn't verified.
@@ -2285,15 +2440,17 @@ extension Vault {
             } else {
                 version = .copy(.unsigned)
             }
-            let directory = AppGroup.temporary.appendingPathComponent("copy-" + UUID().uuidString, isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let file = directory.appendingPathComponent(source.name)
-            // Read only: outside the write's turn, as an upload's parts are.
-            try await outsideWriteTurn { try await download(source.id, to: file) { progress($0 / 2) } }
-            let thumbnail = try? await thumbnail(source.id)
-            // Not where a newer version came down than the row says: its value isn't these bytes'.
-            let current = opened[source.ref]?.node.currentVersion?.id == source.node.currentVersion?.id
+            let file = fetched.directory.appendingPathComponent(source.name)
+            if fetched.version == nil || fetched.version != source.node.currentVersion?.id || !FileManager.default.fileExists(atPath: file.path) {
+                fetched.drop()
+                try FileManager.default.createDirectory(at: fetched.directory, withIntermediateDirectories: true)
+                // Read only: outside the write's turn, as an upload's parts are.
+                try await outsideWriteTurn { try await download(source.id, to: file) { progress($0 / 2) } }
+                fetched.thumbnail = try? await thumbnail(source.id)
+                // Not where a newer version came down than the row says: its value isn't these bytes'.
+                fetched.version = opened[source.ref]?.node.currentVersion?.id == source.node.currentVersion?.id ? source.node.currentVersion?.id : nil
+            }
+            let thumbnail = fetched.thumbnail, current = fetched.version == source.node.currentVersion?.id
             try copyStillBound()
             return try await upload(fileURL: file, name: name ?? source.name, mime: source.metadata.mime, in: parentId, replacing: nil, thumbnail: thumbnail,
                                     signing: (metadata, version), attributes: source.metadata.attributes, copied: current ? ownPhoto(of: source) : nil) { progress(0.5 + $0 / 2) }

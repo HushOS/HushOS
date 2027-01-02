@@ -1,0 +1,78 @@
+{
+ "name": "Try",
+ "on": {
+  "push": {
+   "branches": [
+    "try/making-room-iphone-2"
+   ]
+  }
+ },
+ "permissions": {
+  "contents": "read"
+ },
+ "concurrency": {
+  "group": "try-${{ github.ref }}",
+  "cancel-in-progress": true
+ },
+ "jobs": {
+  "kit0": {
+   "name": "Phone, Mac 1",
+   "runs-on": "xcode-27",
+   "concurrency": {
+    "group": "try-mac-1"
+   },
+   "continue-on-error": true,
+   "timeout-minutes": 90,
+   "steps": [
+    {
+     "uses": "actions/checkout@v7",
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "The state to test",
+     "run": "git log -1 --format=%H && mv .try \"$RUNNER_TEMP/try\" && rm .github/workflows/try.yml && git -c user.name=try -c user.email=try@localhost commit -qam try"
+    },
+    {
+     "uses": "./.github/actions/ios-toolchain",
+     "id": "toolchain",
+     "with": {
+      "xcode-only": true
+     }
+    },
+    {
+     "name": "Fail without the project's Xcode",
+     "if": "steps.toolchain.outputs.ready != 'true'",
+     "run": "echo \"::error title=HushOSKit not tested::This runner lacks the Xcode apps/ios/project.yml names.\"\nexit 1\n"
+    },
+    {
+     "uses": "./.github/actions/ios-toolchain/core",
+     "with": {
+      "slice": "macos",
+      "keep": true
+     }
+    },
+    {
+     "name": "Fetch the Swift packages",
+     "working-directory": "apps/ios/Packages/HushOSKit",
+     "run": "for try in 1 2 3; do\n    swift package resolve && exit 0\n    echo \"Try $try failed.\"\n    sleep 10\ndone\necho \"::error title=HushOSKit not tested::The Swift packages couldn't be fetched in three tries.\"\nexit 1\n"
+    },
+    {
+     "name": "Run",
+     "run": "python3 \"$RUNNER_TEMP/try/run.py\" phone kit0"
+    },
+    {
+     "if": "always()",
+     "uses": "actions/upload-artifact@v7",
+     "with": {
+      "name": "kit0",
+      "path": "${{ runner.temp }}/out",
+      "retention-days": 2,
+      "if-no-files-found": "ignore"
+     }
+    }
+   ]
+  }
+ }
+}

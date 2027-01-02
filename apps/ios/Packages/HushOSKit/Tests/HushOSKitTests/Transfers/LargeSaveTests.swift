@@ -180,6 +180,14 @@ extension OnFakeDrive {
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["a.raw"])
     }
 
+    /* The app was stopped while a file was on its way from one drive into another. Fails if the readable file stays on the phone. */
+    @Test func aStartTakesWhatACopyOrAMoveLeft() throws {
+        for name in ["copy-1", "move-1"] { try FileManager.default.createDirectory(at: folder.appendingPathComponent(name), withIntermediateDirectories: true) }
+        defer { try? FileManager.default.removeItem(at: folder) }
+        TemporaryCopies.sweep(in: folder)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+
     /* Two extensions share a temporary folder's sweeps: one that starts leaves the part the other is sending, and takes what a killed one left. */
     @Test func aStartTakesOnlyOldPartsAway() throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

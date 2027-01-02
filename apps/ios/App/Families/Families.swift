@@ -879,6 +879,7 @@ extension DriveStore {
      */
     func attachFamilies() {
         listenedFamilies?.detach()
+        showRoomWaits()
         guard let families = FamilySync.shared(for: vault) else { return }
         listenedFamilies = families
         let vault = vault

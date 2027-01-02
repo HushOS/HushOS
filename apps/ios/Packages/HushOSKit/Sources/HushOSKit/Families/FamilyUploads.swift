@@ -93,6 +93,8 @@ public enum FamilyUploadStep: Sendable {
     case reseal
     /* No answer or a busy server: nothing changed. */
     case retry(Error)
+    /* The server makes room for it: looked at again when it says, `again`, without an end. */
+    case makingRoom(MakingRoom)
     case failed(Error)
     /* The session ended under it (UploadSetback.left): its record stays as it was. */
     case left
@@ -138,9 +140,10 @@ public struct FamilyUploads: Sendable {
      * reached (KeyChangeWait); `waiting` hears when the wait begins, for the row. An upload sealed
      * again after a refused completion checks its family first: the key change that refused it
      * came with a member list this process hasn't accepted yet. `goesOver` keeps the version a replacement that names none goes
-     * over on its record, before anything is sent (it throws when it can't).
+     * over on its record, before anything is sent (it throws when it can't). `again`: looked at before, and the server made room
+     * since, maybe for hours: the family is checked first too.
      */
-    public func seal(_ upload: inout FamilyUpload, in directory: URL, thumbnail: Data?, goesOver: @Sendable (String) async throws -> Void,
+    public func seal(_ upload: inout FamilyUpload, in directory: URL, thumbnail: Data?, again: Bool = false, goesOver: @Sendable (String) async throws -> Void,
                      waiting: @escaping @Sendable (Date) -> Void = { _ in }) async -> FamilyUploadStep {
         let began = KeyChangeWait.Began(upload.keyChangeSince)
         do {
@@ -149,7 +152,7 @@ public struct FamilyUploads: Sendable {
             var attempt = 0
             while true {
                 do {
-                    try await open(upload, recheck: upload.keyChangeSince != nil || attempt > 0)
+                    try await open(upload, recheck: again || upload.keyChangeSince != nil || attempt > 0)
                     break
                 } catch where KeyChangeWait.meets(error, waited: true) {
                     let start = began.value ?? now()
@@ -177,11 +180,15 @@ public struct FamilyUploads: Sendable {
                 waiting(date)
             }, now: now)
             let sealed = try await vault.sealUpload(fileURL: FamilyUpload.content(in: directory), name: upload.name, mime: upload.mime,
-                                                    in: upload.folderId, replacing: replacing, thumbnail: thumbnail, half: upload.half, into: directory, waiting: policy)
+                                                    in: upload.folderId, replacing: replacing, thumbnail: thumbnail, half: upload.half, into: directory, again: again, waiting: policy)
             upload.sealed = sealed
             upload.etags = [:]
             upload.keyChangeSince = nil
             return .send
+        } catch let full as MakingRoom {
+            // It got past the key change, if there was one.
+            upload.keyChangeSince = nil
+            return .makingRoom(full)
         } catch {
             if vault.isOver { return .left }
             // A wait for a connection keeps the key change's half hour where it was: a blip doesn't restart it.

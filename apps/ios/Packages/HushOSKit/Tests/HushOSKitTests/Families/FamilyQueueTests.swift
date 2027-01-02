@@ -552,6 +552,71 @@ extension OnFakeDrive {
         }
 
         /*
+         * The server has no room for a family's upload, and the next look finds some. Fails if the record counts that as a key change's
+         * wait, if each look uses up a key number, or if a number is used again where it may not fit any more: the folder's key
+         * changed, the family was let go of here, or the last ask got no answer and may have taken it.
+         */
+        @Test(arguments: ["nothing", "the key", "let go", "no answer"]) func aFamilysUploadWaitsForRoomWithOneKeyNumber(changed: String) async throws {
+            let family = try FamilyFixture()
+            let rotation = try FamilyRotation(family)
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            server.put(family.docs)
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            let directory = try queued(Data("letter".utf8)), uploads = queue(phone)
+            var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.docs.id,
+                                      name: "letter.txt", mime: "text/plain", replacingId: nil, replacingVersionId: nil)
+            let full: (Int, [String: Any]) = (503, ["code": "unavailable", "message": "HushOS is making room.", "data": ["retryInSeconds": 60]])
+            server.beginAnswers = [full, full]
+            for again in [false, true] {
+                guard case .makingRoom(let room) = await uploads.seal(&upload, in: directory, thumbnail: nil, again: again, goesOver: { _ in }) else { Issue.record("doesn't wait"); return }
+                #expect(room.wait == 60 && upload.sealed == nil && upload.keyChangeSince == nil && QueuedFile.isKept(in: directory))
+            }
+            let epochs = "/api/drive/workspaces/\(family.workspaceId)/epochs"
+            #expect(server.count(epochs, method: "POST") == 1)
+
+            switch changed {
+            case "the key":
+                server.serve(chain: [family.r1, family.r2, rotation.r3])
+                server.areaVersion = 2
+                server.areaGrant = (3, rosterDigest(statement: rotation.r3.statement), rotation.grant)
+                server.put(rotation.root, rotation.docsWalked)
+                server.epochsPast(9)
+            case "let go":
+                _ = await phone.vault.forgetWorkspaces([family.workspaceId])
+                await phone.sync.forgetSession(family.groupId)
+            case "no answer":
+                server.beginAnswers = [(500, ["message": "Busy."])]
+                guard case .retry = await uploads.seal(&upload, in: directory, thumbnail: nil, again: true, goesOver: { _ in }) else { Issue.record("not looked at again"); return }
+            default: break
+            }
+            guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil, again: true, goesOver: { _ in }) else { Issue.record("not sealed"); return }
+            #expect(server.count(epochs, method: "POST") == (changed == "nothing" ? 1 : 2))
+            let node = try #require(server.allBegins.last?.body["node"] as? [String: Any])
+            #expect(server.allBegins.count == 1 && (node["parentKeyEpoch"] as? NSNumber)?.uint64Value == (changed == "the key" ? 9 : family.docs.keyEpoch))
+        }
+
+        /* Removed from the family while the server made room. Fails if the file is offered to it all the same. */
+        @Test func nothingGoesIntoAFamilyLeftDuringTheWaitForRoom() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let directory = try queued(Data("letter".utf8)), uploads = queue(phone)
+            var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
+                                      name: "letter.txt", mime: "text/plain", replacingId: nil, replacingVersionId: nil)
+            server.beginAnswers = [(503, ["code": "unavailable", "message": "HushOS is making room.", "data": ["retryInSeconds": 60]])]
+            guard case .makingRoom = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("doesn't wait"); return }
+            server.notMember = true
+            let asked = server.count("/api/drive/uploads", method: "POST")
+            guard case .failed = await uploads.seal(&upload, in: directory, thumbnail: nil, again: true, goesOver: { _ in }) else { Issue.record("not failed"); return }
+            #expect(server.count("/api/drive/uploads", method: "POST") == asked)
+        }
+
+        /*
          * The list leaves the family out as a queued file is sealed for it, and as one already sent is finished. While the server
          * doesn't say this person isn't in it (it still serves the family, is busy, or refuses), the files stay: they wait or can be
          * retried, and go once the family is listed again (where it refuses, one already sent is the server's to complete, and not

@@ -718,6 +718,9 @@ final class DriveStore {
         var failed = false
         /* Queued and waiting for a network (or to be sealed); shown without a bar. */
         var waiting = false
+        /* It waits while the server makes room (MakingRoom). */
+        var makingRoom = false
+        var cancellable = false
         /* A background transfer, which the panel can cancel, or dismiss once it failed. */
         var queuedId: UUID? = nil
         /* Why it failed, in the server's words where it refused. */
@@ -754,13 +757,22 @@ final class DriveStore {
 
     func progress(_ id: UUID, _ fraction: Double, name: String? = nil) {
         guard let index = transfers.firstIndex(where: { $0.id == id }) else { return }
+        // Its bytes move again: no wait to cancel any more. One heard late takes nothing for long, each pause says so anew.
+        if fraction > transfers[index].fraction, transfers[index].makingRoom { sayMakingRoom(id, false) }
         transfers[index].fraction = fraction
         if let name { transfers[index].name = name }
     }
 
     func finish(_ id: UUID, failed: Bool = false, message: String? = nil) {
+        roomWaits[id] = nil
+        let dropped = givenUp.remove(id) != nil
+        if failed, dropped {
+            transfers.removeAll { $0.id == id }
+            return
+        }
         guard let index = transfers.firstIndex(where: { $0.id == id }) else { return }
         transfers[index].done = true
+        (transfers[index].makingRoom, transfers[index].cancellable) = (false, false)
         transfers[index].failed = failed
         if failed {
             transfers[index].message = message ?? TransferWords.repeated
@@ -777,6 +789,51 @@ final class DriveStore {
 
     /* Takes a row off the panel: a failure dismissed, or a kept copy that only failed for being offline. */
     func dismiss(_ id: UUID) { removeRows { $0.id == id } }
+
+    /* What ends the wait of a row that waits for room: Cancel, and then nothing more is said of it. */
+    private var roomWaits: [UUID: RoomPause] = [:]
+    private var givenUp: Set<UUID> = []
+
+    /* Who waits for `ticket` while the server makes room for it. A copy `of` something shared goes by the shares as they are after each pause. */
+    private func room(for ticket: UUID, of item: Opened? = nil) -> RoomWait {
+        let pause = RoomPause()
+        roomWaits[ticket] = pause
+        let drive = item?.node.workspaceId.lowercased()
+        return RoomWait(pause, looking: {
+            if await self.mounts.contains(where: { $0.share.workspaceId.lowercased() == drive }) { await self.refreshMounts() }
+        }, making: { waits in Task { @MainActor in self.sayMakingRoom(ticket, waits) } })
+    }
+
+    private func sayMakingRoom(_ ticket: UUID, _ waits: Bool) {
+        guard let index = transfers.firstIndex(where: { $0.id == ticket }), !transfers[index].done else { return }
+        (transfers[index].waiting, transfers[index].makingRoom, transfers[index].cancellable) = (waits, waits, waits && roomWaits[ticket] != nil)
+    }
+
+    /* Cancel, on a row that waits for room. */
+    func stopWaiting(_ ticket: UUID) {
+        guard let pause = roomWaits[ticket] else { return }
+        givenUp.insert(ticket)
+        pause.end()
+    }
+
+    /* A save in a tool or an editor that waits for room: its own screen only says Saving, and Stop or Close is there. */
+    func sayRoom(for name: String, _ waits: Bool) {
+        if waits {
+            let ticket = begin(.upload, name)
+            sayMakingRoom(ticket, true)
+        } else if let index = transfers.firstIndex(where: { $0.makingRoom && $0.name == name && roomWaits[$0.id] == nil }) {
+            transfers.remove(at: index)
+        }
+    }
+
+    /* Hears of them from the session's vault; of one that was replaced only that a wait is over, for its row to go. */
+    func showRoomWaits() {
+        Task { [weak self, vault] in
+            await vault.showRoomWaits { [weak self, weak vault] name, waits in
+                Task { @MainActor [weak self] in if let self, !waits || self.vault === vault { self.sayRoom(for: name, waits) } }
+            }
+        }
+    }
 
     /* A row that is getting ready (no bar yet): "Waiting". */
     func markWaiting(_ id: UUID) {
@@ -936,6 +993,8 @@ final class DriveStore {
             }
         }
         if let video {
+            // The two halves are one: who gives up either gives up both.
+            if !ok, givenUp.remove(video.ticket) != nil { givenUp.insert(ticket) }
             if !ok {
                 transfers.removeAll { $0.id == video.ticket }
             } else {
@@ -963,7 +1022,7 @@ final class DriveStore {
         let held = if let drive = upload.workspaceId { await vault.item(NodeRef(workspaceId: drive, nodeId: upload.folder)) } else { await vault.item(upload.folder) }
         if held == nil { await refreshMounts() }
         try await vault.uploadKept(upload.url, name: upload.name, mime: upload.mime, in: upload.folder, of: upload.workspaceId, over: upload.replaced, thumbnail: thumbnail,
-                                   half: upload.half, progress: { fraction in Task { @MainActor in self.progress(ticket, fraction) } }, ready: ready)
+                                   half: upload.half, room: room(for: ticket), progress: { fraction in Task { @MainActor in self.progress(ticket, fraction) } }, ready: ready)
     }
 
     /* An upload's end, on its row: its file goes, or stays for Retry. A video that can never be sent only counts, its picture being there. */
@@ -975,6 +1034,10 @@ final class DriveStore {
             transfers.removeAll { $0.id == ticket }
             SharedUpload.drop(upload.url)
             return BackgroundTransfers.shared.leftVideo(of: account)
+        }
+        if !ok, givenUp.remove(ticket) != nil {
+            transfers.removeAll { $0.id == ticket }
+            return upload.copies.forEach(SharedUpload.drop)
         }
         finish(ticket, failed: !ok, message: why)
         if ok {
@@ -2728,12 +2791,12 @@ final class DriveStore {
                 let ticket = begin(.copy, item.name)
                 var why: String?
                 if !across {
-                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copy(item.id, to: folder, name: naming?.value[index]) }
+                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copy(item.id, to: folder, name: naming?.value[index], room: room(for: ticket)) }
                     finish(ticket, failed: !ok, message: why)
                 } else if cut {
                     // Between one's own files and a family folder: uploaded under the destination's keys, the server deleting the
                     // original as it lands (`Vault.relocate`). Into or out of someone's share the server moves nothing across drives.
-                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.relocate(item.id, to: folder) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
+                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.relocate(item.id, to: folder, room: room(for: ticket)) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
                     finish(ticket, failed: !ok, message: why)
                     if ok {
                         recents.removeAll { $0.id == item.id }
@@ -2748,7 +2811,7 @@ final class DriveStore {
                 } else {
                     // Signed by what the original verified as: someone's share is vouched for only from a checked contact, a family
                     // folder's file only as its member list judges it.
-                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copyAcross(item.id, to: folder, name: naming?.value[index]) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
+                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copyAcross(item.id, to: folder, name: naming?.value[index], room: room(for: ticket, of: item)) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
                     finish(ticket, failed: !ok, message: why)
                 }
             }
@@ -3580,7 +3643,7 @@ final class DriveStore {
                 across = true
                 let ticket = begin(.copy, item.name)
                 var why: String?
-                let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.relocate(item.id, to: folder) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
+                let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.relocate(item.id, to: folder, room: room(for: ticket)) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
                 finish(ticket, failed: !ok, message: why)
                 if ok {
                     moved.append(item)
@@ -3628,7 +3691,7 @@ final class DriveStore {
         var why: String?
         let ok = await perform(in: root, failed: { why = $0 }) {
             // Signed by what it verified as: a checked contact's own work stays clean, anything else is re-sealed.
-            _ = try await vault.copyAcross(item.id, to: root, name: name) { fraction in Task { @MainActor in self.progress(ticket, fraction) } }
+            _ = try await vault.copyAcross(item.id, to: root, name: name, room: room(for: ticket, of: item)) { fraction in Task { @MainActor in self.progress(ticket, fraction) } }
         }
         finish(ticket, failed: !ok, message: why)
     }
@@ -3664,7 +3727,7 @@ final class DriveStore {
         try await link.download(item, to: file) { fraction in Task { @MainActor in self.progress(ticket, fraction / 2) } }
         let thumbnail = try? await link.thumbnail(item)
         _ = try await vault.upload(fileURL: file, name: name, mime: item.metadata.mime, in: parent, replacing: nil, thumbnail: thumbnail,
-                                   signing: (.savedFromLink, .savedFromLink), attributes: item.metadata.attributes) { fraction in
+                                   signing: (.savedFromLink, .savedFromLink), attributes: item.metadata.attributes, room: room(for: ticket)) { fraction in
             Task { @MainActor in self.progress(ticket, 0.5 + fraction / 2) }
         }
     }

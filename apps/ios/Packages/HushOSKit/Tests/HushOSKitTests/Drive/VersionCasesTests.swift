@@ -14,6 +14,18 @@ import Testing
         return try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: object))
     }
 
+    /* Fails if something else is taken for the wait for room, or waited out for another time; or if somebody else's 503, with no code and words of HushOS's, is. */
+    @Test func theWaitForRoomIsReadAsTheOthersReadIt() throws {
+        let rows = try Self.cases("makingRoom")
+        #expect(!rows.isEmpty)
+        for row in rows {
+            let status = try #require(row["status"] as? Int), data = try #require(row["data"])
+            let waits = MakingRoom(status: status, body: ["code": "unavailable", "message": "HushOS is making room.", "data": data])
+            #expect(waits.map { $0.wait * 1000 } == (row["waitsMs"] as? NSNumber)?.doubleValue, "\(row)")
+            #expect(MakingRoom(status: status, body: ["data": data]) == nil)
+        }
+    }
+
     @Test func theStoragePageAddsUpAsTheOthersDo() throws {
         let rows = try Self.cases("storage")
         #expect(!rows.isEmpty)
