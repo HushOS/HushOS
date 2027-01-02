@@ -21,6 +21,8 @@ import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.LocalInfoShown
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.TagDot
+import com.hushos.app.ui.sharing.AskedAgain
+import com.hushos.app.ui.sharing.AskingAgain
 import com.hushos.app.ui.sharing.LossLine
 import com.hushos.app.ui.sharing.UnverifiedMark
 import com.hushos.app.ui.sharing.WhoCanOpen
@@ -274,34 +276,39 @@ internal fun Modifier.longPress(action: (() -> Unit)?): Modifier =
 
 internal fun unreadableLine(node: NodeView, told: Boolean): String? = if (told && node.frozen) "Doesn’t open" else null
 
+/* The question after one whose answer the server refused, for the files that came in meanwhile: about `row`, as it is now. */
+class UnreadAgain(val row: NodeView, val again: AskedAgain)
+
+@Composable
+fun DeleteUnreadQuestion(model: DriveViewModel, node: NodeView, asking: AskingAgain<UnreadAgain>, dismiss: () -> Unit, again: AskedAgain? = null) {
+    val loss = rememberLoss(node.id, again) { model.addLinks.lossWith(node) }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Delete this item forever?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+                Text("It and everything in it are deleted. This can’t be undone.")
+                LossLine(loss)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = loss.known, onClick = { val told = loss.told; dismiss(); model.deleteUnreadForever(node, told, asking) }) {
+                Text("Delete forever", color = if (loss.known) Alpine.colors.danger else Alpine.colors.inkMuted)
+            }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+    )
+}
+
 /*
  * An unreadable row's sheet: what it is called here, and what may be done with it. One a key change went by may be tried again, and,
  * once a look on this phone found that nothing opens it, deleted for good from here.
  */
 @Composable
-fun UnreadableActions(model: DriveViewModel, node: NodeView, dismiss: () -> Unit) {
+fun UnreadableActions(model: DriveViewModel, node: NodeView, asking: AskingAgain<UnreadAgain>, dismiss: () -> Unit) {
     var deleting by rememberSaveable { mutableStateOf(false) }
     val told = model.mayPutRight(node)
-    if (deleting) {
-        val loss = rememberLoss(node.id) { model.addLinks.lossWith(node) }
-        AlertDialog(
-            onDismissRequest = dismiss,
-            title = { Text("Delete this item forever?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                    Text("It and everything in it are deleted. This can’t be undone.")
-                    LossLine(loss, "its links")
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = loss.known, onClick = { model.deleteUnreadForever(node); dismiss() }) {
-                    Text("Delete forever", color = if (loss.known) Alpine.colors.danger else Alpine.colors.inkMuted)
-                }
-            },
-            dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
-        )
-        return
-    }
+    if (deleting) return DeleteUnreadQuestion(model, node, asking, dismiss)
     Sheet(onDismissRequest = dismiss) {
         Column(Modifier.padding(bottom = AlpineSpace.S4)) {
             UnreadableRow(node, told)

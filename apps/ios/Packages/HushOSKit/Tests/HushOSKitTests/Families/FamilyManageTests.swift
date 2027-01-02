@@ -99,6 +99,42 @@ extension OnFakeDrive {
         }
 
         /*
+         * A folder's deletion gets no answer, and is sent again by the next process; more files came in to it by then. Fails if it
+         * doesn't carry what was said as it was asked, each time, if the refused one is kept or said to have gone, or if the folder
+         * isn't there again, open, as the server has it.
+         */
+        @Test func aKeptDeletionCarriesWhatWasSaidAndRefusedLeavesTheFolder() async throws {
+            let m = try await Self.managed()
+            defer { m.phone.done() }
+            let told = WaitingTold(linkId: "5f0c0b1e-0000-4000-8000-000000000001", files: 3, until: "2026-12-30T10:11:12.123456Z")
+            m.server.lock.withLock { m.server.manage.deletionAnswers = Array(repeating: Self.noAnswer, count: 3) }
+            guard case .pending = try await Self.quickly({ try await m.phone.sync.deleteFolder(m.summary, workspaceId: m.family.workspaceId, waiting: [told]) }) else {
+                Issue.record("lost answers weren't pending"); return
+            }
+            let before = m.server.deletions.count
+            let refusal: [String: Any] = ["code": "files-waiting", "message": "More files came in.",
+                                          "data": ["waiting": [["linkId": told.linkId, "files": 5, "until": "2026-12-30T10:11:12.123457Z"]]]]
+            m.server.lock.withLock { m.server.manage.deletionAnswers = [answering(409, refusal)] }
+            let next = try await m.family.phone(m.server, records: m.phone.records, guards: m.phone.guards)
+            guard case .accepted = await next.sync.sync(m.summary) else { Issue.record("not accepted after the relaunch"); return }
+            _ = try await Self.quickly { try await next.sync.resumeOutbox(m.family.groupId) }
+            #expect(try await next.sync.keptEnds().map(\.end) == [.refused("A family folder wasn’t deleted: more files came in.")])
+            #expect(m.server.deletions.count == before + 1)
+            for sent in m.server.deletions {
+                let body = try #require(try JSONSerialization.jsonObject(with: sent.body) as? [String: Any])
+                let waiting = try #require(body["waiting"] as? [[String: Any]])
+                #expect(waiting.count == 1 && waiting.first?["linkId"] as? String == told.linkId && waiting.first?["files"] as? Int == 3
+                    && waiting.first?["until"] as? String == told.until)
+            }
+            #expect(try m.kept.isEmpty)
+            guard case .accepted(let view) = await next.sync.sync(m.summary) else { Issue.record("not accepted"); return }
+            #expect(view.areas.contains { $0.workspaceId.lowercased() == m.family.workspaceId.lowercased() }, "the folder is gone from this phone")
+            #expect(try await !next.vault.children(of: m.family.rootId).isEmpty, "the folder no longer opens")
+            // Deleted by hand then, with nothing kept in its way.
+            #expect(try await Self.quickly { try await next.sync.deleteFolder(m.summary, workspaceId: m.family.workspaceId) } == .landed)
+        }
+
+        /*
          * Let them in lands: one call, the chain one longer, nothing left kept, Grace no longer
          * waiting and pinned first-seen (never verified), every call sent as this app (ios/), and a
          * fresh sync accepts the new member list. Fails if a landed call is kept or sent twice.

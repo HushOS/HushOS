@@ -1,6 +1,6 @@
 import type { HistoryPage } from '@hushos/drive/api';
 import type { DriveClient, DriveNode } from '@hushos/drive/client';
-import { PENDING, type IntegrityIssue } from '@hushos/drive/trust';
+import type { IntegrityIssue } from '@hushos/drive/trust';
 import {
     useInfiniteQuery,
     useQueries,
@@ -71,7 +71,13 @@ import {
     versionWriter,
     type SignerNames,
 } from '@/lib/trust/integrity-lines';
-import { isLookedAt, versionIssues, versionVerdict, type VersionRow } from '@/lib/trust/looked-at';
+import {
+    fileAsOf as asOf,
+    isLookedAt,
+    versionIssues,
+    versionVerdict,
+    type VersionRow,
+} from '@/lib/trust/looked-at';
 import { useLook } from '@/lib/trust/use-looked-at';
 
 /*
@@ -101,37 +107,6 @@ const checkedRow = (version: Version, check: ReturnType<Checks['get']>): Version
 
 const cameAt = (version: Pick<Version, 'readyAt' | 'createdAt'>) =>
     version.readyAt ?? version.createdAt;
-/*
- * The file as of one version, for the viewer and a download: its bytes, and its own check, never the one of the row
- * in the folder. Not checked yet until that is in.
- */
-function asOf(node: DriveNode, version: Version, check: ReturnType<Checks['get']>): DriveNode {
-    const { integrity } = node;
-    return {
-        ...node,
-        // The one that opened it, which a key change since the row was listed left behind.
-        keyEpoch: version.keyEpoch,
-        currentVersion: version,
-        content: version.content,
-        integrity: !integrity
-            ? null
-            : integrity === PENDING || !check
-              ? PENDING
-              : {
-                    metadata: integrity.metadata,
-                    version: check.integrity,
-                    rekeyed: {
-                        metadata: integrity.rekeyed?.metadata ?? null,
-                        version: check.rekeyed,
-                    },
-                    waits: {
-                        metadata: integrity.waits?.metadata ?? null,
-                        version: check.waits ? 'unasked' : null,
-                    },
-                    trust: Math.min(integrity.trust ?? 0, check.trust ?? 0),
-                },
-    };
-}
 const sizeOf = ({ content }: Pick<Version, 'content'>) =>
     content ? formatBytes(content.plaintextSize) : 'Size unknown';
 

@@ -244,6 +244,62 @@ public final class CopyUse: Sendable {
     deinit { letGo() }
 }
 
+/*
+ * The copy a page shows, held outside the page: whoever takes the page away ends it (`end`). One that still comes down then is refused
+ * and goes.
+ */
+@MainActor
+public final class PageCopy {
+    private var use: CopyUse?
+    private var over = false
+    nonisolated public init() {}
+
+    /* In place of the one before. False once the page was taken away. */
+    public func show(_ copy: CopyUse) -> Bool {
+        closed()
+        guard !over else {
+            copy.letGo()
+            return false
+        }
+        use = copy
+        return true
+    }
+
+    /* The file was closed; the page stays. */
+    public func closed() {
+        use?.letGo()
+        use = nil
+    }
+
+    public func end() {
+        over = true
+        closed()
+    }
+}
+
+/* One `PageCopy` for each page that lies on the one before: a link's, and a folder's in it. */
+@MainActor
+public final class PageCopies {
+    private var pages: [PageCopy] = []
+    private var over = false
+    nonisolated public init() {}
+
+    /* Of the page `level` folders in. Another one once that page was taken away, for the next at its place. */
+    public func page(_ level: Int) -> PageCopy {
+        while pages.count <= level {
+            pages.append(PageCopy())
+            if over { pages.last?.end() }
+        }
+        return pages[level]
+    }
+
+    /* The pages from `level` on were taken away; with the first, all of them for good. */
+    public func end(from level: Int) {
+        while pages.count > level { pages.removeLast().end() }
+        if level == 0 { over = true }
+    }
+}
+
 extension TemporaryCopies {
     /*
      * A use of the copy of this version under this name (`openedFolder`, `linkFolder`), taken before it is looked for: of the one there is, also while

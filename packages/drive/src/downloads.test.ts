@@ -163,8 +163,8 @@ function harness(options: {
                 } as CryptoResults[K];
             }
             case 'driveDownloadChunk': {
-                const { reader, index, url } = input as CryptoRequests['driveDownloadChunk'];
-                expect(url).toMatch(/^https:\/\/store\//);
+                const { reader, index, ...address } = input as CryptoRequests['driveDownloadChunk'];
+                expect('url' in address && address.url).toMatch(/^https:\/\/store\//);
                 const objectId = readers.get(reader);
                 if (!objectId) throw new Error('This download is no longer open. Start it again.');
                 const key = `${objectId}:${index}`;

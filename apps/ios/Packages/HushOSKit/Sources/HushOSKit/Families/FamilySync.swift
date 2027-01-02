@@ -355,6 +355,19 @@ public actor FamilySync: FamilyJudge {
         Set(try await api.spaces().filter { $0.space.kind == "group" && $0.space.groupId?.lowercased() == groupId.lowercased() }
             .flatMap(\.areas).map { $0.workspaceId.lowercased() })
     }
+
+    /* The folders that stay when this account goes: of every family somebody else is in too. None on a server without families. */
+    public func sharedFolderWorkspaces() async throws -> Set<String> {
+        let spaces: [SpaceList.Entry]
+        do { spaces = try await api.spaces() } catch let error as GroupsAPIError where error.status == 501 { return [] }
+        var out: Set<String> = []
+        for (groupId, entries) in Dictionary(grouping: spaces.filter { $0.space.kind == "group" }, by: { $0.space.groupId?.lowercased() }) {
+            guard let groupId, try await api.group(groupId).members.filter({ $0.state == "active" }).count > 1 else { continue }
+            out.formUnion(entries.flatMap(\.areas).map { $0.workspaceId.lowercased() })
+        }
+        return out
+    }
+
     /* Chain calls this sync saw land: each makes a pass's folder listing from before it stale. */
     var landings: UInt64 = 0
     /* By run: the folder's change number when only a newer version of the app could finish it (`leftForUpdate`). */

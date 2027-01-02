@@ -2257,7 +2257,7 @@ extension Vault: SaveRunWriter {
                 } catch is TrashBatch.Unsupported {
                     for id in waiting { fates[id] = .unchecked }
                     break
-                } catch is TrashBatch.FilesWaiting {
+                } catch is FilesWaiting {
                     // More than this run made is in it: in the Trash for good too.
                     for id in waiting { fates[id] = .changed }
                     break

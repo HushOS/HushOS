@@ -390,7 +390,7 @@ await add('in a later format', async ({ root, make, version }) => {
     const inside = await make('inside', folder, { envelope: garbage('in a later folder') });
     const file = await make('file', root);
     const newer = await version(file, 'newer', { envelope: garbage('a later suite', 84) });
-    newer.contentSuite = 4;
+    newer.contentSuite = 5;
     return [
         [item, wait('format')],
         [inside, wait('format')],
@@ -670,6 +670,20 @@ await add('two items, each judged by itself', async ({ root, make, rename }) => 
         [a, rekey()],
         [b, frozen],
     ];
+});
+
+/* A file whose stored pieces are checked has a longer record, with a hash of its thumbnail. */
+await add('versions in suite 4: one opens, one is noise', async ({ root, make, version }) => {
+    const item = await make('item', root);
+    await version(item, 'sound', { suite: 4 });
+    const noise = await version(item, 'noise', { suite: 4, envelope: garbage('a record', 120) });
+    return [[item, rekey({ carried: [noise.id] })]];
+});
+await add('a version said to be in suite 4, with the record of suite 3', async (drive) => {
+    const item = await drive.make('item', drive.root);
+    const said = await drive.version(item, 'said');
+    said.contentSuite = 4;
+    return [[item, rekey({ carried: [said.id] })]];
 });
 
 await writeFile(

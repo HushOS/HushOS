@@ -111,7 +111,7 @@ export async function buildEvidencePacket(
         } else if (size > PACKET_FILE_MAX_BYTES) {
             hashed.push({ ...base, omitted: `larger than ${PACKET_FILE_MAX_BYTES} bytes` });
         } else {
-            const reader = openReader(file.node);
+            const reader = openReader(file.node, false, true);
             try {
                 const { bytes } = await readAll(reader, PACKET_FILE_MAX_BYTES);
                 hashed.push({

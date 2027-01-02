@@ -2,6 +2,7 @@ package com.hushos.app.data.account
 
 import android.content.Context
 import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.asJson
 import com.hushos.app.data.drive.busy
 import com.hushos.app.data.drive.CLIENT_HEADER
 import com.hushos.app.data.drive.NotAuthenticated
@@ -37,8 +38,8 @@ data class SessionUser(val id: String, val name: String, val email: String, val 
 }
 
 /* `status` is the HTTP status when the server refused, 0 otherwise: 409 on settings means another device saved first. */
-/* `silent`: no words of the server's, so from something in front of it. */
-open class AuthFailure(message: String, val status: Int = 0, val silent: Boolean = false) : Exception(message)
+/* `silent`: no words of the server's, so from something in front of it. `code` and `data`: what its refusal says beside its words (`FilesWaiting`). */
+open class AuthFailure(message: String, val status: Int = 0, val silent: Boolean = false, val code: String? = null, val data: JSONObject? = null) : Exception(message)
 
 /* An answer other than 200 to the session check: not about the session (see sessionCheck), handled as being offline. */
 class SessionUnavailable(val status: Int) : java.io.IOException("HushOS answered $status while checking the session.")
@@ -1145,7 +1146,8 @@ object Auth {
         // A server error without the step's code (a 503 from something in the way): the change may have gone through.
         if (whole && read is com.hushos.core.StepReply.Lost && reply.status >= 500) throw LostReply(lost)
         if (reply.status == 401) throw NotAuthenticated()
-        throw AuthFailure(Problems.signIn(reply.status, reply.body.optString("message")), reply.status, silent = reply.body.opt("message") !is String)
+        throw AuthFailure(Problems.signIn(reply.status, reply.body.optString("message")), reply.status, silent = reply.body.opt("message") !is String,
+            code = reply.body.opt("code") as? String, data = reply.body.optJSONObject("data"))
     }
 
     /* Thrown as the step's own refusal: when the server named one of its codes. The address's own 429 and anything else stay the route's error. */
@@ -1531,10 +1533,14 @@ object Auth {
         return deviceRemember(userId, accountKey, sealed.keyVersion, sealed.credentialVersion, UUID.randomUUID().toString())
     }
 
-    /* Proves the password once more, then the server removes the account; every local trace goes with it. */
-    fun deleteAccount(context: Context, password: String, twoStep: StepAnswer? = null) {
+    /*
+     * Proves the password once more, then the server removes the account; every local trace goes with it. `waiting`: what they were
+     * told waits in the folders that go with it, sent through links; with more there the server refuses. `endLinks`: turn those
+     * links off first, so that nothing more comes in; only once they were asked again.
+     */
+    fun deleteAccount(context: Context, password: String, twoStep: StepAnswer? = null, waiting: List<com.hushos.core.WaitingTold> = emptyList(), endLinks: Boolean = false) {
         val session = sessionOf(context)
-        deleteAccountAt(session, password, twoStep)
+        deleteAccountAt(session, password, twoStep, waiting, endLinks)
         // What is cleared is the deleted account's. A sign-in by someone else while this waited is left alone; but the
         // session may already be gone (the feed's poll can hear the server's 401 first), and then the deleted account's
         // key and files still go, when this phone's data is theirs (as a removal's are, mayForgetRemoved).
@@ -1551,11 +1557,11 @@ object Auth {
     }
 
     /* Under the session named, in its turn: the server's part of deleting the account. */
-    internal fun deleteAccountAt(session: Shared.Session, password: String, twoStep: StepAnswer?) = passwordTurn {
+    internal fun deleteAccountAt(session: Shared.Session, password: String, twoStep: StepAnswer?, waiting: List<com.hushos.core.WaitingTold> = emptyList(), endLinks: Boolean = false) = passwordTurn {
         val opened = TypedPassword.open(password, session, { AuthFailure("The password is not right.") }) { _, request ->
             callAt(session, "/api/auth/delete/start", JSONObject().put("startLoginRequest", request))
         }
-        callAt(session, "/api/auth/delete/finish", opened.proof()
+        callAt(session, "/api/auth/delete/finish", opened.proof().put("waiting", waiting.asJson()).apply { if (endLinks) put("endLinks", true) }
             .apply { twoStep?.let { put("twoStep", it.json()) } }, whole = true, lost = StepWords.LOST_DELETED).let { done(it, StepWords.LOST_DELETED) }
     }
 

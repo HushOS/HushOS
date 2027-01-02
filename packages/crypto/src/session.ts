@@ -204,10 +204,7 @@ import {
     contentLength,
     fileBytesOf,
     chunkDigest,
-    chunkRange,
     ciphertextSize,
-    decryptChunk,
-    decryptThumbnail,
     encryptChunk,
     encryptThumbnail,
     generateContentNonce,
@@ -220,9 +217,9 @@ import {
     SENT_LINK_ATTRIBUTE,
     SENT_NAME_ATTRIBUTE,
     THUMBNAIL_MAX_BYTES,
-    thumbnailRange,
     trailerLength,
     wrapNodeKey,
+    SIGNED_CONTENT_SUITE,
     type NodeMetadata,
     sealDocument,
     openDocument,
@@ -259,6 +256,19 @@ import {
 import { isKeyChange, namedVersion } from './drive/record-signature';
 import { recordOfRow, type SignedRecord, type TrustedWriter } from './drive/signed-records';
 import { READ_HEARTBEAT_MS, readRange, slots } from './drive/store-read';
+import type { CheckedHashes } from './drive/content-root';
+import { ChangedChunkError } from './drive/content-v4';
+import {
+    chunksOf,
+    createHashMaker,
+    createMadeLists,
+    hashesOf,
+    openChunk,
+    openThumbnail,
+    type HashMaker,
+    type StoredContent,
+} from './drive/stored-content';
+import { placeOf, type FileAddress } from './drive/stored-pieces';
 import { client, ready } from '@serenity-kit/opaque';
 import { encryptKey, decryptKey } from './primitives/aead';
 import { deriveStashKey, openStash, sealStash } from './account/stash';
@@ -1035,11 +1045,10 @@ type BaseRequests = {
         nodeId: string;
         version: DriveVersionEnvelope;
         contentNonce: string;
-        /* Where it is, or the bytes as they came from there before. */
-        url: string | Uint8Array;
         /* The bytes as they came are handed back too, still sealed, for this device to keep. */
         keep?: true;
-    };
+        /* Where it is, or the bytes as they came from there before. */
+    } & (FileAddress | { url: Uint8Array });
     /* The sizes sealed in versions of one open node, for a versions list. */
     driveOpenVersions: { workspaceId: string; nodeId: string; versions: DriveVersionEnvelope[] };
     /* Encrypts one chunk and keeps the ciphertext here until it is sent or dropped. */
@@ -1078,8 +1087,14 @@ type BaseRequests = {
         nodeId: string;
         version: DriveVersionEnvelope;
         contentNonce: string;
+        /* Of a file in suite 4: the list the server has of its stored chunks (content-root.ts). */
+        hashes?: string;
     };
-    driveDownloadChunk: { reader: string; url: string; index: number };
+    /*
+     * `hash`: the chunk is read for the list alone, which a server that has none leaves to be made of the whole file.
+     * Nothing of it is opened, and nothing is read until every chunk was asked for so.
+     */
+    driveDownloadChunk: { reader: string; index: number; hash?: true } & FileAddress;
     driveDownloadClose: { reader: string };
     /*
      * A file sent through a link that lets people add files, held here since driveSentOpen, as a new
@@ -1234,6 +1249,8 @@ export type DriveSignedVersion = {
     objectId: string;
     contentSuite: number;
     contentKeyEnvelope: string;
+    /* As on DriveVersionEnvelope. */
+    contentRoot?: string | null;
     signer: string | null;
     signature: string | null;
     rekey?: ServedRekey | null;
@@ -1275,6 +1292,8 @@ export type DriveVersionEnvelope = {
     objectId: string;
     contentKeyEnvelope: string;
     contentSuite: number;
+    /* Suite 4 only: what its writer signed of the stored bytes (content-root.ts), as the row has it. */
+    contentRoot?: string | null;
     /* Suite 1 only; null under suite 2, where the envelope carries it. */
     plaintextSize: number | null;
     /* A key change carried it as it was: it doesn't open, whatever key the file has since. */
@@ -1568,7 +1587,8 @@ type BaseResults = {
     driveThumbnailFetch: { plaintext: Uint8Array; sealed?: Uint8Array };
     /* `keyEpoch`: of the key they were opened with, which their check goes by. */
     driveOpenVersions: { versions: DriveOpenedVersion[]; keyEpoch: number };
-    driveDownloadOpen: { chunkCount: number } & DriveContentInfo;
+    /* `listed`: its chunks can be read. Not in suite 4 without the list its writer signed. */
+    driveDownloadOpen: { chunkCount: number; listed: boolean } & DriveContentInfo;
     driveDownloadChunk: DownloadChunkResult;
     driveDownloadClose: { closed: boolean };
     driveExportKeys: {
@@ -1595,7 +1615,10 @@ export type DownloadChunkResult =
           status: number;
           retryable: boolean;
           message: string;
-          /* A sent file's last chunk came and doesn't open (driveSentRead): the file is damaged. */
+          /*
+           * It came and isn't the file's: a sent file's last chunk that doesn't open (driveSentRead), or in suite 4
+           * one that isn't the chunk its writer signed for.
+           */
           damaged?: true;
       };
 export type DownloadChunkProgress = {
@@ -1670,9 +1693,13 @@ const metadataToJudge = (statement: MetadataStatement, envelope: string) => ({
     statements: async () => metadataStatements(statement, decode(envelope)),
     signed: () => recordOfRow('metadata', statement, decode(envelope)),
 });
-const versionToJudge = (statement: VersionStatement, envelope: string) => ({
+const versionToJudge = (
+    statement: VersionStatement,
+    envelope: string,
+    contentRoot: string | null | undefined,
+) => ({
     statements: async () => versionStatements(statement, decode(envelope)),
-    signed: () => recordOfRow('version', statement, decode(envelope)),
+    signed: () => recordOfRow('version', statement, decode(envelope), contentRoot),
 });
 
 /* An item's key envelope as a row has it (DriveNodeEnvelopes). */
@@ -1894,8 +1921,18 @@ export function createCryptoSession() {
         envelope: Uint8Array,
         form?: SignatureForm,
     ) => ownSignatures.sign(recordSigner(), recordOfRow('metadata', statement, envelope), form);
-    const signVersion = (statement: VersionStatement, envelope: Uint8Array, form?: SignatureForm) =>
-        ownSignatures.sign(recordSigner(), recordOfRow('version', statement, envelope), form);
+    /* `contentRoot`: of a file in suite 4, whatever it is put down as anew; null for one stored here now. */
+    const signVersion = (
+        statement: VersionStatement,
+        envelope: Uint8Array,
+        contentRoot: string | null | undefined,
+        form?: SignatureForm,
+    ) =>
+        ownSignatures.sign(
+            recordSigner(),
+            recordOfRow('version', statement, envelope, contentRoot),
+            form,
+        );
     /*
      * The keys a check accepts: the caller's, and this account's own (its
      * current key, and its earlier ones as retired), proven when the identity
@@ -2377,17 +2414,14 @@ export function createCryptoSession() {
     }
     const photoOwner = () =>
         accountKey && unlockedUserId ? { userId: unlockedUserId, accountKey } : null;
-    type Download = {
-        workspaceId: string;
-        /* The object the reader opened, which every chunk's decryption is bound to. */
-        objectId: string;
-        suite: number;
-        contentKey: Uint8Array<ArrayBuffer>;
-        contentNonce: Uint8Array<ArrayBuffer>;
-        plaintextSize: number;
-        /* The trailer's length: the last chunk's range runs on through it (see chunkRange). */
-        thumbnailBytes: number;
+    /* The object the reader opened, which every chunk's decryption is bound to, and its version's record. */
+    type Download = StoredContent & {
         chunkCount: number;
+        /*
+         * Suite 4's list, once it is there and held to the root its row had as it was opened: no chunk opens without.
+         * `making`: of a file whose server has none.
+         */
+        list: { root: string; held: CheckedHashes | null; making: HashMaker | null } | null;
         /* Aborted when the reader closes: its reads from the store, out or waiting for a slot. */
         closed: AbortController;
         /* Its reads from the store, so many at a time (CHUNKS_OUT). */
@@ -2400,6 +2434,7 @@ export function createCryptoSession() {
     };
     /* By reader, never by object: two readers of one object hold a key each. */
     const downloads = new Map<string, Download>();
+    const madeLists = createMadeLists();
 
     function closeDownload(reader: string) {
         const download = downloads.get(reader);
@@ -2600,54 +2635,59 @@ export function createCryptoSession() {
         input: CryptoRequests['driveDownloadChunk'],
         hooks: SessionHooks,
     ): Promise<{ answer: Promise<DownloadChunkResult> }> {
-        const { reader, url, index } = input;
+        const { reader, index, hash, ...address } = input;
         const download = downloads.get(reader);
         if (!download) throw new CryptoError('This download is no longer open. Start it again.');
-        const { objectId } = download;
-        const range = chunkRange(
-            download.suite,
-            download.plaintextSize,
-            download.thumbnailBytes,
-            index,
-        );
+        const { objectId, list } = download;
+        const { url, range } = placeOf(download, address, index);
         const { signal } = download.closed;
+        const nothing = { ok: true as const, plaintext: new Uint8Array(0), index };
+        const damaged = {
+            ok: false as const,
+            status: 0,
+            retryable: false,
+            message: 'This file could not be opened. It may be damaged.',
+            damaged: true as const,
+        };
         const answer = async (): Promise<DownloadChunkResult> => {
             const read = await readRange(url, range, signal, (loaded, total) =>
                 hooks.progress?.({ kind: 'download', objectId, index, loaded, total }),
             );
             if (!read.ok) return read;
+            // Without the server's list: made of what is in hand, where that is the whole file.
+            if (list && !list.held && (hash || download.chunkCount === 1)) {
+                list.making ??= createHashMaker(download);
+                await list.making.add(index, read.bytes);
+                try {
+                    if (list.making.whole() && !list.held) {
+                        list.held = await list.making.finish(list.root);
+                        // Not past the end of the reader: a session that ended since keeps nothing.
+                        if (hash && !signal.aborted) madeLists.keep(download, list.root, list.held);
+                    }
+                } catch (error) {
+                    if (error instanceof CryptoError) return damaged;
+                    throw error;
+                }
+            }
             return turn(signal, async () => {
-                const opening = decryptChunk(
-                    read.bytes,
-                    download.contentKey,
-                    download.contentNonce,
-                    {
-                        workspaceId: download.workspaceId,
-                        objectId,
-                        suite: download.suite,
-                        index,
-                        chunkCount: download.chunkCount,
-                        plaintextSize: download.plaintextSize,
-                        thumbnailBytes: download.thumbnailBytes,
-                    },
-                );
+                if (hash) return nothing;
+                const opening = openChunk(download, list?.held ?? null, index, read.bytes);
                 if (download.whole) {
                     const opened = await opening.then(
                         (plaintext) => Boolean(plaintext.fill(0)),
                         () => false,
                     );
                     if (index === download.chunkCount - 1) download.whole(opened);
-                    if (!opened)
-                        return {
-                            ok: false,
-                            status: 0,
-                            retryable: false,
-                            message: 'This file could not be opened. It may be damaged.',
-                            damaged: true,
-                        };
-                    return { ok: true, plaintext: new Uint8Array(0), index };
+                    return opened ? nothing : damaged;
                 }
-                const plaintext = await opening;
+                let plaintext: Uint8Array;
+                try {
+                    plaintext = await opening;
+                } catch (error) {
+                    // One that is as its writer stored it and doesn't open all the same says nothing of anybody else.
+                    if (error instanceof ChangedChunkError) return damaged;
+                    throw error;
+                }
                 return {
                     ok: true,
                     plaintext: fileBytesOf(plaintext, download.plaintextSize, index),
@@ -2660,7 +2700,7 @@ export function createCryptoSession() {
     async function beginThumbnail(
         input: CryptoRequests['driveThumbnailFetch'],
     ): Promise<{ answer: Promise<CryptoResults['driveThumbnailFetch']> }> {
-        const { workspaceId, nodeId, version, url } = input;
+        const { workspaceId, nodeId, version, contentNonce, keep, ...address } = input;
         // Before anything is waited for: what stops the reads from here on stops this one.
         const { signal } = thumbnailReads;
         const open = async () => {
@@ -2668,36 +2708,28 @@ export function createCryptoSession() {
             if (!node) throw new CryptoError('Open the containing folder first.');
             return openVersionUnder(node.key, workspaceId, nodeId, version);
         };
-        const { contentKey, suite, plaintextSize, thumbnailBytes } = await open();
-        contentKey.fill(0);
-        if (thumbnailBytes < 1) throw new CryptoError('This file has no thumbnail.');
-        const range = thumbnailRange(suite, plaintextSize, thumbnailBytes);
+        const record = await open();
+        record.contentKey.fill(0);
+        if (record.thumbnailBytes < 1) throw new CryptoError('This file has no thumbnail.');
+        const kept = 'url' in address && address.url instanceof Uint8Array ? address.url : null;
+        const at = kept ? null : placeOf(record, address as FileAddress, 'thumbnail');
         const answer = async () => {
-            const read =
-                typeof url === 'string'
-                    ? await readRange(url, range, signal)
-                    : { ok: true as const, bytes: url };
+            const read = at
+                ? await readRange(at.url, at.range, signal)
+                : { ok: true as const, bytes: kept! };
             if (!read.ok)
                 throw new CryptoError(`The thumbnail could not be fetched. ${read.message}`);
             return turn(signal, async () => {
                 const opened = await open();
                 try {
-                    const plaintext = await decryptThumbnail(
-                        read.bytes,
-                        opened.contentKey,
-                        decode(input.contentNonce, 16),
-                        {
-                            workspaceId,
-                            objectId: version.objectId,
-                            suite,
-                            plaintextSize,
-                            thumbnailBytes,
-                        },
-                    );
-                    return {
-                        plaintext: plaintext as Uint8Array,
-                        ...(input.keep && { sealed: read.bytes }),
+                    const file = {
+                        ...opened,
+                        workspaceId,
+                        objectId: version.objectId,
+                        contentNonce: decode(contentNonce, 16),
                     };
+                    const plaintext = await openThumbnail(file, read.bytes);
+                    return { plaintext, ...(keep && { sealed: read.bytes }) };
                 } finally {
                     opened.contentKey.fill(0);
                 }
@@ -2810,6 +2842,7 @@ export function createCryptoSession() {
         hashes.clear();
         cancels.clear();
         for (const reader of downloads.keys()) closeDownload(reader);
+        madeLists.forget();
         stopThumbnails();
         for (const sourceId of sources.keys()) releaseSource(sourceId);
     }
@@ -2903,7 +2936,8 @@ export function createCryptoSession() {
         return async (record) => {
             const integrity = await read(record);
             const untold = integrity === 'unchecked' || integrity === 'newer-app';
-            return untold && longerSignature(record.signature) ? 'resealed' : resealForm(integrity);
+            if (untold && longerSignature(record.signature)) return 'resealed';
+            return resealForm(integrity, record.signed());
         };
     }
     /*
@@ -4885,6 +4919,7 @@ export function createCryptoSession() {
                                 node.keyEpoch ?? 0,
                                 node.metadataEnvelope,
                                 node.metadataRekey,
+                                null,
                             ),
                             node.metadataSigner,
                         );
@@ -4926,13 +4961,18 @@ export function createCryptoSession() {
                                         past?.epoch ?? node.keyEpoch ?? 0,
                                         version.contentKeyEnvelope,
                                         version.rekey,
+                                        version.contentRoot,
                                     ),
                                     version.signer,
                                     past?.key,
                                 );
                             else
                                 its = await readFor({
-                                    ...versionToJudge(statement, version.contentKeyEnvelope),
+                                    ...versionToJudge(
+                                        statement,
+                                        version.contentKeyEnvelope,
+                                        version.contentRoot,
+                                    ),
                                     signer: version.signer,
                                     signature: version.signature,
                                 });
@@ -5110,6 +5150,7 @@ export function createCryptoSession() {
                     versionSignature: await signVersion(
                         { workspaceId, nodeId, versionId, objectId, contentSuite: CONTENT_SUITE },
                         envelope,
+                        null,
                         message.input.signAs ?? 'ordinary',
                     ),
                     keyId: encode(await historyKeyId(node.key)),
@@ -5241,6 +5282,7 @@ export function createCryptoSession() {
                     versionSignature: await signVersion(
                         { workspaceId, nodeId, versionId, objectId, contentSuite: CONTENT_SUITE },
                         envelope,
+                        null,
                         message.input.signAs ?? 'ordinary',
                     ),
                     keyId: encode(await historyKeyId(node.key)),
@@ -5272,6 +5314,7 @@ export function createCryptoSession() {
                         versionSignature: await signVersion(
                             { ...at, contentSuite: opened.suite },
                             envelope,
+                            version.contentRoot,
                             signAs,
                         ),
                         keyId: encode(await historyKeyId(node.key)),
@@ -5333,6 +5376,7 @@ export function createCryptoSession() {
                         source.keyEpoch!,
                         envelope,
                         rekey,
+                        source.contentRoot,
                     );
                     if (!kept) throw untold();
                     return { rekeyed: { record: kept, nodeKey: originKey, rekeyer } };
@@ -5363,7 +5407,11 @@ export function createCryptoSession() {
                     ),
                 };
                 const versionRecord = {
-                    ...versionToJudge(versionStatement, source.contentKeyEnvelope),
+                    ...versionToJudge(
+                        versionStatement,
+                        source.contentKeyEnvelope,
+                        source.contentRoot,
+                    ),
                     signer: source.signer,
                     signature: source.signature,
                     ...rekeyedOf(
@@ -5435,6 +5483,7 @@ export function createCryptoSession() {
                                 contentSuite: opened.suite,
                             },
                             contentKeyEnvelope,
+                            source.contentRoot,
                             versionForm,
                         ),
                     };
@@ -5584,29 +5633,45 @@ export function createCryptoSession() {
                 // This reader's own earlier key only: another reader of the object keeps its own.
                 closeDownload(reader);
                 const opened = await openVersionUnder(node.key, workspaceId, nodeId, version);
-                const length = contentLength(
-                    opened.suite,
-                    opened.plaintextSize,
-                    opened.thumbnailBytes,
-                );
-                downloads.set(reader, {
+                const file = {
+                    ...opened,
                     workspaceId,
                     objectId: version.objectId,
-                    suite: opened.suite,
-                    contentKey: opened.contentKey,
-                    contentNonce: decode(message.input.contentNonce, 16) as Uint8Array<ArrayBuffer>,
-                    plaintextSize: opened.plaintextSize,
-                    thumbnailBytes: opened.thumbnailBytes,
-                    chunkCount: chunkCount(length),
+                    contentNonce: decode(message.input.contentNonce, 16),
+                };
+                let list: Download['list'] = null;
+                if (file.suite === SIGNED_CONTENT_SUITE)
+                    try {
+                        // The root of this very row, whose record is checked with it: never one an address brings.
+                        const root = version.contentRoot;
+                        if (!root)
+                            throw new CryptoError(
+                                'HushOS answered with something this app can’t read.',
+                            );
+                        const { hashes } = message.input;
+                        list = { root, held: null, making: null };
+                        // One that isn't the signed list is none: the file itself can still be whole.
+                        if (hashes) list.held = await hashesOf(file, hashes, root);
+                        list.held ??= madeLists.get(file, root);
+                    } catch (error) {
+                        opened.contentKey.fill(0);
+                        throw error;
+                    }
+                const chunkCount = chunksOf(file);
+                downloads.set(reader, {
+                    ...file,
+                    chunkCount,
+                    list,
                     closed: new AbortController(),
                     slot: slots(CHUNKS_OUT),
                 });
                 // Every chunk, padding included: a reader that stopped at the file's last chunk
                 // would show the store where the file ends. Chunks past it come back empty.
                 return {
-                    chunkCount: chunkCount(length),
+                    chunkCount,
                     plaintextSize: opened.plaintextSize,
                     thumbnailBytes: opened.thumbnailBytes,
+                    listed: list === null || list.held !== null || chunkCount === 1,
                 };
             }
             case 'driveDownloadClose':
@@ -5669,7 +5734,9 @@ export function createCryptoSession() {
                     contentNonce: file.contentNonce,
                     plaintextSize,
                     thumbnailBytes,
+                    thumbnailHash: null,
                     chunkCount: chunks,
+                    list: null,
                     closed: new AbortController(),
                     slot: slots(CHUNKS_OUT),
                     whole: (opened) => addLinks.proved(file, opened),
@@ -5727,6 +5794,7 @@ export function createCryptoSession() {
                         versionSignature: await signVersion(
                             { ...version, contentSuite: CONTENT_SUITE },
                             envelope,
+                            null,
                             'saved',
                         ),
                         keyId: encode(await historyKeyId(key)),

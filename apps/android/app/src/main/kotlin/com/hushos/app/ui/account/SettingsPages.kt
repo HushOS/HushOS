@@ -283,16 +283,22 @@ internal fun AboutScreen(state: DriveState, onBack: () -> Unit) {
 }
 
 @Composable
-private fun DeleteAccountDialog(model: DriveViewModel, onDismiss: () -> Unit) {
+internal fun DeleteAccountDialog(model: DriveViewModel, onDismiss: () -> Unit) {
     val alpine = Alpine.colors
     var password by retain { mutableStateOf("") }
     var typed by rememberSaveable { mutableStateOf("") }
-    var pending by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    // Turned or folded while the server is asked, the dialog still waits for it, and shows what it says.
+    var pending by retain { mutableStateOf(false) }
+    var error by retain { mutableStateOf<String?>(null) }
     // The second step, for an account that has it on: asked for in the same dialog, before anything is deleted.
     val step = retain { StepUpHolder(model, com.hushos.app.data.account.StepPurpose.DELETE) }
     val sheet = rememberKeySheet()
     val scope = rememberCoroutineScope()
+    // What was sent through links into the folders that go with the account and isn't added yet; refused for more of it, asked again.
+    var again by retain { mutableStateOf<com.hushos.app.ui.sharing.AskedAgain?>(null) }
+    val loss = com.hushos.app.ui.sharing.rememberLoss(Unit, again) { model.addLinks.lossOfAccount() }
+    // Asked again, the links go off first: nobody who goes on sending can keep the account here.
+    val endLinks = again != null && loss.known
     LaunchedEffect(Unit) { step.prepare() }
     AlertDialog(
         onDismissRequest = { if (!pending) onDismiss() },
@@ -307,20 +313,30 @@ private fun DeleteAccountDialog(model: DriveViewModel, onDismiss: () -> Unit) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
                 Text("Every file, earlier version, share and link is deleted. This can’t be undone.")
+                com.hushos.app.ui.sharing.LossLine(loss, families = true)
                 PasswordField(password, { password = it; error = null }, "Password", error = error, enabled = !pending)
                 OutlinedTextField(value = typed, onValueChange = { typed = it }, singleLine = true, label = { Text("Type DELETE to confirm") }, enabled = !pending, modifier = Modifier.fillMaxWidth())
                 StepUpFields(step, enabled = !pending)
             }
         },
         confirmButton = {
-            TextButton(enabled = !pending && !step.asking && password.isNotEmpty() && typed == "DELETE", onClick = {
+            TextButton(enabled = !pending && !step.asking && password.isNotEmpty() && typed == "DELETE" && loss.loss != null, onClick = {
                 scope.withStep(step, sheet) { twoStep ->
                     pending = true
-                    model.deleteAccount(password, twoStep) { failure ->
-                        if (failure == null) pending = false else scope.launch { error = step.failed(failure); pending = false }
+                    val told = loss.told
+                    model.deleteAccount(password, twoStep, told, endLinks) { failure ->
+                        val refused = com.hushos.app.data.drive.FilesWaiting.of(failure)
+                        val said = failure?.let { step.failed(it) }
+                        if (refused == null) error = said else {
+                            again = com.hushos.app.ui.sharing.AskedAgain(refused, told)
+                            // Its plan is over by then, as the server's words say, and is read again.
+                            error = refused.says.takeIf { refused.planStopped }
+                            if (refused.planStopped) model.accountChanged()
+                        }
+                        pending = false
                     }
                 }
-            }) { Text(if (pending) "Deleting…" else "Delete forever", color = alpine.danger) }
+            }) { Text(if (pending) "Deleting…" else if (endLinks) "Turn off links and delete" else "Delete forever", color = alpine.danger) }
         },
         dismissButton = { TextButton(enabled = !pending, onClick = onDismiss) { Text("Cancel") } },
     )

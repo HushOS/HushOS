@@ -601,6 +601,32 @@ extension OnFakeDrive {
             #expect(server.nodes[server.f] != nil && server.nodes[server.f]?.trashedAt == nil)
         }
 
+        /*
+         * More files came in to it through links than was told. Put in the Trash for this alone, it is back where it was before they
+         * are asked again. Fails if it stays in the Trash, if the next answer is about it as it was before, and so deletes nothing, or if
+         * that one doesn't send what it was asked with.
+         */
+        @Test func oneThatGotMoreFilesIsBackWhereItWas() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            let item = try await aside(b, keyKept: false)
+            #expect(try await tryAgain(b, item) == .shut)
+            let first = WaitingTold(linkId: "l1", files: 2, until: "2026-12-30T10:11:12.123456Z"), second = WaitingTold(linkId: "l1", files: 3, until: "2026-12-30T10:11:12.123457Z")
+            let sent = KeptTests.Sent()
+            server.intercept = { _, path, body in
+                guard path.last == "purge-batch" else { return nil }
+                sent.add(path, body)
+                return sent.all.count == 1 ? (409, ["code": "files-waiting", "message": "More files came in.", "data": ["waiting": [second].wire]]) : nil
+            }
+            let listed = try await row(b, server.f)
+            let asked = await #expect(throws: WaitsInside.self) { try await b.vault.deleteForever(listed, waiting: [first], allowed: { true }) }
+            #expect(server.nodes[server.f] != nil && server.nodes[server.f]?.trashedAt == nil)
+            #expect(asked?.refusal.waiting == [second])
+            let again = try #require(asked?.item)
+            #expect(try await b.vault.deleteForever(again, waiting: [second], allowed: { true }) == .gone)
+            #expect(sent.bodies("purge-batch").map { $0["waiting"] as? NSArray } == [[first].wire as NSArray, [second].wire as NSArray])
+        }
+
         private final class Raced: @unchecked Sendable { var value = false }
 
         /* The words a delete that came to nothing is said with. */
