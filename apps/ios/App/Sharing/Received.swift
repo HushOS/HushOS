@@ -647,6 +647,7 @@ struct LinkBrowserView: View {
         .listStyle(.insetGrouped)
         .alpineGrouped()
         .environment(\.defaultMinListRowHeight, 1)
+        .listSectionSpacing(Alpine.Space.s4)
         .navigationTitle(current?.name ?? "Shared link")
         .screenChrome(title: current?.name ?? "Shared link") {
             if current != nil {
