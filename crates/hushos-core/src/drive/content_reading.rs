@@ -7,13 +7,40 @@
 //! every reader of the crate takes it from there: none opens a chunk without it.
 //!
 //! What the root says of the list, no server and nobody else with the file's key can say in its place, so long as the
-//! root is **the one the version's signature was checked with**, never one that only stands in the server's answer.
+//! root is **the one the version's signature was checked with**, never one that only stands in the server's answer. So
+//! it comes as a [`JudgedRoot`], which only the judging of that version gives.
 
 use crate::drive::content_root::{CheckedHashes, StoredObject, CHUNK_HASH_BYTES};
 use crate::drive::content_v4::SIGNED_CONTENT_SUITE;
 use crate::drive::drive::{layout_of, Content, ContentLayout};
+use crate::groups::group_verdicts::RecordStatement;
 use crate::primitives::error::{changed, input, unknown_suite, CoreResult};
 use std::sync::Arc;
+
+/// The root of a stored file in content suite 4, out of the statement its version's signature was checked over. Only the
+/// core makes one, while it judges that version's record, or opens the card it was kept on ([`crate::CopyCard`]), so an
+/// app can't check a file by a root that no signature was held to.
+///
+/// **It doesn't say that the root is good.** The verdict beside it does. One comes with a bad signature too, and with one
+/// in version 1, which says nothing of the bytes: such a file opens, under the mark its verdict has in any other suite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
+pub struct JudgedRoot {
+    pub(crate) version_id: String,
+    pub(crate) object_id: String,
+    pub(crate) root: String,
+}
+
+impl JudgedRoot {
+    /* Of the statement a record was judged by, and of nothing else. */
+    pub(crate) fn of(judged: &RecordStatement) -> Option<Arc<JudgedRoot>> {
+        let (RecordStatement::Version { statement, .. }, Some(root)) = (judged, judged.root()) else {
+            return None;
+        };
+        let (version_id, object_id) = (statement.version_id.clone(), statement.object_id.clone());
+        Some(Arc::new(JudgedRoot { version_id, object_id, root: root.to_string() }))
+    }
+}
 
 /// Whether this version of the app reads a stored file of `suite`. Where it doesn't, nothing is known of the file: it
 /// is neither damaged nor missing.
@@ -41,10 +68,8 @@ pub(crate) fn object_of(content: &Content, layout: &ContentLayout) -> CoreResult
 /// `content` with its list, ready to open: `hashes` are 32 bytes for each chunk, as they came with the file's
 /// address. Refused with [`crate::CoreError::Changed`] unless they are this file's, all of them, in order.
 ///
-/// `root` is the one the version's signature was checked with ([`crate::SignedRecord`]'s), **never the one the server's
-/// view of the file states**: a list and a root from the same hand prove nothing of each other.
-/// It is text only until the apps are given the verdict on such a signature: whoever exports that hands the root over as a
-/// type which nothing but a good verdict makes, and takes that one here and in [`crate::HashReader`]'s `finish`.
+/// `root` came with the verdict on the version that is opened ([`crate::JudgedRecord`], [`crate::VersionRead`]). One of
+/// another file is refused.
 ///
 /// ```
 /// use hushos_core::*;
@@ -65,6 +90,19 @@ pub(crate) fn object_of(content: &Content, layout: &ContentLayout) -> CoreResult
 /// let object = StoredObject { object_id: content.object_id.clone(), content_nonce: content.nonce.clone(), object_bytes: stored.len() as u64 };
 /// let list = chunk_hash(stored.clone());
 /// let root = content_root(object, list.clone())?;
+/// // Its record, judged. Nobody signed this one, and it opens as one in any suite does.
+/// let statement = VersionStatement {
+///     workspace_id: content.workspace_id.clone(), node_id: "22222222-2222-4222-8222-222222222222".into(),
+///     version_id: "33333333-3333-4333-8333-333333333333".into(), object_id: content.object_id.clone(), content_suite: 4,
+/// };
+/// let record = ServedRecord {
+///     statement: RecordStatement::Version { statement, content_root: Some(root) },
+///     key_epoch: None, envelope: b"sealed".to_vec(), signer: None, signature: None, rekey: None,
+/// };
+/// let keys = TrustedKeys { current: signing_public_key(random_bytes(32)?)?, retired: vec![], seen: false, only_version2: vec![] };
+/// let me = RecordReader { user_id: "00000001-abcd-4abc-8abc-abcdefabcdef".into(), keys, identities: vec![] };
+/// let judged = drive_record_verdicts(me, vec![], vec![record], None).remove(0);
+/// let root = judged.root.unwrap();
 ///
 /// assert!(matches!(chunk_decrypt(content.clone(), 0, stored.clone()), Err(CoreError::UnknownSuite(_))));
 /// let checked = content_checked(content.clone(), list.clone(), root.clone())?;
@@ -77,13 +115,16 @@ pub(crate) fn object_of(content: &Content, layout: &ContentLayout) -> CoreResult
 /// # Ok::<(), CoreError>(())
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn content_checked(content: Content, hashes: Vec<u8>, root: String) -> CoreResult<Content> {
+pub fn content_checked(content: Content, hashes: Vec<u8>, root: Arc<JudgedRoot>) -> CoreResult<Content> {
     let layout = layout_of(&content)?;
     let object = object_of(&content, &layout)?;
+    if !root.object_id.eq_ignore_ascii_case(&content.object_id) {
+        return Err(input("This root is another file's."));
+    }
     if (hashes.len() / CHUNK_HASH_BYTES) as u64 != layout.chunk_count {
         return Err(changed());
     }
-    let hashes = CheckedHashes::new(object, hashes, root)?;
+    let hashes = CheckedHashes::new(object, hashes, root.root.clone())?;
     Ok(Content { hashes: Some(Arc::new(hashes)), ..content })
 }
 
@@ -103,17 +144,19 @@ pub(crate) mod tests {
     use crate::primitives::bytes::random;
     use crate::*;
 
+    pub(crate) const VERSION: &str = "33333333-3333-4333-8333-333333333333";
+
     /* A file in suite 4 as it is stored, with what its writer signed. */
     pub(crate) struct Signed {
         pub(crate) content: Content,
         pub(crate) plain: Vec<u8>,
         pub(crate) parts: Vec<Vec<u8>>,
         pub(crate) list: Vec<u8>,
-        pub(crate) root: String,
+        pub(crate) root: Arc<JudgedRoot>,
     }
 
     /* The list and the root of `parts`, as whoever has them signs them. */
-    pub(crate) fn listed(content: &Content, parts: &[Vec<u8>]) -> (Vec<u8>, String) {
+    pub(crate) fn listed(content: &Content, parts: &[Vec<u8>]) -> (Vec<u8>, Arc<JudgedRoot>) {
         let list: Vec<u8> = parts.iter().flat_map(|part| chunk_hash(part.clone())).collect();
         let object = StoredObject {
             object_id: content.object_id.clone(),
@@ -121,7 +164,8 @@ pub(crate) mod tests {
             object_bytes: parts.iter().map(|part| part.len() as u64).sum(),
         };
         let root = content_root(object, list.clone()).unwrap();
-        (list, root)
+        let (version_id, object_id) = (VERSION.to_string(), content.object_id.clone());
+        (list, Arc::new(JudgedRoot { version_id, object_id, root }))
     }
 
     pub(crate) fn signed(size: u64, thumbnail: u32) -> Signed {
@@ -193,6 +237,10 @@ pub(crate) mod tests {
         assert!(matches!(refused, Err(CoreError::Changed(_))));
         assert!(matches!(whole(&checked, &other), Err(CoreError::Changed(_))));
         assert!(whole(&Content { hashes: None, ..checked.clone() }, parts).is_err());
+
+        // A root goes with the file its record was judged for, though its server said the same of another.
+        let elsewhere = JudgedRoot { object_id: VERSION.into(), ..(**root).clone() };
+        assert!(content_checked(content.clone(), list.clone(), elsewhere.into()).is_err());
 
         // A checked list goes with its own file alone.
         for elsewhere in [

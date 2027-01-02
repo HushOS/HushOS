@@ -1,13 +1,18 @@
-import { SIGNED_CONTENT_SUITE } from '../drive/content-v4';
 import type { HeldHalves } from '../drive/held-halves';
-import { namedVersion, readRecordSignature, rowWriter } from '../drive/record-signature';
+import {
+    isKeyChange,
+    namedVersion,
+    readRecordSignature,
+    rowWriter,
+} from '../drive/record-signature';
 import { edHalf, isLonger, type ProofOf } from '../drive/row-verdict';
 import {
     keptIntegrity,
     mixedIntegrity,
+    recordOfRow,
+    saysMore,
     type KeptOrigin,
     type OriginVerdicts,
-    type SignedRecord,
 } from '../drive/signed-records';
 import { CryptoError } from '../primitives/errors';
 import type { Writer } from '../primitives/signature-batch';
@@ -84,15 +89,6 @@ export async function groupKeptIntegrity(
     };
 }
 
-/* What nobody's keys are asked about: a change of keys is no record a writer made, whoever signed it. */
-function isKeyChange(signature: Uint8Array) {
-    try {
-        const by = readRecordSignature(signature);
-        return by.is === 'v2' && by.form === 'rekeyed';
-    } catch {
-        return false;
-    }
-}
 const nothing = (verdict: 'newer-app' | 'unchecked'): OriginVerdicts => ({
     origin: verdict,
     rekeyer: verdict,
@@ -111,14 +107,10 @@ async function joined(
     proofOf: ProofOf,
     halves?: HeldHalves,
 ): Promise<OriginVerdicts> {
-    // A file in suite 4 says what its bytes are, and no row brings that yet.
-    if (record.record === 'version' && record.statement.contentSuite >= SIGNED_CONTENT_SUITE)
-        return nothing('newer-app');
     const { envelope, rekeySignature } = record;
-    const signed: SignedRecord =
-        record.record === 'metadata'
-            ? { record: 'metadata', statement: record.statement, envelope }
-            : { record: 'version', statement: record.statement, envelope, bytes: 'unread' };
+    const root = record.record === 'version' ? record.contentRoot : null;
+    const signed = recordOfRow(record.record, record.statement, envelope, root);
+    if (saysMore(signed)) return nothing('newer-app');
     const { signature, signerId } = record.origin;
     if (!signature) return nothing('unchecked');
     const pairsOf = (userId: string | null, by: Vouched | null) =>

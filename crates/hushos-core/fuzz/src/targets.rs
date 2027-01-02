@@ -17,6 +17,7 @@ use crate::shape::{self, encoded, number, text};
 use hushos_core::fuzzing::{self, encode_statement, parse_statement};
 use hushos_core::*;
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 /// Every target, by the name both twins and the scripts use.
 pub const TARGETS: &[&str] = &[
@@ -806,18 +807,10 @@ fn entry_upgrade_kind(value: &Value) -> Option<Value> {
         ml_dsa_public_key_hash: shape::optional_text(pin, "mlDsaPublicKeyHash")?,
         kem_public_key_hash: shape::optional_text(pin, "kemPublicKeyHash")?,
         fingerprint: String::new(),
+        only_version2: vec![],
     };
-    // JSON.parse reads 2.0 as 2, so the web can't tell them apart.
-    let mut links = value.get("links")?.as_array()?.clone();
-    for link in &mut links {
-        for key in ["oldKeyVersion", "newKeyVersion"] {
-            if let Some(whole) = number(link, key) {
-                link[key] = json!(whole);
-            }
-        }
-    }
     Some(either(
-        fuzzing::entry_upgrade(&entry, &pin, &Value::Array(links).to_string()),
+        fuzzing::entry_upgrade(&entry, &pin, &whole_versions(value.get("links")?)?),
         |(from, before, after)| {
             assert!(!(before && after), "an entry from before the upgrade and from after it");
             json!({
@@ -827,6 +820,19 @@ fn entry_upgrade_kind(value: &Value) -> Option<Value> {
             })
         },
     ))
+}
+
+/* Links as they are served, with 2.0 as 2: JSON.parse can't tell them apart. */
+fn whole_versions(links: &Value) -> Option<String> {
+    let mut links = links.as_array()?.clone();
+    for link in &mut links {
+        for key in ["oldKeyVersion", "newKeyVersion"] {
+            if let Some(whole) = number(link, key) {
+                link[key] = json!(whole);
+            }
+        }
+    }
+    Some(Value::Array(links).to_string())
 }
 
 /* A list of strings; anything else does not fit. */
@@ -1919,8 +1925,32 @@ pub fn signed_v2(value: &Value) -> Option<Value> {
             }))
         }
         "mixed" => mixed_record(value),
+        "row" => signed_row(value),
         _ => None,
     }
+}
+
+/* `root` as the judging of the version it is on gives it: whatever the verdict, here that nobody signed it. */
+fn judged_root(content: &Content, root: String) -> Arc<JudgedRoot> {
+    let statement = VersionStatement {
+        workspace_id: content.workspace_id.clone(),
+        node_id: "22222222-2222-4222-8222-222222222222".into(),
+        version_id: "33333333-3333-4333-8333-333333333333".into(),
+        object_id: content.object_id.clone(),
+        content_suite: content.suite,
+    };
+    let record = ServedRecord {
+        statement: RecordStatement::Version { statement, content_root: Some(root) },
+        key_epoch: None,
+        envelope: vec![1],
+        signer: None,
+        signature: None,
+        rekey: None,
+    };
+    let keys = TrustedKeys { current: vec![1; 32], retired: vec![], seen: false, only_version2: vec![] };
+    let reader = RecordReader { user_id: "no account".into(), keys, identities: vec![] };
+    let judged = drive_record_verdicts(reader, vec![], vec![record], None).remove(0);
+    judged.root.expect("its row has one")
 }
 
 fn stored_bytes(value: &Value) -> Option<StoredBytes> {
@@ -1928,6 +1958,112 @@ fn stored_bytes(value: &Value) -> Option<StoredBytes> {
         Value::String(said) if said == "unread" => Some(StoredBytes::Unread),
         said => Some(StoredBytes::Root { root: text(said, "root")? }),
     }
+}
+
+/*
+ * A row signed in version 2 outside a family folder, by a contact's pin, the links served with their keys and the
+ * server's answer about its half. Its ML-DSA signature is one of the fixture's, by its place there.
+ */
+fn signed_row(value: &Value) -> Option<Value> {
+    let (signed, answer, person) = (value.get("signed")?, value.get("answer")?, value.get("person")?);
+    let statement = signed.get("statement")?;
+    let record = ServedRecord {
+        statement: match text(signed, "record")?.as_str() {
+            "metadata" => RecordStatement::Metadata { statement: shape::metadata_statement(statement)? },
+            "version" => RecordStatement::Version {
+                statement: shape::version_statement(statement)?,
+                content_root: shape::optional_text(value, "contentRoot")?,
+            },
+            _ => return None,
+        },
+        key_epoch: None,
+        envelope: shape::bytes(signed, "envelope")?,
+        signer: shape::optional_text(value, "signer")?,
+        signature: Some(shape::bytes(value, "signature")?).filter(|signature| signature.len() > 64),
+        rekey: None,
+    };
+    // Version 1 is `record_integrity`'s.
+    record.signature.as_ref()?;
+    let halves = SignatureHalves::new();
+    if answer.is_null() {
+        // Asked for and left out, as both languages have it here: that nobody asked is a word of its own.
+        let read = halves.add(signature_half_ids(vec![record.clone()]), r#"{"batches":[],"records":[]}"#.into());
+        assert_eq!(read, Ok(()), "an empty answer isn't read");
+    } else {
+        let at = number(answer, "signature")? as usize;
+        let batch = json!({
+            "count": shape::small(answer, "count")?,
+            "signature": fixtures::version_two()["latticeSignatures"].get(at)?,
+        });
+        let (index, path) = (shape::small(answer, "index")?, text(answer, "path")?);
+        let ids = signature_half_ids(vec![record.clone()]);
+        let records: Vec<_> =
+            ids.iter().map(|id| json!({ "id": id, "batch": 0, "index": index, "path": path })).collect();
+        let read = halves.add(ids, json!({ "batches": [batch], "records": records }).to_string());
+        assert_eq!(read, Ok(()), "an answer of its shape isn't read");
+    }
+    let people = if person.is_null() { vec![] } else { vec![person_known(person, value)?] };
+    let nobody = people.is_empty();
+    // An account that signs none of them.
+    let keys = TrustedKeys { current: vec![1; 32], retired: vec![], seen: false, only_version2: vec![] };
+    let reader = RecordReader { user_id: "no account".into(), keys, identities: vec![] };
+    if record.signer.as_ref().is_some_and(|signer| signer.to_lowercase() == reader.user_id) {
+        return None;
+    }
+    let found = drive_record_verdicts(reader, people, vec![record], Some(halves));
+    let RecordVerdict::Signed { verdict } = &found[0].verdict else { panic!("read by a key change") };
+    let said = match verdict.verdict {
+        GroupVerdict::Verified => "verified",
+        GroupVerdict::Seen => "seen",
+        GroupVerdict::SavedFromLink => "saved-from-link",
+        GroupVerdict::Resealed => "resealed",
+        GroupVerdict::RetiredKey => "retired-key",
+        GroupVerdict::UnknownSigner => "unknown-signer",
+        GroupVerdict::BadSignature => "bad-signature",
+        GroupVerdict::Unchecked => "unchecked",
+        GroupVerdict::NewerApp => "newer-app",
+        other => panic!("{other:?} outside a family folder"),
+    };
+    let says_nothing = ["unchecked", "newer-app", "unknown-signer", "bad-signature"].contains(&said);
+    assert!(says_nothing || !(nobody || answer.is_null()), "a writer named without their keys or the half");
+    Some(ok(json!(said)))
+}
+
+/* Somebody this account has a pin of, with what is served of their keys. */
+fn person_known(person: &Value, value: &Value) -> Option<DrivePerson> {
+    let pin = person.get("pin")?;
+    let mut replaced_keys = vec![];
+    for one in pin.get("replacedKeys")?.as_array()? {
+        replaced_keys.push(ReplacedKeys {
+            key_version: number(one, "keyVersion")?,
+            signing_public_key: text(one, "signingPublicKey")?,
+            ml_dsa_public_key_hash: text(one, "mlDsaPublicKeyHash")?,
+        });
+    }
+    let keys = PinKeys {
+        key_version: shape::optional_number(pin, "keyVersion")?,
+        encryption_public_key: text(pin, "encryptionPublicKey")?,
+        signing_public_key: text(pin, "signingPublicKey")?,
+        ml_dsa_public_key_hash: shape::optional_text(pin, "mlDsaPublicKeyHash")?,
+        kem_public_key_hash: shape::optional_text(pin, "kemPublicKeyHash")?,
+        fingerprint: text(pin, "fingerprint")?,
+        only_version2: vec![],
+    };
+    // Links nobody can read are as none, on both.
+    let links = identity_links_read(whole_versions(person.get("links")?)?).unwrap_or_default();
+    Some(DrivePerson {
+        user_id: text(person, "userId")?,
+        // Of version 1, which isn't read here.
+        keys: TrustedKeys {
+            current: vec![1; 32],
+            retired: vec![],
+            seen: value.get("seen")?.as_bool()?,
+            only_version2: vec![],
+        },
+        pin: SignerPin { keys, replaced_keys },
+        ml_dsa_public_key: shape::optional_text(person, "mlDsaPublicKey")?,
+        links,
+    })
 }
 
 /* A lattice half: none, not asked for, or one whose signature `read` finds. */
@@ -2065,6 +2201,7 @@ fn mixed_record(value: &Value) -> Option<Value> {
                 current: by.current.signing_public_key,
                 retired: by.retired.into_iter().map(|keys| keys.signing_public_key).collect(),
                 seen: by.seen,
+                only_version2: vec![],
             }),
             origin: trusted(trust.get("origin")?)?,
         }),
@@ -2400,7 +2537,7 @@ pub fn stored_v4(data: &[u8]) -> Value {
         object_bytes: whole.len() as u64,
     };
     let list = chunk_hash(whole.clone());
-    let root = content_root(object, list.clone()).expect("the object is one");
+    let root = judged_root(&content, content_root(object, list.clone()).expect("the object is one"));
     for change in changes.as_chunks::<3>().0.iter().take(16) {
         let at = u16::from_le_bytes([change[1], change[2]]) as usize % sealed.len().max(1);
         match change[0] % 3 {
@@ -2736,9 +2873,15 @@ pub fn replaced(value: &Value) -> Option<Value> {
                 ReplacedFile::Unreachable,
                 ReplacedFile::Signed,
             ] {
-                for (attested, holds) in [(false, false), (false, true), (true, false), (true, true)] {
+                for (attested, holds, unsure) in [
+                    (false, false, false),
+                    (false, true, false),
+                    (true, false, false),
+                    (true, true, false),
+                    (false, true, true),
+                ] {
                     let answers = ReplacedAnswers {
-                        name: Some(ReplacedNameAnswer { attested, holds }),
+                        name: Some(ReplacedNameAnswer { attested, holds, unsure }),
                         versions: ask.versions.iter().map(|version| (version.id.clone(), file)).collect(),
                     };
                     let verdict = settle_replaced(ask, &answers);
@@ -2753,6 +2896,7 @@ pub fn replaced(value: &Value) -> Option<Value> {
                             "put back a record nothing was asked of"
                         );
                         assert!(name.is_none() || !attested, "put back a name over its writer's own");
+                        assert!(name.is_none() || !unsure, "put back a name nobody can tell of");
                     }
                     settled.push(crate::replaced::verdict_written(&verdict));
                 }
@@ -3818,6 +3962,28 @@ mod tests {
         for case in each(files, "mixed") {
             assert_eq!(judge("mixed", case, json!({})), ok(case["expected"].clone()), "{}", case["name"]);
         }
+        let rows = fixtures::version_two();
+        let mut judged = 0;
+        for case in each(rows, "rows").filter(|case| !case["id"].is_null()) {
+            let person = &rows["people"][case["by"].as_str().unwrap_or("nobody")];
+            let served = person["served"].as_str().map(|name| &rows["identities"][name]["mlDsaPublicKey"]);
+            let links = person["links"].as_array().map(|links| {
+                links.iter().map(|link| &rows["links"][link.as_str().unwrap()]).collect::<Vec<_>>()
+            });
+            let known = links.map(|links| {
+                json!({
+                    "userId": person["userId"], "pin": person["pin"], "mlDsaPublicKey": served, "links": links,
+                })
+            });
+            let document = json!({
+                "op": "row", "signed": case["record"], "signer": case["signer"], "signature": case["signature"],
+                "answer": case["half"], "person": known, "seen": case["seen"] == true,
+                "contentRoot": case["contentRoot"],
+            });
+            assert_eq!(signed_v2(&document), Some(ok(case["expected"].clone())), "{}", case["name"]);
+            judged += 1;
+        }
+        assert!(judged > 20, "the rows of version 2 are read");
     }
 
     /* Every shared case of an entry and a pin around an upgrade through its kind, its verdict as stated by hand. */

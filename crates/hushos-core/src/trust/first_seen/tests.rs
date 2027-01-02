@@ -43,6 +43,7 @@ fn pin(x: u8, ed: u8, ml_dsa: u8, kem: u8, verified: bool) -> PinKeys {
         ml_dsa_public_key_hash: Some(hex(ml_dsa)),
         kem_public_key_hash: Some(hex(kem)),
         fingerprint,
+        only_version2: vec![],
     }
 }
 fn verified(pin: &PinKeys) -> bool {
@@ -260,6 +261,7 @@ fn a_legacy_pin_becomes_first_seen_only_over_its_own_classical_keys_with_a_keys_
         ml_dsa_public_key_hash: None,
         kem_public_key_hash: None,
         fingerprint: "0000 0000 0000 0000 0000 0000 0000 0000 0000 0000".into(),
+        only_version2: vec![],
     };
     assert_eq!(pin_trust(legacy.clone()), PinTrust::Legacy);
     let upgraded = pin_first_seen_of_legacy(USER.into(), legacy.clone(), k0.clone(), None).unwrap();
@@ -452,14 +454,20 @@ fn a_record_signed_under_a_first_seen_key_reads_seen_under_a_verified_pin_s_veri
     let read = |trusted: Option<TrustedKeys>| {
         metadata_integrity(trusted, statement.clone(), envelope.clone(), Some(signature.clone()))
     };
-    let keys = |seen| TrustedKeys { current: public.clone(), retired: vec![], seen };
+    let keys = |seen| TrustedKeys { current: public.clone(), retired: vec![], seen, only_version2: vec![] };
     assert_eq!(read(Some(keys(true))), Integrity::Seen);
     assert_eq!(read(Some(keys(false))), Integrity::Verified);
     assert_eq!(read(None), Integrity::UnknownSigner);
     // Seen never covers a retired key or a bad signature.
-    let retired = TrustedKeys { current: random(32), retired: vec![public.clone()], seen: true };
+    let retired =
+        TrustedKeys { current: random(32), retired: vec![public.clone()], seen: true, only_version2: vec![] };
     assert_eq!(read(Some(retired)), Integrity::RetiredKey);
-    let other = TrustedKeys { current: signing_public_key(random(32)).unwrap(), retired: vec![], seen: true };
+    let other = TrustedKeys {
+        current: signing_public_key(random(32)).unwrap(),
+        retired: vec![],
+        seen: true,
+        only_version2: vec![],
+    };
     assert_eq!(read(Some(other)), Integrity::BadSignature);
 }
 

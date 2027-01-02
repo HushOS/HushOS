@@ -558,6 +558,7 @@ pub(crate) fn pair_match_of(
         ml_dsa_public_key_hash: Some(ml_dsa),
         kem_public_key_hash: Some(kem),
         fingerprint: String::new(),
+        only_version2: vec![],
     };
     let Some(commitment) = key_commitment(keys.clone()) else { return Ok(without_pin) };
     let held = match guard {
@@ -569,6 +570,7 @@ pub(crate) fn pair_match_of(
             ml_dsa_public_key_hash: Some(entry.ml_dsa_public_key_hash),
             kem_public_key_hash: Some(entry.kem_public_key_hash),
             fingerprint: String::new(),
+            only_version2: vec![],
         }),
         GuardState::Absent => settings_pin,
     };
@@ -1295,6 +1297,7 @@ impl AreaLedger {
             ml_dsa_public_key_hash: pin.ml_dsa_public_key_hash,
             kem_public_key_hash: pin.kem_public_key_hash,
             fingerprint: pin.fingerprint.unwrap_or_default(),
+            only_version2: vec![],
         });
         pair_match_of(chain, me, &other, rosters, roster_version, &code, guard, settings_pin, &checked_at)
     }

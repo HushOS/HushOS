@@ -64,6 +64,8 @@ public struct UploadLanded: Error, LocalizedError {
  */
 public protocol FamilyJudge: AnyObject, Sendable {
     func prior(of record: ServedRecord, in workspaceId: String) async throws -> Integrity
+    /* The same of a name that goes back within a key change or after one, which no record holds up (the core's `key_change_prior`). */
+    func keyChangePrior(of record: ServedRecord, in workspaceId: String) async throws -> Integrity
     func recheck(_ workspaceId: String) async
     /* Whether the family's committed member list lets this account share from its folder `workspaceId` (its Sharing setting). */
     func mayShare(in workspaceId: String) async -> Bool
@@ -691,11 +693,20 @@ extension Vault {
      * signed, as a personal rename or copy stops without whom to trust.
      */
     func familyPrior(_ record: ServedRecord, in workspaceId: String, copying: Bool) async throws -> Integrity {
+        try await familyJudged { try await $0.prior(of: record, in: workspaceId) }
+    }
+
+    /* The same for a name that goes back for a key change, or for what it left: only for want of the family's members is that refused. */
+    func familyKeyChangePrior(_ record: ServedRecord, in workspaceId: String) async throws -> Integrity {
+        try await familyJudged { try await $0.keyChangePrior(of: record, in: workspaceId) }
+    }
+
+    private func familyJudged(_ prior: (any FamilyJudge) async throws -> Integrity) async throws -> Integrity {
         // A refusal (no family judgement, a record the member list can't vouch for) is final, not a busy server to retry;
         // only no answer, or a busy or failing server (`FamilySync.transient`), is the network's.
         let refused = DriveAPIError.server(409, "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
         guard let judge = familyJudge else { throw refused }
-        do { return try await judge.prior(of: record, in: workspaceId) } catch {
+        do { return try await prior(judge) } catch {
             if FamilySync.transient(error) { throw DriveAPI.noAnswer(error) }
             throw refused
         }

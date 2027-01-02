@@ -209,6 +209,7 @@ fn a_record_locked_again_in_version_1_is_judged_as_the_cases_say() {
                 current: by.current.signing_public_key,
                 retired: by.retired.into_iter().map(|keys| keys.signing_public_key).collect(),
                 seen: by.seen,
+                only_version2: by.only_version2,
             }),
             origin: trusted(&cases, &trust["origin"]),
         });

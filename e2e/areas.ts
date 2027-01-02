@@ -242,6 +242,7 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
         specs: [...SESSION, ...TWO_STEP, 'signup', 'typed-early'],
     },
     { paths: ['apps/web/src/routes/join/'], specs: FAMILIES },
+    { paths: [`${LIB}/auth/mailed-token`], specs: ['affiliate-invite', ...FAMILIES] },
     {
         paths: ['apps/web/src/components/auth/', `${LIB}/auth/`, 'packages/auth/src/signup-code'],
         specs: [...SESSION, ...TWO_STEP, 'account', 'signup', 'typed-early'],
@@ -286,11 +287,14 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
     {
         paths: [
             `${APP}/_unlocked`,
-            // No spec opens an affiliate's own page yet.
             'apps/web/src/components/affiliates/',
             'apps/web/src/routes/r/',
         ],
-        specs: ['referrals'],
+        specs: ['affiliate-invite', 'referrals'],
+    },
+    {
+        paths: ['apps/web/src/routes/affiliate-invite/', 'packages/emails/src/affiliates'],
+        specs: ['affiliate-invite'],
     },
     {
         paths: [
@@ -299,7 +303,7 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
             `${APP}/settings/storage`,
             'packages/billing/src/',
         ],
-        specs: ['account', 'referrals'],
+        specs: ['account', 'affiliate-invite', 'referrals'],
     },
     // The public site: no spec reads its words, and CORE has the headers and sign-in.
     {

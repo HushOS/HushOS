@@ -27,6 +27,7 @@ fn waits_for(reason: ReplacedWait) -> &'static str {
         ReplacedWait::Alone => "alone",
         ReplacedWait::Name => "name",
         ReplacedWait::Signature => "signature",
+        ReplacedWait::Unchecked => "unchecked",
         ReplacedWait::File => "file",
         ReplacedWait::Fetch => "fetch",
         ReplacedWait::List => "list",

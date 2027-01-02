@@ -1,4 +1,9 @@
-import type { MadeNode, PurgeBatchItem, TrashBatchItem } from '@hushos/drive/api';
+import {
+    DriveApiError,
+    type MadeNode,
+    type PurgeBatchItem,
+    type TrashBatchItem,
+} from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { MAX_TRASH_BATCH } from '@hushos/drive/protocol';
 import {
@@ -21,17 +26,14 @@ import {
 
 /* The batch routes a clean-up sends, from the workspace's own client (lib/drive/drive.ts clientFor). */
 export type CleanUpClient = {
+    /* Waits a few seconds for the feed where it is behind (DriveClient.awaitFeed); behind still, it throws. */
+    awaitFeed: (workspaceId: string, naming: { items: string[] }) => Promise<unknown>;
     /* `check`: asked again right where the request leaves, synchronously; it throws to send nothing. */
     trashMany: (
         workspaceId: string,
         nodeIds: string[],
         check?: () => void,
     ) => Promise<{ results: TrashBatchItem[] }>;
-    purgeMany: (
-        workspaceId: string,
-        nodeIds: string[],
-        check?: () => void,
-    ) => Promise<{ results: PurgeBatchItem[] }>;
     purgeMade: (
         workspaceId: string,
         made: MadeNode[],
@@ -47,7 +49,10 @@ export type CleanUpClient = {
  * a trash or a delete forever: a family folder that may not be changed now (read-only here, its
  * keys changed, not known) has nothing removed, and the items stay `refused` (the row kept). The
  * session and `refuseNow`, what is known of that without asking, are checked once more where each
- * request leaves, since the drive is confirmed in between.
+ * request leaves, since the drive is confirmed in between. As a press of Move to Trash does, each
+ * waits a few seconds for a feed that is behind: a file that landed as its run was cancelled is
+ * heard of from the feed before its own answer, and then counts as someone else's change. What the
+ * wait brings in can't go with it: the server deletes only what is still as the run made it.
  */
 export function cleanUpSends(
     stillOn: () => boolean,
@@ -76,11 +81,9 @@ export function cleanUpSends(
                     return fates;
                 }
                 try {
-                    const answer = await clientFor(workspaceId).trashMany(
-                        workspaceId,
-                        batch,
-                        check(workspaceId),
-                    );
+                    const client = clientFor(workspaceId);
+                    await client.awaitFeed(workspaceId, { items: batch });
+                    const answer = await client.trashMany(workspaceId, batch, check(workspaceId));
                     for (const [id, fate] of trashFatesOf(answer.results)) fates.set(id, fate);
                     for (const item of answer.results)
                         if (item.status === 'trashed') onTrashed(item.id, item.trashedAt);
@@ -100,17 +103,16 @@ export function cleanUpSends(
         // only theirs to delete (`forbidden`), which asking again wouldn't change. One no longer in it
         // is `put-back`, and stays where it is.
         purge: async (workspaceId, ids, made) => {
+            await clientFor(workspaceId).awaitFeed(workspaceId, { items: ids });
             const told = new Map<string, ItemFate>();
             const refusedWhole = new Set<string>();
             const heldWhole = new Set<string>();
             const send = whileSignedIn(stillOn, (w: string, n: string[]) =>
-                made
-                    ? clientFor(w).purgeMade(
-                          w,
-                          n.map((id) => ({ id, ...made[id]! })),
-                          check(w),
-                      )
-                    : clientFor(w).purgeMany(w, n, check(w)),
+                clientFor(w).purgeMade(
+                    w,
+                    n.map((id) => ({ id, ...made[id]! })),
+                    check(w),
+                ),
             );
             const parts: TrashParts = {
                 trash: () => Promise.reject(new Error('not used')),
@@ -131,7 +133,11 @@ export function cleanUpSends(
                                 told.set(item.id, 'put-back');
                         return answer;
                     } catch (error) {
-                        if (heldNow(error)) for (const id of nodeIds) heldWhole.add(id);
+                        // Files sent through a link wait in it, more than this run made: in the
+                        // Trash for good too.
+                        if (error instanceof DriveApiError && error.code === 'files-waiting')
+                            for (const id of nodeIds) told.set(id, 'changed');
+                        else if (heldNow(error)) for (const id of nodeIds) heldWhole.add(id);
                         else if (deniedWhole(error)) for (const id of nodeIds) refusedWhole.add(id);
                         throw error;
                     }

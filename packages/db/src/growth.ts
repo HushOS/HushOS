@@ -975,7 +975,8 @@ export async function updateAffiliate(
         if (now.active !== was.active)
             await record(tx, now, change, 'active', { on: was.active }, { on: now.active });
         // What it was, and everybody below whose rate went down with it as they were: to be told.
-        return { ...now, was: { commissionBps: was.commissionBps, active: was.active }, lowered };
+        const { userId, commissionBps, active } = was;
+        return { ...now, was: { userId, commissionBps, active }, lowered };
     });
 }
 
@@ -1680,9 +1681,10 @@ export async function affiliateStats(id: string, executor: Executor = db, asOf?:
 
 /*
  * Affiliates, removed ones too, the newest first, with what each has as of one moment: read from one
- * view of the tables, so the amounts are those of the earnings the digest names.
+ * view of the tables, so the amounts are those of the earnings the digest names. `beside` is read
+ * from the same view.
  */
-async function affiliatesAsOf(id?: string) {
+async function affiliatesAsOf<T = null>(id?: string, beside?: (tx: Executor) => Promise<T>) {
     return db.transaction(
         async (tx) => {
             const asOf = await earningsAsOf(tx);
@@ -1708,12 +1710,14 @@ async function affiliatesAsOf(id?: string) {
                     stats: statsOf(row.id),
                     readyDigest: digestOf(row.id),
                 })),
+                beside: beside ? await beside(tx) : null,
             };
         },
         { isolationLevel: 'repeatable read', accessMode: 'read only' },
     );
 }
-export const listAffiliates = () => affiliatesAsOf();
+export const listAffiliates = <T>(beside: (tx: Executor) => Promise<T>) =>
+    affiliatesAsOf(undefined, beside);
 export const getAffiliateWithStats = async (id: string) =>
     (await affiliatesAsOf(id)).affiliates[0] ?? null;
 
