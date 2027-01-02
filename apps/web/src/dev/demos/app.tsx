@@ -165,7 +165,13 @@ export function FileRowsDemo() {
                                             <RowName
                                                 node={{
                                                     id: row.id,
+                                                    workspaceId: 'demo',
                                                     name: row.name,
+                                                    kind: 'file',
+                                                    keyEpoch: 1,
+                                                    metadataVersion: 1,
+                                                    metadataEnvelope: '',
+                                                    metadataSignature: null,
                                                     metadataSigner: null,
                                                     currentVersion: null,
                                                     integrity: null,

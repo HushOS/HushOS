@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { toast } from '@/components/ui/toast';
 import { useAuthView } from '@/lib/auth/auth-view';
+import { lookedAt } from '@/lib/drive/drive';
 import { sentOf } from '@/lib/drive/sent-by';
 import { settingsQueryOptions } from '@/lib/trust/contacts';
 import { familyWord, pinName, pinOf, pinsById } from '@/lib/families/family-pin';
@@ -29,6 +30,17 @@ import {
     type SignerNames,
 } from '@/lib/trust/integrity';
 import { changedSince, seenLine } from '@/lib/trust/integrity-lines';
+import {
+    isLookedAt,
+    versionIssues,
+    withLook,
+    type Judged,
+    type Listed,
+    type Look,
+    type LookedAt,
+    type VersionRow,
+} from '@/lib/trust/looked-at';
+import { useLook } from '@/lib/trust/use-looked-at';
 
 /*
  * Who this person can name as a writer: themselves, and their contacts,
@@ -196,33 +208,42 @@ export function SeenBy({ seen }: { seen: NonNullable<ReturnType<typeof useSeenBy
  * name (`variant="icon"`), so it never takes the name's room; Info and the
  * viewer, which have room, show the word.
  */
-export function UnverifiedMark({
-    node,
-    issues: given,
-    variant = 'badge',
-    className,
-}: {
-    node?: Pick<DriveNode, 'name' | 'metadataSigner' | 'currentVersion' | 'integrity'>;
-    /* For a record other than an item's current state, such as an earlier version. */
-    issues?: IntegrityIssue[];
+type Marked = LookedAt & Pick<DriveNode, 'metadataSigner'>;
+type MarkProps = {
+    node: Marked;
+    /* One version of it, as its list has it, instead of the item. */
+    version?: VersionRow;
     variant?: 'badge' | 'icon';
     className?: string;
-}) {
-    const issues = given ?? (node ? integrityIssues(node) : []);
+};
+const issuesOf = ({ node, version }: MarkProps, look?: Look) =>
+    version ? versionIssues(version, look) : integrityIssues(withLook(node, look));
+export function UnverifiedMark(props: MarkProps & { node: Listed }) {
+    const { node, version } = props;
+    if (isLookedAt(node, version)) return <LookedAtMark {...props} />;
     // Nearly every row has nothing to say: it costs no queries or state until it does.
-    if (!issues.length) return null;
-    return <IssuesMark issues={issues} variant={variant} className={className} />;
+    const issues = issuesOf(props);
+    return issues.length ? <IssuesMark {...props} issues={issues} /> : null;
+}
+/* Of one in version 2: with what a look at it found, and nothing of what waits for one until there was one. */
+function LookedAtMark(props: MarkProps) {
+    const issues = issuesOf(props, useLook(props.node, props.version));
+    return issues.length ? <IssuesMark {...props} issues={issues} /> : null;
+}
+
+/* The same mark for an item whose look is in it already, by what it says and nothing found since. */
+export function JudgedMark({ node }: { node: Judged<Marked> }) {
+    const issues = integrityIssues(node);
+    return issues.length ? <IssuesMark node={node} issues={issues} /> : null;
 }
 
 function IssuesMark({
+    node,
+    version,
     issues,
-    variant,
+    variant = 'badge',
     className,
-}: {
-    issues: IntegrityIssue[];
-    variant: 'badge' | 'icon';
-    className?: string;
-}) {
+}: MarkProps & { issues: IntegrityIssue[] }) {
     const queryClient = useQueryClient();
     const userId = useAuthView((state) => state.unlockedUserId);
     const names = useSignerNames(userId, issues.length > 0);
@@ -341,7 +362,10 @@ function IssuesMark({
                                     else openFlow({ kind: 'find', writer: action.signer.id });
                                 } else if (action.kind === 'again')
                                     void again(action.signer, action.name);
-                                else void retryChecks(queryClient, userId);
+                                else
+                                    void retryChecks(queryClient, userId).then(() =>
+                                        lookedAt.again(node, version),
+                                    );
                             }}
                         >
                             {action.kind === 'check'

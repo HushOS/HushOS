@@ -313,7 +313,9 @@ internal fun Vault.requireAtHead() {
             earlyAtHead = true
         }
     } catch (error: Exception) {
-        if (error is NotAuthenticated || error is NotCaughtUp) throw error
+        if (error is NotAuthenticated || error is NotCaughtUp || error is com.hushos.app.data.vault.SessionEnded) throw error
+        // Whatever else stopped it: a session that ended meanwhile is said as that.
+        standing()
         throw NotCaughtUp(error)
     }
 }

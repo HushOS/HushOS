@@ -1440,8 +1440,9 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* Whether this folder is no family's, or one's that is admitted here now (or not looked at yet). */
     fun admitsFolder(folderId: String): Boolean = groupOfFolder(folderId)?.let { admits(states[it]) } ?: true
 
-    fun isFamilyItem(item: Opened): Boolean = folders.groupOfWorkspace(item.node.workspaceId) != null || model.currentVault?.familyAreas?.containsKey(item.node.workspaceId.lowercase()) == true
-    fun familyOf(item: Opened): String? = folders.groupOfWorkspace(item.node.workspaceId)
+    fun isFamilyItem(item: Opened): Boolean = isFamilyWorkspace(item.node.workspaceId)
+    fun familyOf(item: Opened): String? = familyOf(item.node.workspaceId)
+    fun familyOf(workspaceId: String): String? = folders.groupOfWorkspace(workspaceId)
     fun name(groupId: String): String = list?.firstOrNull { it.id == groupId }?.name ?: names[groupId] ?: "Family"
 
     /*
@@ -1713,12 +1714,12 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         (mark.groupId == null || (shown.containsKey(mark.groupId) && admits(states[mark.groupId]) && mark.epochs.all { (ws, epoch) -> session.owner.familyEpoch(ws) == epoch }))
 
     /*
-     * Whether a Trash run may still write `item`: asked before each request and again as it goes. `trashStands` alone keeps
+     * Whether a Trash run, or another delete for good, may still write into `workspaceId`: asked before each request and again as it goes. `trashStands` alone keeps
      * rows on screen through a family check that got no answer; this doesn't write through one (`writable` needs an accepted
      * check). My files' Trash reaches no family folder, and a family's only its own.
      */
-    fun trashMayWrite(mark: TrashMark, session: FamilySession, item: Opened): Boolean = trashStands(mark, session) &&
-        (if (mark.groupId == null) !isFamilyItem(item) else familyOf(item).equals(mark.groupId, ignoreCase = true) && writable(item))
+    fun trashMayWrite(mark: TrashMark, session: FamilySession, workspaceId: String): Boolean = trashStands(mark, session) &&
+        (if (mark.groupId == null) !isFamilyWorkspace(workspaceId) else familyOf(workspaceId).equals(mark.groupId, ignoreCase = true) && writable(workspaceId))
 
     /* A block of `session` against its own vault, off the main thread; null when the session ended or changed meanwhile. */
     suspend fun <T> inVault(session: FamilySession, block: (Vault) -> T): Result<T>? = gate.run(session) { block(session.owner) }
@@ -1756,19 +1757,20 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         model.updateState { st -> st.copy(trashes = st.trashes + (place to (st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()).read(com.hushos.app.data.vault.TrashList()))) }
     }
 
-    /* My files' Trash read again, for the session it was asked in, never over a later read. */
-    suspend fun refreshOwnTrash(session: FamilySession, failed: (Throwable) -> Unit) {
+    /* My files' Trash read again, for the session it was asked in, never over a later read. Whether what is shown is from this read or a later one. */
+    suspend fun refreshOwnTrash(session: FamilySession, failed: (Throwable) -> Unit): Boolean {
         val read = ++ownTrashReads
-        val listed = own(session, { if (read > ownTrashShown || it is com.hushos.app.data.drive.DriveRefused) failed(it) }) { it.ownTrash() } ?: return
-        if (read <= ownTrashShown) return
+        val listed = own(session, { if (read > ownTrashShown || it is com.hushos.app.data.drive.DriveRefused) failed(it) }) { it.ownTrash() } ?: return false
+        if (read <= ownTrashShown) return true
         ownTrashShown = read
         // The drive was refused while its Trash was read (Vault.dropDrive): nothing of it is drawn after that.
-        if (session.owner.ownWorkspaceId == null) return
+        if (session.owner.ownWorkspaceId == null) return false
         val place = com.hushos.app.ui.drive.TrashPlace.Mine
         model.updateState { st ->
             val now = st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()
             st.copy(trashes = st.trashes + (place to now.read(listed)))
         }
+        return true
     }
 
     /*

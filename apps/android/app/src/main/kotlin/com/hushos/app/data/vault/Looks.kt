@@ -245,8 +245,9 @@ private fun Vault.lookAtOne(node: NodeView): LookedAtOne? {
 /*
  * Deleted forever, from where it is said not to open: only what a look here found nothing opens, as it was listed. Another device
  * may have given it a key that opens since, so it is looked at again in the Trash, and goes only as that look found it.
+ * `allowed` as `deletingForGood`'s.
  */
-fun Vault.deleteForever(node: NodeView): DeletedForever {
+fun Vault.deleteForever(node: NodeView, allowed: () -> Boolean): DeletedForever {
     fun changed() = ApiError(409, "This item changed. Refresh and try again.", "stale")
     fun left(inTrash: Boolean) = if (inTrash) ApiError(409, "It’s in the Trash.", "stale") else changed()
     if (!opensNowhere(node)) throw changed()
@@ -268,10 +269,8 @@ fun Vault.deleteForever(node: NodeView): DeletedForever {
             return try { restoreUnread(node); DeletedForever.OPENS } catch (_: ApiError) { DeletedForever.IN_TRASH } catch (_: Unreachable) { DeletedForever.IN_TRASH }
         }
         if (!now.shut) throw left(inTrash)
-        val answer = writing {
-            val family = familyTarget(node.workspaceId)
-            sendingIntoFamily(node.workspaceId)
-            api.purgeFrozen(node.workspaceId, ItemAt(node.id, now.changeSeq)).also {
+        val answer = deletingForGood(node.workspaceId, allowed) { family, last ->
+            api.purgeFrozen(node.workspaceId, ItemAt(node.id, now.changeSeq), last).also {
                 if (it is Purged) {
                     if (!family) cataloguePurged.add(node.id)
                     remove(node.workspaceId, node.id)

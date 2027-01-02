@@ -498,16 +498,27 @@ class LooksTest {
         setAside(keyKept = false)
         for (folder in listOf(server.root, a)) vault.listChildren(folder)
         // A server's word that it is set aside is not enough.
-        assertThrows(ApiError::class.java) { vault.deleteForever(row(f)) }
+        assertThrows(ApiError::class.java) { vault.deleteForever(row(f)) { true } }
         assertFalse(vault.opensNowhere(row(f)))
         assertEquals(TriedAgain.SHUT, vault.tryAgain(row(f)))
         assertEquals(emptyList<Pair<String, Boolean>>(), server.starts)
         assertTrue(vault.opensNowhere(row(f)))
-        assertEquals(DeletedForever.GONE, vault.deleteForever(row(f)))
+        assertEquals(DeletedForever.GONE, vault.deleteForever(row(f)) { true })
         assertThrows(Throwable::class.java) { server.node(f) }
         // By the route that asks whether it is still set aside, never the one that takes it whatever it became.
         assertEquals(1, server.requests.count { it.endsWith("/purge-batch") })
         assertFalse(server.requests.any { it.startsWith("DELETE") })
+    }
+
+    /* The person signs out, or the family is over, once it is in the Trash. Fails if it is deleted all the same. */
+    @Test
+    fun oneIsntDeletedOnceItsSessionIsOver() {
+        setAside(keyKept = false)
+        for (folder in listOf(server.root, a)) vault.listChildren(folder)
+        assertEquals(TriedAgain.SHUT, vault.tryAgain(row(f)))
+        assertThrows(Exception::class.java) { vault.deleteForever(row(f)) { false } }
+        assertTrue(server.node(f).trashedAt != null)
+        assertFalse(server.requests.any { it.endsWith("/purge-batch") })
     }
 
     /*
@@ -531,13 +542,13 @@ class LooksTest {
         }
         val first = row(f)
         // Said as where it is now.
-        assertEquals("It’s in the Trash.", assertThrows(ApiError::class.java) { vault.deleteForever(first) }.message)
+        assertEquals("It’s in the Trash.", assertThrows(ApiError::class.java) { vault.deleteForever(first) { true } }.message)
         assertTrue(server.node(f).trashedAt != null && server.node(f).frozen)
         vault.restoreUnread(first)
         vault.listChildren(a)
         assertEquals(TriedAgain.SHUT, vault.tryAgain(row(f)))
         opens = true
-        assertEquals(DeletedForever.OPENS, vault.deleteForever(row(f)))
+        assertEquals(DeletedForever.OPENS, vault.deleteForever(row(f)) { true })
         assertEquals(null, server.node(f).trashedAt)
     }
 
@@ -551,7 +562,7 @@ class LooksTest {
         for (folder in listOf(server.root, a)) vault.listChildren(folder)
         assertEquals(TriedAgain.SHUT, vault.tryAgain(row(f)))
         shelf.cut = true
-        assertEquals("It’s in the Trash.", assertThrows(ApiError::class.java) { vault.deleteForever(row(f)) }.message)
+        assertEquals("It’s in the Trash.", assertThrows(ApiError::class.java) { vault.deleteForever(row(f)) { true } }.message)
         assertFalse(server.requests.any { it.endsWith("/purge-batch") || it.startsWith("DELETE") })
         assertTrue(server.node(f).trashedAt != null)
     }
@@ -579,7 +590,7 @@ class LooksTest {
                 }
                 null
             }
-            assertEquals(if (theirs == null) DeletedForever.OPENS else DeletedForever.IN_TRASH, vault.deleteForever(row(f)))
+            assertEquals(if (theirs == null) DeletedForever.OPENS else DeletedForever.IN_TRASH, vault.deleteForever(row(f)) { true })
             assertEquals(theirs, server.node(f).trashedAt)
             assertFalse(server.requests.any { it.endsWith("/restore") })
             server.extraRoutes = { _, _, _, _ -> null }
@@ -606,13 +617,13 @@ class LooksTest {
         server.node(f).keyEnvelope = envelope
         server.node(f).frozen = frozen
         server.touch(f)
-        assertEquals(DeletedForever.OPENS, vault.deleteForever(listed))
+        assertEquals(DeletedForever.OPENS, vault.deleteForever(listed) { true })
         assertEquals(null, server.node(f).trashedAt)
         vault.listChildren(a)
         assertEquals("f.txt", vault.item(f)?.name)
         server.trash(f)
         // The list this phone still has, from before.
-        assertEquals(DeletedForever.IN_TRASH, vault.apply { nodes.putUnread(listed) }.deleteForever(listed))
+        assertEquals(DeletedForever.IN_TRASH, vault.apply { nodes.putUnread(listed) }.deleteForever(listed) { true })
         assertTrue(server.node(f).trashedAt != null)
     }
 

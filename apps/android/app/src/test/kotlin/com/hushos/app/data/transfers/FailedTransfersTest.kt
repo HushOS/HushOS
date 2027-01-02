@@ -40,6 +40,15 @@ class FailedTransfersTest {
         assertFalse(again.sourceGone())
     }
 
+    /* What didn't fit is what the server is asked to set aside: sealed, with room for a picture's thumbnail. Fails if it is the file's own size. */
+    @Test
+    fun itsSizeIsTheRoomItAsksFor() {
+        staged.writeBytes(ByteArray(100))
+        assertEquals(com.hushos.core.contentLayout(com.hushos.core.contentSuite(), 100uL, 0u).ciphertextSize.toLong(), upload("job-1").size())
+        val picture = upload("job-1").copy(name = "beach.jpg", mime = "image/jpeg").size()!!
+        assertTrue(picture >= com.hushos.core.contentLayout(com.hushos.core.contentSuite(), 100uL, 65_536u).ciphertextSize.toLong())
+    }
+
     @Test
     fun retriedMadeRoomForOrRemovedTakesItOffTheList() {
         record.record(upload("job-1"))
