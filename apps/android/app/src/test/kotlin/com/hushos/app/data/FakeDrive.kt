@@ -731,7 +731,54 @@ class FakeDrive : AutoCloseable {
 
     // The routes.
 
-    private class Upload(val ws: String, val body: JSONObject, val parts: HashMap<Int, ByteArray> = HashMap())
+    private class Upload(val ws: String, val body: JSONObject, val parts: HashMap<Int, ByteArray> = HashMap()) {
+        /* In content suite 4: the hash of each part as it was told, and the signature over them all. */
+        val hashes = HashMap<Int, String>()
+        var signature: String? = null
+    }
+
+    /* Each signature has its other half, in the order the core gives them (a name before its version), and there is none over nothing. */
+    private fun halved(signatures: List<String>, halves: JSONObject?): Boolean {
+        val own = signatures.map { base64urlDecode(it) }.map { base64urlEncode(java.security.MessageDigest.getInstance("SHA-256").digest(it.copyOfRange(it.size - 64, it.size))) }
+        // Version 3 keys sign in version 2 alone, which has its head in front of the 64 bytes.
+        if (signatures.any { base64urlDecode(it).size == 64 }) return false
+        val records = halves?.getJSONArray("records")?.let { all -> (0 until all.length()).map(all::getJSONObject) }.orEmpty()
+        val batches = halves?.getJSONArray("batches")?.let { all -> (0 until all.length()).map(all::getJSONObject) }.orEmpty()
+        return records.map { it.getString("id") } == own && batches.sumOf { it.getInt("count") } == own.size &&
+            records.all { it.getInt("index") < batches[it.getInt("batch")].getInt("count") }
+    }
+
+    /* A hash as a store writes it. */
+    private fun storeHash(hash: String) = java.util.Base64.getEncoder().encodeToString(base64urlDecode(hash))
+
+    /* The content suites this server says it takes. */
+    @Volatile var contentSuites: List<Int>? = null
+
+    /*
+     * The parts an upload in suite 4 is told of, as packages/drive/src/server.ts `takeParts` holds them: a part has one hash for good,
+     * the last comes with the signature, and each address has its length and the headers the store asks for.
+     */
+    private fun takeParts(id: String, upload: Upload, body: JSONObject): Pair<Int, JSONObject> {
+        fun no(code: String) = 409 to JSONObject().put("code", code).put("message", "No.").put("data", JSONObject().put("status", "open"))
+        val name = body.optJSONObject("node")?.optString("metadataSignature").orEmpty()
+        if (!halved(listOf(name, body.optString("versionSignature")).filter { it.isNotEmpty() }, body.optJSONObject("halves"))) return no("bad-signature")
+        val count = upload.body.getInt("chunkCount")
+        val told = body.getJSONArray("parts").let { all -> (0 until all.length()).map(all::getJSONObject) }.associate { it.getInt("partNumber") to it.getString("sha256") }
+        if (told.any { (part, hash) -> upload.hashes[part].let { it != null && it != hash } }) return no("hash-changed")
+        val whole = (upload.hashes.keys + told.keys).size == count
+        val signature = body.optString("versionSignature").ifEmpty { null }
+        if (!whole && signature != null) return no("parts-due")
+        if (whole && upload.signature == null && signature == null) return no("signature-due")
+        upload.hashes += told
+        upload.signature = upload.signature ?: signature
+        val size = upload.body.getString("ciphertextSize").toLong()
+        val part = (8L shl 20) + 16
+        return ok(JSONObject().put("upload", JSONObject().put("id", id).put("expiresAt", uploadExpiresAt().toString())).put("urlExpiresAt", uploadExpiresAt().toString())
+            .put("uploadExpiresAt", uploadExpiresAt().toString()).put("signed", upload.signature != null).put("parts", JSONArray(told.map { (number, hash) ->
+                JSONObject().put("partNumber", number).put("length", if (number == count) size - (count - 1) * part else part).put("url", "$origin/store/parts/$id/$number")
+                    .put("headers", JSONArray().put(JSONObject().put("name", "x-amz-checksum-sha256").put("value", storeHash(hash))))
+            })))
+    }
     private val uploads = HashMap<String, Upload>()
     /* Uploads that completed (to their node) or were aborted: the server keeps their rows, and answers by them. */
     private val completedUploads = HashMap<String, String>()
@@ -741,6 +788,17 @@ class FakeDrive : AutoCloseable {
     @Volatile var keepsNames = false
     /* What every rename is refused with, when set. */
     @Volatile var refusesRenames: Pair<Int, JSONObject>? = null
+    /* What the server's worker does by itself: every upload that is signed and whole becomes a file. Returns how many did. */
+    fun finishSigned(): Int = synchronized(lock) {
+        uploads.filter { (_, upload) -> upload.signature != null && upload.parts.size == upload.body.getInt("chunkCount") }.keys.toList()
+            .onEach { route("POST", "drive/uploads/$it/complete", emptyMap(), JSONObject(), null) }.size
+    }
+    /* Every upload is forgotten, finished ones too, as the server does in time, and `node` is deleted for good. */
+    fun forgetUploads(node: String? = null) = synchronized(lock) {
+        uploads.clear(); completedUploads.clear(); abortedUploads.clear()
+        node?.let(nodes::remove)
+        Unit
+    }
     /* When begin says an upload expires (packages/drive/src/protocol.ts UPLOAD_TTL_HOURS). */
     @Volatile var uploadExpiresAt: () -> java.time.Instant = { java.time.Instant.now().plusSeconds(24 * 3600) }
     private class Rotation(val ws: String, val target: Long, val applied: HashSet<String> = HashSet(), var finished: Boolean = false, var frozen: Boolean = false)
@@ -911,6 +969,11 @@ class FakeDrive : AutoCloseable {
             method == "PUT" && parts[0] == "parts" -> {
                 // A part on its way as its upload was given up comes to a store that no longer has it.
                 val upload = uploads[parts[1]] ?: run { exchange.sendResponseHeaders(404, -1); exchange.close(); return }
+                // In suite 4 the store takes the very bytes the server was told of, by the header it was given.
+                upload.hashes[parts[2].toInt()]?.let { hash ->
+                    val own = base64urlEncode(java.security.MessageDigest.getInstance("SHA-256").digest(raw))
+                    if (own != hash || exchange.requestHeaders.getFirst("x-amz-checksum-sha256") != storeHash(hash)) { exchange.sendResponseHeaders(400, -1); exchange.close(); return }
+                }
                 upload.parts[parts[2].toInt()] = raw
                 exchange.responseHeaders.add("ETag", "\"part-${parts[2]}\"")
                 exchange.sendResponseHeaders(200, -1)
@@ -1146,6 +1209,7 @@ class FakeDrive : AutoCloseable {
             // An account in no family (route 2), as the Files app's provider asks on every poll; FamilyFixture serves its own.
             get && at("groups") -> ok(JSONObject().put("groups", JSONArray()))
             // A server with Photos switched off.
+            get && at("drive", "capabilities") -> ok(JSONObject().apply { contentSuites?.let { put("contentSuites", JSONArray(it)) } })
             get && at("capabilities") -> ok(JSONObject())
             // The account's own routes (Auth.call).
             get && at("auth", "identity") -> ok(JSONObject().put("identity", Auth.json(me.envelope)))
@@ -1462,6 +1526,7 @@ class FakeDrive : AutoCloseable {
                 begins.add(JSONObject(body.toString()))
                 val id = UUID.randomUUID().toString()
                 uploads[id] = Upload(body.getString("workspaceId"), body)
+                if (body.optInt("contentSuite") == 4) return takeParts(id, uploads.getValue(id), body)
                 val count = minOf(body.getLong("chunkCount"), 64L).toInt()
                 ok(JSONObject().put("upload", JSONObject().put("id", id).put("expiresAt", uploadExpiresAt().toString()))
                     .put("parts", JSONArray((1..count).map { JSONObject().put("partNumber", it).put("url", "$origin/store/parts/$id/$it") })))
@@ -1474,6 +1539,13 @@ class FakeDrive : AutoCloseable {
                 val last = minOf(upload.body.getLong("chunkCount").toInt(), from + 63)
                 ok(JSONObject().put("parts", JSONArray((from..last).map { JSONObject().put("partNumber", it).put("url", "$origin/store/parts/${segments[2]}/$it") })))
             }
+            post && at("drive", "uploads", "*", "parts") -> uploads[segments[2]]?.let { takeParts(segments[2], it, body) }
+                ?: (404 to JSONObject().put("code", "not-found").put("message", "This upload no longer exists."))
+            get && at("drive", "uploads", "*") -> uploads[segments[2]]?.let { upload ->
+                ok(JSONObject().put("upload", JSONObject().put("id", segments[2]).put("status", "open").put("expiresAt", uploadExpiresAt().toString())).put("signed", upload.signature != null)
+                    .put("hashes", JSONArray(upload.hashes.map { (part, hash) -> JSONObject().put("from", part).put("hashes", hash) }))
+                    .put("parts", JSONArray(upload.parts.keys.map { JSONObject().put("partNumber", it) })))
+            } ?: (404 to JSONObject().put("code", "not-found").put("message", "This upload no longer exists."))
             // As packages/db/src/drive.ts abortUpload answers: open or aborted → 200, completed → 409, no row → 404.
             post && at("drive", "uploads", "*", "abort") -> when {
                 uploads.remove(segments[2]) != null || segments[2] in abortedUploads -> { abortedUploads.add(segments[2]); ok(JSONObject().put("aborted", true)) }
@@ -1496,7 +1568,12 @@ class FakeDrive : AutoCloseable {
                         return 409 to JSONObject().put("code", "stale").put("message", "This file changed while it was being moved, so it stayed where it was. Nothing was copied.")
                             .put("data", JSONObject().put("move", true))
                 }
-                val listed = body.getJSONArray("parts")
+                // In suite 4 no part is named, and nothing unsigned or missing is published.
+                if (b.optInt("contentSuite") == 4 && (upload.signature == null || upload.parts.size != b.getInt("chunkCount"))) {
+                    uploads[segments[2]] = upload
+                    return 409 to JSONObject().put("code", "parts-due").put("message", "Parts are missing.").put("data", JSONObject().put("status", "open"))
+                }
+                val listed = body.optJSONArray("parts") ?: JSONArray(upload.parts.keys.sorted().map { JSONObject().put("partNumber", it) })
                 val parts = (0 until listed.length()).map { upload.parts.getValue(listed.getJSONObject(it).getInt("partNumber")) }
                 // In one piece at once: a large video's would not fit in the tests' memory twice.
                 val bytes = ByteArray(parts.sumOf { it.size })
@@ -1504,7 +1581,7 @@ class FakeDrive : AutoCloseable {
                 val objectId = b.getString("objectId")
                 objects[objectId] = bytes
                 val version = Version(b.getString("versionId"), objectId, b.getString("contentKeyEnvelope"), b.getInt("contentSuite").toUInt(), b.getLong("chunkCount"),
-                    b.getString("contentNonce"), userId, b.getString("versionSignature")).also { it.stored = bytes.size }
+                    b.getString("contentNonce"), userId, upload.signature ?: b.getString("versionSignature")).also { it.stored = bytes.size }
                 past?.let { if (b.has("keyId")) it.names[version.id] = b.getString("keyId") to n.getLong("keyEpoch") }
                 val node = if (n.getBoolean("existing")) {
                     val existing = node(n.getString("id"))

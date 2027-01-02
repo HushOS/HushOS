@@ -589,7 +589,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     internal fun get(path: String): JSONObject = finish(open(path, "GET"))
 
-    private fun send(path: String, body: JSONObject, method: String = "POST"): JSONObject {
+    internal fun send(path: String, body: JSONObject, method: String = "POST"): JSONObject {
         val sent = open(path, method, body)
         val connection = sent.connection
         val bytes = body.toString().toByteArray()

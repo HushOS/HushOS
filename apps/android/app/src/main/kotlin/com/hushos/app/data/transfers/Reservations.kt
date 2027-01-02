@@ -37,7 +37,13 @@ object Reservations {
         PENDING,
     }
 
-    data class Record(val uploadId: String, val workspaceId: String, val job: String, val expiresAt: Long, val landed: Boolean = false)
+    data class Record(val uploadId: String, val workspaceId: String, val job: String, val expiresAt: Long, val landed: Boolean = false, val file: SignedFile? = null)
+
+    /*
+     * The file an upload in content suite 4 makes. `mayBeThere`: its signature was sent, or is about to be. From then on the server
+     * may finish it without this phone, so an answer that it has no such upload doesn't say that it never was a file.
+     */
+    data class SignedFile(val nodeId: String, val versionId: String, val mayBeThere: Boolean)
 
     const val FILE = "upload-reservations.tsv"
     const val NEXT = "$FILE.next"
@@ -104,9 +110,10 @@ object Reservations {
         val stored = lines.map { line ->
             val fields = line.split("\t")
             val expires = fields.getOrNull(3)?.toLongOrNull()
-            if (fields.size != 5 || fields[0].isBlank() || expires == null || fields[4] !in setOf("landed", "reserved"))
+            if (fields.size !in setOf(5, 8) || fields[0].isBlank() || expires == null || fields[4] !in setOf("landed", "reserved") ||
+                fields.size == 8 && fields[7] !in setOf("signed", "unsigned"))
                 throw LedgerUnreadable(java.io.IOException("A ledger line doesn't parse."))
-            Record(fields[0], fields[1], fields[2], expires, fields[4] == "landed")
+            Record(fields[0], fields[1], fields[2], expires, fields[4] == "landed", if (fields.size == 8) SignedFile(fields[5], fields[6], fields[7] == "signed") else null)
         }
         stored + unwritten.values.filter { held -> stored.none { it.uploadId == held.uploadId } }
     }
@@ -119,7 +126,8 @@ object Reservations {
             target.parentFile?.mkdirs()
             val next = File(target.parentFile, NEXT)
             next.writeText(records.joinToString("") {
-                "${it.uploadId}\t${it.workspaceId}\t${it.job}\t${it.expiresAt}\t${if (it.landed) "landed" else "reserved"}\n"
+                "${it.uploadId}\t${it.workspaceId}\t${it.job}\t${it.expiresAt}\t${if (it.landed) "landed" else "reserved"}" +
+                    it.file?.let { file -> "\t${file.nodeId}\t${file.versionId}\t${if (file.mayBeThere) "signed" else "unsigned"}" }.orEmpty() + "\n"
             })
             // Moved over whole or not at all: a refused move leaves the ledger as it was, and the write fails.
             if (!rename(next, target)) { next.delete(); throw java.io.IOException("The upload ledger wasn't replaced.") }
@@ -134,9 +142,9 @@ object Reservations {
      * disk refuses it: the record is then held in memory (never reserved over in this process) and not marked running.
      */
     fun reserved(context: Context, uploadId: String, workspaceId: String, job: String, beganAt: Long, serverExpiresAt: Long?,
-                 generation: Long = this.generation) = synchronized(lock) {
+                 generation: Long = this.generation, file: SignedFile? = null) = synchronized(lock) {
         if (generation != this.generation) throw SessionEnded()
-        val record = Record(uploadId, workspaceId, job, maxOf(beganAt + TTL_MS, serverExpiresAt ?: 0L))
+        val record = Record(uploadId, workspaceId, job, maxOf(beganAt + TTL_MS, serverExpiresAt ?: 0L), file = file)
         try {
             write(context, all(context).filter { it.uploadId != uploadId } + record)
         } catch (error: Exception) {
@@ -144,6 +152,22 @@ object Reservations {
             throw error
         }
         active.add(uploadId)
+    }
+
+    /* Its signature is about to be sent. Throws where that can't be written down: then it isn't. */
+    fun mayBeThere(context: Context, uploadId: String, generation: Long) = change(context, uploadId, generation) { it.copy(file = it.file?.copy(mayBeThere = true)) }
+
+    /* The server holds it until then. One the disk refuses only makes the record count as run out too early, which settles no signed one. */
+    fun heldUntil(context: Context, uploadId: String, expiresAt: Long, generation: Long) {
+        runCatching { change(context, uploadId, generation) { it.copy(expiresAt = maxOf(it.expiresAt, expiresAt)) } }
+    }
+
+    private fun change(context: Context, uploadId: String, generation: Long, to: (Record) -> Record) = synchronized(lock) {
+        if (generation != this.generation) throw SessionEnded()
+        val all = all(context)
+        val now = all.map { if (it.uploadId == uploadId) to(it) else it }
+        if (now.none { it.uploadId == uploadId }) throw java.io.IOException("The upload isn't in the ledger.")
+        if (now != all) write(context, now)
     }
 
     /* Definitely settled (the only way a reservation's record goes). A write the disk refuses leaves it, to be asked again. */
@@ -185,7 +209,8 @@ object Reservations {
         when (answer) {
             Abort.RELEASED -> { settled(context, uploadId); true }
             Abort.COMPLETED -> completed(context, uploadId)
-            Abort.GONE -> if (record == null || now() >= record.expiresAt + GRACE_MS) { settled(context, uploadId); true } else false
+            // Only a look for the file settles it (`settleJob`).
+            Abort.GONE -> if (record?.file?.mayBeThere == true) false else if (record == null || now() >= record.expiresAt + GRACE_MS) { settled(context, uploadId); true } else false
             Abort.PENDING -> false
         }
     }
@@ -200,11 +225,25 @@ object Reservations {
         LANDED,
     }
 
-    /* Settles what `job` left reserved (an earlier run, a process that died, an earlier look of a key-change wait). */
-    fun settleJob(context: Context, job: String, abort: (uploadId: String, workspaceId: String) -> Abort): Settle {
+    /*
+     * Settles what `job` left reserved (an earlier run, a process that died, an earlier look of a key-change wait). `found`: whether
+     * the version of one that was signed is there, asked where the server has no such upload; null where nobody can tell. Throws
+     * Unsure where it isn't.
+     */
+    fun settleJob(context: Context, job: String, found: (workspaceId: String, file: SignedFile) -> Boolean?,
+                  abort: (uploadId: String, workspaceId: String) -> Abort): Settle {
+        var unsure = false
         for (record in all(context).filter { it.job == job && !it.landed && it.uploadId !in active }) {
-            aborted(context, record.uploadId, abort(record.uploadId, record.workspaceId))
+            val said = abort(record.uploadId, record.workspaceId)
+            val file = record.file?.takeIf { it.mayBeThere && said == Abort.GONE }
+            if (file == null) aborted(context, record.uploadId, said)
+            else when (found(record.workspaceId, file)) {
+                true -> completed(context, record.uploadId)
+                false -> unsure = true
+                null -> {}
+            }
         }
+        if (unsure) throw Unsure()
         val left = all(context).filter { it.job == job }
         return when {
             left.any { !it.landed } -> Settle.PENDING
@@ -212,6 +251,9 @@ object Reservations {
             else -> Settle.CLEAR
         }
     }
+
+    /* The same by one that can't look for a file: a signed one that the server has no more stays as it is. */
+    fun settleJob(context: Context, job: String, abort: (uploadId: String, workspaceId: String) -> Abort): Settle = settleJob(context, job, { _, _ -> null }, abort)
 
     /* Read before any `begin`, whatever the job: a ledger that can't be read reserves nothing (LedgerUnreadable). */
     fun requireReadable(context: Context) { all(context) }
@@ -236,6 +278,9 @@ object Reservations {
      * landed version's name re-sign is the deferred landed-version name repair (docs/groups-mobile-plan.md).
      */
     class Landed(cause: Throwable? = null) : Exception("Uploaded.", cause)
+
+    /* It was signed, and neither the upload nor its file is there any more: somebody may have deleted it since. Only the person sends it again. */
+    class Unsure : Exception("This may have uploaded already. Check before you retry.")
 
     /*
      * Settles every record no upload in this process is still running (another job's leftovers, a dead process's). Never a photo
