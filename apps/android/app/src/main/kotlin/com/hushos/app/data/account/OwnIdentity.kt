@@ -6,7 +6,7 @@ import com.hushos.core.IdentityKeys
 import com.hushos.core.OwnSuccession
 import com.hushos.core.base64urlDecode
 import com.hushos.core.identityFingerprintOfKeys
-import com.hushos.core.identityUpgrade
+import com.hushos.core.identityComplete
 import com.hushos.core.ownIdentityOpen
 import com.hushos.core.ownIdentitySucceed
 
@@ -19,9 +19,9 @@ class IdentityMoved : Refused("Nothing was changed", "Your keys changed on anoth
  * - the served identity is opened (which proves every half against the account key) and held to this device's marks:
  *   a lower key version than one opened before, or the version 1 form where version 2 was seen, is a rollback;
  * - a version 1 identity is upgraded in the core (the same X25519, Ed25519 and ML-KEM keys and key version, a new
- *   ML-DSA seed that must open again to the same public key, the keys statement signed with both halves) and stored
- *   through `store`; a 409 means another device stored its upgrade first, and the identity `served` gives now is
- *   opened instead, so the account never ends with two ML-DSA keys;
+ *   ML-DSA seed made from theirs, the same on every device, the keys statement signed with both halves) and stored
+ *   through `store`; a 409 means another device stored its upgrade first, and
+ *   the identity `served` gives now is opened instead, so the account never ends with two ML-DSA keys;
  * - only an identity with all four keys is returned (version 2 or 3), and the marks rise to it.
  * `upgraded` is called once this device's upgrade was stored (not when another device's was adopted).
  */
@@ -37,7 +37,7 @@ fun openOwnIdentity(
     var opened = ownIdentityOpen(userId, accountKey, envelope)
     marks.checkIdentity(userId, opened.keyVersion, opened.identityVersion)
     if (opened.identityVersion == 1u) {
-        val next = identityUpgrade(userId, accountKey, envelope)
+        val next = identityComplete(userId, accountKey, envelope)
         val (stored, ours) = try {
             store(next) to true
         } catch (error: AuthFailure) {

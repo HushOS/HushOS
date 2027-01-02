@@ -362,10 +362,12 @@ Design: docs/identity-pq-design.md.
 
 ### Version 3 identities (`identity_v3.rs`, `pq_v3.rs`, `signatures_v3.rs`)
 
-- Built ahead of their use (`docs/identity-v3-design.md`): the apps only follow a contact to one (`trust/contact_follow.rs`). Of these, only the links have a UniFFI form.
+- Built ahead of their use (`docs/identity-v3-design.md`): the apps open one and follow a contact to one (`trust/contact_follow.rs`).
 - They use version 2's records with `version` 3. Each version's functions refuse the other's envelope.
 - `identity_upgrade_v3` makes the new seeds from the four old ones, so every device makes the same keys. Compare upgrades with `same_upgrade`, never by signature.
-- `identity_complete` is `identity_upgrade` with made seeds instead of random ones.
+- `identity_complete` is `identity_upgrade` with made seeds instead of random ones. The apps get only this one.
+- `account_create(.., identity_v3)` begins on version 3 keys where asked. Both apps pass `false` until they can ask the server.
+- `fixtures/own-identity-cases.json` is written by hand: which identity an app ends with, whatever the server answers, and which refused writes say that the account has newer keys. Read by the web's `own-identity.test.ts` and `signed-writes.test.ts`, and by both phones' tests once they upgrade.
 - What a family's member signs, of either version, goes through `primitives/identity_signatures.rs` (`identity-signatures.ts`). The key's length says which version; hold the key to the member list's digest first.
 - `follow_identity_links` is `succession_chain_verify` for links of all three kinds. It also says whether the person replaced their keys on the way.
 - `fixtures/identity-v3-seeds.json` comes from Python (`make_identity_v3_seeds.py`): when a twin disagrees with it, the twin is wrong.

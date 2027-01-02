@@ -38,7 +38,7 @@ import com.hushos.core.groupPublicKey
 import com.hushos.core.groupSeedCreate
 import com.hushos.core.identityCreate
 import com.hushos.core.identityOpen
-import com.hushos.core.identityUpgrade
+import com.hushos.core.identityComplete
 import com.hushos.core.newId
 import com.hushos.core.NodeKeyContext
 import com.hushos.core.MetadataContext
@@ -73,7 +73,7 @@ fun newPerson(): FakeDrive.Person {
     val id = UUID.randomUUID().toString()
     val root = randomBytes(32u)
     var envelope = identityCreate(id, root, 1uL)
-    if (identityOpen(id, root, envelope).identityVersion == 1u) envelope = identityUpgrade(id, root, envelope)
+    if (identityOpen(id, root, envelope).identityVersion == 1u) envelope = identityComplete(id, root, envelope)
     return FakeDrive.Person(id, envelope, identityOpen(id, root, envelope))
 }
 

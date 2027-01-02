@@ -1030,8 +1030,8 @@ public actor Vault {
      * version 1 identity once this device has opened version 2 (see `IdentityMarks`).
      *
      * A version 1 identity is upgraded here, before anything is signed with it
-     * (docs/identity-pq-design.md 2): the core adds an ML-DSA key (re-opening the wrapped seed
-     * and refusing one that does not open) and signs the keys statement; the server stores it
+     * (docs/identity-pq-design.md 2): the core adds an ML-DSA key (its seed made from
+     * the keys there are, the same on every device) and signs the keys statement; the server stores it
      * in place, and a device that lost the race to another (409) opens the one stored.
      */
     func identityKeys() async throws -> IdentityKeys {
@@ -1077,7 +1077,7 @@ public actor Vault {
         try IdentityMarks.check(seen, keyVersion: envelope.keyVersion, identityVersion: envelope.version)
         var keys = try ownIdentityOpen(userId: session.userId, accountKey: accountKey, envelope: envelope)
         if keys.identityVersion == 1 {
-            let upgraded = try identityUpgrade(userId: session.userId, accountKey: accountKey, envelope: envelope)
+            let upgraded = try identityComplete(userId: session.userId, accountKey: accountKey, envelope: envelope)
             do {
                 envelope = try await Auth.upgradeIdentity(upgraded, as: session)
             } catch AuthError.conflict {

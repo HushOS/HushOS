@@ -58,7 +58,7 @@ extension Auth {
             throw AuthError.message("Unexpected reply from HushOS.")
         }
         let registered = try opaqueFinishRegistration(password: password, state: registration.state, registrationResponse: registrationResponse)
-        let made = try accountCreate(userId: userId, exportKey: registered.exportKey)
+        let made = try accountCreate(userId: userId, exportKey: registered.exportKey, identityV3: false)
         let sealed = made.envelope
         WordsWaiting.set(userId: userId)
         _ = try await recoveryRequest(origin, "/api/auth/register/finish", body: [

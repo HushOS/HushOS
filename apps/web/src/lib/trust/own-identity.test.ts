@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { openOwnIdentity, type OpenedIdentity, type OwnIdentitySteps } from './own-identity';
 import { IDENTITY_ROLLED_BACK } from './rollback-marks';
+import cases from '../../../../../crates/hushos-core/fixtures/own-identity-cases.json';
 
 /*
  * The order a device opens its own identity in decides whether it ever signs
@@ -319,5 +320,71 @@ describe('the mark an opened identity leaves', () => {
             },
         });
         await expect(openOwnIdentity(s.value)).rejects.toThrow('couldn’t record');
+    });
+});
+
+/* The cases the phones' tests read too (crates/hushos-core/fixtures/own-identity-cases.json). */
+describe('opens what the phones open', () => {
+    type Name = keyof typeof cases.identities;
+    type Case = {
+        name: string;
+        marks: { keyVersion: number; identityVersion: number };
+        reads: (Name | null)[];
+        takes?: boolean | null;
+        makes?: boolean;
+        completed?: Name | number;
+        upgraded?: number | null;
+        seenMeanwhile?: { keyVersion: number; identityVersion: number };
+        sends: string[];
+        asks: boolean;
+        opens: Name | null;
+        marksAfter: { keyVersion: number; identityVersion: number };
+    };
+    const of = (name: Name) =>
+        envelope(cases.identities[name].version, cases.identities[name].keyVersion, name);
+    const failed = (status: number | null | undefined) =>
+        Object.assign(new Error('refused'), status ? { status } : {});
+
+    test.each(cases.openings as Case[])('$name', async (row) => {
+        const sent: string[] = [];
+        let [reads, asked] = [0, false];
+        const account = steps(v1, {
+            fetch: async () => {
+                const name = row.reads[reads++];
+                if (!name) throw failed(null);
+                return { identity: of(name), history: [] };
+            },
+            upgrade: async () => of('completed'),
+            store: async () => {
+                sent.push('completed');
+                if (typeof row.completed !== 'string') throw failed(row.completed);
+                return of(row.completed);
+            },
+            larger: {
+                wanted: async () => {
+                    asked = true;
+                    if (row.takes === null) throw failed(null);
+                    return row.takes ?? false;
+                },
+                make: async () => {
+                    if (row.seenMeanwhile) account.setMarks(row.seenMeanwhile);
+                    if (row.makes === false) throw failed(null);
+                    return {} as never;
+                },
+                store: async () => {
+                    sent.push('larger');
+                    if (row.upgraded !== 200) throw failed(row.upgraded);
+                },
+            },
+        });
+        account.setMarks(row.marks);
+        const own = await openOwnIdentity(account.value).catch(() => null);
+        expect(own?.envelope ?? null).toEqual(row.opens && of(row.opens));
+        expect({ sent, asked, reads }).toEqual({
+            sent: row.sends,
+            asked: row.asks,
+            reads: row.reads.length,
+        });
+        expect(account.marks()).toEqual(row.marksAfter);
     });
 });

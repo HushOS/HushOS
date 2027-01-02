@@ -644,6 +644,9 @@ pub fn identity_wrap(
 /// send it with `POST /api/auth/identity/upgrade`, and open whatever the
 /// server answers with (another device's upgrade, on 409 `stale`).
 ///
+/// The apps don't get this one. They use [`crate::identity_complete`], which
+/// makes them from the ones there are.
+///
 /// ```
 /// use hushos_core::{identity_create, identity_upgrade, random_bytes, CoreError};
 /// let root = random_bytes(32)?;
@@ -652,7 +655,6 @@ pub fn identity_wrap(
 /// assert!(matches!(identity_upgrade("user-1".into(), root, current), Err(CoreError::Input(_))));
 /// # Ok::<(), hushos_core::CoreError>(())
 /// ```
-#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn identity_upgrade(
     user_id: String,
     account_key: Vec<u8>,

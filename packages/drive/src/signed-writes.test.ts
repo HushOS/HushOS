@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
+import cases from '../../../crates/hushos-core/fixtures/own-identity-cases.json';
 import { DriveApiError, type DriveApi, type SignatureHalves } from './api';
 import {
     KeysMovedError,
@@ -416,4 +417,19 @@ test('a request without a record brings nothing, whatever the keys', async () =>
         ['drive', 'upload', []],
         ['drive', 'upload', [], name, halvesOf([now(1)])],
     ]);
+});
+
+/* The answers the phones' tests read too (crates/hushos-core/fixtures/own-identity-cases.json). */
+test.each(cases.writes)('reads newer keys out of $status $body: $newerKeys', async (row) => {
+    const { own } = worker(false);
+    const { code, data, results } = row.body as { code?: string; data?: unknown; results?: [] };
+    const restoreVersions = vi.fn<DriveApi['restoreVersions']>(async () => {
+        if (results) return { results } as never;
+        throw new DriveApiError('Refused.', code as never, row.status, data);
+    });
+    const files = (results ?? [1]).map((_, at) => restored(at, old(at)));
+    await through({ restoreVersions }, own)
+        .restoreVersions('drive', files)
+        .catch(() => {});
+    expect(own.renew).toHaveBeenCalledTimes(row.newerKeys ? 1 : 0);
 });
