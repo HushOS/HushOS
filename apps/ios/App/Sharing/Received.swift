@@ -34,6 +34,8 @@ struct SharedView: View {
     @State private var opening: String?
     @State private var action: NodeAction?
     @State private var viewing: Opened?
+    /* The same from By me: each side's viewer goes through its own files. */
+    @State private var viewingMine: Opened?
     @State private var stopping: Stopping?
     /* What Stop sharing or Turn off link was asked for: one of an item's people, or one of its links. */
     private struct Stopping {
@@ -78,12 +80,13 @@ struct SharedView: View {
     }
 
     var body: some View {
+        let given = Outgoing.items(mine, adding: adding)
         NavigationStack(path: Binding { path } set: { went(to: $0) }) {
             List {
                 // The picker over the list's first card, at the list's own first-section margin, the same gap under the
                 // title as the other tabs' first card.
                 BareSection { header }
-                if byMe { sharedByMe } else { sharedWithMe }
+                if byMe { sharedByMe(given) } else { sharedWithMe }
             }
             .listStyle(.insetGrouped)
             .alpineGrouped()
@@ -106,6 +109,7 @@ struct SharedView: View {
             }
             .nodeActionSheets(action: $action, store: store)
             .fileViewer($viewing, among: store.mounts.compactMap(\.root), store: store)
+            .fileViewer($viewingMine, among: given.compactMap(\.item), store: store)
             .alert(stopTitle, isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } })) {
                 Button("Cancel", role: .cancel) { stopping = nil }
                 Button(stopping?.share == nil ? "Turn off link" : "Stop sharing", role: .destructive) { stop() }
@@ -215,9 +219,11 @@ struct SharedView: View {
             Group {
                 if root.isFolder {
                     NavigationLink(value: root) { NodeRow(item: root, note: from, access: false, familyVerified: mount.family?.verified) }
+                        .accessibilityHint(opens(root))
                 } else {
                     Button { Opener.open(root, store: store) { viewing = $0 } } label: { NodeRow(item: root, note: from, access: false, familyVerified: mount.family?.verified) }
                         .buttonStyle(.plain)
+                        .accessibilityHint(opens(root))
                 }
             }
             .contextMenu {
@@ -319,7 +325,7 @@ struct SharedView: View {
 
     /* MARK: By me */
 
-    @ViewBuilder private var sharedByMe: some View {
+    @ViewBuilder private func sharedByMe(_ given: [Outgoing]) -> some View {
         if let mineError, mine.isEmpty, adding.isEmpty {
             EmptyStateView(title: "Couldn’t load what’s shared", message: "Check your connection and try again.") {
                 Button("Try again") { Task { await load() } }.buttonStyle(PrimaryCapsuleStyle())
@@ -332,41 +338,59 @@ struct SharedView: View {
         } else if !mineLoaded {
             ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
         } else {
-            Section { ForEach(Outgoing.items(mine, adding: adding)) { row in outgoing(row) } }
+            Section { ForEach(given) { row in outgoing(row) } }
         }
     }
 
     private func day(_ date: Date) -> String { date.formatted(.dateTime.day().month(.wide).locale(.dayMonth)) }
 
     @ViewBuilder private func outgoing(_ row: Outgoing) -> some View {
-        let turningOff = row.links.contains { store.keyChanges.ending.contains($0.id) }
-        let ending = turningOff || row.shares.contains { store.keyChanges.ending.contains($0.id) }
         HStack(spacing: Alpine.Space.s1) {
-            Button { if let item = row.item { action = .share(item) } } label: {
-                HStack(spacing: Alpine.Space.s3) {
-                    if let item = row.item { FileMark(item: item) } else { Image(systemName: "questionmark.folder").frame(width: Theme.mark) }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(row.item?.name ?? "Item outside this drive").foregroundStyle(Alpine.ink).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                        // Never cut short at the largest text sizes: this is who can see it.
-                        AccessText.line(row.sharedWith(day: day), link: row.anyLink).font(Theme.Text.footnote).lineLimit(typeSize.isAccessibilitySize ? nil : 3)
-                    }
-                    Spacer(minLength: 0)
-                    if ending { Underway(turningOff ? "Turning off" : "Stopping") }
-                }
-                .padding(.vertical, 6).frame(minHeight: Theme.row).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if row.item != nil {
+            if let item = row.item {
+                Button { open(item) } label: { about(row) }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(opens(item))
                 Menu { menu(row) } label: {
                     Image(systemName: "ellipsis").foregroundStyle(Alpine.inkMuted).frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel("More for \(row.item?.name ?? "")")
+                .accessibilityLabel("More for \(item.name)")
+            } else {
+                about(row).accessibilityElement(children: .combine)
             }
         }
         .contextMenu { menu(row) }
         .itemRow()
     }
+
+    private func about(_ row: Outgoing) -> some View {
+        let turningOff = row.links.contains { store.keyChanges.ending.contains($0.id) }
+        let ending = turningOff || row.shares.contains { store.keyChanges.ending.contains($0.id) }
+        return HStack(spacing: Alpine.Space.s3) {
+            if let item = row.item { FileMark(item: item) } else { Image(systemName: "questionmark.folder").frame(width: Theme.mark) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.item?.name ?? "Item outside this drive").foregroundStyle(Alpine.ink).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                // Never cut short at the largest text sizes: this is who can see it.
+                AccessText.line(row.sharedWith(day: day), link: row.anyLink).font(Theme.Text.footnote).lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+            }
+            Spacer(minLength: 0)
+            if ending {
+                Underway(turningOff ? "Turning off" : "Stopping")
+            } else if let item = row.item, let fraction = store.opening[item.ref] {
+                // Fetching to open, as on any row (NodeRow).
+                ProgressView(value: fraction).progressViewStyle(.circular).controlSize(.small)
+            }
+        }
+        .padding(.vertical, 6).frame(minHeight: Theme.row).contentShape(Rectangle())
+    }
+
+    /* A folder goes onto Shared's own stack, so Back leads to By me where it was left. */
+    private func open(_ item: Opened) {
+        if item.isFolder { path.append(item) } else { Opener.open(item, store: store) { viewingMine = $0 } }
+    }
+
+    /* What a tap on a row does, for VoiceOver. */
+    private func opens(_ item: Opened) -> String { item.isFolder ? "Opens the folder" : "Opens the file" }
 
     /* One row's menu, from its ellipsis and a long press: each link's copy, who can open it, then each way it is shared to stop. */
     @ViewBuilder private func menu(_ row: Outgoing) -> some View {
