@@ -1,0 +1,45 @@
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_bdf4506cb093e6 516,567,1077,4012-4013,4015
+apps/ios/App/Drive/VersionsSheet.swift
+  s_4677cab5ae2f49::t_5774d60576d217 151,159,179-180,191-196,324,347,356-358,538-541,575-578
+apps/ios/App/Drive/VersionsStore.swift
+  s_4677cab5ae2f49::t_ff4165cb5e483c 95,97,99,101-105,120-124
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_909c20e42b2fb3 677,1493
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveModels.swift
+  s_4677cab5ae2f49::t_7527ea8a6a1b87 286-287,316-317
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/VersionTime.swift
+  s_4677cab5ae2f49::t_4f22a14092c14d 43-83,149,211-214,216-222
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_530fc11f43f92f 1018,1023,1033
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/VersionPages.swift
+  s_4677cab5ae2f49::t_6584017a0f5946 124-129
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Versions.swift
+  s_4677cab5ae2f49::t_269c7bd4768c3c 78,96-99,101,120-121,200-207,345-350,353,355,357-360,445,457-458,462-463,548,568,604,608,615
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/AttributesTests.swift
+  s_4677cab5ae2f49::t_ddc52b4ef25646 128
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/VersionCasesTests.swift
+  s_4677cab5ae2f49::t_2dc0abc68c5393 84-92
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyWriteTests.swift
+  s_4677cab5ae2f49::t_aaf448327a4bf5 1443,1461-1463,1489-1494,1505
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/PastKeysTests.swift
+  s_4677cab5ae2f49::t_41f631e1641569 154,168-183,202,255,705-753
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/VersionPagesTests.swift
+  s_4677cab5ae2f49::t_841f71b024f21b 130-153
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c066cb81a6056f07aa87e0e168b9197a305cf414",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
