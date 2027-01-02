@@ -512,6 +512,25 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try await until("sent") { await carrier.carried()?["a"] == .sent(["etag 1"]) }
     }
 
+    /* The app locks while new addresses are asked for, of which one answer gives only some. Fails if the next question still goes out. */
+    @Test func aFamilysAddressesAreNotAskedForBehindTheLock() async throws {
+        let store = Store(), carrier = store.carrier()
+        let questions = Kept(0)
+        store.answers = { $0.path.contains("new") ? 200 : 403 }
+        store.renews = { parts in
+            questions.change { $0 += 1 }
+            if questions.value == 1 { store.locked = true }
+            return [parts[0]: store.url(parts[0], "new/")]
+        }
+        try store.seal("a", 1 ... 2, carrier)
+        try await carrier.carry("a", in: "s", family: true, urls: store.urls(1 ... 2), mobileData: false, for: "me", asking: {})
+        try await until("locked") { store.locked }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(questions.value == 1)
+        store.locked = false
+        try await until("sent") { await carrier.carried()?["a"] == .sent(["etag 1", "etag 2"]) }
+    }
+
     /* The person turns mobile data off as the next photo is being handed over. Fails if that one still goes over it. */
     @Test func mobileDataTakenBackCountsForTheNextToo() async throws {
         let store = Store(), carrier = store.carrier()
