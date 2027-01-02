@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
+    behindRow,
     closeDatabase,
     copyRacesDeletion,
     createTestAccount,
@@ -377,6 +378,29 @@ describe('the sweeps', () => {
         expect(await drive.purgeExpiredTrash(30)).toBe(1);
         expect(await storage()).toEqual({ used: young.ciphertext, reserved: 0n });
         expect(await drive.purgeExpiredTrash(30)).toBe(0);
+    });
+
+    test('how long it has been in the trash is asked again as it goes', async () => {
+        const { node, ciphertext } = await file(rootId, rootEpoch, 1n * MiB);
+        await drive.trashNode({ workspaceId: account.workspaceId, nodeId: node.id });
+        await db
+            .update(driveNodes)
+            .set({ trashedAt: sql`now() - interval '31 days'` })
+            .where(eq(driveNodes.id, node.id));
+        const job = behindRow(
+            {
+                text: 'select 1 from workspaces where id = $1 for update',
+                values: [account.workspaceId],
+            },
+            () => drive.purgeExpiredTrash(30),
+            // The job has its list by now: put back and in the trash again.
+            (held) =>
+                held.query('update drive_nodes set trashed_at = clock_timestamp() where id = $1', [
+                    node.id,
+                ]),
+        );
+        expect(await job).toBe(0);
+        expect(await storage()).toEqual({ used: ciphertext, reserved: 0n });
     });
 
     test('a superseded version past retention is purged; the current one never is', async () => {
