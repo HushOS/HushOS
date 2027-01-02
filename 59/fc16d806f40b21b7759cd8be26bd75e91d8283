@@ -1,0 +1,47 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyRemoval.kt
+  s_4677cab5ae2f49::t_fceefa23bd44c4 4,50,68-69,82,165,187,254-257
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/LinksSeen.kt
+  s_4677cab5ae2f49::t_e442b2bcacfef7 1-43
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_141c3102c017d4 709
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_4677cab5ae2f49::t_3b70483f781be3 4,623,1261-1262
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_d5096fbbf7f7c3 779
+apps/android/app/src/test/kotlin/com/hushos/app/data/FamilyFixture.kt
+  s_4677cab5ae2f49::t_7be5f6af8f1585 248,254-256
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyRemovalTest.kt
+  s_4677cab5ae2f49::t_d2a5c8d70adf7a 5,252-284,2659-2660,2669-2670
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_e7e322720cae88 494,497
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_4677cab5ae2f49::t_34962834725f8e 667-668,673,1096-1097
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/LinksSeen.swift
+  s_4677cab5ae2f49::t_a15603c27448f1 1-55
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyReplaceKeys.swift
+  s_4677cab5ae2f49::t_50aedcc5cfacfe 10,85-87,112
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyRebuild.swift
+  s_4677cab5ae2f49::t_40f93bc46110b9 15,104-107
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_d61c10b329bdf9 1024
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyRebuildTests.swift
+  s_4677cab5ae2f49::t_0b6e3c2b2d13bf 60-61,63,68-69,71,190-220
+apps/ios/docs/families.md
+  s_4677cab5ae2f49::t_dbcbef5b5ac419 280
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "59fc16d806f40b21b7759cd8be26bd75e91d8283",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
