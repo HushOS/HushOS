@@ -1,0 +1,81 @@
+apps/web/src/components/drive/sharing/add-link.tsx
+  s_4677cab5ae2f49::t_a4c3f27adac850 99-104
+apps/web/src/components/drive/sharing/new-address.tsx
+  s_4677cab5ae2f49::t_18f24d8328670c 16,77,83,85,88,102-106,108-109,112-118
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_4677cab5ae2f49::t_180897a1035bd0 935
+apps/web/src/components/families/family-links.test.tsx
+  s_4677cab5ae2f49::t_e92393352188d9 1,166-188
+apps/web/src/components/families/family-links.tsx
+  s_4677cab5ae2f49::t_db71098d8141fc 14,50,87-103,137-145,155,266,289,294-295,316,323,375,381-382,394,510,523,569,576-577,585
+apps/web/src/components/families/remove-dialog.tsx
+  s_4677cab5ae2f49::t_f296d196422b61 187-191,313-315
+apps/web/src/lib/api/add-links.db.test.ts
+  s_4677cab5ae2f49::t_cdc2c2a060439b 1107-1113
+apps/web/src/lib/api/add-links.server.ts
+  s_4677cab5ae2f49::t_c768242bba9820 254-264,353,357
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_5c9b2318f26532 407-415
+apps/web/src/lib/families/db-testkit.ts
+  s_4677cab5ae2f49::t_8f43fc5d6feb46 203-205
+apps/web/src/lib/families/families.ts
+  s_4677cab5ae2f49::t_bd9b657888bbfe 77-78,84-89
+apps/web/src/lib/families/family-links.ts
+  s_4677cab5ae2f49::t_fd4881ea3a0a89 80-81,103-113,142-165,175-179,181-188,190-192,197-216
+apps/web/src/lib/groups/context.ts
+  s_4677cab5ae2f49::t_19a7ecd87b30ae 14,255-263
+apps/web/src/lib/groups/kept-removals.ts
+  s_4677cab5ae2f49::t_3834a5d31b54c1 41-45,141,182,186-222,224
+apps/web/src/lib/groups/outbox.ts
+  s_4677cab5ae2f49::t_fd83036cf371cf 284-286,292-299,611-612
+apps/web/src/lib/groups/removal.test.ts
+  s_4677cab5ae2f49::t_3df92f85672b81 9,691-721
+apps/web/src/lib/groups/removal.ts
+  s_4677cab5ae2f49::t_71c0713917e387 24-25,271-281,297,380-382,414-417,427,521,818-821
+apps/web/src/lib/groups/sync.ts
+  s_4677cab5ae2f49::t_cc75892b02d305 1127
+docs/editable-links-design.md
+  s_0dbc7c87095416::t_74262c2638567c 1122-1123
+packages/crypto/src/drive/session-add-links.ts
+  s_4677cab5ae2f49::t_61486238667730 421,427,431
+packages/db/src/add-links.ts
+  s_4677cab5ae2f49::t_7cac0f64831e52 86-99,172-179,183,193-199,207,220,241,559-560,562-567,571-575,582
+packages/db/src/family-add-links.test.ts
+  s_4677cab5ae2f49::t_9983b19a52412c 92-111,505,606-608,757-760,763,767-769,772,774-776,782-808
+packages/db/src/waiting.test.ts
+  s_4677cab5ae2f49::t_31abb84f3dbcbd 490-493,495
+packages/drive/src/add-links-client.test.ts
+  s_4677cab5ae2f49::t_c25a41727aa07b 494,587,959-962,967-968
+packages/drive/src/add-links-client.ts
+  s_4677cab5ae2f49::t_ae38778512cd4e 113-118,234,261-265,300,471-477
+packages/drive/src/add-links.ts
+  s_4677cab5ae2f49::t_23abaf169dd5b2 142-149,189-191,346-351,353-356
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_e3334c59462177 1473-1484,2206-2207
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_49a870b29e9c25 300
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bc75f47854931ecb816ac45052f4bc3e3fccfd5f",
+  "prompts": {},
+  "sessions": {
+    "s_0dbc7c87095416": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d5af-db8d-7990-b40a-c7701dfee807",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
