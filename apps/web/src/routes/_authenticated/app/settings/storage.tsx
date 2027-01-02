@@ -4,6 +4,7 @@ import { Spinner } from '@/components/shared/motion';
 import { PortalLink } from '@/components/account/portal-link';
 import { Segmented, SettingsGroup } from '@/components/account/settings';
 import { StorageCard } from '@/components/account/storage-card';
+import { useLock } from '@/components/auth/lock-gate';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
 import {
@@ -27,7 +28,6 @@ import { pickCurrency, type LocaleHint } from '@/lib/billing/currency';
 import { moneyFontLinks } from '@/lib/platform/fonts';
 import { authError } from '@/lib/platform/form';
 import { usePageRestored } from '@/lib/platform/page-restore';
-import { useUnlocked } from '@/lib/families/families';
 import { familiesQueryOptions, useGroupsEnabled } from '@/lib/families/families-shell';
 import { familyCurrencies, tierTooSmall } from '@/lib/families/family-billing';
 import { useBackFromCheckout, useCheckoutOpening } from '@/lib/families/family-checkout';
@@ -423,8 +423,9 @@ function BillingPage() {
     const roomWords = live && switching && planRoomWords(ownStorage.data, live, switching);
     // A family's keys are made on this device, which needs the account unlocked. Plans is
     // outside the drive (which asks for it), so a locked device goes to Account → Family,
-    // which unlocks first, with the tier it chose.
-    const unlocked = useUnlocked(user.id);
+    // which unlocks first, with the tier it chose. Not known yet is not locked: until the saved
+    // access has been tried, the buttons wait.
+    const { unlocked, trying } = useLock(user);
     const createFamilyWith = (plan: FamilyPlan) => {
         if (unlocked) setCreating(plan);
         else
@@ -742,7 +743,10 @@ function BillingPage() {
                                                 variant="outline"
                                                 aria-label={`Create a family with ${name}`}
                                                 disabled={
-                                                    busy !== null || activating || tooSmall !== null
+                                                    busy !== null ||
+                                                    activating ||
+                                                    trying ||
+                                                    tooSmall !== null
                                                 }
                                                 onClick={() => createFamilyWith(plan)}
                                             >
