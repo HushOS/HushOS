@@ -225,14 +225,14 @@ data class TransferItem(
     val size: Long? = null,
     /* An upload into somebody else's drive (FailedTransfer.intoShare): sent again only when the person presses it. */
     val intoShare: Boolean = false,
-    /* An item of a paste, and where it was for. */
+    /* An item of a paste, or of a move or a saved copy between drives, and where it was for. */
     val unpasted: Unpasted? = null,
 ) {
     /* Refused for want of room: the sheet offers Make room, not Retry. */
     val noRoom: Boolean get() = failed && (unpasted?.full ?: com.hushos.app.data.TransferQueue.isNoRoom(message))
 }
 
-/* One item of a paste: as what, where, in which session, and what of it was made by then. */
+/* One item of a paste, or moved or saved to another drive: as what, where, in which session, and what of it was made by then. */
 class Unpasted(val item: Opened, val folder: String, val cut: Boolean, val from: Vault?) {
     val begun = com.hushos.app.data.vault.PasteBegun()
     /* What it is called there, once that was decided. */
@@ -5056,25 +5056,31 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 if (copyHere(left, room, ::name)) continue
                 return false
             }
-            val ticket = begin("copy", item.name)
-            var reason: String? = null
-            if (cut) {
-                // Between one's own files and a family folder: one server step per file (`moveOf`), never a copy then a trash.
-                val ok = write(folder, { reason = it }) { vault ->
-                    left.tried { vault.moveAcross(item.id, folder, item.node.workspaceId, left.begun) { fraction -> progress(ticket, fraction) } }
-                }
-                finish(ticket, failed = !ok, message = reason, unpasted = left)
-                if (ok) _state.update { s -> s.copy(recents = s.recents.filter { it.id != item.id }, latest = s.latest.filter { it.id != item.id }) }
-                item.node.parentId?.let { refresh(it) }
-            } else {
-                // Across drives (into a shared folder) the object is fetched and uploaded again.
-                val ok = write(folder, { reason = it }) { vault ->
-                    left.tried { name(vault); vault.copyAcross(item.id, folder, left.name, begun = left.begun) { fraction -> progress(ticket, fraction) } }
-                }
-                finish(ticket, failed = !ok, message = reason, unpasted = left)
-            }
+            across(left, ::name)
         }
         return true
+    }
+
+    /* One item to another drive, and whether all of it got there. Its row keeps what goes again where it didn't fit. */
+    private suspend fun across(left: Unpasted, name: (Vault) -> Unit = {}): Boolean {
+        val item = left.item
+        val ticket = begin("copy", item.name)
+        var reason: String? = null
+        val ok = write(left.folder, { reason = it }) { vault ->
+            left.tried {
+                // Between one's own files and a family folder: one server step per file (`moveOf`), never a copy then a trash.
+                if (left.cut) vault.moveAcross(item.id, left.folder, item.node.workspaceId, left.begun) { fraction -> progress(ticket, fraction) }
+                // Else (into a shared folder) the object is fetched and uploaded again.
+                else { name(vault); vault.copyAcross(item.id, left.folder, left.name, begun = left.begun) { fraction -> progress(ticket, fraction) } }
+            }
+        }
+        finish(ticket, failed = !ok, message = reason, unpasted = left)
+        if (left.cut) {
+            if (ok) _state.update { s -> s.copy(recents = s.recents.filter { it.id != item.id }, latest = s.latest.filter { it.id != item.id }) }
+            // Listed again even after a failure: a folder that stopped partway left some of its files at the destination.
+            item.node.parentId?.let { refresh(it) }
+        }
+        return ok
     }
 
     fun trashAll(items: List<Opened>) = viewModelScope.launch { trashBatch(items) }
@@ -6461,13 +6467,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 continue
             }
             if (io({}) { it.mayMove(item.id, folder, item.node.workspaceId) } == false) { notify(com.hushos.app.data.vault.SHARE_MOVE_REFUSED); failed++; continue }
-            val ticket = begin("copy", item.name)
-            var reason: String? = null
-            val ok = write(folder, { reason = it }) { vault -> vault.moveAcross(item.id, folder, item.node.workspaceId) { fraction -> progress(ticket, fraction) } }
-            finish(ticket, failed = !ok, message = reason)
-            if (ok) _state.update { s -> s.copy(recents = s.recents.filter { it.id != item.id }, latest = s.latest.filter { it.id != item.id }) } else failed++
-            // Listed again even after a failure: a folder that stopped partway left some of its files at the destination.
-            item.node.parentId?.let { refresh(it) }
+            if (!across(Unpasted(item, folder, cut = true, from = vault))) failed++
         }
         refresh(folder)
         val moved = moving.size - failed
@@ -6489,11 +6489,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // What stops this stops the copy too, which says so.
         val taken = com.hushos.core.FreeNames((quietly { it.listChildren(root) } ?: emptyList()).map { it.name })
         for (item in items) {
-            val name = taken.next(item.name)
-            val ticket = begin("copy", item.name)
-            var reason: String? = null
-            val ok = write(root, { reason = it }) { vault -> vault.copyAcross(item.id, root, name) { fraction -> progress(ticket, fraction) } }
-            finish(ticket, failed = !ok, message = reason)
+            across(Unpasted(item, root, cut = false, from = vault).apply { name = taken.next(item.name) })
         }
         if (items.size == 1) notify("Saving a copy of “${items[0].name}”")
     }

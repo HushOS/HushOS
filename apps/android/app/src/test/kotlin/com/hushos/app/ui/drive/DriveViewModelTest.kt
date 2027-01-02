@@ -3519,6 +3519,51 @@ class DriveViewModelTest {
         }
     }
 
+    /*
+     * Move takes a folder into a family's, and a file shared with this person is saved to their own; the drive fills up on the way. Fails
+     * if Try again sends nothing, sends it twice, makes the folder a second time, or leaves what moved where it was.
+     */
+    @Test
+    fun aMoveOrASavedCopyThatDidntFitGoesOn() {
+        val family = FamilyFixture(server).also { it.storePin(it.pin(listOf(it.r1, it.r2))) }
+        model.currentVault!!.memory.generation.incrementAndGet()
+        eventually("no check is under way") { model.families.syncing[family.groupId] != true }
+        val check = model.viewModelScope.launch { model.families.refreshFamily(family.summary) }
+        eventually("the family is checked") { check.isCompleted }
+        server.pinGrace()
+        val theirs = server.file(server.graceRoot, "Theirs.txt", "theirs".toByteArray())
+        server.shareWithMe(theirs)
+        server.file(trips, "Second.txt", "second".toByteArray())
+        model.refreshShares()
+        eventually("the share is mounted") { model.state.value.shares?.isNotEmpty() == true }
+        for (folder in listOf(server.root, trips, family.rootId)) { model.refresh(folder); eventually("listed") { model.state.value.folders[folder]?.isNotEmpty() == true } }
+        // How many more files fit.
+        var fits = 0
+        val before = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "POST" && segments == listOf("drive", "uploads") && fits-- <= 0) 402 to org.json.JSONObject().put("code", "quota-exceeded").put("message", "Not enough storage.")
+            else before?.invoke(method, segments, query, body)
+        }
+        fun goesOn(what: String, first: Int, into: String, name: String, go: () -> Unit) {
+            fits = first
+            go()
+            eventually("$what: it doesn't fit") { model.state.value.transfers.singleOrNull()?.noRoom == true }
+            val row = setOf(model.state.value.transfers.single().id)
+            fits = 9
+            model.sendAgain(row)
+            model.sendAgain(row)
+            eventually("$what: it landed") { model.state.value.transfers.none { it.failed || !it.done } }
+            settle()
+            assertEquals("$what: once", 1, server.children(into).count { server.record(it.id).name == name })
+            model.clearFinished()
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(5))
+        }
+        goesOn("Move", 1, family.rootId, "Trips") { model.moveAll(listOf(model.item(trips)!!), family.rootId, "Family") }
+        assertEquals(listOf("Second.txt", "Trip.txt"), server.children(server.child(family.rootId, "Trips").id).map { server.record(it.id).name }.sorted())
+        assertTrue("the emptied folder", server.node(trips).trashedAt != null)
+        goesOn("Saved", 0, server.root, "Theirs.txt") { model.saveCopy(listOf(model.itemIn(server.graceWorkspace, theirs)!!)) }
+    }
+
     /* A paste is refused in words that speak of room, and for something else. Fails if it is sent again by itself or offered to be. */
     @Test
     fun onlyAPasteThatDidntFitGoesAgain() {
