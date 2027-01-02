@@ -86,8 +86,8 @@ pub struct AreaRotation {
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub family_shares: Option<FamilySharesRotation>,
     /// The highest version of the folder's list of its links that this device kept
-    /// ([`AreaLedger::links_read_here`]), 0 before the first. Taken before the folder is read: a list another call read meanwhile is newer than
-    /// the one in `documents`, which is no older one for that.
+    /// ([`AreaLedger::links_read_here`]), 0 before the first. Taken before the folder is read: a list another
+    /// call read meanwhile is newer than the one in `documents`, which is no older one for that.
     #[cfg_attr(feature = "uniffi", uniffi(default = 0))]
     pub links_seen: u64,
 }
