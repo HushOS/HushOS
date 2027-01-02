@@ -514,7 +514,6 @@ export function FamilyPage({
                 groupId={groupId}
                 family={family}
                 alone={activeCount === 1}
-                paused={detail.data?.due?.holds?.some((hold) => hold.userId === userId)}
                 open={leaving}
                 onOpenChange={setLeaving}
             />

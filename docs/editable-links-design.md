@@ -1093,7 +1093,7 @@ On the security page, under Links, with the switch (A4):
 
 Under Stopping: that a removal doesn't change those links' keys. In the exact terms: where the key is kept, and that the file's signature is the device's that added it.
 
-The sender's page needs no other words: "People with access to the folder can open what you send and see your name." The maker's screens say nothing of keys. The removal lists that person's links with Keep, New address and Turn off. Leaving has "Your 2 links for adding files go on."
+The sender's page needs no other words: "People with access to the folder can open what you send and see your name." The maker's screens say nothing of keys. The removal lists that person's links with Keep, New address and Turn off. Leaving has "Your 2 links for adding files stay with the family.", which is true for somebody paused as well: theirs then wait for a manager's word.
 
 ### Order of PRs
 

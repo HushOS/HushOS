@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { GroupApiError } from '@/lib/groups/api';
@@ -117,22 +117,21 @@ test.each([
 );
 
 test.each([
-    [['lees-1', 'lees-2', 'mine'], 'Your 2 links for adding files go on.'],
-    [['lees-1'], 'Your link for adding files goes on.'],
+    [['lees-1', 'lees-2', 'mine'], 'Your 2 links for adding files stay with the family.'],
+    [['lees-1'], 'Your link for adding files stays with the family.'],
 ])(
-    'somebody who leaves others there is told that their links in this family go on',
+    'somebody who leaves others there is told that their links in this family stay',
     async (links, said) => {
         server.links = links;
         // One for all, as in the app: what was heard of the links stays known.
         const client = new QueryClient();
-        const dialog = (alone: boolean, paused = false) => (
+        const dialog = (alone: boolean) => (
             <QueryClientProvider client={client}>
                 <LeaveDialog
                     userId="maya"
                     groupId="lees"
                     family="Lee family"
                     alone={alone}
-                    paused={paused}
                     open
                     onOpenChange={() => {}}
                 />
@@ -144,12 +143,6 @@ test.each([
         shown.unmount();
         render(dialog(true));
         await screen.findByText(/^You’re the only one in Lee family/);
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        expect(screen.queryByText(said)).toBeNull();
-        // Of somebody paused they stop, until a manager says.
-        cleanup();
-        render(dialog(false, true));
-        await screen.findByText('You’ll lose the family folders.');
         await new Promise((resolve) => setTimeout(resolve, 50));
         expect(screen.queryByText(said)).toBeNull();
     },
