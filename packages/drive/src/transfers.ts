@@ -1269,7 +1269,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (!u.ahead || u.uploadId) return;
         u.ahead = null;
         u.prepared = false;
-        void rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
+        void rpc('driveUploadForget', { objectId: u.objectId, sealedOnly: true }).catch(() => {});
     }
     function fail(u: Internal, message: string, code: UploadItem['errorCode'] = null) {
         clearBackoff(u);
@@ -3238,7 +3238,9 @@ export function createTransferManager(options: TransferManagerOptions) {
     /* The row of one that was published with nobody here: a completion sent again answers with it, and changes nothing. */
     async function rowOfPublished(u: Internal) {
         try {
-            return (await api.completeUpload(workspaceOf(u), u.uploadId!, undefined)).node;
+            const { node } = await api.completeUpload(workspaceOf(u), u.uploadId!, undefined);
+            // As it is now: with a newer version, maybe, which isn't this upload's.
+            return node?.currentVersion?.id === u.versionId ? node : null;
         } catch {
             return null;
         }
@@ -4239,8 +4241,11 @@ export function createTransferManager(options: TransferManagerOptions) {
                 return true;
             case 'completed':
                 // Published while this device was away: nothing to send, nothing to abort.
-                if (inSuite4(u)) await landedAs(u, { node: await rowOfPublished(u) });
-                else await published(u, { node: null });
+                if (inSuite4(u)) {
+                    const { generation } = u;
+                    const node = await rowOfPublished(u);
+                    if (stands(u, generation)) await landedAs(u, { node });
+                } else await published(u, { node: null });
                 void schedule();
                 return true;
             case 'completing':
@@ -5160,6 +5165,8 @@ export function createTransferManager(options: TransferManagerOptions) {
         for (const id of ids) {
             const u = uploads.get(id);
             if (!u || gone.has(id) || !needsNoFile(u)) continue;
+            // Nobody has a file to choose for it: Resume asks the server again.
+            if (onlyHere(u.item.origin)) set(u, { hasHandle: true });
             u.alone = finishAlone(u).finally(() => (u.alone = null));
         }
         // Stashed bytes need nobody: continue from them at once.

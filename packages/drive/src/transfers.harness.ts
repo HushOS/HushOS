@@ -516,10 +516,12 @@ export function harness(
                     });
                 return { cancelled: count } as CryptoResults[K];
             }
-            case 'driveUploadForget':
+            case 'driveUploadForget': {
                 await options.forgetHold?.();
-                hashed.delete((input as CryptoRequests['driveUploadForget']).objectId);
+                const { objectId, sealedOnly } = input as CryptoRequests['driveUploadForget'];
+                if (!sealedOnly) hashed.delete(objectId);
                 return { forgotten: true } as CryptoResults[K];
+            }
             case 'driveUploadRewrap': {
                 const { nodeId, signAs } = input as CryptoRequests['driveUploadRewrap'];
                 refuseOtherEpoch(input as CryptoRequests['driveUploadRewrap']);

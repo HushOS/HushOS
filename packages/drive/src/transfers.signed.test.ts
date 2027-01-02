@@ -356,6 +356,53 @@ describe('what the server may finish by itself', () => {
         },
     );
 
+    test('a copy that is still being finished can be asked about again, with no file to choose', async () => {
+        const { second, id } = await interrupted(3, {
+            row: { origin: 'copy' },
+            of: { completeAsked: () => new Promise(() => {}) },
+            after: 1_000,
+            between: (first) => {
+                first.server.uploads.get('up-1')!.status = 'completing';
+            },
+        });
+        await settle(1_000);
+        expect(second.item(id)).toMatchObject({ status: 'paused', hasHandle: true });
+        second.server.uploads.get('up-1')!.status = 'completed';
+        await second.manager.resume(id);
+        expect(second.item(id).status).toBe('done');
+    });
+
+    describe('and had', () => {
+        const finished = (next: Options, current?: string) =>
+            interrupted(3, {
+                of: { completeAsked: () => new Promise(() => {}) },
+                next,
+                after: 1_000,
+                between: (first) => {
+                    const row = first.server.uploads.get('up-1')!;
+                    row.status = 'completed';
+                    if (current) row.version!.id = current;
+                },
+            });
+        test('a newer version by then is done, and says nothing of that one', async () => {
+            const { second, id } = await finished({}, 'newer');
+            await settle(1_000);
+            expect(second.item(id)).toMatchObject({ status: 'done', node: null });
+        });
+        test('been taken off the list meanwhile stays off', async () => {
+            let answer!: () => void;
+            const held = new Promise<void>((done) => (answer = done));
+            const { second, id } = await finished({ completeTaken: () => held });
+            await settle(100);
+            void second.manager.discard(id);
+            await settle(100);
+            answer();
+            await settle(1_000);
+            expect(second.published).toEqual([]);
+            expect(second.manager.getState().uploads).toEqual([]);
+        });
+    });
+
     test('is looked at once the page is back, like one that was finished here', async () => {
         const { second, id } = await interrupted(3, {
             of: { completeAsked: () => new Promise(() => {}) },
@@ -450,6 +497,16 @@ describe('a store that has come to ask for MD5 too', () => {
         await settle(3_000);
         expect(bench.item(id).status).toBe('done');
         expect(bench.server.completed).toHaveLength(1);
+    });
+    test('what was read of the file before is still what its parts are held to', async () => {
+        const bench = signed({
+            needsMd5: () => true,
+            completeAsked: () => new Promise(() => {}),
+        });
+        const id = add(bench, 1);
+        await settle(3_000);
+        expect(bench.server.begins).toHaveLength(2);
+        expect(bench.journal.entries.get(id)!.checks).toHaveLength(1);
     });
 });
 

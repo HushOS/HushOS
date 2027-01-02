@@ -1097,7 +1097,8 @@ type BaseRequests = {
     /* PUTs a chunk encrypted earlier; progress is posted as it goes. `headers`: in suite 4, as its address came with. */
     driveUploadSend: { objectId: string; index: number; url: string; headers?: PartHeaders };
     driveUploadCancel: { objectId: string; index?: number };
-    driveUploadForget: { objectId: string };
+    /* `sealedOnly`: it is prepared again at once, and what was read of its file for its record stays. */
+    driveUploadForget: { objectId: string; sealedOnly?: boolean };
     /*
      * Downloads. Open unwraps a version's content key under the file's node key
      * (opened by listing its folder); each chunk is fetched by range from the
@@ -5783,8 +5784,10 @@ export function createCryptoSession() {
                 // Handled out of band (handle), never on the queue behind the PUT it stops.
                 return cancelUpload(message.input, arrival);
             case 'driveUploadForget':
-                hashes.delete(message.input.objectId);
-                forgetStaged(message.input.objectId);
+                if (!message.input.sealedOnly) {
+                    hashes.delete(message.input.objectId);
+                    forgetStaged(message.input.objectId);
+                }
                 return { forgotten: forgetUpload(message.input.objectId, arrival) };
             case 'driveDownloadOpen': {
                 const { reader, workspaceId, nodeId, version } = message.input;
