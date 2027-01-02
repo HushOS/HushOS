@@ -95,9 +95,8 @@ class FamilyGuardTest {
         val next = family.phone().vault
         next.keep(family.r1)
         keptAsItEnds()
-        val guard = next.familyGuard
         next.close()
-        assertThrows(SessionEnded::class.java) { guard.record() }
+        assertThrows(SessionEnded::class.java) { next.heldFamilyGuard(family.groupId) }
     }
 
     /*
