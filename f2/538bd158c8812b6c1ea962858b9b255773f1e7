@@ -1,0 +1,51 @@
+apps/web/src/lib/api/web-writes.db.test.ts
+  s_4677cab5ae2f49::t_4efb13faba5e4a 158-161,313-349
+apps/web/src/lib/families/key-changes.db.test.ts
+  s_4677cab5ae2f49::t_01c115a19f3a29 2,214-255
+apps/web/src/lib/families/upgrade.db.test.ts
+  s_4677cab5ae2f49::t_fcbe3ec0e9e2e9 375,962
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_53aba4c6dfda1d 429
+packages/crypto/src/asked.test.ts
+  s_4677cab5ae2f49::t_5c7c38201755a4 3,88,123,769-810
+packages/crypto/src/drive/record-signature.ts
+  s_4677cab5ae2f49::t_75bf57c2e8c916 130-139
+packages/crypto/src/groups/family-v3.test.ts
+  s_4677cab5ae2f49::t_e88f07e69c348b 1085-1089,1117,1299-1325
+packages/crypto/src/groups/kept-writer.test.ts
+  s_4677cab5ae2f49::t_58334ecf3f106f 1-124
+packages/crypto/src/groups/kept-writer.ts
+  s_4677cab5ae2f49::t_8e67a961893cc3 2-7,28-29,35-36,39-40,50,59,65,75-77,80-85,90
+packages/crypto/src/groups/roster-calls-testkit.ts
+  s_4677cab5ae2f49::t_e316aafdffffb5 294-295
+packages/crypto/src/groups/rotation-records.ts
+  s_4677cab5ae2f49::t_8278717adf0237 27,343-345,616,621-622,645,650,668,680,700,706,711,840-844
+packages/crypto/src/session.own-signatures.test.ts
+  s_4677cab5ae2f49::t_b415b7b7883893 5-11,15-16,272-331
+packages/db/src/rotations.ts
+  s_4677cab5ae2f49::t_38e6dbb4a2dc7f 429-430,536
+packages/db/src/take-in.test.ts
+  s_4677cab5ae2f49::t_1662371ed843c1 16,25,206-252
+packages/drive/src/client.test.ts
+  s_4677cab5ae2f49::t_9a1986a28fd792 447-489
+packages/drive/src/rotation-parts.test.ts
+  s_4677cab5ae2f49::t_664dbf139754dc 2,55-90
+packages/drive/src/signed-writes.test.ts
+  s_4677cab5ae2f49::t_4b1d35b3e8f7a5 3-9,44-46,338-381
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f2538bd158c8812b6c1ea962858b9b255773f1e7",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
