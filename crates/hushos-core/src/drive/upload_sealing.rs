@@ -1052,6 +1052,11 @@ pub(crate) mod tests {
         let piece = upload.keep_hashes(key.clone(), place(), 0, others).unwrap();
         (upload, UploadSealer::resume(key, place(), kept, vec![piece]).unwrap())
     }
+    /* Seals a part of `upload` again, as it was in `whole`. */
+    pub(crate) fn seal_as(whole: &UploadSealer, upload: &UploadSealer, index: u64) {
+        let hashes = whole.lock().sealed[&index];
+        upload.note(index, hashes).unwrap();
+    }
     fn recorded(plain: &[u8], thumbnail: usize) -> Arc<UploadSealer> {
         let part_hashes = Some(plain.chunks(CHUNK).flat_map(hash).collect());
         UploadSealer::new(UploadFile { part_hashes, ..file(plain.len(), thumbnail) }).unwrap()
