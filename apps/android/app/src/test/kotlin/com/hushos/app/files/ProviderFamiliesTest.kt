@@ -2242,6 +2242,9 @@ class ProviderFamiliesTest {
     private class Stopped : Error()
 
     /* This phone's families as the app itself finds them, over the disk the provider uses: another one after a restart. */
+    /* HushOS started again: nothing of this process says any more whose a folder is. */
+    private fun restarted() = com.hushos.app.data.families.FamilySessions.of(Shared.session(app)!!).areas.clear()
+
     private fun appsPhone() = family.phone(File(app.noBackupFilesDir, FamilyRecords.FOLDER))
 
     /*
@@ -2356,11 +2359,11 @@ class ProviderFamiliesTest {
     /*
      * HushOS is stopped while it deletes what was never sent of a family no record names any more, the edits' own targets gone first;
      * or it can't look at all of it, for a moment or for days. Fails unless the next start finishes the end; what could never be looked
-     * at is put aside then, not deleted.
+     * at is put aside then, not deleted, and keeps no end open, also where the folder is known as the family's.
      */
     @Test
     fun anEndOnlyTheEditsNameIsFinishedAfterAStop() {
-        for (way in listOf("stopped", "unreadable", "unreadable for days")) {
+        for (way in listOf("stopped", "unreadable", "unreadable for days", "unreadable for days, known here")) {
             family.notMember = false
             val provider = provider()
             rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
@@ -2368,6 +2371,7 @@ class ProviderFamiliesTest {
             val at = unsentEdits().single().parentFile!!
             File(app.noBackupFilesDir, FamilyRecords.FOLDER).deleteRecursively()
             family.notMember = true
+            if (way != "unreadable for days, known here") restarted()
             val phone = appsPhone()
             if (way == "stopped") {
                 phone.sync.step = { if (it == "drafts") throw Stopped() }
@@ -2382,8 +2386,8 @@ class ProviderFamiliesTest {
             if (at.canRead()) assertEquals(way, 1, unsentEdits().size)
             assertEquals(way, FamilyState.Wiped, appsPhone().sync.sync(family.summary))
             assertEquals(way, emptyList<File>(), unsentEdits())
-            assertEquals(way, if (way == "unreadable for days") 1 else 0, aside().size)
-            aside().forEach { it.setReadable(true); it.deleteRecursively() }
+            assertEquals(way, if (way.startsWith("unreadable for days")) 1 else 0, aside().size)
+            aside().forEach { old -> old.walkTopDown().onEnter { it.setReadable(true); true }.count(); assertTrue(old.deleteRecursively()) }
         }
     }
 
@@ -2396,6 +2400,7 @@ class ProviderFamiliesTest {
      */
     @Test
     fun anEditThatSaysNothingGoesByWhatElseNamesIt() {
+        val another = UUID.randomUUID().toString()
         for (says in listOf("its row", "another family", "nothing")) {
             family.notMember = false
             val provider = provider()
@@ -2405,8 +2410,9 @@ class ProviderFamiliesTest {
             if (says != "its row") failed.forget(row.id)
             unsentEdits().single().parentFile!!.listFiles()!!.single { it.name.endsWith(".json") }.writeText("{")
             File(app.noBackupFilesDir, FamilyRecords.FOLDER).deleteRecursively()
+            restarted()
             val phone = appsPhone()
-            if (says == "another family") phone.records.noteAreas(Shared.session(app)!!.userId, UUID.randomUUID().toString(), listOf(family.workspaceId))
+            if (says == "another family") phone.records.noteAreas(Shared.session(app)!!.userId, another, listOf(family.workspaceId))
             family.notMember = true
             assertEquals(says, FamilyState.Wiped, phone.sync.sync(family.summary))
             assertEquals(says, if (says == "another family") 1 else 0, unsentEdits().size)
@@ -2422,6 +2428,8 @@ class ProviderFamiliesTest {
             assertEquals(says, emptyList<File>(), aside())
             FamilyCopies.edits(app.filesDir, family.workspaceId)!!.deleteRecursively()
         }
+        // The app asks about the other family too, which the fake has never heard of.
+        server.unknown.removeAll { another in it }
     }
 
     /*

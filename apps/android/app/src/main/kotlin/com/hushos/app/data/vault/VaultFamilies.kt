@@ -577,7 +577,8 @@ internal fun Vault.endFamilyEdits(groupId: String, ids: Collection<String>, old:
         if (folder in whose || elsewhere(folder)) continue
         if (maybeLater && !old || !FamilyCopies.setAside(context.filesDir, folder)) looked = false
     }
-    EndedEdits(FamilyCopies.deleteEdits(context.filesDir, folders), looked)
+    // One of the family's own that the disk won't give is put aside then too, or its end would never be over.
+    EndedEdits(folders.map { FamilyCopies.deleteEdits(context.filesDir, listOf(it)) || old && FamilyCopies.setAside(context.filesDir, it) }.all { it }, looked)
 }
 
 /* Whether all that was found went, and whether all there is could be looked at. False for both once the session is over. */
