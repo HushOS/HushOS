@@ -1,0 +1,37 @@
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_70a72ba587f641 103,2610,2877-2878,2880-2884,2903,3023,3051-3055,3072,3138,3364-3367,3388-3391,3408-3412,3576-3577,3677,4125-4127,4174-4180,4413-4415,4497,5151-5154
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_06df50bc62d848 6
+packages/db/src/link-uploads.test.ts
+  s_4677cab5ae2f49::t_e3402ce1c5972b 1-293
+packages/db/src/link-uploads.ts
+  s_4677cab5ae2f49::t_a24f4cb06c338f 1-332
+packages/db/src/upload-parts.ts
+  s_4677cab5ae2f49::t_8cfb58fdabc38d 19,66,81,167,173,228-229,233-258,263,277,295
+packages/db/test/link-visitor.ts
+  s_4677cab5ae2f49::t_14ef4e3df72816 2-3,10,12,16,289-343,345,347-351
+packages/drive/src/jobs.link-uploads.test.ts
+  s_4677cab5ae2f49::t_17c35e2e1104d3 1-30
+packages/drive/src/jobs.ts
+  s_4677cab5ae2f49::t_f04abecad74cde 7,13,64-74,77
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_a4f28b049b0b22 3145-3151
+packages/jobs/src/jobs/drive.ts
+  s_4677cab5ae2f49::t_65599249e09d19 9,133,135-138
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4d82a00e43c79c1571abbae21d28bc430e30441f",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
