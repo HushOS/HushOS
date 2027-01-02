@@ -150,7 +150,14 @@ export const KEPT = {
     // TanStack Router's scroll positions for this tab (`tsr-scroll-restoration-v1_3`): element
     // selectors and offsets under random keys, nothing of the account.
     // That the page is about to reload itself (own-reload.ts): the next load takes it away.
-    session: ['hushos-device-removed', 'tsr-scroll-restoration-v1_3', 'hushos.own-reload'],
+    // How often this tab has tried to load a page whose files were missing, and when last
+    // (load-again.ts): a number and a time, gone once a page is drawn.
+    session: [
+        'hushos-device-removed',
+        'tsr-scroll-restoration-v1_3',
+        'hushos.own-reload',
+        'hushos.load-again',
+    ],
 } as const;
 
 /*
@@ -186,6 +193,7 @@ export const STORAGE_OWNERS: Record<
         cookies: ['hushos-theme', 'hushos-contrast', 'sidebar_state'],
     },
     'apps/web/src/lib/platform/own-reload.ts': { session: ['hushos.own-reload'] },
+    'apps/web/src/lib/platform/load-again.ts': { session: ['hushos.load-again'] },
     'apps/web/src/lib/platform/sounds.ts': { local: ['hushos-sounds'] },
     'apps/web/src/lib/auth/return-to.ts': { local: ['hushos.return'] },
     'apps/web/src/lib/drive/add-page/sender-name.ts': { local: ['hushos.sender-name'] },

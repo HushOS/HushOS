@@ -49,6 +49,7 @@ import {
 } from '@/lib/drive/drive';
 import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import { useWaitingLoss, waitingInMyTrash, type WaitingLoss } from '@/lib/drive/waiting-loss';
+import { useTrashQuestion } from '@/lib/drive/trash-question';
 import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { useOpenNode } from '@/lib/drive/open-node';
 import { cue } from '@/lib/platform/sounds';
@@ -425,18 +426,22 @@ export function TrashView({
     }
 
     /* Empties what this device may delete, and says what is left. */
-    async function emptyAll() {
+    async function emptyAll(upTo?: string) {
         if (working) return;
         setPartial(null);
         const run = place.begin();
         const total = plan.going.length;
         setEmptying({ gone: 0, total });
         try {
-            const { gone, error } = await place.empty(run, plan.going, (done) =>
-                setEmptying({ gone: done, total }),
+            const { gone, error, changed } = await place.empty(
+                run,
+                plan.going,
+                (done) => setEmptying({ gone: done, total }),
+                upTo,
             );
             if (!run.stands()) return;
-            const result = emptyResult({ ...plan, asked: total, gone, why: trashError(error) });
+            const why = trashError(error);
+            const result = emptyResult({ ...plan, asked: total, gone, why, changed });
             cue(result.type === 'error' ? 'error' : 'close');
             toast.add(result);
         } catch (error) {
@@ -520,6 +525,7 @@ export function TrashView({
     const going = (confirm?.kind === 'empty' ? plan.going : asked).map(({ node }) => node);
     // One's own is emptied whole by the server, with what this list doesn't show.
     const whole = confirm?.kind === 'empty' && place.kind === 'mine';
+    const mine = useTrashQuestion(whole, () => setConfirm(null));
     const holds = whole || going.some(({ kind }) => kind === 'folder');
     const loss = useWaitingLoss(
         confirm !== null && holds,
@@ -531,7 +537,7 @@ export function TrashView({
         confirm?.kind === 'empty'
             ? {
                   title: place.words.emptyTitle,
-                  text: place.words.emptyText(plan),
+                  text: place.words.emptyText?.(plan) ?? mine.says,
                   action: 'Empty Trash',
               }
             : {
@@ -934,11 +940,14 @@ export function TrashView({
                         <AlertDialogCancel>Cancel</AlertDialogCancel>
                         <AlertDialogAction
                             variant="destructive"
-                            disabled={lost.state !== 'known'}
+                            disabled={lost.state !== 'known' || (whole && !mine.ready)}
                             onClick={() => {
                                 const target = confirm;
                                 setConfirm(null);
-                                if (target?.kind === 'empty') void emptyAll();
+                                // Ended in the same moment: nothing of the session after it goes.
+                                if (whole && !mine.stands()) return;
+                                if (target?.kind === 'empty')
+                                    void emptyAll(whole ? mine.upTo : undefined);
                                 else if (target?.kind === 'many') void purgeMany(deletable);
                                 else if (target?.kind === 'one') void purge(target.item);
                             }}

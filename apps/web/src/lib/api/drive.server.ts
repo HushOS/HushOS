@@ -1376,10 +1376,12 @@ export const driveApi = new Elysia()
                 // A JSON body, empty or not: the mutation guard accepts nothing else.
                 {
                     params: t.Object({ id: uuidSchema }),
-                    body: t.Object({}),
+                    // The `trashUpTo` of the storage somebody was shown, if their app knows it.
+                    body: t.Object({ upTo: t.Optional(t.String({ maxLength: 20 })) }),
                     response: { 200: drainResponse },
                 },
-                async ({ user, params }) => drive.emptyTrash(user.id, params.id),
+                async ({ user, params, body }) =>
+                    drive.emptyTrash(user.id, params.id, { upTo: body.upTo }),
             )
             .post(
                 '/drive/versions/urls',

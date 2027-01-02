@@ -356,9 +356,9 @@ describe('delete forever', () => {
         for (let i = 0; i < 5; i++) nodes.push(await file(rootId, rootEpoch, 1n * MiB));
         for (const entry of nodes)
             await drive.trashNode({ workspaceId: account.workspaceId, nodeId: entry.node.id });
-        const first = await drive.emptyTrash(account.workspaceId, 2);
+        const first = await drive.emptyTrash(account.workspaceId, { limit: 2 });
         expect(first).toEqual({ status: 'ok', purged: 2, remaining: 3 });
-        const second = await drive.emptyTrash(account.workspaceId, 10);
+        const second = await drive.emptyTrash(account.workspaceId, { limit: 10 });
         expect(second).toEqual({ status: 'ok', purged: 3, remaining: 0 });
         expect(await storage()).toEqual({ used: 0n, reserved: 0n });
     });
