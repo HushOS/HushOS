@@ -1,0 +1,39 @@
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_99bf4882345de3 13-15
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_735c92c79a6f25 3527-3529
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_6af79b27b1da6b 347,354,398-399,402-404,439,441,488,538
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyEnds.swift
+  s_4677cab5ae2f49::t_5b7110ab915ba6 41-44,47-51,53-54,57,59-72,76-79,83,85
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyJoin.swift
+  s_4677cab5ae2f49::t_37452bc68988b2 160,162,167,187,227,229,233,238,240,251,280,334
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_98477f593b920b 364-365,524,533,536,548-549,551,553-555,640-641,656,837,842-843,958-962,964,1030,1566
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/NewestList.swift
+  s_4677cab5ae2f49::t_5a9aee64260c16 42-46
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Families.swift
+  s_4677cab5ae2f49::t_ef778ceb36e892 551-552
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_6877be7743e08d 466-467
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_ecd00313b8801d 633-635,653,749,754,768-769,771-772,833-877
+apps/ios/docs/families.md
+  s_4677cab5ae2f49::t_6df24ff86b2c2b 61-63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6b0c93da54a87b99e02d91504f1adfe36b32e102",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
