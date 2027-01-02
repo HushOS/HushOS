@@ -848,7 +848,7 @@ describe('versions of a file whose key has changed', () => {
         await changeKeys();
         const { client, row } = await listed(file.id);
         const before = await row();
-        const after = await client.restoreVersion(before, past.id);
+        const { node: after } = await client.restoreVersion(before, past.id);
         const current = after.currentVersion!;
         expect(current.id).not.toBe(past.id);
         const restored = (await versionsOf(file.id)).find((version) => version.id === current.id)!;
@@ -908,7 +908,7 @@ describe('versions of a file whose key has changed', () => {
         // Another record in its place than the key was closed with: that much is known, whoever wrote it.
         await signed();
         expect(await shown()).toMatchObject({ integrity: 'unchecked', listed: 'unlisted' });
-        const after = await client.restoreVersion(await row(), past.id);
+        const { node: after } = await client.restoreVersion(await row(), past.id);
         expect(after.currentVersion!.id).not.toBe(past.id);
         expect((await row()).integrity).toMatchObject({ version: 'resealed' });
     });
@@ -936,7 +936,7 @@ describe('versions of a file whose key has changed', () => {
         expect(await rowOf(file.id)).toEqual(was);
 
         const { client, row } = await refusing('unsupported', 501);
-        const after = await client.restoreVersion(await row(), past.id);
+        const { node: after } = await client.restoreVersion(await row(), past.id);
         expect(after.currentVersion!.id).toBe(past.id);
         expect(after.content?.plaintextSize).toBe(10);
         // The one it took the place of is an earlier version now, and none was added.
@@ -952,7 +952,7 @@ describe('versions of a file whose key has changed', () => {
         const { client, row, userId } = await guest(file.id);
         const before = await row();
         expect(before.changeSeq).toBeNull();
-        const after = await client.restoreVersion(before, past.id);
+        const { node: after } = await client.restoreVersion(before, past.id);
         expect(after.currentVersion!.id).not.toBe(past.id);
         expect(await opensAs(file.id, past)).toBe(true);
         const { client: owners, row: theirRow } = await listed(file.id);
@@ -965,7 +965,7 @@ describe('versions of a file whose key has changed', () => {
         const past = await older(theirs, file, editor.userId);
         await changeKeys();
         const { client, row } = await guest(file.id, { alone: true });
-        const after = await client.restoreVersion(await row(), past.id);
+        const { node: after } = await client.restoreVersion(await row(), past.id);
         expect(after.currentVersion!.id).not.toBe(past.id);
         expect(await opensAs(file.id, past)).toBe(true);
     });
@@ -1057,7 +1057,7 @@ describe('versions of a file whose key has changed', () => {
                 throw new DriveApiError('No.', 'unsupported', 501);
             },
         });
-        const after = await client.restoreVersion(await row(), past.id);
+        const { node: after } = await client.restoreVersion(await row(), past.id);
         expect(after.currentVersion!.id).toBe(past.id);
         expect(await opensAs(file.id, past)).toBe(true);
     });
@@ -1136,6 +1136,31 @@ describe('versions of a file whose key has changed', () => {
         expect([await rowOf(file.id), sent]).toEqual([was, []]);
     });
 
+    test('name the version the restore made, where its answer was lost and somebody saved before the next', async () => {
+        const file = await theirs.file(await now(shared.id));
+        const past = await older(theirs, file, editor.userId);
+        const made: string[] = [];
+        const { client, row } = await listed(file.id, undefined, {
+            restoreVersions: async (of, files) => {
+                const send = () => server.restoreVersions(owner.userId, of, files);
+                made.push(files[0]!.versionId);
+                await send();
+                await (await theirs.upload({ onto: file })).finish();
+                return send();
+            },
+        });
+        const before = await row();
+        const { node, versionId } = await client.restoreVersion(before, past.id);
+        expect([versionId]).toEqual(made);
+        expect(node.currentVersion!.id).not.toBe(versionId);
+        // So taking it back is held to that one, and their save stays.
+        const was = await rowOf(file.id);
+        await expect(
+            client.restoreVersion(node, before.currentVersion!.id, versionId),
+        ).rejects.toMatchObject({ code: 'stale' });
+        expect(await rowOf(file.id)).toEqual(was);
+    });
+
     test.each([
         ['bad-signature', 'bad-signature'],
         ['owner-first', 'owner-first'],
@@ -1165,7 +1190,7 @@ describe('versions of a file whose key has changed', () => {
         const { client, row, sent } = await listed(file.id, late ? changeKeys : undefined);
         const before = await row();
         if (!late) await changeKeys();
-        const after = await client.restoreVersion(before, past.id);
+        const { node: after } = await client.restoreVersion(before, past.id);
         expect(sent).toHaveLength(late ? 2 : 1);
         const restored = (await versionsOf(file.id)).find(
             (version) => version.id === after.currentVersion!.id,

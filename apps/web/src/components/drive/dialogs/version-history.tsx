@@ -499,17 +499,23 @@ async function isGone(node: DriveNode, asked: Asked) {
 }
 
 /*
- * Undo puts the version back that was there before, as another one on top, and only while the one the restore made is
- * the file: the server holds it to that, and the button goes once the folder's list says otherwise.
+ * Undo puts the version back that was there before, as another one on top, and only while the one the restore made
+ * (`versionId`) is the file: the server holds it to that, and the button goes once the folder's list says otherwise.
+ * Never by what is the file in the restore's answer, which may be somebody's save since.
  */
-function sayRestored(queryClient: QueryClient, made: DriveNode, before: string, title: string) {
+function sayRestored(
+    queryClient: QueryClient,
+    { node: made, versionId }: Awaited<ReturnType<DriveClient['restoreVersion']>>,
+    before: string,
+    title: string,
+) {
     const its = folderQueryOptions(made.parentId ?? '', made.workspaceId).queryKey;
     const replaced = () => {
         const row = queryClient
             .getQueryData(its)
             ?.children.find((child) => child.id === made.id)?.currentVersion;
         // The list may still be the one from before the restore.
-        return row && ![made.currentVersion?.id, before].includes(row.id);
+        return row && ![versionId, before].includes(row.id);
     };
     const unwatch = queryClient.getQueryCache().subscribe(() => {
         if (replaced()) toast.close(notice);
@@ -529,7 +535,7 @@ function sayRestored(queryClient: QueryClient, made: DriveNode, before: string, 
             await writableClientFor(made.workspaceId).restoreVersion(
                 made,
                 before,
-                undefined,
+                versionId,
                 stillWanted(stands, made.workspaceId),
             );
             if (!stands()) return;

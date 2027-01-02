@@ -215,6 +215,24 @@ test('without a plan nothing can be chosen, and what was counts again with the n
     });
 });
 
+test('a choice made by a time that no longer counts changes nothing, and one that names none is as before', async () => {
+    const ana = await person(GIB);
+    await personPays(ana.userId, plan(100));
+    const choose = (keep: '30 days' | '1 year' | '10 years', shown?: '1 year' | '10 years') =>
+        chooseVersionTime(ana.workspaceId, ana.userId, keep, shown);
+    // Somebody else chose ten years since this one was shown a year.
+    expect(await choose('10 years', '1 year')).toBe('ok');
+    const longer = await settings();
+    expect(await choose('1 year', '1 year')).toBe('stale');
+    expect(await settings()).toEqual(longer);
+    // What is chosen already is no change, whatever they were shown.
+    expect(await choose('10 years', '1 year')).toBe('ok');
+    // Ten years go on counting for a day after a shorter time was chosen.
+    expect(await choose('30 days', '10 years')).toBe('ok');
+    expect(await choose('1 year', '10 years')).toBe('ok');
+    expect(await choose('30 days')).toBe('ok');
+});
+
 test('somebody who came to manage a family since may choose too', async () => {
     const { ben, folder, groupId } = await familyWith(10n * GIB);
     await setTestMember({ groupId, userId: ben.userId, state: 'active', roles: ['members'] });

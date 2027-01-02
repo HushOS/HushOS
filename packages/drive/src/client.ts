@@ -5635,6 +5635,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * An earlier version as a new one on top (docs/version-history-design.md 5): the same stored bytes, its record
      * sealed again under the file's present key. After a key change that came between, the file is read again and it
      * goes once more, as long as the version it takes the place of is the one the person saw.
+     *
+     * `versionId` is the version this made. The file is as it is by now: where the answer was lost and it was asked
+     * again, somebody may have saved over that one.
      */
     async function restoreVersion(
         node: DriveNode,
@@ -5728,10 +5731,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             if (!(error instanceof DriveApiError) || !noSuchRoute(error)) throw error;
             const put = () => server.restoreVersion(ws, versionId);
             const { node: back } = await sendAdmitted(ws, undefined, put, { check });
-            return (await decorate([back]))[0]!;
+            return { node: (await decorate([back]))[0]!, versionId };
         }
         const [result] = results;
-        if (result?.status === 'restored') return (await decorate([result.node]))[0]!;
+        if (result?.status === 'restored')
+            return { node: (await decorate([result.node]))[0]!, versionId: made.id };
         if (!result) throw new DriveApiError(FILE_CHANGED, 'stale', 409);
         if (result.status === 'unanswered') throw result.error;
         // Read again and sent once more, as one a key change came between (keyMoved).
@@ -9136,8 +9140,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             check: beforeSend,
         });
     }
-    async function chooseVersionTime(ws: string, keep: VersionTime, beforeSend?: () => void) {
-        return sendAdmitted(ws, undefined, () => server.chooseVersionTime(ws, keep), {
+    async function chooseVersionTime(
+        ws: string,
+        keep: VersionTime,
+        shown: VersionTime,
+        beforeSend?: () => void,
+    ) {
+        return sendAdmitted(ws, undefined, () => server.chooseVersionTime(ws, keep, shown), {
             check: beforeSend,
         });
     }

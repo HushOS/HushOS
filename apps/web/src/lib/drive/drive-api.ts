@@ -296,8 +296,8 @@ const serverApi: DriveApi = {
         unwrapDrive(
             api().workspaces({ id: workspaceId })['version-time'].shorter.get({ query: { keep } }),
         ),
-    chooseVersionTime: (workspaceId, keep) =>
-        unwrapDrive(api().workspaces({ id: workspaceId })['version-time'].put({ keep })),
+    chooseVersionTime: (workspaceId, keep, shown) =>
+        unwrapDrive(api().workspaces({ id: workspaceId })['version-time'].put({ keep, shown })),
     emptyTrash: (workspaceId, counted) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).trash.empty.post(counted)),
     copy: (workspaceId, sourceNodeId, input, halves) =>

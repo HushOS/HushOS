@@ -440,7 +440,7 @@ describe('a tab that signed before the account was upgraded elsewhere', () => {
         const over = await land(tab, tab.root, 'plan.txt', file);
         await who.upgrade();
         sent = [];
-        const back = await tab.client.restoreVersion(over, file.currentVersion!.id);
+        const { node: back } = await tab.client.restoreVersion(over, file.currentVersion!.id);
         expect(back.currentVersion!.id).not.toBe(over.currentVersion!.id);
         expect(sent.filter((path) => path.endsWith('/versions/restore'))).toHaveLength(2);
         expect(await readBack(who)).toEqual({ 'plan.txt': OWN });

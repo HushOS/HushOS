@@ -8,9 +8,11 @@ const DAY_MS = 86_400_000;
 
 /* How long they may be kept, from the shortest. */
 export const VERSION_TIMES: readonly VersionTime[] = ['30 days', '1 year', '10 years'];
+/* What is kept now. */
+export const countsNow = (time: Pick<VersionTimeView, 'chosen' | 'now'>) => time.now ?? time.chosen;
 /* Whether `keep` deletes any, and so is asked about. One chosen a moment ago doesn't count yet: what is kept now would be lost. */
 export const losesVersions = (time: Pick<VersionTimeView, 'chosen' | 'now'>, keep: VersionTime) =>
-    VERSION_TIMES.indexOf(keep) < VERSION_TIMES.indexOf(time.now ?? time.chosen);
+    VERSION_TIMES.indexOf(keep) < VERSION_TIMES.indexOf(countsNow(time));
 
 /* What is kept, by the drive's time as it counts now: null where that can't be told. */
 export function keptWords(time: VersionTimeView | undefined): string | null {
