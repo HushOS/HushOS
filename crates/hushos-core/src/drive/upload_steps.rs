@@ -9,12 +9,9 @@
 //! One request at a time for each upload, and the parts beside it. Every answer goes through [`UploadProgress::answered`],
 //! also one that came too late to matter, and so does none at all.
 
-use crate::drive::content_root::hash;
-use crate::drive::signed_records::RecordForm;
-use crate::drive::upload_sealing::{UploadRecord, UploadSealer};
-use crate::primitives::bytes::{decode, encode};
+use crate::drive::upload_sealing::UploadSealer;
+use crate::primitives::bytes::decode;
 use crate::primitives::error::{input, CoreResult};
-use crate::primitives::signature_batch::{batch_sign, RecordWriter};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -181,41 +178,6 @@ pub enum UploadStep {
     /// It has failed for now, and nothing is lost: the same upload may go on later, with a new [`UploadProgress`] and
     /// from its state. Also where the app has to sign in or be updated first, or changes to the folder are paused.
     Later,
-}
-
-/// The version's signature as the last request for addresses, or the begin of a file of one part, carries it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct UploadSignature {
-    /// `versionSignature`, Base64url.
-    pub signature: String,
-    /// The one batch of `halves.batches`, of a single record: its `signature`, Base64url. `count` is 1.
-    pub batch: String,
-    /// The one of `halves.records`: its `id`, Base64url. `batch` and `index` are 0, and `path` is empty.
-    pub id: String,
-}
-
-#[cfg_attr(feature = "uniffi", uniffi::export)]
-impl UploadRecord {
-    /// Both halves, for this version alone. Many versions signed together take [`UploadRecord::sign`] and
-    /// [`UploadRecord::statement`].
-    pub fn sign_alone(
-        &self,
-        signing_seed: Vec<u8>,
-        ml_dsa_seed: Vec<u8>,
-        form: RecordForm,
-        writer: RecordWriter,
-    ) -> CoreResult<UploadSignature> {
-        let ml_dsa_seed = zeroize::Zeroizing::new(ml_dsa_seed);
-        let signature = self.sign(signing_seed, form.clone(), writer.clone())?;
-        let statement = self.statement(form, writer.clone())?;
-        let batch = batch_sign(writer, ml_dsa_seed.to_vec(), vec![statement])?;
-        Ok(UploadSignature {
-            id: encode(&hash(&signature)),
-            signature: encode(&signature),
-            batch: encode(&batch.signature),
-        })
-    }
 }
 
 /// One upload on its way: what the server has of it, as far as its answers say.
@@ -621,6 +583,7 @@ impl UploadProgress {
 mod tests {
     use super::*;
     use crate::drive::upload_sealing::tests::{hashed_upload, resumed_without, seal_as};
+    use crate::primitives::bytes::encode;
     use crate::primitives::error::CoreError;
     use std::collections::BTreeMap;
     use std::hash::{BuildHasher as _, Hasher as _};
@@ -1678,33 +1641,5 @@ mod tests {
             let done = Complete { after: 0, name: true };
             assert_eq!(after(&upload, Some(1), state(true, hashes(), vec![1, 2, 3])), done);
         }
-    }
-
-    #[test]
-    fn a_version_signed_alone_holds_as_a_batch_of_one() {
-        use crate::drive::signed_records::*;
-        use crate::*;
-        let upload = hashed_upload(2);
-        let at = VersionContext {
-            workspace_id: "11111111-1111-4111-8111-111111111111".into(),
-            node_id: "22222222-2222-4222-8222-222222222222".into(),
-            version_id: "33333333-3333-4333-8333-333333333333".into(),
-            object_id: "44444444-4444-4444-8444-444444444444".into(),
-        };
-        let record = upload.record_to_publish(&upload.version(at, vec![4; 32]).unwrap()).unwrap();
-        let writer =
-            RecordWriter::Account { user_id: "00000001-abcd-4abc-8abc-abcdefabcdef".into(), key_version: 1 };
-        let (seed, ml_dsa_seed) = (vec![1; 32], vec![2; 32]);
-        let signed = record
-            .sign_alone(seed.clone(), ml_dsa_seed.clone(), RecordForm::Written, writer.clone())
-            .unwrap();
-        let statement = record.statement(RecordForm::Written, writer.clone()).unwrap();
-        let place = BatchPlace { count: 1, index: 0, path: vec![] };
-        let proof = BatchProof { signature: decode("batch", &signed.batch, None).unwrap(), place };
-        let public = crate::primitives::pq_v3::ml_dsa_87_public_key(&ml_dsa_seed).unwrap();
-        assert!(crate::primitives::signature_batch::batch_verify(&writer, &public, &statement, &proof));
-        let signature = decode("signature", &signed.signature, None).unwrap();
-        assert_eq!(signature, record.sign(seed, RecordForm::Written, writer).unwrap());
-        assert_eq!(signed.id, encode(&hash(&signature)));
     }
 }

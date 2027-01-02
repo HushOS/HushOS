@@ -1385,11 +1385,18 @@ type BaseResults = {
         history: { keyVersion: number; encryptionPublicKey: string; signingPublicKey: string }[];
     };
     /* The new version 3 identity signs the statement too, so it has no consent of its own. */
-    identitySucceed: { identity: AnyIdentityEnvelope; signature: string; consent?: string };
+    /* `accountKeyVersion`: of the account key the new keys are sealed under, which the request names. */
+    identitySucceed: {
+        identity: AnyIdentityEnvelope;
+        signature: string;
+        consent?: string;
+        accountKeyVersion: number;
+    };
     identityVerifyChain: { valid: boolean; replaced: boolean };
     identityUpgrade: { identity: IdentityEnvelope };
     identityVerifyKeys: { valid: boolean };
-    settingsKeyCreate: { settingsKey: SettingsKeyEnvelope };
+    /* As for `identitySucceed`. */
+    settingsKeyCreate: { settingsKey: SettingsKeyEnvelope; accountKeyVersion: number };
     settingsKeyOpen: { opened: true };
     /* Null for a version 1 document, which no longer opens: treat it as no settings. */
     settingsOpen: { settings: Settings | null };
@@ -3930,12 +3937,20 @@ export function createCryptoSession() {
                 )
                     throw new RefusedError('Your keys changed on another device. Try again.');
                 const root = accountKey.slice();
+                const sealedUnder = { accountKeyVersion };
                 try {
                     if (identity.version === 3) {
                         const next = await replaceIdentityV3(root, userId, identity);
-                        return { identity: next.identity, signature: next.link.signature };
+                        return {
+                            identity: next.identity,
+                            signature: next.link.signature,
+                            ...sealedUnder,
+                        };
                     }
-                    return await createSuccessor(root, userId, identity, hybridKeys());
+                    return {
+                        ...(await createSuccessor(root, userId, identity, hybridKeys())),
+                        ...sealedUnder,
+                    };
                 } finally {
                     root.fill(0);
                 }
@@ -3973,10 +3988,11 @@ export function createCryptoSession() {
                         settingsKey = { userId, key };
                         return { opened: true as const };
                     }
+                    const sealedUnder = { accountKeyVersion };
                     const created = await createSettingsKey(root, userId);
                     forgetSettingsKey();
                     settingsKey = { userId, key: created.key };
-                    return { settingsKey: created.envelope };
+                    return { settingsKey: created.envelope, ...sealedUnder };
                 } finally {
                     root.fill(0);
                 }
