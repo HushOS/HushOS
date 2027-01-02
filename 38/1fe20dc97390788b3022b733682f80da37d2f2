@@ -1,0 +1,173 @@
+.github/workflows/ci.yml
+  s_4677cab5ae2f49::t_11f6ee090888c4 159
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_d17f029090d8e2 432-435,539-541,1105
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_29cbf3188e5d24 147-149,153-159,173-174
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_e5dc3b59265eae 9,82,319-323,391,396-417,700-703,706-707,709,718-719,721,728-752,760,926-930,932-934,936-939,1229,1233,1243-1244,1246,1248,1259,1261,1298,1310,1313-1316
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/EarlierVersions.kt
+  s_4677cab5ae2f49::t_6d2f3fd717cdc4 1-110
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageEditing.kt
+  s_4677cab5ae2f49::t_6e33e953ec204e 3,7-8,416-424,463,509-510,513,517,524
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyPlan.kt
+  s_4677cab5ae2f49::t_69785159d8962f 60-61
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/FailedTransfers.kt
+  s_4677cab5ae2f49::t_6f10119df80a47 4,70-79
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ImageClean.kt
+  s_4677cab5ae2f49::t_51884f2c0a34e3 3,6-8,11,115-127,135-137,339-342,428-429,433,447-453,496,512-514,516-518,520-527,539-540,580-582
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Looks.kt
+  s_4677cab5ae2f49::t_c5b672474b3345 248,250,272-273
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_7fcc89687ca2c6 406,1373-1382,1384-1395,4317,4330-4331,4351-4355,4359
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VersionPages.kt
+  s_4677cab5ae2f49::t_a0df33f3650ad3 1-88
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Versions.kt
+  s_4677cab5ae2f49::t_15e3ff39c13b91 37-38,41-53,85
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_5afda2217e960a 3,44,956-961,964-967,969-975,978-979,981-996,998-1014,1019,1025
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Screens.kt
+  s_4677cab5ae2f49::t_d47143e29d6001 412,416-425
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_953ace632fece4 3,94-95,280,408-410,424-426,428,435,437,441,443,446,454,457-466
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_39ea17698337e7 3-5,111,128,220-223,312-313,586-587,1156,1163,3793-3803,4703-4731,4733-4762,4766-4768,4770-4783,4786-4793,4995,5798-5799,5801,5803-5804,5817-5818,6363,6389,6401,6482,6507-6508,6619-6629
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/TrashPlace.kt
+  s_4677cab5ae2f49::t_b38707d901b474 218-219
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_f16e04bd5b69d9 1443-1445,1717,1721-1722,1760-1761,1763-1764,1767,1773
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_4677cab5ae2f49::t_1c63e3f86d668b 3,84,315-317,332,394,431,464,503,684-704,710-718,720,727
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  s_4677cab5ae2f49::t_81567584ed7f77 3,113,115-116,273-274,771-772,774,781,811,851,922,969-970
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_4400971906e894 301-303,306,1333-1338,1341-1351,1804-1811
+apps/android/app/src/test/kotlin/com/hushos/app/data/PastShelf.kt
+  s_4677cab5ae2f49::t_5cae260766c407 33-36,130
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/EarlierVersionsTest.kt
+  s_4677cab5ae2f49::t_627790954a6967 1-122
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/FilesChangesTest.kt
+  s_4677cab5ae2f49::t_cbf8957fddf0df 467
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/VersionCasesTest.kt
+  s_4677cab5ae2f49::t_c5b2d0155a83be 1-44
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/VersionGrantRoutesTest.kt
+  s_4677cab5ae2f49::t_76340b17315c5f 3,59,67,69
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/ImageEditingTest.kt
+  s_4677cab5ae2f49::t_657e77434b28de 3-6,8,21-23,390-391,401-408,419,429,432-437,440-450,470,522-523,525,541-542,544,547,556,562-576,643,646,665,670,673,677-678,680-686,690-692,694-708,711-712,714-729,877,880,888,891-892,894
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyCopyVersionsTest.kt
+  s_4677cab5ae2f49::t_07fb8127a5102e 5-8,11,77-78,185,205,213-214,217-240
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharingTest.kt
+  s_4677cab5ae2f49::t_297b137faa4af6 2013
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyTrashTest.kt
+  s_4677cab5ae2f49::t_f77e411e571453 3-4,8-10,16,82,252-253,255,287,309-311,321-341,377
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/FailedTransfersTest.kt
+  s_4677cab5ae2f49::t_638856128ba10e 43-51
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ImageCleanTest.kt
+  s_4677cab5ae2f49::t_0cbd813bafc400 3-4,51-58,69-72,113,121,123-136,140-141,196,414,433,466,482,498,509,518,521,523-538,542-568,571-574,576-583,586,588-591,595,598,602,638,658
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/LooksTest.kt
+  s_4677cab5ae2f49::t_ba93c846ac6e96 501,506,513-523,545,551,565,593,620,626
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/PastKeysTest.kt
+  s_4677cab5ae2f49::t_850b8651c795f6 3,730,768-786,798-801,803-805,807-809,811-814,816-819,821-823
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/ImageEditSaveTest.kt
+  s_4677cab5ae2f49::t_63cb9c73d92e59 5,516-545
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_a34adfe3acadf1 3-4,8,454-678,1219
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/PickedNamesTest.kt
+  s_4677cab5ae2f49::t_c667de3cc9485f 1256-1257,1259
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamilyPlanTest.kt
+  s_4677cab5ae2f49::t_2d1dbabf7822e8 100-102
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamilyTrashModelTest.kt
+  s_4677cab5ae2f49::t_d9d992070431a7 164-165,171,176
+apps/web/src/components/drive/details-panel.tsx
+  s_4677cab5ae2f49::t_605ce879c57ac3 9,35,388-390,392,400-401,484-486
+apps/web/src/components/drive/dialogs/version-history.test.tsx
+  s_4677cab5ae2f49::t_452a91124275f0 17,19-28,42-43,56-57,68-70,91-98,126,129
+apps/web/src/components/drive/dialogs/version-history.tsx
+  s_4677cab5ae2f49::t_d774f675aade74 3,74-75,95-103,112-113,127-131,135,316-318,424-426,461,463,466,490-491,583-584,586,588-590,594-597,613,615,621-623,629,657,703,708-709,713-714,737-739
+apps/web/src/components/drive/dialogs/versions-dialog.tsx
+  s_4677cab5ae2f49::t_b45a84de57da3c 215,244,323
+apps/web/src/components/drive/file-list.tsx
+  s_4677cab5ae2f49::t_71e65d59b959dc 26,544-545
+apps/web/src/components/drive/sharing/unverified-mark.tsx
+  s_4677cab5ae2f49::t_cb5aa8aefda3cd 20,33-43,211-215,218-223,225-237,241-242,244,246,365-368
+apps/web/src/components/drive/viewers/preview.tsx
+  s_4677cab5ae2f49::t_10cf4b61444919 2,35-39,48-49,147-148,193-194,310-324,582-592,671,834,836-847,850-866,1711,1769,1784
+apps/web/src/dev/demos/app.tsx
+  s_4677cab5ae2f49::t_e3ac080ed1a297 168,170-174
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_f27066aefc02bc 437-446
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_4c8f4e60208ca8 67,111,138-150,882
+apps/web/src/lib/drive/forget-space.ts
+  s_4677cab5ae2f49::t_2e3d6eb691bf3d 2,7-8,20
+apps/web/src/lib/editor/editor-marks.test.ts
+  s_4677cab5ae2f49::t_1a34c3c0c045b5 3,5,46-82
+apps/web/src/lib/editor/editor-marks.ts
+  s_4677cab5ae2f49::t_f2c8dff28ac470 42,46-49,51-55,59-60,62-64,86,90-93
+apps/web/src/lib/families/spaces.test.ts
+  s_4677cab5ae2f49::t_887a10fd05cd10 5,67,289-310
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_1e7fc84ad21d02 36,188,214,565-566
+apps/web/src/lib/platform/api-client.ts
+  s_4677cab5ae2f49::t_b1fcca06410e55 23-30
+apps/web/src/lib/trust/integrity-lines.test.ts
+  s_4677cab5ae2f49::t_64ce8561cf5553 96-100
+apps/web/src/lib/trust/integrity-lines.ts
+  s_4677cab5ae2f49::t_5df4da3cb05b0b 364-367,369,457-459
+apps/web/src/lib/trust/looked-at.test.ts
+  s_4677cab5ae2f49::t_d935354c271522 1-469
+apps/web/src/lib/trust/looked-at.ts
+  s_4677cab5ae2f49::t_d730d51781c366 1-298
+apps/web/src/lib/trust/use-looked-at.test.tsx
+  s_4677cab5ae2f49::t_3c1021a3afd53c 1-51
+apps/web/src/lib/trust/use-looked-at.ts
+  s_4677cab5ae2f49::t_564003f6b08a53 1-71
+docs/editing-design.md
+  s_4677cab5ae2f49::t_234bcc194bdc18 138,429
+packages/crypto/src/drive/row-verdict.ts
+  s_4677cab5ae2f49::t_526bf4d4162d8e 11,36-42,93,99-100,120,122-124
+packages/crypto/src/groups/kept-records.ts
+  s_4677cab5ae2f49::t_e067a3a96042c1 191,201-204
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_9840b355d23055 64-70,206,1149-1150,1157,1231-1232,2378,2394,2470,4739,4741-4742,4749-4788,4803,4805-4815,4818-4835,4856-4867,4873-4875,4880-4890,4892,4898
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_f4f617fd4dbccf 55,60,65,3890,3893,3903-3928,3930,3932-3936,3940-3941,3944,3946-3951,3954-4000
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_0321dfc8cfe149 235,240,244-245,267,270,1207-1210,1214,1219,1993,1996,1998-2003,2012-2013,2017-2066,2078,2692,4466,4469,4522,4535,4538,4580,4584,4590-4591
+packages/drive/src/act-wait.ts
+  s_4677cab5ae2f49::t_a18ab19948442e 1-2,19-21,24-25,29-40,43-44,49-51,53-55,62,83,87,89-90,92-93,106
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_e4029e81c484a7 2105-2109,2114
+packages/drive/src/client.halves.test.ts
+  s_4677cab5ae2f49::t_e141e10887a2ed 11,37-47,207-208,238,240-244,246-260,264-278,293-567,955,958,1012-1033
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_062bc9c580b2fe 104-113,155,373-375,377-388,420,432,555-556,563,569-574,710-711,1697,1704-1707,1709-1715,1724-1737,1743,1750,1756-1760,1770,1781,1929,1949,1955,4486-4500,4514-4557,4782,4790,5007-5008,5010,5457-5462,5469-5471,5492,5496,5498,5520-5521,5523,5547,5554,5561,5565-5567,5574,7422-7425,9217
+packages/drive/src/evidence.test.ts
+  s_4677cab5ae2f49::t_e7cad5273a777f 4,6,353-355,362-410
+packages/drive/src/evidence.ts
+  s_4677cab5ae2f49::t_e9a2acb14612a7 10,43-46,71-110,113,117-126,165,171-176,190-191,227,233-237,264-274,276-277
+packages/drive/src/record-writers.test.ts
+  s_4677cab5ae2f49::t_7440a1a77790bc 278-337
+packages/drive/src/record-writers.ts
+  s_4677cab5ae2f49::t_52f3b803ef7c0d 90-94,99-100,162-166,173-178
+packages/drive/src/trust.ts
+  s_4677cab5ae2f49::t_2c55d775df85ab 528-529,531-535,544-545,551-552,554,592-593,627-631,634-635,657,662,674-680,702,709,718
+packages/drive/test/version-two.ts
+  s_4677cab5ae2f49::t_f763a920b493be 79-80,84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "381fe20dc97390788b3022b733682f80da37d2f2",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
