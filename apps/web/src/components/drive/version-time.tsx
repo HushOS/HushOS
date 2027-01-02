@@ -20,6 +20,7 @@ import { driveClient, driveError, stillWanted, versionTimeQueryOptions } from '@
 import { driveApi } from '@/lib/drive/drive-api';
 import { keptWords, losesVersions, shorterWords, VERSION_TIMES } from '@/lib/drive/version-words';
 import { noAnswer } from '@/lib/platform/no-answer';
+import { dropRefused } from '@/lib/platform/query-client';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -77,7 +78,9 @@ export function VersionTimeSetting({ workspaceId }: { workspaceId: string }) {
             // It may be chosen and only the answer lost: what the server says now decides.
             await queryClient.invalidateQueries({ queryKey });
             if (!stands()) return;
-            if (noAnswer(error) && queryClient.getQueryData(queryKey)?.chosen === keep) return;
+            const read = queryClient.getQueryState(queryKey);
+            // Still invalidated: that read got no answer either, and what is held is from before.
+            if (noAnswer(error) && !read?.isInvalidated && read?.data?.chosen === keep) return;
             sayFailed(error);
         } finally {
             setPicked(null);
@@ -87,6 +90,8 @@ export function VersionTimeSetting({ workspaceId }: { workspaceId: string }) {
     async function pick(keep: VersionTime) {
         const stands = sessionNow();
         setPicked(keep);
+        const heldSince = () => queryClient.getQueryState(queryKey)?.dataUpdatedAt;
+        const before = heldSince();
         let time: VersionTimeView;
         try {
             // A read for this pick alone: the cache may answer with what it had, or go on later.
@@ -95,10 +100,12 @@ export function VersionTimeSetting({ workspaceId }: { workspaceId: string }) {
             setPicked(null);
             if (!stands()) return;
             sayFailed(error);
+            if (!noAnswer(error)) dropRefused(queryClient.getQueryCache().find({ queryKey }));
             return void queryClient.invalidateQueries({ queryKey });
         }
         if (!stands()) return setPicked(null);
-        // The page reads it by itself, so that no answer to a pick takes the place of a later one.
+        // Shown, unless something came meanwhile that may be later: the page's own read decides then.
+        if (heldSince() === before) queryClient.setQueryData(queryKey, time);
         const read = queryClient.invalidateQueries({ queryKey });
         if (!time.mayChoose || keep === time.chosen) {
             await read;

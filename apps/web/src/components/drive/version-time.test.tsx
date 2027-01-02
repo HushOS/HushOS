@@ -96,6 +96,33 @@ test('nothing is saved without an answer, nor what is chosen already', async () 
     expect(api.chooseVersionTime).not.toHaveBeenCalled();
 });
 
+const unanswered = () => Object.assign(new Error('No answer.'), { unanswered: true });
+
+test.each([
+    ['as the pick read it', false, '30 days'],
+    ['as an older read left it, which came in between', true, '10 years'],
+] as const)('a choice nobody answered isn’t taken as made: %s', async (_, between, left) => {
+    const queryClient = await page('10 years');
+    api.versionTime.mockRejectedValue(unanswered()).mockImplementationOnce(async () => {
+        await new Promise((done) => setTimeout(done, 5));
+        if (between) queryClient.setQueryData(['time'], time('10 years'));
+        return time('30 days');
+    });
+    api.chooseVersionTime.mockRejectedValue(unanswered());
+    press('10 years');
+    await waitFor(() => expect(toasts).toHaveBeenCalledOnce());
+    await pressed(left);
+});
+
+test('whoever may not see it any more keeps nothing of it', async () => {
+    await page('1 year');
+    api.versionTime
+        .mockRejectedValue(unanswered())
+        .mockRejectedValueOnce(Object.assign(new Error('No.'), { code: 'not-found', status: 404 }));
+    press('10 years');
+    await waitFor(() => expect(screen.queryByRole('button', { name: '1 year' })).toBeNull());
+});
+
 test('a read from before a choice, answered after it, says nothing any more', async () => {
     const queryClient = await page('1 year');
     let answer: (time: VersionTimeView) => void = () => {};
