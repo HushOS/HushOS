@@ -1,0 +1,21 @@
+packages/db/src/drive.purge.test.ts
+  s_4677cab5ae2f49::t_3fc3977f36d359 5,383-405
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_33cfeb79c54144 5950-5954,5982-5987,6497-6500,6504,6512,6525
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "449c3fea91860113d0460a8a6318f042835e3e0e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
