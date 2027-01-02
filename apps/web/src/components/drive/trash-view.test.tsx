@@ -6,7 +6,7 @@ import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { createSpaceRegistry, FAMILY_NOT_ACCEPTED } from '@/lib/drive/space-registry';
-import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
+import { drainTrash, trashRun, type TrashPlace } from '@/lib/drive/trash-place';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 
 /*
@@ -28,11 +28,20 @@ const waits = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/drive/open-node', () => ({ useOpenNode: () => ({ folderLink: () => ({}) }) }));
 vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => true }));
+vi.mock('@/lib/auth/auth-client', () => ({
+    authClient: {
+        store: { getState: () => ({ unlockedUserId: 'me' }), subscribe: () => () => {} },
+    },
+}));
 vi.mock('@/lib/drive/kept-items', () => ({ tryAgain: async () => 'shut' }));
 const refetch = vi.hoisted(() => ({ now: async (_client: unknown) => {} }));
 vi.mock('@/lib/drive/drive', () => ({
     driveKeys: { all: ['drive'], trash: ['trash'] },
     driveClient: { waitingCounts: () => waits.counts() },
+    driveOpenQueryOptions: () => ({
+        queryKey: ['open'],
+        queryFn: async () => ({ workspaceId: 'mine' }),
+    }),
     driveError: (error: Error) => error.message,
     folderStands: (at: string) => spaces.stands(at),
     onSpacesChanged: (heard: () => void) => spaces.subscribe(heard),
@@ -130,7 +139,7 @@ beforeEach(() => {
         });
 });
 
-async function show(items: TrashItem[]) {
+async function show(items: TrashItem[], over: Partial<TrashPlace> = {}) {
     const { familyTrash } = await import('@/lib/families/trash-place');
     const { TrashView } = await import('./trash-view');
     const areas = ['house', 'photos'].map((workspaceId) => ({
@@ -148,6 +157,7 @@ async function show(items: TrashItem[]) {
             retry: 0,
         },
         begin: () => trashRun(spaces as never, { groupId: GROUP }, () => true),
+        ...over,
     };
     client = new QueryClient();
     client.setQueryData(capabilitiesQueryOptions.queryKey, { addLinks: true } as never);
@@ -348,6 +358,54 @@ test('more that came by then is asked about with the new number, and only that a
             { type: 'success', title: '2 items deleted forever', description: undefined },
         ]),
     );
+});
+
+test('what went before a refusal is said as the rest is asked about, over all the requests', async () => {
+    const [house, photos] = [row('a', 'house', 'Lease.pdf'), row('b', 'photos', 'Summer')];
+    photos.node.kind = 'folder';
+    const user = await show([house, photos]);
+    moreCame = { photos: { linkId: 'b', files: 1, until: '2026-12-30T09:00:04.000001Z' } };
+    await user.click(screen.getByRole('checkbox', { name: /Lease/ }));
+    await user.click(screen.getByRole('checkbox', { name: /Summer/ }));
+    await user.keyboard('{Delete}');
+    const first = await screen.findByRole('alertdialog', { name: 'Delete 2 items forever?' });
+    const yes = within(first).getByRole('button', { name: 'Delete forever' });
+    await vi.waitFor(() => expect(yes).toBeEnabled());
+    await user.click(yes);
+    const next = await screen.findByRole('alertdialog', { name: 'Delete “Summer” forever?' });
+    expect(within(next).getByText(/^1 file sent .*1 item is already deleted\.$/)).toBeVisible();
+});
+
+test('her own Trash, emptied in several requests, says how many went before one was refused', async () => {
+    const summer = row('b', 'mine', 'Summer');
+    summer.node.kind = 'folder';
+    const waiting = [{ linkId: 'b', files: 1, until: '2026-12-30T09:00:04.000001Z' }];
+    let requests = 0;
+    const user = await show([row('a', 'mine', 'Lease.pdf'), summer], {
+        kind: 'mine',
+        refused: () => null,
+        empty: async (run, _going, onGone) => {
+            await drainTrash(
+                async () => {
+                    if (++requests === 3)
+                        throw new DriveApiError('More files came in.', 'files-waiting', 409, {
+                            waiting,
+                        });
+                    return { purged: 1, remaining: 1 };
+                },
+                run.stands,
+                onGone,
+            );
+            return { gone: 0, error: null };
+        },
+    });
+    await user.click(screen.getByRole('button', { name: 'Empty Trash' }));
+    const question = await screen.findByRole('alertdialog');
+    const yes = within(question).getByRole('button', { name: 'Empty Trash' });
+    await vi.waitFor(() => expect(yes).toBeEnabled());
+    await user.click(yes);
+    expect(await screen.findByText(/^1 file sent .*2 items are already deleted\.$/)).toBeVisible();
+    expect([requests, toasts]).toEqual([3, []]);
 });
 
 test('a family folder that goes takes a question about what was in it along', async () => {

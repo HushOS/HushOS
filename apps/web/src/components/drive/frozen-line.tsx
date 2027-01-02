@@ -1,7 +1,7 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { useQueryClient } from '@tanstack/react-query';
 import { cn } from 'cn';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useFamilyArea } from '@/components/drive/family-area';
 import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { Spinner } from '@/components/shared/motion';
@@ -53,15 +53,24 @@ export function FrozenLine({ id, className }: { id?: string; className?: string 
  * now; and Delete forever, offered only where this device's own look found that nothing opens it as it
  * is now. A server's word that it doesn't open is not enough to have something deleted for good.
  */
-export function FrozenNote({ node: listed }: { node: DriveNode }) {
+export function FrozenNote({ node }: { node: DriveNode }) {
+    // Its questions are about one item: Info follows the selection.
+    return <FrozenItem key={node.id} node={node} />;
+}
+function FrozenItem({ node: listed }: { node: DriveNode }) {
     // As a refused delete left it, until the page has it newer: what the next answer is about.
     const [back, setBack] = useState<DriveNode | null>(null);
-    const newer = back?.id === listed.id && Number(back.changeSeq) > Number(listed.changeSeq);
+    const newer = back !== null && Number(back.changeSeq) > Number(listed.changeSeq);
     const node = newer ? back : listed;
     const shown = useFrozen(node);
     const queryClient = useQueryClient();
     const [busy, setBusy] = useState<'trying' | 'deleting' | null>(null);
     const [asking, setAsking] = useState(false);
+    const here = useRef(false);
+    useEffect(() => {
+        here.current = true;
+        return () => void (here.current = false);
+    }, []);
     // Sent through links to it, or to what is in it, and not added yet: deleted with it.
     const folder = node.kind === 'folder';
     const { loss, refused } = useWaitingLoss(asking && folder, ({ path }) =>
@@ -124,7 +133,8 @@ export function FrozenNote({ node: listed }: { node: DriveNode }) {
                           : 'It opens again. It’s in the Trash.',
             });
         } catch (error) {
-            if (refused(error)) return setAsking(true);
+            // With another item in Info by now, it is said as any failure is.
+            if ((await refused(error)) && here.current) return setAsking(true);
             cue('error');
             toast.add({
                 type: 'error',

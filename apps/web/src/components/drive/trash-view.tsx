@@ -414,10 +414,11 @@ export function TrashView({
             },
             told,
         );
+        const again = run.stands() && (await refused(error, gone.length));
         setBatch(null);
         if (!run.stands()) return;
         refresh(items);
-        if (refused(error)) return setConfirm({ kind: 'many' });
+        if (again) return setConfirm({ kind: 'many' });
         const all = gone.length === total;
         cue(all ? 'close' : 'error');
         toast.add({
@@ -442,21 +443,28 @@ export function TrashView({
         const run = place.begin();
         const total = plan.going.length;
         setEmptying({ gone: 0, total });
+        let sofar = 0;
+        const askAgain = async (error: unknown, gone: number) => {
+            if (!(await refused(error, gone))) return false;
+            if (run.stands()) setConfirm({ kind: 'empty' });
+            return true;
+        };
         try {
             const { gone, error } = await place.empty(
                 run,
                 plan.going,
-                (done) => setEmptying({ gone: done, total }),
+                (done) => {
+                    sofar = done;
+                    setEmptying({ gone: done, total });
+                },
                 told,
             );
-            if (!run.stands()) return;
-            if (refused(error)) return setConfirm({ kind: 'empty' });
+            if (!run.stands() || (await askAgain(error, gone))) return;
             const result = emptyResult({ ...plan, asked: total, gone, why: trashError(error) });
             cue(result.type === 'error' ? 'error' : 'close');
             toast.add(result);
         } catch (error) {
-            if (!run.stands()) return;
-            if (refused(error)) return setConfirm({ kind: 'empty' });
+            if (!run.stands() || (await askAgain(error, sofar))) return;
             cue('error');
             toast.add({
                 type: 'error',
@@ -511,6 +519,7 @@ export function TrashView({
         setActive({ key: trashKey(item.node), verb: 'deleting' });
         const run = place.begin();
         const { gone, error } = await run.purge([item], drop, told);
+        const again = run.stands() && (await refused(error));
         setActive(null);
         if (!run.stands()) return;
         refresh([item]);
@@ -522,7 +531,7 @@ export function TrashView({
             });
             return;
         }
-        if (refused(error)) return setConfirm({ kind: 'one', item });
+        if (again) return setConfirm({ kind: 'one', item });
         cue('error');
         toast.add({
             type: 'error',

@@ -19,6 +19,7 @@ const look = vi.hoisted(() => ({
     deleted: 'deleted',
     /* What waits by the time it is deleted. */
     more: null as WaitingTold[] | null,
+    held: null as Promise<void> | null,
 }));
 /* What each delete that went through was about: the item's change, and what was told. */
 const about = vi.hoisted(() => [] as unknown[]);
@@ -47,7 +48,7 @@ vi.mock('@/lib/drive/drive', () => ({
             return waits.links;
         },
     },
-    driveKeys: { all: ['drive'] },
+    driveKeys: { all: ['drive'], trash: ['drive', 'trash'] },
     driveError: (error: Error) => error.message,
     clientHere: () => ({ opensNowhere: () => look.nowhere }),
     clientFor: () => ({
@@ -57,6 +58,7 @@ vi.mock('@/lib/drive/drive', () => ({
             back: (item: DriveNode) => void,
         ) => {
             asked.push('delete');
+            await look.held;
             const more = look.more;
             if (more && waiting.length < more.length) {
                 // Out of the Trash again, at a later change.
@@ -92,13 +94,15 @@ const node = (over: Partial<DriveNode> = {}) =>
 const area = (manager: boolean) => ({ manager }) as FamilyArea;
 function shown(item: DriveNode, family: FamilyArea | null = null) {
     const queries = new QueryClient({ defaultOptions: { queries: { retryDelay: 1 } } });
-    return render(
+    const info = (node: DriveNode) => (
         <QueryClientProvider client={queries}>
             <FamilyAreaProvider value={family}>
-                <FrozenNote node={item} />
+                <FrozenNote node={node} />
             </FamilyAreaProvider>
-        </QueryClientProvider>,
+        </QueryClientProvider>
     );
+    const { rerender, ...rest } = render(info(item));
+    return { ...rest, select: (node: DriveNode) => rerender(info(node)) };
 }
 
 beforeEach(() => {
@@ -108,6 +112,7 @@ beforeEach(() => {
     look.outcome = 'shut';
     look.deleted = 'deleted';
     look.more = null;
+    look.held = null;
     about.length = 0;
     Object.assign(waits, { links: [], down: false });
 });
@@ -171,6 +176,21 @@ test('asked again after more came, it is deleted as it is now, and as told', asy
     expect(await screen.findByText(/^4 files sent through links aren’t added/)).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Delete forever' }));
     await vi.waitFor(() => expect(about).toEqual([[9, look.more]]));
+});
+test('another item in Info by the time it is refused is never the one asked about', async () => {
+    look.nowhere = true;
+    look.more = [{ linkId: 'link', files: 4, until: '2026-12-30T09:00:00.000001Z' }];
+    let answer = () => {};
+    look.held = new Promise((resolve) => (answer = resolve));
+    const user = userEvent.setup();
+    const { select } = shown(node({ kind: 'folder', changeSeq: 7 }));
+    await user.click(screen.getByRole('button', { name: 'Delete forever' }));
+    await user.click(await screen.findByRole('button', { name: 'Delete forever' }));
+    await vi.waitFor(() => expect(asked).toEqual(['delete']));
+    select(node({ id: 'other', kind: 'folder', changeSeq: 3 }));
+    answer();
+    await vi.waitFor(() => expect(toasts).toEqual(['Couldn’t delete it']));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
 });
 test.each([
     ['opens', 'It opens again'],

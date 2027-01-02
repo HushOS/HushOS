@@ -20,7 +20,8 @@ const world = vi.hoisted(() => {
         drive,
         unread: false,
         held: null as Promise<void> | null,
-        lost: { state: 'known' },
+        lost: { state: 'known' } as { state: string; files?: number; told?: unknown[] },
+        refusing: null as Error | null,
         sent: [] as string[],
     };
 });
@@ -51,7 +52,14 @@ vi.mock('@/lib/families/families-shell', () => ({
     useGroupsEnabled: () => false,
 }));
 vi.mock('@/lib/drive/waiting-loss', () => ({
-    useWaitingLoss: () => world.lost,
+    useWaitingLoss: () => ({
+        loss: world.lost,
+        refused: async (error: unknown) => {
+            if (error !== world.refusing) return false;
+            world.lost = { state: 'known', files: 4, told: ['all four'] };
+            return true;
+        },
+    }),
     waitingInMyTrash: () => [],
 }));
 vi.mock('@/lib/drive/drive-api', () => ({ driveApi: {} }));
@@ -67,8 +75,9 @@ vi.mock('@/lib/drive/drive', () => ({
             if (world.unread) throw new Error('No answer.');
             return world.drive;
         },
-        emptyTrash: async () => {
-            world.sent.push('trash');
+        emptyTrash: async (_check: unknown, told: unknown[]) => {
+            world.sent.push(['trash', ...told].join(', told of '));
+            if (world.refusing && !told.length) throw world.refusing;
             return { purged: 3, remaining: 0 };
         },
         discardSupersededVersions: async (_check: unknown, upTo?: string) => {
@@ -94,7 +103,8 @@ beforeEach(() =>
         drive: world.full,
         unread: false,
         held: null,
-        lost: { state: 'known', files: 0 },
+        lost: { state: 'known', files: 0, told: [] },
+        refusing: null,
         sent: [],
     }),
 );
@@ -172,6 +182,24 @@ test('the Trash’s count is only from a reading for the question, and it can’
     world.lost = { state: 'failed' };
     const everything = 'Everything in the Trash is deleted for good. This can’t be undone.';
     expect(await ask(everything)).toBe(false);
+});
+
+test('refused because more came through links, it asks again, of the Trash as it is by then', async () => {
+    const { user } = await opened();
+    world.refusing = new Error('More files came in.');
+    await user.click(screen.getByRole('button', { name: /^Empty trash/ }));
+    const question = within(await screen.findByRole('alertdialog'));
+    await question.findByText(/^All 3 items/);
+    world.drive = { ...world.full, trashItems: 1 };
+    const yes = question.getByRole('button', { name: 'Empty Trash' });
+    await user.click(yes);
+    await question.findByText(/^1 item /);
+    await question.findByText(/^4 files sent through links/);
+    expect(world.sent).toEqual(['trash']);
+    await user.click(yes);
+    await waitFor(() =>
+        expect(world.sent).toEqual(['trash', 'trash, told of all four', 'upload u']),
+    );
 });
 
 test('earlier versions that would free nothing aren’t offered', async () => {

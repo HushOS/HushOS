@@ -467,7 +467,7 @@ export function DeleteAccountDialog({
         } catch (cause) {
             cue('error');
             const { data } = cause as { data?: Partial<WaitingNow> | null };
-            if (refused(cause)) setError(data?.planStopped ? authError(cause) : '');
+            if (await refused(cause)) setError(data?.planStopped ? authError(cause) : '');
             else if (!(await step.failed(cause))) setError(authError(cause));
             setPending(false);
         }
@@ -508,7 +508,7 @@ export function DeleteAccountDialog({
                 </>
             }
         >
-            <WaitingLossLine loss={lost} />
+            <WaitingLossLine loss={lost} families />
             <DialogField
                 label="Password"
                 type="password"

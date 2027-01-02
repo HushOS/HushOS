@@ -34,6 +34,11 @@ import { driveAddLinks, driveSentFiles, users, workspaceDocuments, workspaces } 
 
 /* The most a folder takes, live ones only. */
 export const MAX_ADD_LINKS_PER_NODE = 100;
+/*
+ * And a whole drive: live ones, and any with files that wait. Whoever deletes the drive for good names each
+ * of those (waiting.ts), as many as one request takes (MAX_WAITING_LINKS).
+ */
+export const MAX_ADD_LINKS_PER_DRIVE = 500;
 
 /* Neither stopped nor past its end date. */
 const live = () => and(isNull(driveAddLinks.revokedAt), gt(driveAddLinks.expiresAt, new Date()));
@@ -166,6 +171,22 @@ export async function createAddLink(input: CreateAddLink) {
             ),
         );
         if (there >= MAX_ADD_LINKS_PER_NODE) return { status: 'too-many-links' as const };
+        // Under the drive's lock, which every file that comes takes too, so none gets past this.
+        const inDrive = await tx.$count(
+            driveAddLinks,
+            and(
+                eq(driveAddLinks.workspaceId, input.workspaceId),
+                or(
+                    // As above, but for what waits: that stays the old one's.
+                    and(
+                        live(),
+                        replaces === undefined ? undefined : ne(driveAddLinks.id, replaces),
+                    ),
+                    gt(driveAddLinks.waiting, 0),
+                ),
+            ),
+        );
+        if (inDrive >= MAX_ADD_LINKS_PER_DRIVE) return { status: 'too-many-in-drive' as const };
         const put =
             document &&
             (await putDocumentIn(tx, {

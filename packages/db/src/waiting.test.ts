@@ -1,16 +1,18 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { linksOf } from '../test/family-links';
-import { behindRow, closeDatabase, resetDatabase } from '../test/helpers';
+import { addLinkInput, behindRow, closeDatabase, resetDatabase } from '../test/helpers';
 import { familyOf, seed, selfGrant, type Family } from '../test/sharing-family';
 import * as signed from '../test/signed';
 import { driveWithInbox, envelopes } from '../test/taking';
+import { createAddLink, MAX_ADD_LINKS_PER_DRIVE, stopAddLink } from './add-links';
 import { db } from './client';
 import * as drive from './drive';
 import * as groups from './groups';
 import { scopedId } from './ids';
 import {
+    driveAddLinks,
     driveNodes,
     driveSentFiles,
     driveShares,
@@ -356,6 +358,47 @@ describe('the Trash', () => {
         expect((await drive.emptyTrash(ws.workspaceId)).purged).toBe(1);
     });
 
+    /* `meanwhile` happens once what waits in the Trash was looked at, and before anything of it goes. */
+    async function emptiesAs(meanwhile: () => Promise<unknown>, waiting: WaitingTold[]) {
+        const real = db.transaction.bind(db);
+        const spy = vi.spyOn(db, 'transaction').mockImplementationOnce(async (...work) => {
+            const looked = await real(...work);
+            await meanwhile();
+            return looked;
+        });
+        try {
+            return await drive.emptyTrash(ws.workspaceId, 100, ws.writer, waiting);
+        } finally {
+            spy.mockRestore();
+        }
+    }
+
+    test('one put in it as it is being emptied ends that request there, and the next is refused whole', async () => {
+        const link = await d.link();
+        await d.waiting(link);
+        const [third, nested] = [await d.folder(d.top), await d.folder(d.top)];
+        const second = await d.link({ nodeId: nested.id });
+        await d.waiting(second);
+        await trash(other.id);
+        // What went is said, and that more is there.
+        expect(await emptiesAs(() => trash(d.inbox.id, third.id), [])).toEqual({
+            status: 'ok',
+            purged: 1,
+            remaining: 2,
+        });
+        const nodes = await remain();
+        expect(await refusal(drive.emptyTrash(ws.workspaceId, 100, ws.writer, []))).toEqual({
+            [link.id]: 1,
+        });
+        // Where nothing had gone yet, the refusal says all there is, not the first folder's alone.
+        await drive.restoreNode({ ...ws, nodeId: d.inbox.id });
+        await drive.restoreNode({ ...ws, nodeId: third.id });
+        const both = { [link.id]: 1, [second.id]: 1 };
+        expect(await refusal(emptiesAs(() => trash(d.inbox.id, nested.id), []))).toEqual(both);
+        expect(await remain()).toBe(nodes);
+        expect(await sentRows()).toHaveLength(2);
+    });
+
     test('a folder put in it between two requests of one answer goes with neither', async () => {
         const link = await d.link({ nodeId: other.id });
         await d.waiting(link);
@@ -375,4 +418,40 @@ describe('the Trash', () => {
         );
         expect(await sentRows()).toHaveLength(1);
     });
+});
+
+test('a drive takes links while fewer than 500 are on or have files that wait, so that a delete can name them all', async () => {
+    const d = await driveWithInbox();
+    const { workspaceId, userId } = d.owner;
+    const at = (nodeId: string) => addLinkInput({ workspaceId, nodeId, makerUserId: userId });
+    // One that ended, with a file that waits, and one that ended with none.
+    const full = await d.link();
+    const file = await d.waiting(full);
+    for (const { id } of [full, await d.link()]) await stopAddLink(workspaceId, id, userId);
+    // 498 that are on, over other folders.
+    const rows = [];
+    for (let left = MAX_ADD_LINKS_PER_DRIVE - 2; left > 0; left -= 90) {
+        const { id } = await d.folder(d.top);
+        rows.push(...Array.from({ length: Math.min(left, 90) }, () => at(id)));
+    }
+    await db.insert(driveAddLinks).values(rows);
+
+    const last = await d.link();
+    const another = () => createAddLink(at(d.inbox.id));
+    expect(await another()).toEqual({ status: 'too-many-in-drive' });
+    // A new address takes the old one's place, but not that of the files that wait for it.
+    const moved = await d.link({ replaces: last.id });
+    await d.waiting(moved);
+    const anew = { ...at(d.inbox.id), replaces: moved.id };
+    expect(await createAddLink(anew)).toEqual({ status: 'too-many-in-drive' });
+    // It is still on, and can be turned off whatever the number.
+    await d.waiting(moved);
+    expect(await stopAddLink(workspaceId, rows[0]!.id, userId)).toBe('ok');
+    expect((await createAddLink(anew)).status).toBe('ok');
+    expect(await another()).toEqual({ status: 'too-many-in-drive' });
+    // The last file of an ended one taken in makes room for one, and somebody else's drive never had less.
+    await d.takenIn(file);
+    expect((await another()).status).toBe('ok');
+    expect(await another()).toEqual({ status: 'too-many-in-drive' });
+    expect((await (await driveWithInbox()).link()).id).toBeTruthy();
 });

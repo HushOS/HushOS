@@ -7379,6 +7379,29 @@ describe('a family plan whose payment failed, or that is paused', () => {
         },
     );
 
+    test.each([
+        ['ended', { status: 'canceled', ended_at: '2026-12-30T09:00:00.000Z' }],
+        ['came back, set to end', { status: 'active', cancel_at_period_end: true }],
+    ])(
+        'a family plan that %s by itself as the deletion looked at it isn’t said to have been stopped',
+        async (_how, now) => {
+            const { payer, subscription } = await lapsedFamily('paused');
+            const original = fakeClient.orders.list.bind(fakeClient.orders);
+            const spy = vi
+                .spyOn(fakeClient.orders, 'list')
+                .mockImplementationOnce(async (query: Parameters<typeof original>[0]) => {
+                    Object.assign(subscription, now);
+                    return original(query);
+                });
+            try {
+                expect(await billing.revokeForDeletion(payer.id)).toBe(false);
+            } finally {
+                spy.mockRestore();
+            }
+            expect(callsTo('subscriptions.revoke')).toEqual([]);
+        },
+    );
+
     test('a family plan Polar won’t revoke stops the payer’s deletion, with words', async () => {
         const { payer, subscription } = await lapsedFamily('paused');
         polar.revokeRefusals.set(subscription.id, { status: 409, error: 'SubscriptionLocked' });

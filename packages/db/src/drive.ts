@@ -26,7 +26,7 @@ import { dropSentFiles, endAddLinks, holdsAddLinks } from './add-links-end';
 import { copyWhenRetired, publishedWhenRetired } from './retire-objects';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
-import { asked, lookAtFolders, settle, type WaitingTold } from './waiting';
+import { asked, FilesWaitingError, lookAtFolders, settle, type WaitingTold } from './waiting';
 import {
     checkShareRecord,
     familySharing,
@@ -6366,8 +6366,9 @@ async function liveTrashRoots(workspaceId: string, limit: number) {
  * own transactions, and the caller learns how many remain, so a trash holding
  * a hundred thousand roots is drained by repeated requests rather than one.
  * Somebody who stops holding the drive on the way empties no more: `forbidden`, with
- * what went before it gone. So does it where more files wait in it than they were told of
- * (`waiting`): asked of all of it before anything goes, and of each as it goes.
+ * what went before it gone. Where more files wait in it than they were told of (`waiting`), it is
+ * refused with all that waits there: asked of all of it before anything goes, and of each as it goes.
+ * One put in the Trash in between ends the batch before it, and the next request is the one refused.
  */
 export async function emptyTrash(
     workspaceId: string,
@@ -6375,17 +6376,29 @@ export async function emptyTrash(
     writer?: string,
     waiting?: WaitingTold[],
 ) {
-    if (writer) await db.transaction((tx) => askAboutWaiting(tx, workspaceId, 'trash', waiting));
+    const askOfAll = async () => {
+        if (writer)
+            await db.transaction((tx) => askAboutWaiting(tx, workspaceId, 'trash', waiting));
+    };
+    await askOfAll();
     const roots = await liveTrashRoots(workspaceId, limit);
     let purged = 0;
     for (const root of roots) {
-        const result = await purgeNode({
-            workspaceId,
-            nodeId: root,
-            writer,
-            emptying: true,
-            waiting,
-        });
+        let result;
+        try {
+            result = await purgeNode({
+                workspaceId,
+                nodeId: root,
+                writer,
+                emptying: true,
+                waiting,
+            });
+        } catch (error) {
+            if (!(error instanceof FilesWaitingError)) throw error;
+            if (purged) break;
+            await askOfAll();
+            throw error;
+        }
         if (result.status === 'forbidden') return { status: 'forbidden' as const, purged };
         if (result.status === 'ok') purged++;
     }

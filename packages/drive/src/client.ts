@@ -1342,6 +1342,7 @@ const READS: ReadonlySet<string> = new Set([
     'storageBreakdown',
     'trashListing',
     'versions',
+    'waitingCounts',
     'waitingFiles',
     'workspace',
     'workspaceGrants',

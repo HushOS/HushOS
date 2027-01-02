@@ -287,10 +287,13 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
 
 /* An app that says nothing of what waits has asked nobody about it, and can't: it needs an update. */
 function waitingWords({ told, planStopped, waiting }: waitingRepository.FilesWaitingError) {
-    if (planStopped)
+    if (planStopped === 'account')
         return 'Your plan was stopped, but your account wasn’t deleted: more files came in.';
+    if (planStopped === 'leave')
+        return 'Your plan was stopped, but you didn’t leave the family: more files came in.';
+    // Of several drives, since no one drive has more (MAX_ADD_LINKS_PER_DRIVE): a family's folders.
     if (told && waiting.length > MAX_WAITING_LINKS)
-        return `Files sent through more than ${MAX_WAITING_LINKS} links are waiting here. Delete folders one by one first.`;
+        return `Files sent through more than ${MAX_WAITING_LINKS} links are waiting here. Delete the family’s folders one by one first.`;
     if (told) return 'More files came in.';
     const files = waiting.reduce((sum, one) => sum + one.files, 0);
     return files === 1

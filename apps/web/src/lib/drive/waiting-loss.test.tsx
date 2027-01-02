@@ -1,6 +1,6 @@
 import { MAX_WAITING_LINKS } from '@hushos/drive/protocol';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { renderHook, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import {
@@ -23,7 +23,7 @@ const server = vi.hoisted(() => ({
     members: {} as Record<string, { state: string }[]>,
 }));
 vi.mock('@/lib/drive/drive', () => ({
-    driveKeys: { all: ['drive'] },
+    driveKeys: { all: ['drive'], trash: ['drive', 'trash'] },
     driveOpenQueryOptions: () => ({
         queryKey: ['open'],
         queryFn: async () => ({ workspaceId: 'mine' }),
@@ -79,12 +79,13 @@ beforeEach(() => {
     Object.assign(server, { waiting: [], down: false, addLinks: true, spaces: [] });
     client = new QueryClient({ defaultOptions: { queries: { retryDelay: 1 } } });
 });
+const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+);
 const ask = (goes?: (link: WaitingCount) => boolean) =>
     renderHook(({ open }: { open: boolean }) => useWaitingLoss(open, goes).loss, {
         initialProps: { open: true },
-        wrapper: ({ children }: { children: ReactNode }) => (
-            <QueryClientProvider client={client}>{children}</QueryClientProvider>
-        ),
+        wrapper,
     });
 
 test('asked anew each time the question opens: what came since is in it', async () => {
@@ -116,6 +117,35 @@ test('not to be told is said, and tried again, whichever answer is missing', asy
         await waitFor(() => expect(result.current).toEqual(known(['mine', 4])));
         unmount();
     }
+});
+
+test('refused, it reads the lists again, and only then asks with the new number and what went before', async () => {
+    let done = () => {};
+    const listed = vi.fn(async () => {});
+    const { result } = renderHook(
+        () => {
+            useQuery({ queryKey: ['drive', 'trash'], queryFn: async () => (await listed(), 0) });
+            return useWaitingLoss(true);
+        },
+        { wrapper },
+    );
+    await waitFor(() => expect(result.current.loss).toEqual(known()));
+    listed.mockImplementation(() => new Promise<void>((resolve) => (done = resolve)));
+    const now = known(['mine', 3]);
+    const error = Object.assign(new Error(), {
+        code: 'files-waiting',
+        data: { waiting: now.told },
+    });
+    let answer: Promise<boolean>;
+    act(() => void (answer = result.current.refused(error, 120)));
+    await waitFor(() => expect(listed).toHaveBeenCalledTimes(2));
+    expect(result.current.loss).toEqual(known());
+    await act(async () => {
+        done();
+        expect(await answer).toBe(true);
+    });
+    expect(result.current.loss).toEqual({ ...now, again: { since: false, gone: 120 } });
+    expect(await result.current.refused(new Error('Offline.'))).toBe(false);
 });
 
 test('from more links than one delete can name, nothing can be answered', async () => {

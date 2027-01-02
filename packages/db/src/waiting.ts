@@ -1,4 +1,4 @@
-import { and, count, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, count, eq, gt, inArray, sql, type SQL } from 'drizzle-orm';
 import { db } from './client';
 import { mayDelete } from './deletes';
 import { pathOf, walkAll, type Tx } from './drive';
@@ -27,27 +27,55 @@ export type WaitingLink = WaitingTold & {
     trashed: string[];
 };
 
-/* Every link with some. Not of a folder that was deleted for good, whose contents are still to follow. */
-async function waitingLinks(tx: Tx, which: SQL): Promise<WaitingLink[]> {
-    const rows = await tx
+/*
+ * Every link with some, of those on folders that `goes` says go. Not of a folder that was deleted for good, whose
+ * contents are still to follow. The files are counted last, for those links alone: emptying the Trash asks this of
+ * each item, and a link holds up to a thousand.
+ */
+async function waitingLinks(
+    tx: Tx,
+    which: SQL,
+    goes: (at: Pick<WaitingLink, 'path' | 'trashed'>) => boolean = () => true,
+): Promise<WaitingLink[]> {
+    const links = await tx
         .select({
             linkId: driveAddLinks.id,
             workspaceId: driveAddLinks.workspaceId,
             nodeId: driveAddLinks.nodeId,
+        })
+        .from(driveAddLinks)
+        .where(and(gt(driveAddLinks.waiting, 0), which));
+    if (!links.length) return [];
+    const walks = await walkAll(tx, [...new Set(links.map(({ nodeId }) => nodeId))]);
+    const going = links.flatMap((link) => {
+        const walk = walks.get(link.nodeId);
+        if (!walk || walk.purged) return [];
+        const own = walk.node.trashed_at ? [link.nodeId] : [];
+        const at = { path: pathOf(walk), trashed: [...own, ...walk.trashedAncestors] };
+        return goes(at) ? [{ ...link, ...at }] : [];
+    });
+    if (!going.length) return [];
+    const counts = await tx
+        .select({
+            linkId: driveSentFiles.linkId,
             files: count(),
             until: sql<string>`to_char(max(${driveSentFiles.receivedAt}) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
         })
         .from(driveSentFiles)
-        .innerJoin(driveAddLinks, eq(driveAddLinks.id, driveSentFiles.linkId))
-        .where(and(eq(driveSentFiles.status, 'waiting'), which))
-        .groupBy(driveAddLinks.id);
-    if (!rows.length) return [];
-    const walks = await walkAll(tx, [...new Set(rows.map(({ nodeId }) => nodeId))]);
-    return rows.flatMap((row) => {
-        const walk = walks.get(row.nodeId);
-        if (!walk || walk.purged) return [];
-        const own = walk.node.trashed_at ? [row.nodeId] : [];
-        return [{ ...row, path: pathOf(walk), trashed: [...own, ...walk.trashedAncestors] }];
+        .where(
+            and(
+                eq(driveSentFiles.status, 'waiting'),
+                inArray(
+                    driveSentFiles.linkId,
+                    going.map(({ linkId }) => linkId),
+                ),
+            ),
+        )
+        .groupBy(driveSentFiles.linkId);
+    const of = new Map(counts.map((each) => [each.linkId, each]));
+    return going.flatMap((link) => {
+        const some = of.get(link.linkId);
+        return some ? [{ ...link, ...some }] : [];
     });
 }
 
@@ -60,7 +88,7 @@ export async function waitingCounts(userId: string) {
         async (tx) => {
             const found = await waitingLinks(
                 tx,
-                inArray(driveSentFiles.workspaceId, heldBy(tx, userId)),
+                inArray(driveAddLinks.workspaceId, heldBy(tx, userId)),
             );
             const told: WaitingLink[] = [];
             for (const workspaceId of new Set(found.map((link) => link.workspaceId))) {
@@ -87,7 +115,7 @@ const find = ({ found }: Asked, links: WaitingLink[]) =>
 
 export async function lookAtDrives(tx: Tx, ask: Asked, workspaceIds: string[]) {
     if (!workspaceIds.length) return;
-    find(ask, await waitingLinks(tx, inArray(driveSentFiles.workspaceId, workspaceIds)));
+    find(ask, await waitingLinks(tx, inArray(driveAddLinks.workspaceId, workspaceIds)));
 }
 /* Of these folders and everything in them; `trash`: of all that is in the drive's Trash. */
 export async function lookAtFolders(
@@ -96,19 +124,19 @@ export async function lookAtFolders(
     workspaceId: string,
     which: ReadonlySet<string> | 'trash',
 ) {
-    const links = await waitingLinks(tx, eq(driveSentFiles.workspaceId, workspaceId));
-    find(
-        ask,
-        links.filter(({ path, trashed }) =>
+    const links = await waitingLinks(
+        tx,
+        eq(driveAddLinks.workspaceId, workspaceId),
+        ({ path, trashed }) =>
             which === 'trash' ? trashed.length > 0 : path.some((id) => which.has(id)),
-        ),
     );
+    find(ask, links);
 }
 
 /* More would go than they were told of: thrown, so the transaction leaves everything as it was. */
 export class FilesWaitingError extends Error {
-    /* An account's deletion that had stopped its plan by then. */
-    planStopped = false;
+    /* What had stopped a plan by then: an account's deletion, or a leave. */
+    planStopped: 'account' | 'leave' | null = null;
     constructor(
         /* What waits now in what was to go, and nothing of anywhere else. */
         readonly waiting: WaitingTold[],

@@ -1,3 +1,4 @@
+import { waitingNow, type WaitingNow } from '@hushos/drive/api';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useState } from 'react';
@@ -80,6 +81,7 @@ export function LeaveDialog({
     const lost = ends ? loss : NO_LOSS;
     // Asked again, the links go off first: somebody who goes on sending can't keep them in the family.
     const endLinks = lost.state === 'known' && lost.again !== undefined;
+    const { queryKey: billingKey } = familyBillingQueryOptions(userId, groupId);
     const billing = useQuery(familyBillingQueryOptions(userId, groupId));
     const planShown = lapsedPlanShown(billing.data, { userId, you: true });
     // The plans the server named when the leave asked (`ends-lapsed`): said, and confirmed by id.
@@ -135,7 +137,17 @@ export function LeaveDialog({
                 });
                 return;
             }
-            if (refused(cause)) return setLast(true);
+            // Its plan may have ended before the refusal: what is said of it is read again too.
+            if (waitingNow(cause)) await queryClient.invalidateQueries({ queryKey: billingKey });
+            if (await refused(cause)) {
+                setLast(true);
+                const { data, message } = cause as GroupApiError & { data?: WaitingNow };
+                if (data?.planStopped) {
+                    setAsked(null);
+                    setError(message);
+                }
+                return;
+            }
             cue('error');
             setError(errorCopy(cause, { family }));
         } finally {
@@ -160,7 +172,7 @@ export function LeaveDialog({
                         {ends ? 'You lose those photos too.' : 'Those photos stay with the family.'}
                     </p>
                 )}
-                <WaitingLossLine loss={lost} />
+                <WaitingLossLine loss={lost} families />
                 {ownLine && (
                     <p className="text-sm" data-leave-storage={over ? 'over' : 'fits'}>
                         {ownLine}

@@ -1366,7 +1366,7 @@ export type WaitingLinkView = {
  */
 export type WaitingTold = { linkId: string; files: number; until: string };
 /*
- * The data of a refusal `files-waiting`: what waits now, by link, in what was to be deleted. `planStopped`: of an
+ * The data of a refusal `files-waiting`: what waits now, by link, in what was to be deleted. `planStopped`: of a leave or an
  * account's deletion that had stopped its plan by then, as its words say.
  */
 export type WaitingNow = { waiting: WaitingTold[]; planStopped?: true };

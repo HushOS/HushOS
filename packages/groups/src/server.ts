@@ -50,7 +50,7 @@ import {
     familySharesRepository,
     groupsRepository,
     madeFor,
-    type waitingRepository,
+    waitingRepository,
 } from '@hushos/db';
 import {
     choiceView,
@@ -2749,7 +2749,7 @@ async function endPayersLapsedPlan(
         const ended = await endLapsedPlansForDeparture(groupId, payerId, plans, options);
         // A plan already running before the lookup (not among those to end) counts as one that
         // came back: only a leave that dissolves the family may leave it running.
-        return { live: ended.live || charging };
+        return { live: ended.live || charging, revoked: ended.revoked };
     } catch (error) {
         if (!(error instanceof LapsedFamilyPlanError)) throw error;
         throw new GroupError(
@@ -2809,14 +2809,20 @@ export async function leave(
     });
     // A plan let run only because this leave dissolves the family: the write must dissolve it
     // (someone admitted meanwhile makes it an ordinary leave), or nothing is left.
-    return leaveAnswer(
-        await groupsRepository.leaveGroup(groupId, userId, {
-            mustDissolve: ended?.live === true,
+    let left;
+    try {
+        left = await groupsRepository.leaveGroup(groupId, userId, {
+            mustDissolve: ended.live,
             onlyAccepted,
             waiting,
-        }),
-        groupId,
-    );
+        });
+    } catch (error) {
+        // More came since the preview: they stay, and the plan has gone.
+        if (error instanceof waitingRepository.FilesWaitingError && ended.revoked)
+            error.planStopped = 'leave';
+        throw error;
+    }
+    return leaveAnswer(left, groupId);
 }
 
 async function leaveAnswer(result: groupsRepository.LeaveResult, groupId?: string) {

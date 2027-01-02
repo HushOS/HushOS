@@ -2339,7 +2339,8 @@ export async function finishAccountDeletion(
         },
         (result) => result === true,
     ).catch((error: unknown) => {
-        if (error instanceof waitingRepository.FilesWaitingError) error.planStopped = planStopped;
+        if (error instanceof waitingRepository.FilesWaitingError && planStopped)
+            error.planStopped = 'account';
         // A step the repository refused after all (its code was used meanwhile, or the step was
         // turned on since the check above) is answered as the step's own refusal. Once billing
         // has stopped the refusal says so, rather than pretend nothing happened.

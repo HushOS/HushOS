@@ -206,15 +206,19 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
         if (lost.state !== 'known') return;
         setBusy(true);
         let again = false;
+        let gone = 0;
         try {
-            if ((await emptyTrashAll(queryClient, user.id, lost.told)) === null) return;
+            const purged = await emptyTrashAll(queryClient, user.id, lost.told, (sofar) => {
+                gone = sofar;
+            });
+            if (purged === null) return;
             cue('close');
             toast.add({
                 type: 'success',
                 title: 'Trash emptied',
             });
         } catch (error) {
-            again = refused(error);
+            again = await refused(error, gone);
             if (again) return;
             cue('error');
             toast.add({

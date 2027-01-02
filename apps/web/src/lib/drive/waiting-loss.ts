@@ -25,8 +25,8 @@ export type WaitingLoss =
           files: number;
           /* The same link by link, as every request of the delete sends it. */
           told: WaitingTold[];
-          /* Asked again: `since`, after a number was said that is no longer right. */
-          again?: { since: boolean };
+          /* Asked again: `since`, after a number was said that is no longer right; `gone`, how many items went by then. */
+          again?: { since: boolean; gone: number };
       };
 export const NO_LOSS: WaitingLoss = { state: 'known', files: 0, told: [] };
 
@@ -75,26 +75,36 @@ type Question = {
     /* What the server refused with, in place of what was asked of it: for this question, or for the next. */
     now?: WaitingTold[];
     next?: WaitingTold[];
-    /* The number last said. */
+    /* The number last said, and how many items went before the refusal. */
     said: number;
+    gone: number;
 };
+
+/* What is in the Trash and how much room everything takes: read again before the question is asked again. */
+const readAgain = (queryClient: QueryClient) =>
+    Promise.all(
+        [driveKeys.trash, [...driveKeys.all, 'storage'], ['auth', 'storage']].map((queryKey) =>
+            queryClient.invalidateQueries({ queryKey }),
+        ),
+    );
 
 /*
  * `open`: whether the question is. `goes`: which of those `ask` found would go. Known to be none, at
  * once, where the server has no such links. As the question closes, it says what it said.
  *
  * `refused` takes what a delete failed with: true where more waits than was told, and then this question,
- * or the next where this one has closed, says what the server said there is.
+ * or the next where this one has closed, says what the server said there is, and how many items (`gone`) the
+ * requests before it deleted. By then the lists are as they are now.
  */
 export function useWaitingLoss(
     open: boolean,
     goes: (link: WaitingCount) => boolean = () => true,
     ask: (queryClient: QueryClient) => Promise<WaitingCount[]> = waitingAnywhere,
-): { loss: WaitingLoss; refused: (error: unknown) => boolean } {
+): { loss: WaitingLoss; refused: (error: unknown, gone?: number) => Promise<boolean> } {
     const queryClient = useQueryClient();
     const { data: can } = useQuery(capabilitiesQueryOptions);
     const page = useId();
-    const [asked, setAsked] = useState<Question>({ open: false, count: 0, goes, said: 0 });
+    const [asked, setAsked] = useState<Question>({ open: false, count: 0, goes, said: 0, gone: 0 });
     if (asked.open !== open)
         setAsked(
             open
@@ -113,7 +123,7 @@ export function useWaitingLoss(
         gcTime: 0,
         retry: 1,
     });
-    const known = (told: WaitingTold[], again?: { since: boolean }): WaitingLoss =>
+    const known = (told: WaitingTold[], again?: { since: boolean; gone: number }): WaitingLoss =>
         told.length > MAX_WAITING_LINKS
             ? { state: 'many' }
             : {
@@ -127,7 +137,7 @@ export function useWaitingLoss(
             .data!.filter(open ? goes : asked.goes)
             .map(({ linkId, files, until }) => ({ linkId, files, until }));
     const loss: WaitingLoss = asked.now
-        ? known(asked.now, { since: asked.said > 0 })
+        ? known(asked.now, { since: asked.said > 0, gone: asked.gone })
         : none
           ? NO_LOSS
           : waiting.isFetching
@@ -137,11 +147,12 @@ export function useWaitingLoss(
               : waiting.data
                 ? known(found())
                 : { state: 'asking' };
-    const refused = (error: unknown) => {
+    const refused = async (error: unknown, gone = 0) => {
         const now = waitingNow(error);
         if (!now) return false;
         const said = loss.state === 'known' ? loss.files : 0;
-        setAsked((at) => (at.open ? { ...at, now, said } : { ...at, next: now, said }));
+        await readAgain(queryClient);
+        setAsked((at) => ({ ...at, [at.open ? 'now' : 'next']: now, said, gone }));
         return true;
     };
     return { loss, refused };

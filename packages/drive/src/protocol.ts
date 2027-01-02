@@ -160,8 +160,9 @@ export const MAX_SHARE_ENVELOPE_BYTES = SIZES.shareV5['87-1024'];
 export const MAX_TOP_SHARES = 1000;
 export const MAX_TOP_LINKS = 1000;
 /*
- * The links one delete for good may name with files that wait (WaitingTold). With more than that in what is to be
- * deleted nothing goes, and the person is asked to delete folders one by one first. About 54 KB of JSON.
+ * The links one delete for good may name with files that wait (WaitingTold), about 54 KB of JSON. No drive has more
+ * (MAX_ADD_LINKS_PER_DRIVE). Several together may, where somebody leaves a family alone or deletes their account:
+ * then nothing goes, and they are asked to delete the family's folders one by one first.
  */
 export const MAX_WAITING_LINKS = 500;
 export const RETIRED_SHARE_ENVELOPE_BYTES: readonly number[] = [

@@ -263,7 +263,7 @@ describe('deleting an account', () => {
             deleteWithPassword(sam.sessionToken, billing, undefined, more);
         const refused = (files: number) => ({
             name: 'FilesWaitingError',
-            planStopped: false,
+            planStopped: null,
             waiting: [{ linkId: link.id, files }],
         });
 
@@ -301,7 +301,7 @@ describe('deleting an account', () => {
                 return stopped;
             });
             await expect(deleteWithPassword(sam.sessionToken, billing)).rejects.toMatchObject({
-                planStopped: stopped,
+                planStopped: stopped ? 'account' : null,
                 waiting: [{ files: 1 }],
             });
             expect(await db.select().from(users)).toHaveLength(1);

@@ -56,7 +56,7 @@ export function DeleteFamilyFolderDialog({
         setError('');
         try {
             const staged = await deleteFamilyFolder(userId, groupId, folder.workspaceId, lost.told);
-            if (staged.status === 'sent' && refused(staged.outcome)) return;
+            if (staged.status === 'sent' && (await refused(staged.outcome))) return;
             const failed =
                 staged.status === 'sent'
                     ? outcomeCopy(staged.outcome, { family })
