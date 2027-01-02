@@ -892,10 +892,11 @@ extension OnFakeDrive {
         }
 
         /*
-         * Fails if a note of an unfinished end that can't be read counts as none (the family would open with what is unsaved still there),
-         * or if it shuts a family that let them in again.
+         * This phone can't say whether the family ended before: the note of an end is there and isn't given, or nothing of its records
+         * can be reached. The server, asked, says they are in the family, or that they aren't. Fails if anything is deleted on no
+         * answer, if the family opens before there is one, or if the server's own word deletes nothing.
          */
-        @Test func anUnfinishedEndThatCantBeReadIsNoAnswer() async throws {
+        @Test(arguments: ["the note", "the records"], [false, true]) func whatThePhoneCantSayIsNoEnd(way: String, ended: Bool) async throws {
             let family = try FamilyFixture()
             let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
             let phone = try await family.phone(server)
@@ -903,12 +904,60 @@ extension OnFakeDrive {
             guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
             let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
             try await keep(family, phone, ref)
-            phone.records.noteEnd(userId: family.member.userId, groupId: family.groupId, [family.workspaceId])
-            let files = try FileManager.default.contentsOfDirectory(at: phone.records.folder, includingPropertiesForKeys: nil)
-            let note = try #require(files.first { $0.pathExtension == "end" }).path
-            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: note)
+            if way == "the note" { phone.records.noteEnd(userId: family.member.userId, groupId: family.groupId, [family.workspaceId]) }
+            let shut = way == "the note" ? try note(phone) : phone.records.folder.path
+            let steps = Tally()
+            await phone.sync.stop { steps.add($0) }
+            try may(0, shut)
+            defer { try? may(0o700, shut) }
+            server.notMember = ended
+            let state = await phone.sync.sync(family.summary)
+            #expect(await held(phone, ref) == (ended ? 0 : 2))
+            try may(0o700, shut)
+            guard case .failed(_, let cause) = state else { Issue.record("opened"); return }
+            #expect((cause == .removal) == ended && steps.names.contains("end") == ended)
+            #expect(!phone.sync.lastCheckAccepted(family.groupId))
+            server.notMember = false
             guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted again"); return }
-            #expect(await held(phone, ref) == 0 && !FileManager.default.fileExists(atPath: note))
+            // The note reads now, and is an end; the records name none.
+            #expect(await held(phone, ref) == (way == "the records" && !ended ? 2 : 0))
+        }
+
+        /*
+         * The member list names a folder that was never proven the family's: a share from somebody else, say, with somebody's work in it.
+         * An end was noted before and can't be read, says nothing, or knows no folder, and the server says they are in the family. Fails
+         * if the list's word deletes that work, or if a note that says nothing shuts the family for ever.
+         */
+        @Test(arguments: ["can't be read", "nothing", "no folder"]) func aFolderOnlyTheMemberListNamesIsNotTheFamilysToClear(says: String) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            server.areaListed = false
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            try await keep(family, phone, ref)
+            let before = await held(phone, ref)
+            #expect(before > 0)
+            phone.records.noteEnd(userId: family.member.userId, groupId: family.groupId, [])
+            let note = try note(phone)
+            if says == "nothing" { try Data("{".utf8).write(to: URL(fileURLWithPath: note)) }
+            if says == "can't be read" { try may(0, note) }
+            let state = await phone.sync.sync(family.summary)
+            #expect(await held(phone, ref) == before)
+            if says == "can't be read" {
+                guard case .failed = state else { Issue.record("\(state)"); return }
+                try may(0o600, note)
+                guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted later"); return }
+            } else { guard case .accepted = state else { Issue.record("\(state)"); return } }
+            #expect(await held(phone, ref) == before && !FileManager.default.fileExists(atPath: note))
+        }
+
+        private func may(_ mode: Int, _ path: String) throws { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: path) }
+
+        private func note(_ phone: FamilyFixture.Phone) throws -> String {
+            let names = try FileManager.default.contentsOfDirectory(atPath: phone.records.folder.path)
+            return phone.records.folder.appendingPathComponent(try #require(names.first { $0.hasSuffix(".end") })).path
         }
 
         /*
@@ -967,40 +1016,30 @@ extension OnFakeDrive {
         }
 
         /*
-         * The phone deletes nothing of what is unsaved and won't write that it is still to go either, and by the next check they were let in
-         * again. Fails if the family opens over it while HushOS still runs, if it is never noted once the phone writes again, or if it is
-         * remembered into the next session, which would lose what is written there.
+         * The phone deletes nothing of what is unsaved and won't write that it is still to go either. Fails if the next check doesn't
+         * finish it while the server still says they aren't in the family, or if anything is deleted once it says they are: nothing here
+         * says more.
          */
-        @Test(arguments: [false, true]) func anEndThePhoneCantNoteIsRememberedWhileHushOSRuns(signedOut: Bool) async throws {
+        @Test(arguments: [false, true]) func anEndThePhoneCantNoteGoesByTheServersNextWord(letIn: Bool) async throws {
             let family = try FamilyFixture()
             let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
-            let account = CopyEpoch()
-            let phone = try await family.phone(server, account: account)
+            let phone = try await family.phone(server)
+            defer { phone.done() }
             guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
             let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
             try await keep(family, phone, ref)
             let folder = phone.drafts.folder.appendingPathComponent(try #require(phone.drafts.names().first)).deletingLastPathComponent().path
-            func may(_ mode: Int, _ path: String) throws { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: path) }
-            func noted() throws -> Bool { try FileManager.default.contentsOfDirectory(atPath: phone.records.folder.path).contains { $0.hasSuffix(".end") } }
             server.notMember = true
             try may(0o500, folder)
             try may(0o500, phone.records.folder.path)
             guard case .failed = await phone.sync.sync(family.summary) else { Issue.record("done"); return }
             try may(0o700, phone.records.folder.path)
-            #expect(try !noted())
-            server.notMember = false
-            // Locked, the session lasts: it is remembered over that.
-            TemporaryCopies.endAccount(account, locked: !signedOut)
-            if signedOut { try may(0o700, folder) }
-            let next = try await family.phone(server, records: phone.records, guards: phone.guards, account: account)
-            defer { next.done() }
-            if !signedOut {
-                guard case .failed = await next.sync.sync(family.summary) else { Issue.record("opened over what is left"); return }
-                #expect(try await held(next, ref) == 2 && noted())
-                try may(0o700, folder)
-            }
-            guard case .accepted = await next.sync.sync(family.summary) else { Issue.record("not accepted again"); return }
-            #expect(try await held(next, ref) == (signedOut ? 2 : 0) && !noted())
+            try may(0o700, folder)
+            #expect(try !FileManager.default.contentsOfDirectory(atPath: phone.records.folder.path).contains { $0.hasSuffix(".end") })
+            server.notMember = !letIn
+            let state = await phone.sync.sync(family.summary)
+            if letIn { guard case .accepted = state else { Issue.record("\(state)"); return } } else { #expect(state == .wiped) }
+            #expect(await held(phone, ref) == (letIn ? 2 : 0))
         }
 
         /*

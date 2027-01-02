@@ -2248,11 +2248,11 @@ class ProviderFamiliesTest {
     private fun appsPhone() = family.phone(File(app.noBackupFilesDir, FamilyRecords.FOLDER))
 
     /*
-     * Another app closes a file of a family just as the family's end deletes what was never sent. Fails if the close doesn't wait for
-     * the end to be over.
+     * Another app closes a file of a family just as the family's end deletes what was never sent. Fails if the save is kept, or if
+     * its rename, which may have to wait for another file's copy, waits for the end or the end for it.
      */
     @Test
-    fun aCloseWaitsForTheEndOfItsFamily() {
+    fun aCloseInTheMiddleOfItsFamilysEndKeepsNothing() {
         val provider = provider()
         rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
         val families = familiesOf(provider)
@@ -2268,7 +2268,7 @@ class ProviderFamiliesTest {
                 asked = true
                 closing.start()
                 closing.join(1_000)
-                assertEquals("closed in the middle of the end", listOf(edit), unsentEdits())
+                assertTrue("the rename waited", unsentEdits().single().name.endsWith(".closed"))
             }
         }
         family.notMember = true
@@ -2358,12 +2358,12 @@ class ProviderFamiliesTest {
 
     /*
      * HushOS is stopped while it deletes what was never sent of a family no record names any more, the edits' own targets gone first;
-     * or it can't look at all of it, for a moment or for days. Fails unless the next start finishes the end; what could never be looked
-     * at is put aside then, not deleted, and keeps no end open, also where the folder is known as the family's.
+     * or it can't look into the folder, known as the family's here or not. Fails unless the next check finishes the end, and unless an
+     * end is over only where nothing of the family's is known to be left.
      */
     @Test
     fun anEndOnlyTheEditsNameIsFinishedAfterAStop() {
-        for (way in listOf("stopped", "unreadable", "unreadable for days", "unreadable for days, known here")) {
+        for (way in listOf("stopped", "unreadable", "unreadable, known here")) {
             family.notMember = false
             val provider = provider()
             rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
@@ -2371,7 +2371,7 @@ class ProviderFamiliesTest {
             val at = unsentEdits().single().parentFile!!
             File(app.noBackupFilesDir, FamilyRecords.FOLDER).deleteRecursively()
             family.notMember = true
-            if (way != "unreadable for days, known here") restarted()
+            if (way != "unreadable, known here") restarted()
             val phone = appsPhone()
             if (way == "stopped") {
                 phone.sync.step = { if (it == "drafts") throw Stopped() }
@@ -2379,15 +2379,14 @@ class ProviderFamiliesTest {
                 at.listFiles()!!.filter { it.name.endsWith(".json") }.forEach { assertTrue(it.delete()) }
             } else {
                 assertTrue(at.setReadable(false))
-                assertTrue(phone.sync.sync(family.summary).let { it is FamilyState.Failed && it.removal })
-                if (way == "unreadable") assertTrue(at.setReadable(true))
-                else File(app.noBackupFilesDir, FamilyRecords.FOLDER).listFiles()!!.single { it.extension == "end" }.setLastModified(System.currentTimeMillis() - 2 * 86_400_000L)
+                val state = phone.sync.sync(family.summary)
+                assertTrue("$way: $state", if (way == "unreadable") state == FamilyState.Wiped else state is FamilyState.Failed && state.removal)
+                assertTrue(at.setReadable(true))
             }
-            if (at.canRead()) assertEquals(way, 1, unsentEdits().size)
+            assertEquals(way, 1, unsentEdits().size)
             assertEquals(way, FamilyState.Wiped, appsPhone().sync.sync(family.summary))
             assertEquals(way, emptyList<File>(), unsentEdits())
-            assertEquals(way, if (way.startsWith("unreadable for days")) 1 else 0, aside().size)
-            aside().forEach { old -> old.walkTopDown().onEnter { it.setReadable(true); true }.count(); assertTrue(old.deleteRecursively()) }
+            assertEquals(way, emptyList<File>(), aside())
         }
     }
 
@@ -2395,41 +2394,64 @@ class ProviderFamiliesTest {
 
     /*
      * The family ends with its record gone, and what is written beside an edit says nothing. Fails unless the edit goes where its failed
-     * save's row says that it is this family's; stays where it is while another family's note names the folder; and where nothing says
-     * whose it is, is put aside for as long as a draft is kept, never deleted, offered or sent, and never in the way of the end.
+     * save's row says that it is this family's; or if it goes, or holds up the end or the family's return, where nothing says it.
      */
     @Test
-    fun anEditThatSaysNothingGoesByWhatElseNamesIt() {
-        val another = UUID.randomUUID().toString()
-        for (says in listOf("its row", "another family", "nothing")) {
+    fun anEditThatSaysNothingIsNoFamilysToDelete() {
+        for (row in listOf(true, false)) {
             family.notMember = false
             val provider = provider()
             rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
-            val row = refusedByTheDisk(provider, says)
             val failed = com.hushos.app.data.transfers.FailedTransfers.of(app)
-            if (says != "its row") failed.forget(row.id)
+            refusedByTheDisk(provider, "$row").let { if (!row) failed.forget(it.id) }
             unsentEdits().single().parentFile!!.listFiles()!!.single { it.name.endsWith(".json") }.writeText("{")
             File(app.noBackupFilesDir, FamilyRecords.FOLDER).deleteRecursively()
             restarted()
-            val phone = appsPhone()
-            if (says == "another family") phone.records.noteAreas(Shared.session(app)!!.userId, another, listOf(family.workspaceId))
             family.notMember = true
-            assertEquals(says, FamilyState.Wiped, phone.sync.sync(family.summary))
-            assertEquals(says, if (says == "another family") 1 else 0, unsentEdits().size)
-            assertEquals(says, if (says == "nothing") listOf("nothing") else emptyList(), aside().flatMap { it.walkTopDown() }.filter { it.isFile && !it.name.endsWith(".json") }.map { it.readText() })
+            assertEquals("$row", FamilyState.Wiped, appsPhone().sync.sync(family.summary))
+            assertEquals("$row", if (row) 0 else 1, unsentEdits().size)
             family.notMember = false
-            assertTrue(says, appsPhone().sync.sync(family.summary) is FamilyState.Accepted)
+            assertTrue("$row", appsPhone().sync.sync(family.summary) is FamilyState.Accepted)
+            assertEquals("$row", if (row) 0 else 1, unsentEdits().size)
             failed.forgetWhere { true }
+        }
+    }
+
+    /*
+     * HushOS starts with an edit nothing says whose it is, a closed one: what is written beside it is gone or says nothing. Fails unless
+     * it is put aside, and kept there for thirty days from then; or if one is touched that was written to within a day, that a family
+     * here names the folder of or may, or whose target just can't be read.
+     */
+    @Test
+    fun anEditNobodyNamesIsPutAsideAsHushOSStarts() {
+        val another = UUID.randomUUID().toString()
+        val user = Shared.session(app)!!.userId
+        val records = File(app.noBackupFilesDir, FamilyRecords.FOLDER)
+        for (says in listOf("its target gone", "nothing in its target", "written today", "a target that can't be read", "a family's note", "a note that can't be read")) {
+            val provider = provider()
+            rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+            com.hushos.app.data.transfers.FailedTransfers.of(app).forget(refusedByTheDisk(provider, says).id)
+            val edit = unsentEdits().single()
+            val target = WriteBacks.sidecarOf(edit)
+            when (says) { "its target gone" -> assertTrue(target.delete()); "a target that can't be read" -> assertTrue(target.setReadable(false)); else -> target.writeText("{") }
+            records.deleteRecursively()
+            restarted()
+            if (says.contains("note")) appsPhone().records.noteAreas(user, another, listOf(if (says == "a family's note") family.workspaceId else another))
+            val note = records.listFiles().orEmpty().singleOrNull()
+            if (says == "a note that can't be read") assertTrue(note!!.setReadable(false))
+            if (says != "written today") assertTrue(edit.setLastModified(System.currentTimeMillis() - 2 * 86_400_000L))
             TransferQueue.reconcileEdits(app, startup = true)
-            assertEquals(says, emptyList<String>(), failed.all().map { it.name })
-            assertEquals(says, if (says == "nothing") 1 else 0, aside().size)
-            aside().forEach { it.setLastModified(System.currentTimeMillis() - 31 * 86_400_000L) }
+            val moved = says in listOf("its target gone", "nothing in its target")
+            assertEquals(says, if (moved) emptyList() else listOf(edit), unsentEdits())
+            assertEquals(says, if (moved) listOf(says) else emptyList(), aside().flatMap { it.walkTopDown() }.filter { it.isFile }.map { it.readText() })
+            TransferQueue.reconcileEdits(app, startup = true)
+            assertEquals(says, if (moved) 1 else 0, aside().size)
+            aside().forEach { assertTrue(it.renameTo(File(it.parentFile, "${System.currentTimeMillis() - 31 * 86_400_000L}"))) }
             TransferQueue.reconcileEdits(app, startup = true)
             assertEquals(says, emptyList<File>(), aside())
             FamilyCopies.edits(app.filesDir, family.workspaceId)!!.deleteRecursively()
+            records.deleteRecursively()
         }
-        // The app asks about the other family too, which the fake has never heard of.
-        server.unknown.removeAll { another in it }
     }
 
     /*

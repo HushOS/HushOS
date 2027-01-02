@@ -699,12 +699,9 @@ class ProviderFamilies internal constructor(
         // Its order among the file's saves (never fails), then the edit marked as that save by one rename (no room needed):
         // from here it goes only once kept, dismissed, or let go of with its family or account. Both only while the account
         // it was opened in is still here (under the wipe's lock): after a sign-out nothing of it is written.
-        // The account left meanwhile: the edit goes (deleting writes nothing of it back). Under the copies lock, as the family's
-        // end deletes them: it finds the edit before its rename or after, never between.
-        val (number, closed) = synchronized(FamilyCopies.LOCK) {
-            if (!edit.exists()) return false
-            WriteBacks.reserveAndClose(vault.context, slotOf(doc), edit, vault.ledgerGeneration) ?: run { WriteBacks.discardEdit(edit); return false }
-        }
+        // The account left meanwhile: the edit goes (deleting writes nothing of it back). Outside the copies lock: it may wait for
+        // another file's copy, and an end that meets the rename isn't over while the folder is there (FamilyCopies.deleteEdits).
+        val (number, closed) = WriteBacks.reserveAndClose(vault.context, slotOf(doc), edit, vault.ledgerGeneration) ?: run { WriteBacks.discardEdit(edit); return false }
         // Kept while its edit is there and the session lasts, whether or not the folder was let go of since the open: only
         // the family's end deletes an edit, under the copies lock. The copy into the slot is made outside that lock (a
         // sign-out's close on the main thread waits for it, never for a whole file's copy), and only published under it,

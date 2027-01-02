@@ -1426,7 +1426,8 @@ object TransferQueue {
      * Edits on disk set right (as the process starts, and at every sweep of the queue): a closed edit no row names and whose
      * number the slot hasn't kept gets its staging row (one kept or superseded meanwhile goes); as the process starts, an
      * edit never closed, over a day old and no row naming it gets one too (its target beside it; it may be a save whose
-     * close failed at every step), and only an edit without its target goes. Only for the account signed in.
+     * close failed at every step), and only an edit of the own drive without its target goes: a family's is put aside first
+     * (FamilyCopies.setAside), or waits. Only for the account signed in.
      */
     fun reconcileEdits(context: Context, startup: Boolean) {
         val session = Shared.session(context) ?: return
@@ -1436,7 +1437,11 @@ object TransferQueue {
         // Every delete below is made under the wipe's lock, only while the account it began for is still here: a sign-out
         // (and another sign-in) partway through stops it, so it never deletes what the next account has on disk.
         fun stillItsAccount(body: () -> Unit): Boolean = Reservations.whileAccount(generation) { body(); true } == true
-        if (startup && !stillItsAccount { runCatching { WriteBacks.dropStaged(context); FamilyCopies.dropUnknown(context.filesDir) } }) return
+        // Asked before the account's lock: the records are read under the copies lock.
+        val known = if (!startup) null else FamilyCopies.unsent(context.filesDir).takeIf { it.all }?.let { unsent ->
+            FamilyRecords.of(context).namedByAny(session.userId)?.plus(unsent.named.map { it.workspaceId })
+        }
+        if (startup && !stillItsAccount { runCatching { WriteBacks.dropStaged(context); FamilyCopies.dropUnknown(context.filesDir); known?.let { FamilyCopies.setAside(context.filesDir, it) } } }) return
         Reservations.whileAccount(generation) {
             // Numbers that can't be read rebuilt first, so nothing old is published again from what they bounded.
             File(context.filesDir, WriteBacks.NUMBERS).listFiles()?.filter { !it.name.endsWith(".incoming") }?.forEach { runCatching { WriteBacks.repair(context, it.name) } }
@@ -1481,13 +1486,14 @@ object TransferQueue {
                 // An edit never closed, over a day old and no row naming it: no process holds it any more, but its close may
                 // have run with every step failing (the rename, the save, the row), so it may be a save. Never deleted here
                 // while its target is beside it: it gets a staging row (numbered now, above the file's saves so far) to Retry
-                // or Dismiss; an open abandoned partway shows up the same way. Only one without its target goes.
+                // or Dismiss; an open abandoned partway shows up the same way. Only one of the own drive without its target goes.
                 else -> if (startup && file.path !in named && file.lastModified() < dayAgo) {
                     val sidecar = WriteBacks.sidecarOf(file)
                     val written = runCatching { sidecar.readText() }.getOrNull()
                     val target = written?.let(WriteBacks::decodeTarget)
                     if (target == null) {
-                        if (!sidecar.exists() && !stillItsAccount { WriteBacks.discardEdit(file) }) return
+                        val family = file.startsWith(File(context.filesDir, "${WriteBacks.EDITS}/family"))
+                        if (!family && !sidecar.exists() && !stillItsAccount { WriteBacks.discardEdit(file) }) return
                         return@forEach
                     }
                     if (WriteBacks.accountOf(written)?.let { !it.equals(session.userId, ignoreCase = true) } == true) {

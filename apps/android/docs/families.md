@@ -748,7 +748,7 @@ Code: `files/ProviderFamilies.kt`.
     - It uses `WriteBacks`, shared with the personal path: one slot per file holding only the newest save, one job per slot with its `Family`.
 - The close asks nothing of the network.
     - Whatever blocks a write only for now (no answer, a guard owed, keys being checked) is the job's to wait out.
-    - A family that ended first deleted its edits, leaving nothing to save. The rename at the close is under the copies lock, as that deletion is, so neither comes in the middle of the other.
+    - A family that ended first deleted its edits, leaving nothing to save. The rename at the close is outside the copies lock, which it may have to wait under for another file's copy: that end is over only once the folder itself is gone, so a renamed edit keeps it open.
     - An edit such an end couldn't delete yet is never published, by the close or by a Retry (`FamilyRecords.ending`).
 - A family save copies and syncs its generation outside the copies lock, as `.bin.staged`/`.json.staged`.
     - No look publishes or removes those.

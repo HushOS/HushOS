@@ -155,56 +155,56 @@ object FamilyCopies {
     /* A folder with an unsent edit, by the target beside it: the family it is in, and the account that made it. */
     data class Unsent(val workspaceId: String, val family: String, val account: String?)
 
-    /*
-     * `unread`: the folders with something the phone can't read, or that says nothing, and no failed save's row that says it instead;
-     * true where the disk may give it another time. Not `all`: there may be folders that weren't seen.
-     */
-    class Unsents(val named: Set<Unsent>, val unread: Map<String, Boolean>, val all: Boolean)
+    /* Every edit's own word for its family, its failed save's row among them. What can't be read, or says nothing, names none. */
+    class Unsents(val named: Set<Unsent>, val all: Boolean)
 
     fun unsent(files: File): Unsents {
         val top = File(files, "${WriteBacks.EDITS}/family")
         fun folderOf(at: File) = at.relativeTo(top).path.substringBefore('/').lowercase()
         val named = HashSet<Unsent>()
-        val unread = HashMap<String, Boolean>()
-        var all = true
-        val rows = runCatching { FailedTransfers(File(files, FailedTransfers.FILE)).stored() }
-        for (row in rows.getOrDefault(emptyList())) {
+        for (row in runCatching { FailedTransfers(File(files, FailedTransfers.FILE)).stored() }.getOrDefault(emptyList())) {
             val edit = row.file?.let(::File)?.takeIf { it.startsWith(top) && it.exists() } ?: continue
             val stage = row.stage ?: continue
             WriteBacks.decodeTarget(stage)?.family?.let { named.add(Unsent(folderOf(edit), it, WriteBacks.accountOf(stage))) }
         }
-        top.walkTopDown().onFail { at, _ -> if (at == top) all = false else unread[folderOf(at)] = true }.filter { it.isFile && it.name.endsWith(".json") }.forEach { target ->
-            val text = try { target.readText() } catch (_: java.io.IOException) {
-                // Sent or dismissed meanwhile, it is nothing missed.
-                if (!java.nio.file.Files.notExists(target.toPath())) unread[folderOf(target)] = true
-                return@forEach
-            }
-            val family = WriteBacks.decodeTarget(text)?.family
-            if (family != null) named.add(Unsent(folderOf(target), family, WriteBacks.accountOf(text))) else unread.merge(folderOf(target), rows.isFailure) { a, b -> a || b }
+        top.walkTopDown().filter { it.isFile && it.name.endsWith(".json") }.forEach { target ->
+            val text = runCatching { target.readText() }.getOrNull() ?: return@forEach
+            WriteBacks.decodeTarget(text)?.family?.let { named.add(Unsent(folderOf(target), it, WriteBacks.accountOf(text))) }
         }
-        return Unsents(named, unread, all)
+        return Unsents(named, top.list() != null || java.nio.file.Files.notExists(top.toPath()))
     }
 
     /*
-     * The unsent edits of a folder nothing left can say whose it is, looked at as a family ended: put aside under the folder's name,
-     * where nothing opens, offers or sends them, for as long as a draft is kept (`dropUnknown`). Whether they are.
+     * The edits nothing says whose they are, as the process starts: of a day and more since their last write, their target gone or
+     * without a word, and in a folder that no family here names (`named`, by the edits themselves too). Put aside, where nothing opens,
+     * offers or sends them, for as long as a draft is kept (`dropUnknown`). One whose target the phone can't read now waits for
+     * another start. No family's end asks for this or waits for it.
      */
-    fun setAside(files: File, workspaceId: String): Boolean {
-        val from = edits(files, workspaceId) ?: return true
+    fun setAside(files: File, named: Set<String>) {
         val now = System.currentTimeMillis()
-        val to = File(files, "$UNKNOWN/${from.name}-$now")
-        to.parentFile?.mkdirs()
-        return from.renameTo(to) && to.setLastModified(now)
+        val rows = runCatching { FailedTransfers(File(files, FailedTransfers.FILE)).stored() }.getOrElse { return }.mapNotNull { it.file }.toSet()
+        for (folder in File(files, "${WriteBacks.EDITS}/family").listFiles().orEmpty().filter { it.name.lowercase() !in named }) {
+            folder.walkTopDown().filter { it.isFile && WriteBacks.isRetainedEdit(it.name) && it.path !in rows && it.lastModified() in 1 until now - 86_400_000L }.toList().forEach { edit ->
+                val target = WriteBacks.sidecarOf(edit)
+                val silent = java.nio.file.Files.notExists(target.toPath()) || runCatching { target.readText() }.getOrNull()?.let { WriteBacks.decodeTarget(it) == null } == true
+                if (silent) edit.renameTo(File(files, "$UNKNOWN/$now/${folder.name}/${edit.name}").apply { parentFile?.mkdirs() })
+            }
+        }
     }
 
+    /* Thirty days after they were put aside, by the name of what they were put in. */
     fun dropUnknown(files: File) {
         val before = System.currentTimeMillis() - 30 * 86_400_000L
-        File(files, UNKNOWN).listFiles().orEmpty().filter { it.lastModified() < before }.forEach { it.deleteRecursively() }
+        File(files, UNKNOWN).listFiles().orEmpty().filter { (it.name.toLongOrNull() ?: 0L) < before }.forEach { it.deleteRecursively() }
     }
 
     /* Beside the edits, not among them: whatever goes over those never meets one. AccountStore lists it so it goes with the account. */
     const val UNKNOWN = "edits-unknown"
 
-    /* The unsent edits in these folders of a family that ended. Whether all of them went. */
-    fun deleteEdits(files: File, workspaceIds: Collection<String>): Boolean = workspaceIds.mapNotNull { edits(files, it) }.map { it.deleteRecursively() }.all { it }
+    /*
+     * The unsent edits in these folders of a family that ended. Whether all of them went: only once the folders themselves are gone,
+     * since an edit closed meanwhile is there under another name.
+     */
+    fun deleteEdits(files: File, workspaceIds: Collection<String>): Boolean =
+        workspaceIds.mapNotNull { edits(files, it) }.map { it.deleteRecursively(); java.nio.file.Files.notExists(it.toPath()) }.all { it }
 }

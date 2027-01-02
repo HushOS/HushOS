@@ -585,9 +585,7 @@ public final class CopyEpoch: @unchecked Sendable {
     /* Read and moved only under TemporaryCopies.forgetLock. */
     var value: UInt64 = 0
     /* Moved with it, but not by the app lock, which signs nobody out. */
-    var signIn: UInt64 = 0 { didSet { endsLeft = [:] } }
-    /* The families' ends that aren't finished and whose note the phone wouldn't write, by that note's file, for as long as the session lasts (`FamilyRecords.noteEnd`). Under the same lock. */
-    var endsLeft: [String: FamilyRecords.EndLeft] = [:]
+    var signIn: UInt64 = 0
     /* The families that ended, for the screens: over a lock, which ends no session. */
     let familyEnds = FamilyEnds()
     /* The session this epoch serves now, as an extension last admitted it (`TemporaryCopies.follow`); under the same lock. */
