@@ -1,0 +1,39 @@
+apps/web/src/components/drive/command-palette.tsx
+  s_4677cab5ae2f49::t_2634728d9f162f 211-212,219
+apps/web/src/components/drive/dialogs/storage-full-dialog.test.tsx
+  s_4677cab5ae2f49::t_923c8e8517cf8d 12,76-77,122,147,175-179
+apps/web/src/components/drive/dialogs/storage-full-dialog.tsx
+  s_4677cab5ae2f49::t_ae8e4b9d859980 167-169
+apps/web/src/components/drive/trash-view.test.tsx
+  s_4677cab5ae2f49::t_c4e263a1d493ac 33,36-38,337-345,350-353,355-367,371,374-393
+apps/web/src/components/drive/trash-view.tsx
+  s_4677cab5ae2f49::t_8f05b715376134 429,436-440,946-949
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_f8d163e2f9cd59 265-270
+apps/web/src/lib/drive/trash-place.ts
+  s_4677cab5ae2f49::t_78707d9bae0af9 51,57
+apps/web/src/lib/drive/trash.ts
+  s_4677cab5ae2f49::t_3bc6dcc2762882 22,27-35,39,77-82
+e2e/palette.spec.ts
+  s_4677cab5ae2f49::t_90f86a5370fca4 71,73
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_3ab24e47e0d5a4 1856-1857
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_ec57b244d60c80 8789-8793,8795
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b27a77b120ed0bd9fe6df952ee175cd8b1ce4bc9",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
