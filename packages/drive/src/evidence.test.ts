@@ -1,9 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { DriveSignedNode } from '@hushos/crypto';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { newWait, type LookEvidence } from './act-wait';
 import type { SignatureHalves } from './api';
 import { createEvidence, halfIdsIn, hasAllOf, unanswered } from './evidence';
+import { signatureFormFor, type RecordIntegrity } from './trust';
 
 /* What is asked of the server for records signed in version 2, how often, and what of its answers is handed on. */
 const WS = 'drive';
@@ -408,3 +410,54 @@ test('there is more to ask about an item while a half or an answer about somebod
     expect(lacks()).toBe(false);
     for (const what of [change, before, 'wrote']) expect(lacks(what)).toBe(true);
 });
+
+/*
+ * What a name that goes back in a key change is signed as (`putBackForm`, client.ts), as both languages are held to it
+ * (packages/crypto/scripts/version-two-family-cases.ts states every answer). A device that signed it stronger than
+ * another would vouch for a record nobody could check.
+ */
+const shared = JSON.parse(
+    readFileSync(
+        new URL(
+            '../../../crates/hushos-core/fixtures/version-two-family-cases.json',
+            import.meta.url,
+        ),
+        'utf8',
+    ),
+) as {
+    locked: Record<
+        string,
+        {
+            origin: { signature: string; signerId: string | null };
+            change: { signature: string };
+        }
+    >;
+    keptCases: {
+        name: string;
+        record: string;
+        without: ('writer' | 'change')[];
+        expected: [RecordIntegrity, string, boolean | null];
+        putBack?: string;
+    }[];
+};
+const putBack = shared.keptCases.filter((at) => at.putBack);
+test('the shared cases say what is put back with every half, and without either', () => {
+    expect(new Set(putBack.map(({ without }) => without.join()))).toEqual(
+        new Set(['', 'writer', 'change']),
+    );
+});
+test.each(putBack.map((at) => [at.name, at] as const))(
+    'a name put back in a key change is signed as the shared answer: %s',
+    async (_, { record, without, expected, putBack }) => {
+        const { origin, change } = shared.locked[record]!;
+        const whose = { writer: origin.signature, change: change.signature };
+        const out = without.map((who) => idOf(whose[who]));
+        signatureHalves.mockImplementation(async (_ws, ids) =>
+            answerFor(ids.filter((id) => !out.includes(id))),
+        );
+        const { short } = await gather([
+            node('name', null, { metadataRekey: { signature: change.signature, origin } }),
+        ]);
+        expect(short ? 'resealed' : signatureFormFor(expected[0])).toBe(putBack);
+    },
+);

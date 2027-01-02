@@ -113,6 +113,7 @@ describe('signing out of this browser', () => {
         for (const key of [
             'hushos-link-sent',
             'hushos.invite',
+            'hushos.affiliate-invite',
             'hushos.family-checkout',
             'hushos-device-removed',
         ])
@@ -552,13 +553,13 @@ describe('the registry', () => {
         ],
         [
             'a plain name passed straight to storage by an owner',
-            'apps/web/src/routes/join/route.tsx',
+            'apps/web/src/lib/auth/mailed-token.ts',
             `export const keep = () => sessionStorage.setItem('draft', '1');`,
             'draft is used as a session name without being declared there',
         ],
         [
             'a plain name an owner keeps in a constant',
-            'apps/web/src/routes/join/route.tsx',
+            'apps/web/src/lib/auth/mailed-token.ts',
             `const KEY = 'draft'; export const keep = (data: string) => sessionStorage.setItem(KEY, data);`,
             'draft is used as a session name without being declared there',
         ],

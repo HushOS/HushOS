@@ -1,6 +1,7 @@
-import { growthRepository } from '@hushos/db';
+import { affiliateInvitationsRepository, growthRepository } from '@hushos/db';
 import { appEnv } from '@hushos/env/app';
 import { log, sanitizeFailure } from '@hushos/logging';
+import { tellOfChange, tellOfRemoval } from './affiliate-mails';
 import type {
     AffiliateChanges,
     AffiliateInput,
@@ -317,8 +318,18 @@ export async function rememberCoupon(userId: string, code: string) {
 export async function listAffiliates(): Promise<AffiliateList> {
     // Pending emails whose accounts now exist are linked before the operator sees them.
     await growthRepository.linkAllPendingAffiliates();
-    const { asOf, affiliates } = await growthRepository.listAffiliates();
-    return { asOf: asOf.toISOString(), affiliates: affiliates.map(viewOf) };
+    // Of one moment: whoever says yes in between is there as an affiliate or as invited.
+    const { asOf, affiliates, beside } = await growthRepository.listAffiliates(
+        affiliateInvitationsRepository.everyInvitation,
+    );
+    return {
+        asOf: asOf.toISOString(),
+        affiliates: affiliates.map(viewOf),
+        invitations: beside!.map((one) => ({
+            ...one,
+            expiresAt: one.expiresAt.toISOString(),
+        })),
+    };
 }
 
 const PAGE_SIZE = 50;
@@ -602,7 +613,9 @@ export async function updateAffiliate(
     patch: AffiliatePatch,
     by?: growthRepository.ChangedBy,
 ) {
-    await changeAffiliate(id, patch, by);
+    const done = await changeAffiliate(id, patch, by);
+    // Told now that it is made: what Polar still has to hear may fail.
+    if (done && by) tellOfChange(done, by);
     if (patch.active !== undefined) await settleBranch(id);
     return view(id);
 }
@@ -790,7 +803,9 @@ export async function removeAffiliate(
     by: growthRepository.ChangedBy,
     options: { stopEarning?: boolean } = {},
 ): Promise<{ removed: 'deleted' | 'ended' }> {
-    const { clearUp } = await endAffiliate(id, by, options);
+    const { row, endedNow, clearUp } = await endAffiliate(id, by, options);
+    // Told now that it is made, and once: what is left to do may fail, and the operator try again.
+    if (endedNow) tellOfRemoval(row, by);
     return { removed: await clearUp() };
 }
 
@@ -802,16 +817,17 @@ export async function endAffiliate(
 ) {
     // Whoever was below somebody paused may work again under the one above.
     const branch = await growthRepository.branchIds(id);
-    const row = await underAffiliateLock(id, (tx) =>
-        growthRepository.endAffiliate(id, by, { stopEarning }, tx),
-    );
+    const { was, row } = await underAffiliateLock(id, async (tx) => ({
+        was: await growthRepository.getAffiliate(id, tx),
+        row: await growthRepository.endAffiliate(id, by, { stopEarning }, tx),
+    }));
     if (!row) throw missing();
     const clearUp = async () => {
         const deleted = await deleteUnused(id, by);
         await settleNow(branch);
         return deleted ? 'deleted' : 'ended';
     };
-    return { row, clearUp };
+    return { row, endedNow: !was?.endedAt, clearUp };
 }
 
 /*

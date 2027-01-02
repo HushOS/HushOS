@@ -95,7 +95,7 @@ pub(crate) struct DevicePeople {
  */
 fn from_device(verdict: GroupIntegrity, listed: bool) -> GroupIntegrity {
     match verdict.verdict {
-        GroupVerdict::Unsigned => verdict,
+        GroupVerdict::Unsigned | GroupVerdict::NewerApp => verdict,
         GroupVerdict::BadSignature | GroupVerdict::UnknownSigner => UNCHECKED,
         _ if !listed => UNCHECKED,
         _ => verdict,
@@ -118,7 +118,7 @@ impl AreaLedger {
     /// let (user, signing) = ("00000001-abcd-4abc-8abc-abcdefabcdef".to_string(), signing_public_key(vec![5u8; 32])?);
     /// ledger.open_account(user.clone(), signing.clone(), vec![9u8; 32])?;
     /// let people = FamilyPeople {
-    ///     reader: RecordReader { user_id: user, keys: TrustedKeys { current: signing, retired: vec![], seen: false } },
+    ///     reader: RecordReader { user_id: user, keys: TrustedKeys { current: signing, retired: vec![], seen: false, only_version2: vec![] }, identities: vec![] },
     ///     people: vec![], checked: true, contacts: "7".into(),
     /// };
     /// // Nobody is kept of a family whose member list this session hasn't accepted.

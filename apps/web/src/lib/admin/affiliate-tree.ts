@@ -1,4 +1,4 @@
-import type { AffiliateView } from '@hushos/billing/api';
+import type { AffiliateListedInvitation, AffiliateView } from '@hushos/billing/api';
 import { allBelow, chainAbove, type TreeRow, treeRows } from '@/lib/billing/affiliate-tree';
 import { isSettled } from '@/lib/billing/earnings';
 import { describeCommission } from '@/lib/billing/percent';
@@ -48,6 +48,8 @@ export function stateWords(one: AffiliateView, all: AffiliateView[]) {
 }
 
 export type AffiliateRow = TreeRow<AffiliateView>;
+/* Somebody who hasn't said yes yet, where they would be. */
+export type Invited = AffiliateListedInvitation & { parentId: string };
 
 /*
  * Everybody but those removed with whom all is done: nothing is owed or has yet to come off, and their

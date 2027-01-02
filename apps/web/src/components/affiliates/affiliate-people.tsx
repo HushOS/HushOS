@@ -3,6 +3,7 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { useState } from 'react';
 import { Segmented, SettingsGroup } from '@/components/account/settings';
+import { InvitationMenu } from '@/components/affiliates/invitation-menu';
 import { type PersonActions, PersonMenu } from '@/components/affiliates/person-actions';
 import { AffiliateCode } from '@/components/affiliates/affiliate-code';
 import {
@@ -10,7 +11,9 @@ import {
     cell,
     depthOf,
     lines,
+    menuBeside,
     NameCell,
+    NoFigures,
     number,
     placesIn,
     treeRow,
@@ -47,7 +50,8 @@ export function AffiliatePeople({
     const rows = treeRows(people, undefined, isOpen);
     const places = placesIn(rows);
     const sum = total?.[period];
-    const menu = people.some(({ person }) => person?.canChange) && actions;
+    const menu =
+        people.some(({ person, invitation }) => person?.canChange || invitation) && actions;
     return (
         <SettingsGroup
             title={title}
@@ -189,12 +193,12 @@ function Row({
                 )}
             </NameCell>
             <td className={cn(cell, 'text-sm max-xl:row-start-2', !line.code && wide)}>
-                {line.code && line.url && (
+                {line.code && (
                     <AffiliateCode
                         affiliate={{
                             code: line.code,
                             live: line.works,
-                            url: line.url,
+                            url: line.url ?? '',
                             whose: you ? 'your' : `${line.name}’s`,
                         }}
                     />
@@ -216,10 +220,24 @@ function Row({
                     </span>
                 )}
             </td>
-            <Figures figures={line.figures[period]} />
+            {line.figures ? <Figures figures={line.figures[period]} /> : <NoFigures columns={3} />}
             {menu && (
-                <td className={cn(cell, wide, 'ps-2 text-right')}>
+                <td
+                    className={cn(
+                        cell,
+                        'ps-2 text-right',
+                        // Whoever is invited has no page yet: on a phone their menu is in the row.
+                        line.invitation ? menuBeside : wide,
+                    )}
+                >
                     {line.person && depth > 0 && <PersonMenu person={line.person} actions={menu} />}
+                    {line.invitation && (
+                        <InvitationMenu
+                            email={line.invitation.email}
+                            busy={menu.busy === line.id}
+                            onTakeBack={() => void menu.takeBack(line.invitation!)}
+                        />
+                    )}
                 </td>
             )}
         </tr>

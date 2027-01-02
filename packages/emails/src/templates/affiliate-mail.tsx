@@ -36,7 +36,13 @@ const label = {
     color: '#5a6380',
 };
 
-export type AffiliateMailKind = 'invited' | 'lowered' | 'lowered-along' | 'paused' | 'removed';
+export type AffiliateMailKind =
+    | 'invited'
+    | 'lowered'
+    | 'lowered-along'
+    | 'paused'
+    | 'removed'
+    | 'removed-no-commission';
 
 export default function AffiliateMail({
     kind = 'invited',
@@ -52,7 +58,7 @@ export default function AffiliateMail({
     marker = 'preview',
 }: {
     kind?: AffiliateMailKind;
-    /** Whoever is above. */
+    /** Whoever is above, or HushOS. */
     name?: string;
     code?: string;
     commission?: string;
@@ -88,6 +94,10 @@ export default function AffiliateMail({
         removed: {
             heading: `You’re no longer an affiliate with ${name}`,
             text: `${name} removed you. Your code ${code} has stopped. You go on earning from people you already brought, and HushOS pays you what you’re owed.`,
+        },
+        'removed-no-commission': {
+            heading: `You’re no longer an affiliate with ${name}`,
+            text: `${name} removed you. Your code ${code} has stopped, and later payments earn you nothing. HushOS pays you what you’re owed.`,
         },
     }[kind];
     const facts: [string, string][] = [
