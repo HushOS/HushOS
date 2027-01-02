@@ -64,7 +64,11 @@ fun Vault.addLinks(folder: Opened): FolderAddLinks = api.addLinks(folder.id, fol
 
 fun Vault.myAddLinks(): List<MyAddLinkEntry> {
     val rows = api.myAddLinks()
-    return rows.zip(titled(rows.map { (link, node) -> link to node.workspaceId })) { (_, node), titled -> MyAddLinkEntry(titled, node, item(node.workspaceId, node.id)) }
+    return rows.zip(titled(rows.map { (link, node) -> link to node.workspaceId })) { (_, node), titled ->
+        // Its folder may not have been opened yet since the app started.
+        val folder = item(node.workspaceId, node.id) ?: run { openAnywhere(node); item(node.workspaceId, node.id) }
+        MyAddLinkEntry(titled, node, folder)
+    }
 }
 
 /* Titles that can't be opened leave the links all the same: they are there. */
