@@ -39,7 +39,7 @@ import {
     type NodeMetadata,
 } from '../drive/drive';
 import { ADD_LINKS_DOCUMENT, emptyAddLinks } from '../drive/add-links-document';
-import { pastUntold, underPastKey, type Listed } from '../drive/past-versions';
+import { pastUntold, underPastKey, waitsStill, type Listed } from '../drive/past-versions';
 import { namesSide } from '../account/consent-due';
 import { CryptoError } from '../primitives/errors';
 import {
@@ -63,7 +63,7 @@ import type { SignerPin } from '../trust/writer-keys';
 import { createHeldHalves } from '../drive/held-halves';
 import {
     edAlone,
-    longerSignature,
+    leavesOpen,
     proofsIn,
     type ProofOf,
     type ServedHalves,
@@ -1291,6 +1291,15 @@ export function servedRekeyedRecord(
         },
         rekeySignature: decode(rekey.signature),
     } as RekeyedRecord;
+}
+/* The same of one among others: null where it can't be read, which is its own trouble and never that of the rest. */
+export function readRekeyedRecord(...served: Parameters<typeof servedRekeyedRecord>) {
+    try {
+        return servedRekeyedRecord(...served);
+    } catch (error) {
+        if (error instanceof CryptoError) return null;
+        throw error;
+    }
 }
 
 type RekeyedNode = {
@@ -4761,27 +4770,32 @@ export function createGroupSession(host: GroupHost) {
             again: (verdict: RecordVerdicts) => Promise<{ integrity: GroupIntegrity }>,
             ...signatures: (string | null | undefined)[]
         ): Promise<{ waits?: true }> => {
-            if (
-                integrity !== 'unchecked' ||
-                !signatures.some((one) => longerSignature(one ?? null))
-            )
-                return {};
-            const half = await again((alone ??= by(edAlone)));
-            return half.integrity === 'unchecked' ? {} : { waits: true };
+            const open = await leavesOpen(
+                integrity,
+                signatures,
+                async () => (await again((alone ??= by(edAlone)))).integrity,
+            );
+            return open ? { waits: true } : {};
         };
         /* Both verdicts of a record a key change locked again, each with what it alone waits for. */
         const rekeyed = async (
             { signature, origin }: ServedRekey,
-            check: (judge: RecordVerdicts) => ReturnType<RecordVerdicts['rekeyed']>,
+            record: RekeyedRecord | null,
+            ...by: [nodeKey: Uint8Array | null, rekeyer: string | null]
         ) => {
+            const check = async (judge: RecordVerdicts): ReturnType<RecordVerdicts['rekeyed']> => {
+                if (record) return judge.rekeyed(record, ...by);
+                const unread = { integrity: 'unchecked' as const, via: null };
+                return { origin: unread, rekeyer: unread, bound: null };
+            };
             const checked = await check(verdict);
             const again = (whose: 'origin' | 'rekeyer') => async (judge: RecordVerdicts) =>
                 (await check(judge))[whose];
             // Whether it holds what was written may hang on the change's half.
             const open = [signature, origin.signature];
             const waits = await waiting(checked.origin, again('origin'), ...open);
-            const by = await waiting(checked.rekeyer, again('rekeyer'), signature);
-            return { origin: checked.origin, waits, rekey: { ...rekeyCheckOf(checked), ...by } };
+            const too = await waiting(checked.rekeyer, again('rekeyer'), signature);
+            return { origin: checked.origin, waits, rekey: { ...rekeyCheckOf(checked), ...too } };
         };
         const nodes: GroupResults['groupVerify']['nodes'] = [];
         for (const node of input.nodes) {
@@ -4799,18 +4813,17 @@ export function createGroupSession(host: GroupHost) {
             let metadataRekey: GroupRekeyCheck | null = null;
             let waits: { waits?: true };
             if (node.metadataRekey) {
-                const checked = await rekeyed(node.metadataRekey, (judge) =>
-                    judge.rekeyed(
-                        servedRekeyedRecord(
-                            'metadata',
-                            metadataStatement,
-                            node.keyEpoch ?? 0,
-                            node.metadataEnvelope,
-                            node.metadataRekey!,
-                        ),
-                        key,
-                        node.metadataSigner,
+                const checked = await rekeyed(
+                    node.metadataRekey,
+                    readRekeyedRecord(
+                        'metadata',
+                        metadataStatement,
+                        node.keyEpoch ?? 0,
+                        node.metadataEnvelope,
+                        node.metadataRekey,
                     ),
+                    key,
+                    node.metadataSigner,
                 );
                 ({ origin: metadata, waits, rekey: metadataRekey } = checked);
             } else {
@@ -4846,29 +4859,29 @@ export function createGroupSession(host: GroupHost) {
                           key,
                           { ...version, pastKey: version.pastKey },
                           verdict.listSigner,
+                          (userId) => (alone ??= by(edAlone)).listSigner(userId),
                       ).catch(pastUntold)
                     : null;
                 const under = past ? { listed: past.listed } : {};
                 if (version.rekey) {
                     const { rekey } = version;
-                    const { origin, waits, ...checked } = await rekeyed(rekey, (judge) =>
-                        judge.rekeyed(
-                            servedRekeyedRecord(
-                                'version',
-                                statement,
-                                past?.epoch ?? node.keyEpoch ?? 0,
-                                version.contentKeyEnvelope,
-                                rekey,
-                            ),
-                            past ? past.key : key,
-                            version.signer,
+                    const { origin, waits, ...checked } = await rekeyed(
+                        rekey,
+                        readRekeyedRecord(
+                            'version',
+                            statement,
+                            past?.epoch ?? node.keyEpoch ?? 0,
+                            version.contentKeyEnvelope,
+                            rekey,
                         ),
-                    );
-                    past?.key?.fill(0);
+                        past ? past.key : key,
+                        version.signer,
+                    ).finally(() => past?.key?.fill(0));
+                    const open = waitsStill({ ...origin, ...waits }, past);
                     versions.push({
                         id: version.id,
                         ...origin,
-                        ...waits,
+                        ...(open ? { waits: true } : {}),
                         rekey: checked.rekey,
                         ...under,
                     });
@@ -4883,10 +4896,17 @@ export function createGroupSession(host: GroupHost) {
                         // One in suite 4 says what its bytes are, and no row brings that yet: it reads `newer-app`.
                         () => recordOfRow('version', statement, decode(version.contentKeyEnvelope)),
                     );
-                const result = await check(verdict);
-                const open = await waiting(result, check, version.signature);
+                // A version that no key change kept is checked without it.
                 past?.key?.fill(0);
-                versions.push({ id: version.id, ...result, ...open, ...under });
+                const result = await check(verdict);
+                const own = await waiting(result, check, version.signature);
+                const open = waitsStill({ ...result, ...own }, past);
+                versions.push({
+                    id: version.id,
+                    ...result,
+                    ...(open ? { waits: true } : {}),
+                    ...under,
+                });
             }
             nodes.push({
                 id: node.id,

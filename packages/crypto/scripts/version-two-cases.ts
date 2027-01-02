@@ -427,11 +427,13 @@ const lockedAgain: SignedAs = {
         held: true,
     },
 };
+const keyChange = (await together([name(1)], lockedAgain, 'third'))[0]!;
 const link: Writer = { kind: 'link', linkId: LINK, generation: 1 };
 
 /*
  * `half` null: the server left it out. `by`: whom the reader knows, one of `people`; null for nobody. `contentRoot`:
- * what the row says a file's root is.
+ * what the row says a file's root is. `unasked`: the answer where nobody asked for its half or for anybody's keys, as in
+ * a list; `unaskedWithKeys`, where that is another one, with the keys here. A row in version 1 has no half to ask for.
  */
 type RowCase = Omit<Row, 'half'> & {
     name: string;
@@ -440,32 +442,50 @@ type RowCase = Omit<Row, 'half'> & {
     seen?: true;
     contentRoot?: string;
     expected: string;
+    unasked?: string;
+    unaskedWithKeys?: string;
 };
 const known = { by: 'maya' as const };
 /* A file in suite 4, whose signature covers what its bytes are. */
 const [fileRoot, otherRoot] = [11, 12].map((fill) => encode(new Uint8Array(32).fill(fill)));
 const whole4 = await signed(file(4, fileRoot));
 const rows: RowCase[] = [
-    { name: 'good by both halves', ...one, ...known, expected: 'verified' },
-    { name: 'good of a file', ...(await signed(file(3))), ...known, expected: 'verified' },
-    { name: 'good by a first-seen contact', ...one, ...known, seen: true, expected: 'seen' },
+    { name: 'good by both halves', ...one, ...known, expected: 'verified', unasked: 'unasked' },
+    {
+        name: 'good of a file',
+        ...(await signed(file(3))),
+        ...known,
+        expected: 'verified',
+        unasked: 'unasked',
+    },
+    {
+        name: 'good by a first-seen contact',
+        ...one,
+        ...known,
+        seen: true,
+        expected: 'seen',
+        unasked: 'unasked',
+    },
     {
         name: 'taken in from a link',
         ...(await signed(name(1), { form: 'saved' })),
         ...known,
         expected: 'saved-from-link',
+        unasked: 'unasked',
     },
     {
         name: 'locked again without a word on its writer',
         ...(await signed(name(1), { form: 'resealed' })),
         ...known,
         expected: 'resealed',
+        unasked: 'unasked',
     },
     {
         name: 'by keys replaced since',
         ...(await signed(name(1), { by: 'second', writer: account(2) })),
         ...known,
         expected: 'retired-key',
+        unasked: 'unasked',
     },
     {
         name: 'good whichever case the server names people in',
@@ -473,17 +493,26 @@ const rows: RowCase[] = [
         signer: MAYA.toUpperCase(),
         ...known,
         expected: 'verified',
+        unasked: 'unasked',
     },
-    { name: 'the first of three', ...left!, ...known, expected: 'verified' },
-    { name: 'the second of three', ...middle!, ...known, expected: 'verified' },
-    { name: 'the odd one of three', ...right!, ...known, expected: 'verified' },
-    { name: 'without its half', ...one, half: null, ...known, expected: 'unchecked' },
+    { name: 'the first of three', ...left!, ...known, expected: 'verified', unasked: 'unasked' },
+    { name: 'the second of three', ...middle!, ...known, expected: 'verified', unasked: 'unasked' },
+    { name: 'the odd one of three', ...right!, ...known, expected: 'verified', unasked: 'unasked' },
+    {
+        name: 'without its half',
+        ...one,
+        half: null,
+        ...known,
+        expected: 'unchecked',
+        unasked: 'unasked',
+    },
     {
         name: 'with another’s half',
         ...one,
         half: another.half,
         ...known,
         expected: 'bad-signature',
+        unasked: 'unasked',
     },
     {
         name: 'with another’s place in its own batch',
@@ -491,6 +520,7 @@ const rows: RowCase[] = [
         half: middle!.half,
         ...known,
         expected: 'bad-signature',
+        unasked: 'unasked',
     },
     {
         name: 'with a half that was garbled on its way',
@@ -498,6 +528,7 @@ const rows: RowCase[] = [
         half: { ...one.half, signature: '%' },
         ...known,
         expected: 'unchecked',
+        unasked: 'unasked',
     },
     {
         name: 'with a path of another length than its place has',
@@ -505,6 +536,7 @@ const rows: RowCase[] = [
         half: { ...one.half, path: encode(new Uint8Array(32).fill(1)) },
         ...known,
         expected: 'unchecked',
+        unasked: 'unasked',
     },
     {
         name: 'with a place its batch doesn’t have',
@@ -512,6 +544,7 @@ const rows: RowCase[] = [
         half: { ...one.half, index: 1 },
         ...known,
         expected: 'unchecked',
+        unasked: 'unasked',
     },
     {
         name: 'with another’s signature',
@@ -519,6 +552,7 @@ const rows: RowCase[] = [
         signature: another.signature,
         ...known,
         expected: 'bad-signature',
+        unasked: 'bad-signature',
     },
     {
         name: 'with another’s signature and without a half',
@@ -527,48 +561,95 @@ const rows: RowCase[] = [
         half: null,
         ...known,
         expected: 'bad-signature',
+        unasked: 'bad-signature',
     },
     {
         name: 'the present keys in the name of the earlier ones',
         ...(await signed(name(1), { by: 'third', writer: account(2) })),
         ...known,
         expected: 'bad-signature',
+        unasked: 'bad-signature',
     },
     {
         name: 'the earlier keys in the name of the present ones',
         ...(await signed(name(1), { by: 'second', writer: account(3) })),
         ...known,
         expected: 'bad-signature',
+        unasked: 'bad-signature',
     },
     {
         name: 'by a version the reader hasn’t heard of',
         ...(await signed(name(1), { by: 'fourth', writer: account(4) })),
         ...known,
         expected: 'unchecked',
+        unasked: 'unasked',
+        unaskedWithKeys: 'unchecked',
     },
     {
         name: 'by a contact whose pair isn’t here',
         ...one,
         by: 'nothingServed',
         expected: 'unchecked',
+        unasked: 'unasked',
     },
-    { name: 'by nobody the reader knows', ...one, by: null, expected: 'unknown-signer' },
-    { name: 'whose signer is gone', ...one, signer: null, ...known, expected: 'unknown-signer' },
+    {
+        name: 'by a contact whose pin doesn’t say its version',
+        ...one,
+        by: 'unversioned',
+        expected: 'unchecked',
+        unasked: 'unasked',
+        unaskedWithKeys: 'unchecked',
+    },
+    {
+        name: 'by nobody the reader knows',
+        ...one,
+        by: null,
+        expected: 'unknown-signer',
+        unasked: 'unknown-signer',
+    },
+    {
+        name: 'whose signer is gone',
+        ...one,
+        signer: null,
+        ...known,
+        expected: 'unknown-signer',
+        unasked: 'unknown-signer',
+    },
     {
         name: 'by a link, whoever the row names',
         ...(await signed(name(1), { writer: link })),
         signer: MAYA,
         ...known,
         expected: 'unknown-signer',
+        unasked: 'unknown-signer',
     },
-    { name: 'of a later version', ...at(one, 0, 3), ...known, expected: 'newer-app' },
-    { name: 'in a later form', ...at(one, 1, 9), ...known, expected: 'newer-app' },
-    { name: 'by a later kind of writer', ...at(one, 2, 9), ...known, expected: 'newer-app' },
+    {
+        name: 'of a later version',
+        ...at(one, 0, 3),
+        ...known,
+        expected: 'newer-app',
+        unasked: 'newer-app',
+    },
+    {
+        name: 'in a later form',
+        ...at(one, 1, 9),
+        ...known,
+        expected: 'newer-app',
+        unasked: 'newer-app',
+    },
+    {
+        name: 'by a later kind of writer',
+        ...at(one, 2, 9),
+        ...known,
+        expected: 'newer-app',
+        unasked: 'newer-app',
+    },
     {
         name: 'of a later version by nobody known',
         ...at(one, 0, 3),
         by: null,
         expected: 'newer-app',
+        unasked: 'newer-app',
     },
     {
         name: 'a file in suite 4',
@@ -576,6 +657,7 @@ const rows: RowCase[] = [
         contentRoot: fileRoot,
         ...known,
         expected: 'verified',
+        unasked: 'unasked',
     },
     {
         name: 'a file in suite 4 with another root on its row',
@@ -583,6 +665,7 @@ const rows: RowCase[] = [
         contentRoot: otherRoot,
         ...known,
         expected: 'bad-signature',
+        unasked: 'bad-signature',
     },
     {
         name: 'a file in suite 4 with something on its row that is no root',
@@ -590,6 +673,7 @@ const rows: RowCase[] = [
         contentRoot: 'AAAA',
         ...known,
         expected: 'bad-signature',
+        unasked: 'bad-signature',
     },
     {
         name: 'a file in suite 4 with an empty text for its root',
@@ -597,12 +681,14 @@ const rows: RowCase[] = [
         contentRoot: '',
         ...known,
         expected: 'bad-signature',
+        unasked: 'bad-signature',
     },
     {
         name: 'a file in suite 4 whose row brings no root',
         ...whole4,
         ...known,
         expected: 'newer-app',
+        unasked: 'newer-app',
     },
     {
         name: 'a file in a later suite, whatever its row brings',
@@ -611,6 +697,7 @@ const rows: RowCase[] = [
         contentRoot: fileRoot,
         ...known,
         expected: 'newer-app',
+        unasked: 'newer-app',
     },
     {
         name: 'a file from before suite 4, whatever its row brings',
@@ -618,6 +705,7 @@ const rows: RowCase[] = [
         contentRoot: fileRoot,
         ...known,
         expected: 'verified',
+        unasked: 'unasked',
     },
     {
         name: 'cut short',
@@ -625,6 +713,7 @@ const rows: RowCase[] = [
         signature: one.signature.slice(0, 70),
         ...known,
         expected: 'bad-signature',
+        unasked: 'bad-signature',
     },
     {
         name: 'cut short, by nobody known',
@@ -632,12 +721,21 @@ const rows: RowCase[] = [
         signature: one.signature.slice(0, 70),
         by: null,
         expected: 'unknown-signer',
+        unasked: 'unknown-signer',
     },
     {
         name: 'of a key change, which doesn’t say who wrote it',
-        ...(await together([name(1)], lockedAgain, 'third'))[0]!,
+        ...keyChange,
         ...known,
         expected: 'unchecked',
+        unasked: 'unchecked',
+    },
+    {
+        name: 'of a key change, by a contact whose pin doesn’t say its version',
+        ...keyChange,
+        by: 'unversioned',
+        expected: 'unchecked',
+        unasked: 'unchecked',
     },
     {
         name: 'in version 1 by the key an upgrade kept',

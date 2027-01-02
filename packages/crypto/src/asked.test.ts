@@ -47,7 +47,8 @@ import {
     signHistoryList,
 } from './drive/history';
 import { halfId, packRecordSignature, type RecordSignature } from './drive/record-signature';
-import { versionTwoIntegrity } from './drive/row-verdict';
+import { lineOn } from './drive/ring';
+import { leavesOpen, versionTwoIntegrity } from './drive/row-verdict';
 import {
     keptIntegrity,
     mixedIntegrity,
@@ -463,6 +464,10 @@ const TABLE: Record<string, Record<string, Asked>> = {
         halfId: () => ask(halfId, [new Uint8Array(64).fill(7)], encode),
     },
     'drive/row-verdict': {
+        leavesOpen: () => {
+            const signature = encode(packed(random(64), signedBy));
+            return ask(leavesOpen, ['unchecked', [signature], async () => 'verified']);
+        },
         versionTwoIntegrity: () => {
             const [signed, { form, writer: by }, signature, proof, trusted] =
                 record('both halves good');
@@ -600,6 +605,21 @@ const TABLE: Record<string, Record<string, Asked>> = {
                 [list, listed, signature, proof, { writer, ...keys }],
                 (held) => held instanceof Uint8Array && encode(held),
             );
+        },
+    },
+    'drive/ring': {
+        lineOn: async () => {
+            const version = {
+                id: uuid(1),
+                objectId: uuid(2),
+                contentSuite: 3,
+                contentKeyEnvelope: encode(random(72)),
+                plaintextSize: null,
+                signer: uuid(3),
+                signature: encode(random(64)),
+                rekey: null,
+            };
+            for (const listVersion of [1, 2] as const) await ask(lineOn, [version, listVersion]);
         },
     },
     'drive/add-files': {

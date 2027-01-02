@@ -3998,6 +3998,23 @@ describe('group verdicts', () => {
             bound: true,
             via: expect.anything(),
         });
+        // One beside it whose kept record can't be read takes nothing from it.
+        const kept = { ...signed, keyEpoch: 1, metadataSignature: null };
+        const rekey = { signature: change.row, origin };
+        const { nodes } = await alice.call('groupVerify', {
+            groupId,
+            workspaceId: ws,
+            writers: known,
+            nodes: [
+                { ...kept, metadataRekey: { ...rekey, origin: { ...origin, envelope: '!' } } },
+                { ...kept, metadataRekey: rekey },
+            ],
+            halves: change.halves,
+        });
+        expect(nodes.map(({ metadata, metadataRekey: by }) => [metadata, by!.bound])).toEqual([
+            ['unchecked', null],
+            ['verified', true],
+        ]);
         alice.session.reset();
         await alice.restore();
         await alice.call('identityOpen', { userId: ALICE, identity: alice.identity });

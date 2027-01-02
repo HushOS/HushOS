@@ -1985,7 +1985,11 @@ fn signed_row(value: &Value) -> Option<Value> {
     // Version 1 is `record_integrity`'s.
     record.signature.as_ref()?;
     let halves = SignatureHalves::new();
-    if !answer.is_null() {
+    if answer.is_null() {
+        // Asked for and left out, as both languages have it here: that nobody asked is a word of its own.
+        let read = halves.add(signature_half_ids(vec![record.clone()]), r#"{"batches":[],"records":[]}"#.into());
+        assert_eq!(read, Ok(()), "an empty answer isn't read");
+    } else {
         let at = number(answer, "signature")? as usize;
         let batch = json!({
             "count": shape::small(answer, "count")?,

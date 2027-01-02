@@ -203,6 +203,7 @@ pub fn group_verdict_name(verdict: GroupVerdict) -> &'static str {
         GroupVerdict::FormerMember => "former-member",
         GroupVerdict::NewerApp => "newer-app",
         GroupVerdict::Untold => "untold",
+        GroupVerdict::Unasked => "unasked",
     }
 }
 

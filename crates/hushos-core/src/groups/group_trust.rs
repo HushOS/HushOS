@@ -21,7 +21,8 @@ use crate::account::device_record::PinHistory;
 use crate::account::identity::{PinnedKeys, PublicIdentity, ServedKeys, SuccessionLink};
 use crate::account::identity_v3::IdentityLink;
 use crate::drive::row_verdict::{named_version, version_two_integrity, RowVerdict};
-use crate::drive::signed_records::TrustedWriter;
+use crate::drive::signature_halves::{is_unasked, SignatureHalves};
+use crate::drive::signed_records::{Asked, TrustedWriter};
 use crate::groups::area_ledger::SPLIT_CHAIN;
 use crate::groups::group_verdicts::{NoKeptKeys, RecordStatement};
 use crate::groups::groups::{
@@ -42,7 +43,6 @@ use crate::primitives::error::{input, CoreError, CoreResult};
 use crate::primitives::identity_signatures::{
     decode_kem_public_key, decode_ml_dsa_public_key, verify_identity, verify_served_identity,
 };
-use crate::primitives::signature_batch::BatchProof;
 use crate::primitives::signatures::{
     digest, metadata_integrity, version_integrity, HybridPublicKey, Integrity, MetadataStatement, Rekeyed,
     RekeyedMetadata, RekeyedVersion, TrustedKeys, VersionStatement,
@@ -3326,7 +3326,7 @@ pub(crate) fn writer_word(
 
 /// A record's verdict inside a group's areas: the personal ones, a key
 /// conflict (worse than Unverified), or a former member's (drawn as
-/// Unverified). Two more are of records signed in version 2
+/// Unverified). Three more are of records signed in version 2
 /// ([`crate::AreaLedger::record_verdicts`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -3350,6 +3350,14 @@ pub enum GroupVerdict {
     /// more. It is shown as an unknown signer's, with nobody's name, and
     /// nothing is signed again by it.
     Untold,
+    /// The ML-DSA half of a signature in version 2 wasn't handed in
+    /// ([`crate::SignatureHalves`]), and nothing else keeps its writer from
+    /// being told. It says nothing of them, good or bad, and nothing is signed
+    /// again by it. A list, which asks for no halves, shows nothing for it. An
+    /// app that did ask and had no answer says that it isn't checked: that it
+    /// asked is the app's to remember. A half the server left out of its answer
+    /// is `Unchecked`.
+    Unasked,
 }
 
 impl From<RowVerdict> for GroupVerdict {
@@ -3357,6 +3365,7 @@ impl From<RowVerdict> for GroupVerdict {
         match verdict {
             RowVerdict::Of(integrity) => integrity.into(),
             RowVerdict::NewerApp => GroupVerdict::NewerApp,
+            RowVerdict::Unasked => GroupVerdict::Unasked,
         }
     }
 }
@@ -3384,6 +3393,25 @@ impl From<Integrity> for GroupVerdict {
 pub struct GroupIntegrity {
     pub verdict: GroupVerdict,
     pub via: Option<String>,
+}
+
+impl GroupIntegrity {
+    /*
+     * `Unasked` where it is unchecked for nothing but halves nobody asked for (`is_unasked`), as what the Ed25519
+     * halves say by themselves shows: the twin of `waiting` in the web worker's group session.
+     */
+    pub(crate) fn or_unasked(
+        self,
+        halves: Option<&SignatureHalves>,
+        signatures: &[&[u8]],
+        alone: impl FnOnce() -> GroupVerdict,
+    ) -> GroupIntegrity {
+        let may_wait = self.verdict == GroupVerdict::Unchecked && is_unasked(halves, signatures);
+        if may_wait && alone() != GroupVerdict::Unchecked {
+            return GroupIntegrity { verdict: GroupVerdict::Unasked, via: None };
+        }
+        self
+    }
 }
 
 /*
@@ -3507,11 +3535,11 @@ pub(crate) fn group_version_two_integrity(
     envelope: &[u8],
     signer_id: Option<&str>,
     signature: &[u8],
-    proof: Option<BatchProof>,
+    asked: Asked,
     person: &NamedPerson,
 ) -> GroupIntegrity {
     let read = |known: Option<Option<&TrustedWriter>>| {
-        version_two_integrity(statement, envelope, signer_id, signature, proof.clone(), known)
+        version_two_integrity(statement, envelope, signer_id, signature, asked, known)
     };
     // One in a form that came after this app blames nobody, whoever it names.
     if read(None) == RowVerdict::NewerApp {
