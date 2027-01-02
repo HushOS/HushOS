@@ -835,7 +835,10 @@ fun transferHeadline(list: List<TransferItem>, offline: Boolean): String {
 }
 
 /* A failure's reason, in words that say what to do. */
-fun transferReason(item: TransferItem): String = com.hushos.app.data.TransferQueue.reasonWords(item.message)
+fun transferReason(item: TransferItem): String =
+    // A paste's own words may name its file, which says nothing of room.
+    if (item.unpasted != null && !item.noRoom && com.hushos.app.data.TransferQueue.isNoRoom(item.message)) item.message.orEmpty()
+    else com.hushos.app.data.TransferQueue.reasonWords(item.message)
 
 /* A row's own line: waiting, how far, or how it ended. */
 private fun statusLine(item: TransferItem, offline: Boolean): String = when {
@@ -939,7 +942,7 @@ fun TransferSheet(model: DriveViewModel, transfers: List<TransferItem>, offline:
             if (onlyRoom || retryable.size >= 2 || finished || running.size > 1) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (onlyRoom) Button(onClick = makeRoom) { Text("Make room") }
                 // One failed row already has its own Retry; the foot offers Retry failed from two (as iOS).
-                else if (retryable.size >= 2) SecondButton(onClick = { retryable.forEach { it.retry?.invoke() } }) { Text("Retry failed") }
+                else if (retryable.size >= 2) SecondButton(onClick = { model.goAgain(retryable) }) { Text("Retry failed") }
                 if (finished) TextButton(onClick = model::clearFinished) { Text("Clear finished") }
                 Spacer(Modifier.weight(1f))
                 if (running.size > 1) TextButton(onClick = { cancelling = running }) { Text("Cancel all", color = alpine.danger) }
@@ -999,7 +1002,7 @@ internal fun StorageFull(model: DriveViewModel, state: DriveState, waiting: List
         }
         Text(lapsed + (if (makeRoom) "$needs, and ${formatSpace(state.allowance!!.free)} is free. Trash counts too." else "$what, and $free is free. Trash and earlier versions count too."), style = MaterialTheme.typography.bodyMedium,
             color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = AlpineSpace.S3))
-        if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null) { emptying = true }
+        if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty Trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null) { emptying = true }
         if (removal != null) RoomOption(Icons.Outlined.History, "Remove earlier versions",
             if (busy == "versions") "Removing…" else if (removal.removable.bytes > 0) "Frees ${if (removal.removable.all) "" else "at least "}${formatSpace(removal.removable.bytes)}" else null, enabled = busy == null) {
             removing = removal

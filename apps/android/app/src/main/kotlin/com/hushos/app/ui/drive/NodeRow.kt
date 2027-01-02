@@ -256,7 +256,7 @@ fun PendingNodeRow(row: PendingRow) {
     }
 }
 
-internal fun pendingWords(row: PendingRow) = if (row.folder) "Creating" else "Uploading"
+internal fun pendingWords(row: PendingRow) = if (row.folder) "Creating" else if (row.makingRoom) com.hushos.app.data.transfers.MakingRoom.WORDS else "Uploading"
 
 /*
  * Says the row is on screen (WriteMarks' `row-shown`) once it is placed with some of it inside the window: not when composed
