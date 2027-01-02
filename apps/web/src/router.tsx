@@ -3,6 +3,7 @@ import { createRouter } from '@tanstack/react-router';
 import { setupRouterSsrQueryIntegration } from '@tanstack/react-router-ssr-query';
 import { createIsomorphicFn } from '@tanstack/react-start';
 
+import { watchFirstPage } from '@/lib/platform/load-again';
 import { appQueryClient } from '@/lib/platform/query-client';
 import { routeTree } from '@/routeTree.gen';
 
@@ -23,6 +24,7 @@ export async function getRouter() {
     // Each SSR request gets its own cache; the browser keeps its router instance.
     const queryClient = appQueryClient();
     const nonce = await cspNonce();
+    if (typeof window !== 'undefined') watchFirstPage();
     /*
      * The component playground (/dev/components), in development only. Vite replaces
      * import.meta.env.DEV with false in a build, so this branch and the import go with

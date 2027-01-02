@@ -1,4 +1,4 @@
-import type { AffiliateView } from '@hushos/billing/api';
+import type { AffiliateListedInvitation, AffiliateView } from '@hushos/billing/api';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { RotateCcwIcon } from 'lucide-react';
@@ -7,13 +7,16 @@ import {
     type AffiliateActions,
     MarkAsPaid,
 } from '@/components/admin/affiliate-actions';
+import { InvitationMenu } from '@/components/affiliates/invitation-menu';
 import { AffiliateCode } from '@/components/affiliates/affiliate-code';
 import {
     besideMarks,
     cell,
     depthOf,
     lines,
+    menuBeside,
     NameCell,
+    NoFigures,
     number,
     placesIn,
     said,
@@ -26,12 +29,13 @@ import { Button } from '@/components/ui/button';
 import {
     type AffiliateRow,
     inSight,
+    type Invited,
     keeps,
     removedRows,
     stateWords,
 } from '@/lib/admin/affiliate-tree';
 import { useOpenBranches } from '@/lib/billing/affiliate-open';
-import { chainAbove, treeRows } from '@/lib/billing/affiliate-tree';
+import { chainAbove, type TreeRow, treeRows } from '@/lib/billing/affiliate-tree';
 import { describeCommission } from '@/lib/billing/percent';
 import {
     amountsOf,
@@ -43,27 +47,39 @@ import {
 } from '@/lib/billing/earnings';
 
 /*
- * `people` as a tree, those removed who still need something after everybody who works, and what all of
- * them are owed and were paid together: whoever's branch is closed, and whoever was removed.
+ * `people` as a tree, with whoever was invited below them, those removed who still need something
+ * after everybody who works, and what all of them are owed and were paid together: whoever's branch
+ * is closed, and whoever was removed.
  */
 export function AffiliateTree({
     people,
+    invitations,
     total,
     all,
     actions,
 }: {
     people: AffiliateView[];
+    /* Theirs, or below the one whose page this is. */
+    invitations: AffiliateListedInvitation[];
     total: string;
     all: AffiliateView[];
     actions: AffiliateActions;
 }) {
     const seen = inSight(people);
     const working = seen.filter(({ endedAt }) => !endedAt);
-    const isOpen = useOpenBranches(working.length);
-    const ids = new Set(working.map(({ id }) => id));
+    const isOpen = useOpenBranches(working.length + invitations.length);
+    const invited: Invited[] = invitations.map((one) => ({ ...one, parentId: one.affiliateId }));
+    const ids = new Set([...working, ...invited].map(({ id }) => id));
     return (
         <AffiliateTable
-            rows={[...treeRows(all, ({ id }) => ids.has(id), isOpen), ...removedRows(seen)]}
+            rows={[
+                ...treeRows<AffiliateView | Invited>(
+                    [...invited, ...all],
+                    ({ id }) => ids.has(id),
+                    isOpen,
+                ),
+                ...removedRows(seen),
+            ]}
             total={total}
             of={people}
             all={all}
@@ -79,7 +95,7 @@ export function AffiliateTable({
     all,
     actions,
 }: {
-    rows: AffiliateRow[];
+    rows: (AffiliateRow | TreeRow<AffiliateView | Invited>)[];
     /* What to call the last row, and whose money it is. */
     total: string;
     of: AffiliateView[];
@@ -107,16 +123,19 @@ export function AffiliateTable({
                 </tr>
             </thead>
             <tbody className="max-xl:block">
-                {rows.map((row, index) => (
-                    <Row
-                        key={row.affiliate.id}
-                        row={row}
-                        ends={!rows[index + 1]?.depth}
-                        className={places}
-                        all={all}
-                        actions={actions}
-                    />
-                ))}
+                {rows.map(({ affiliate, ...row }, index) => {
+                    const shared = {
+                        ends: !rows[index + 1]?.depth,
+                        className: places,
+                        all,
+                        actions,
+                    };
+                    return 'email' in affiliate ? (
+                        <InvitedRow key={affiliate.id} row={{ affiliate, ...row }} {...shared} />
+                    ) : (
+                        <Row key={affiliate.id} row={{ affiliate, ...row }} {...shared} />
+                    );
+                })}
             </tbody>
             {of.length > 1 && (
                 <tfoot className="max-xl:block">
@@ -243,6 +262,50 @@ function Row({
     );
 }
 
+/* Somebody who hasn't answered yet: their address, and what they were offered. */
+function InvitedRow({
+    row,
+    ends,
+    className,
+    all,
+    actions,
+}: {
+    row: TreeRow<Invited>;
+    ends: boolean;
+    className: string;
+    all: AffiliateView[];
+    actions: AffiliateActions;
+}) {
+    const { affiliate: invited } = row;
+    const above = chainAbove(invited, all)[0];
+    return (
+        <tr style={depthOf(row)} className={cn(treeRow(ends), className)}>
+            <NameCell row={row} name={invited.email} above={above?.name} state="Invited">
+                <span className="shrink truncate font-semibold max-xl:text-[15px]">
+                    {invited.email}
+                </span>
+            </NameCell>
+            <td className={cn(cell, 'max-xl:row-start-2')}>
+                <span className="font-mono">{invited.code}</span>
+            </td>
+            <td className={cn(cell, 'max-xl:col-span-2 max-xl:row-start-2 xl:max-w-[240px]')}>
+                {describeCommission(invited.commissionBps)}
+                <span className="text-xs text-muted-foreground max-xl:before:content-['_·_'] xl:block">
+                    {keeps(above, invited.commissionBps)}
+                </span>
+            </td>
+            <NoFigures columns={4} />
+            <td className={cn(cell, menuBeside, 'xl:text-right')}>
+                <InvitationMenu
+                    email={invited.email}
+                    busy={actions.busy === invited.id}
+                    onTakeBack={() => void actions.takeBack(invited)}
+                />
+            </td>
+        </tr>
+    );
+}
+
 /* "Mark as paid" beside the menu; on a phone the menu is by the name, the button by the money. */
 function Actions({ affiliate, actions }: { affiliate: AffiliateView; actions: AffiliateActions }) {
     return (
@@ -250,7 +313,7 @@ function Actions({ affiliate, actions }: { affiliate: AffiliateView; actions: Af
             <span className="max-xl:col-start-3 max-xl:row-start-3 max-xl:justify-self-end max-xl:empty:hidden">
                 <MarkAsPaid affiliate={affiliate} actions={actions} />
             </span>
-            <span className="max-xl:col-start-3 max-xl:row-start-1 max-xl:-mr-2 max-xl:justify-self-end">
+            <span className={menuBeside}>
                 <AffiliateMenu affiliate={affiliate} actions={actions} />
             </span>
         </span>

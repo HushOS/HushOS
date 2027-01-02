@@ -1,6 +1,7 @@
 package com.hushos.app.data.transfers
 
 import com.hushos.app.data.TransferQueue
+import com.hushos.app.data.drive.ItemKind
 import kotlinx.coroutines.flow.update
 import java.io.File
 import java.net.URLDecoder
@@ -66,6 +67,16 @@ data class FailedTransfer(
     fun sourceGone(): Boolean = kind == TransferQueue.UPLOAD && (file == null || if (stage != null) !File(file).isFile else
         // A file's failed save: gone once its slot holds no save (Retry sends whatever the slot holds, its own or newer).
         if (slot != null) !WriteBacks.hasPending(File(file).parentFile, slot) else !File(file).exists())
+
+    /*
+     * The room an upload asks for, off the main thread: its copy's, sealed, by the core's estimate, so never less than the server
+     * sets aside for it. A slot's save isn't at `file`: null.
+     */
+    fun size(): Long? {
+        val holds = file?.takeIf { kind == TransferQueue.UPLOAD && slot == null }?.let { File(it).length() }?.takeIf { it > 0 } ?: return null
+        val pictured = ItemKind.file(name, mime).let { it == ItemKind.IMAGE || it == ItemKind.VIDEO }
+        return try { com.hushos.core.resultEstimate(holds.toULong(), pictured).toLong() } catch (_: com.hushos.core.CoreException) { null }
+    }
 }
 
 /*

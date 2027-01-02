@@ -45,7 +45,8 @@ public struct FamilyPlan: Sendable, Equatable {
         func bytes(_ value: Any?) -> Int64? { (value as? String).flatMap(Int64.init).flatMap { $0 >= 0 ? $0 : nil } }
         func text(_ value: Any?) -> String? { (value as? String).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } }
         let storage = json["storage"] as? [String: Any]
-        used = bytes(storage?["usedBytes"])
+        // Files and the Trash, which is what a plan has to hold; everything where the server doesn't tell them apart.
+        used = bytes(storage?["filesBytes"]) ?? bytes(storage?["usedBytes"])
         quota = bytes(storage?["quotaBytes"])
         let sent = json["usage"] as? [String: Any]
         usage = sent.map { sent in

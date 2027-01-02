@@ -3391,10 +3391,8 @@ extension OnFakeDrive {
             func start(_ targets: [Opened], _ results: [PlannedResult]) async throws -> SaveRun {
                 try await SaveRun.start(writer: real.vault, targets: targets, results: results, journal: journal, pause: { _ in })
             }
-            func versionsNow(of item: Opened) async throws -> [VersionListView]? { try await real.versionsNow(of: item) }
-            func discard(_ version: VersionListView, of item: Opened, whileCurrent: String) async throws {
-                try await real.discard(version, of: item, whileCurrent: whileCurrent)
-            }
+            func versionsNow(of item: Opened) async throws -> FileVersions? { try await real.versionsNow(of: item) }
+            func history(of item: Opened) -> VersionHistory { real.history(of: item) }
         }
 
         /* A photo in the family folder, Sharing on for everyone, and Grace outside the family in this account's contacts. */
@@ -3411,7 +3409,8 @@ extension OnFakeDrive {
         }
 
         static func cleaned(_ photo: Opened, _ drive: PhoneClean, _ mode: ImageClean.Mode) async throws -> ImageClean.Cleaned {
-            try await ImageClean.make(drive, item: photo, mode: mode, startedFrom: try #require(photo.node.currentVersion?.id))
+            try await ImageClean.make(drive, item: photo, mode: mode, startedFrom: try #require(photo.node.currentVersion?.id),
+                                      asked: try await drive.versionsNow(of: photo)?.changes)
         }
 
         /*
@@ -3756,11 +3755,12 @@ extension OnFakeDrive {
             let m = try await FamilyManageTests.managed()
             defer { m.phone.done() }
             try await m.phone.vault.useMirrorOfItsOwn()
+            m.server.lock.withLock { m.server.keepsHistory = true }
             let (photo, drive) = try await Self.photo(m)
             let original = try #require(photo.node.currentVersion?.id)
             let cleaned = try await Self.cleaned(photo, drive, .replace)
             #expect(cleaned.item.id == photo.id)
-            #expect(m.server.requested("/api/drive/versions/\(original)/beneath/\(cleaned.versionId)", method: "DELETE"))
+            #expect(cleaned.versionId != original && m.server.requested("/api/drive/nodes/\(photo.id)/history/beneath/\(cleaned.versionId)", method: "DELETE"))
             #expect(m.server.lock.withLock { m.server.earlier[photo.id] ?? [] }.isEmpty)
             let vault = m.phone.vault
             #expect(try await cleaned.granting { target, version in

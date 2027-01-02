@@ -8,6 +8,7 @@ import {
     deletedWaitingResponse,
     takenInResponse,
     undoneResponse,
+    waitingCountsResponse,
     waitingFilesResponse,
     abortedUploadResponse,
     beginUploadResponse,
@@ -1948,6 +1949,7 @@ const cases: Record<string, Case> = {
             storage: {
                 trashBytes: '9007199254740993',
                 trashItems: 12,
+                trashUpTo: '4711',
                 supersededBytes: '0',
                 supersededVersions: 0,
                 removableBytes: '0',
@@ -1956,6 +1958,7 @@ const cases: Record<string, Case> = {
             'earlier versions, the last replaced within a millisecond': {
                 trashBytes: '0',
                 trashItems: 0,
+                trashUpTo: null,
                 supersededBytes: '7',
                 supersededVersions: 1,
                 removableBytes: '7',
@@ -2214,6 +2217,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'DELETE /api/drive/add-links/:id': revokedResponse,
     'POST /api/drive/add-links/:id/undo': undoneResponse,
     'GET /api/drive/add-links/waiting': waitingFilesResponse,
+    'GET /api/drive/add-links/waiting/counts': waitingCountsResponse,
     'POST /api/drive/add-links/waiting/take-in': takenInResponse,
     'POST /api/drive/add-links/waiting/close': closedResponse,
     'DELETE /api/drive/add-links/:id/waiting/:fileId': deletedWaitingResponse,

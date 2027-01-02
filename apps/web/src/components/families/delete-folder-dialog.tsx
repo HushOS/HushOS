@@ -45,17 +45,18 @@ export function DeleteFamilyFolderDialog({
     const queryClient = useQueryClient();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
-    const lost = useWaitingLoss(
+    const { loss: lost, refused } = useWaitingLoss(
         folder !== null,
         ({ workspaceId }) => workspaceId === folder?.workspaceId,
     );
 
     async function remove() {
-        if (!folder) return;
+        if (!folder || lost.state !== 'known') return;
         setBusy(true);
         setError('');
         try {
-            const staged = await deleteFamilyFolder(userId, groupId, folder.workspaceId);
+            const staged = await deleteFamilyFolder(userId, groupId, folder.workspaceId, lost.told);
+            if (staged.status === 'sent' && (await refused(staged.outcome))) return;
             const failed =
                 staged.status === 'sent'
                     ? outcomeCopy(staged.outcome, { family })
@@ -100,7 +101,7 @@ export function DeleteFamilyFolderDialog({
                         kept stay with them.
                     </AlertDialogDescription>
                 </AlertDialogHeader>
-                <WaitingLossLine loss={lost} through="your links" />
+                <WaitingLossLine loss={lost} />
                 {error && (
                     <p role="alert" className="text-sm text-destructive">
                         {error}

@@ -3,6 +3,7 @@ import { Elysia, t } from 'elysia';
 import * as billing from '@hushos/billing/server';
 import * as growth from '@hushos/billing/growth';
 import * as own from '@hushos/billing/affiliate-own';
+import * as invitations from '@hushos/billing/affiliate-invitations';
 import { chargeableCurrency } from '@/lib/billing/currency';
 import {
     affiliateEmail,
@@ -14,6 +15,10 @@ import {
 } from '@/lib/api/shared.server';
 import {
     affiliateChangesResponse,
+    affiliateInviteAcceptedResponse,
+    affiliateInvitedResponse,
+    affiliateInviteResponse,
+    affiliateInviteTerms,
     affiliateOrdersResponse,
     affiliatePaidResponse,
     affiliateRemovedResponse,
@@ -30,7 +35,7 @@ import {
     handleResponse,
     isAffiliateResponse,
     myAffiliateResponse,
-    personChangedResponse,
+    doneResponse,
     referralsResponse,
     summaryResponse,
     urlResponse,
@@ -39,6 +44,9 @@ import {
 /* Where a page of a list begins: a whole number, as the database takes no other. */
 const pageOffset = t.Numeric({ minimum: 0, maximum: 1_000_000, multipleOf: 1 });
 
+/* The one-time part of an invitation's link: 32 bytes in Base64url. */
+const inviteToken = t.String({ minLength: 1, maxLength: 128 });
+
 /* Plans, checkout, families' billing, referrals and affiliates (/api/billing). */
 export const billingApi = new Elysia()
     .use(guards)
@@ -46,6 +54,19 @@ export const billingApi = new Elysia()
         set.headers['Cache-Control'] = 'public, max-age=60';
         return billing.listCatalogue();
     })
+    // The no to an affiliate's invitation needs the link and nothing else, and always gets one answer.
+    .post(
+        '/billing/affiliate-invite/decline',
+        {
+            mutation: true,
+            body: t.Object({ token: inviteToken }),
+            response: { 200: doneResponse },
+        },
+        async ({ body }) => {
+            await invitations.declineAffiliateInvite(body.token);
+            return { success: true as const };
+        },
+    )
     .guard({ mutation: true, session: 'billing' }, (app) =>
         app
             .get('/billing', { response: { 200: summaryResponse } }, async ({ user }) =>
@@ -110,7 +131,7 @@ export const billingApi = new Elysia()
                         mayBringIn: t.Optional(t.Boolean()),
                         active: t.Optional(t.Boolean()),
                     }),
-                    response: { 200: personChangedResponse },
+                    response: { 200: doneResponse },
                 },
                 async ({ user, params, body }) => {
                     await own.changePerson(user.id, params.id, body);
@@ -122,12 +143,64 @@ export const billingApi = new Elysia()
                 {
                     params: t.Object({ id: uuidSchema }),
                     body: t.Object({}),
-                    response: { 200: personChangedResponse },
+                    response: { 200: doneResponse },
                 },
                 async ({ user, params }) => {
                     await own.removePerson(user.id, params.id);
                     return { success: true as const };
                 },
+            )
+            // Somebody new below them, who says yes themselves.
+            .post(
+                '/billing/my-affiliate/invitations',
+                {
+                    body: t.Object({
+                        placeId: uuidSchema,
+                        email: t.String({ minLength: 1, maxLength: 320 }),
+                        code: t.String({ minLength: 1, maxLength: 64 }),
+                        commissionBps: t.Integer({ minimum: 0, maximum: 10_000 }),
+                        mayBringIn: t.Boolean(),
+                    }),
+                    response: { 200: affiliateInvitedResponse },
+                },
+                async ({ user, body: { placeId, ...input } }) =>
+                    invitations.invitePerson(user.id, placeId, input),
+            )
+            .delete(
+                '/billing/my-affiliate/invitations/:id',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({}),
+                    response: { 200: doneResponse },
+                },
+                async ({ user, params }) => {
+                    await invitations.takeBackInvitation(user.id, params.id);
+                    return { success: true as const };
+                },
+            )
+            // The link's one-time part comes in the body, so no log has it.
+            .post(
+                '/billing/affiliate-invite/open',
+                {
+                    body: t.Object({ token: inviteToken }),
+                    response: { 200: affiliateInviteResponse },
+                },
+                async ({ user, body, set }) => {
+                    set.headers['Cache-Control'] = 'no-store';
+                    return invitations.openAffiliateInvite(user.id, body.token);
+                },
+            )
+            .post(
+                '/billing/affiliate-invite/accept',
+                {
+                    body: t.Object({
+                        token: inviteToken,
+                        name: t.String({ maxLength: 200 }),
+                        shown: affiliateInviteTerms,
+                    }),
+                    response: { 200: affiliateInviteAcceptedResponse },
+                },
+                async ({ user, body }) => invitations.acceptAffiliateInvite(user.id, body),
             )
             .post(
                 '/billing/coupon',
@@ -271,6 +344,18 @@ export const billingApi = new Elysia()
                 async ({ set }) => {
                     set.headers['Cache-Control'] = 'no-store';
                     return growth.listAffiliates();
+                },
+            )
+            .delete(
+                '/billing/affiliates/invitations/:id',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({}),
+                    response: { 200: doneResponse },
+                },
+                async ({ params }) => {
+                    await invitations.takeBackForOperator(params.id);
+                    return { success: true as const };
                 },
             )
             // Whether a slug or code is free, as the admin form types it. A convenience only:

@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, Link, useRouter } from '@tanstack/react-router';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useState } from 'react';
 import { AuthActions, AuthLayout, AuthNote, authLink } from '@/components/auth/auth-layout';
+import { SignedInAs } from '@/components/auth/signed-in-as';
 import { Spinner } from '@/components/shared/motion';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { familyKeys } from '@/lib/families/families-shell';
@@ -15,9 +16,9 @@ import {
 import { personalPlanEnding } from '@/lib/billing/plans';
 import { GroupApiError, groupsApi } from '@/lib/groups/api';
 import { errorCopy, familyField, joinInFamilyCopy } from '@/lib/groups/copy';
+import { forgetMailedToken, useMailedToken } from '@/lib/auth/mailed-token';
 import { rememberReturn } from '@/lib/auth/return-to';
-import { forgetSession, sessionQueryOptions } from '@/lib/auth/session';
-import { signOut } from '@/lib/auth/sign-out';
+import { sessionQueryOptions } from '@/lib/auth/session';
 import { cue } from '@/lib/platform/sounds';
 
 export const Route = createFileRoute('/join')({
@@ -39,7 +40,7 @@ export const Route = createFileRoute('/join')({
 /*
  * The mailed invitation, `/join#invite=<token>`. The token rides after the
  * `#`, so it never reaches a server log; this page keeps it in the tab
- * (sessionStorage) and takes it out of the address. Someone signed out signs
+ * and takes it out of the address (lib/auth/mailed-token.ts). Someone signed out signs
  * in or signs up and comes back here, token and all: that return is kept in
  * localStorage for up to an hour (lib/auth/return-to), so it survives the sign-up
  * email opening in a new tab. That outlives the tab, the same trade-off a
@@ -53,53 +54,10 @@ export const Route = createFileRoute('/join')({
  */
 
 const KEPT = 'hushos.invite';
-
-const fromHash = () => /(?:^#|&)invite=([A-Za-z0-9_-]+)/.exec(window.location.hash)?.[1] ?? null;
-
-/* The token from the address, or the one this tab kept: read only, so it can be a snapshot. */
-function readToken() {
-    const inHash = fromHash();
-    if (inHash) return inHash;
-    try {
-        return window.sessionStorage.getItem(KEPT);
-    } catch {
-        return null;
-    }
-}
-
-/* Keeps the token in this tab and takes it out of the address bar and history. */
-function keepToken() {
-    const inHash = fromHash();
-    if (!inHash) return;
-    try {
-        window.sessionStorage.setItem(KEPT, inHash);
-        window.history.replaceState(
-            window.history.state,
-            '',
-            window.location.pathname + window.location.search,
-        );
-    } catch {
-        /* No storage: the token stays in the address, where it was. */
-    }
-}
-
-const subscribe = (onChange: () => void) => {
-    window.addEventListener('hashchange', onChange);
-    return () => window.removeEventListener('hashchange', onChange);
-};
-
-function forgetToken() {
-    try {
-        window.sessionStorage.removeItem(KEPT);
-    } catch {
-        /* Nothing kept. */
-    }
-}
+const forgetToken = () => forgetMailedToken(KEPT);
 
 function JoinPage() {
-    // Read on the client only: the server never sees the fragment and renders the spinner.
-    const token = useSyncExternalStore(subscribe, readToken, () => undefined);
-    useEffect(keepToken, [token]);
+    const token = useMailedToken(KEPT);
     const session = useQuery(sessionQueryOptions);
 
     if (token === undefined || session.isPending)
@@ -205,28 +163,7 @@ function OpenInvitation({
         }
     }
 
-    async function switchAccount() {
-        // The return saved after sign-out carries the token; the tab's own copy goes.
-        forgetToken();
-        try {
-            await signOut();
-        } finally {
-            forgetSession(router.options.context.queryClient, false);
-            // After sign-out, which drops any saved return: back here once signed in again.
-            onSignOut();
-            await router.navigate({ to: '/login' });
-            router.options.context.queryClient.clear();
-        }
-    }
-
-    const signedInAs = (
-        <span>
-            Signed in as {email}.{' '}
-            <button type="button" className={authLink} onClick={() => void switchAccount()}>
-                Use another account
-            </button>
-        </span>
-    );
+    const signedInAs = <SignedInAs email={email} kept={KEPT} onSignOut={onSignOut} />;
 
     if (opened.isPending)
         return (

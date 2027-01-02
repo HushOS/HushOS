@@ -32,6 +32,7 @@ import {
     billingRepository,
     groupsRepository,
     twoStepRepository,
+    waitingRepository,
 } from '@hushos/db';
 import type { SignupIntent } from '@hushos/db/schema';
 import {
@@ -2274,8 +2275,17 @@ export async function startAccountDeletion(sessionToken: string | null, startLog
 }
 export async function finishAccountDeletion(
     sessionToken: string | null,
-    input: { attemptToken: string; finishLoginRequest: string; twoStep?: StepInput },
-    beforeDelete?: (userId: string) => Promise<void>,
+    input: {
+        attemptToken: string;
+        finishLoginRequest: string;
+        twoStep?: StepInput;
+        /* What they were told waits where this deletes (authRepository.deleteAccount). */
+        waiting?: waitingRepository.WaitingTold[];
+        /* Asked again: the links go off first, so that no sender can put this off for ever. */
+        endLinks?: boolean;
+    },
+    /* Says whether it stopped a plan. */
+    beforeDelete?: (userId: string) => Promise<boolean>,
 ) {
     const { user, token } = await requireSession(
         sessionToken,
@@ -2298,7 +2308,18 @@ export async function finishAccountDeletion(
                 credentialVersion: user.credentialVersion,
                 sessionTokenHash: hash(token),
                 twoStep,
+                waiting: input.waiting,
             };
+            // Only once nothing else would refuse the deletion.
+            if (input.endLinks) {
+                const would = await authRepository.deleteAccount({
+                    ...deletion,
+                    rehearse: 'checks',
+                    waiting: null,
+                });
+                if (would !== true) return would;
+                await authRepository.endLinksBeforeDeletion(user.id);
+            }
             /*
              * Anything billed to the account stops before the account goes; an outage there leaves
              * the account in place rather than a subscription without an owner. A stopped plan
@@ -2312,13 +2333,14 @@ export async function finishAccountDeletion(
                     const rehearsed = await authRepository.deleteAccount({ ...deletion, rehearse });
                     if (rehearsed !== true) return rehearsed;
                 }
-                await beforeDelete(user.id);
-                planStopped = true;
+                planStopped = await beforeDelete(user.id);
             }
             return authRepository.deleteAccount(deletion);
         },
         (result) => result === true,
     ).catch((error: unknown) => {
+        if (error instanceof waitingRepository.FilesWaitingError && planStopped)
+            error.planStopped = 'account';
         // A step the repository refused after all (its code was used meanwhile, or the step was
         // turned on since the check above) is answered as the step's own refusal. Once billing
         // has stopped the refusal says so, rather than pretend nothing happened.

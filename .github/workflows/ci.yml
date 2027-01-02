@@ -156,7 +156,7 @@ jobs:
                               apps/android/scripts/*) ;;
                               apps/android/* | .github/actions/android-toolchain/* | packages/tokens/generated/Alpine.kt) return 0 ;;
                               crates/* | Cargo.toml | Cargo.lock | .cargo/* | rust-toolchain* | .github/workflows/ci.yml) return 0 ;;
-                              e2e/fixtures/archives/* | e2e/fixtures/images/* | e2e/fixtures/pdfs/*) return 0 ;;
+                              e2e/fixtures/archives/* | e2e/fixtures/images/* | e2e/fixtures/pdfs/* | e2e/fixtures/versions/*) return 0 ;;
                           esac
                       done
                       return 1

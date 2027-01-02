@@ -1,3 +1,4 @@
+import { DriveApiError, type WaitingTold } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen } from '@testing-library/react';
@@ -12,14 +13,26 @@ import { FrozenNote } from '@/components/drive/frozen-line';
  * The drive client is a stand-in that records what it was asked.
  */
 const asked = vi.hoisted(() => [] as string[]);
-const look = vi.hoisted(() => ({ nowhere: false, outcome: 'shut' as string, deleted: 'deleted' }));
+const look = vi.hoisted(() => ({
+    nowhere: false,
+    outcome: 'shut' as string,
+    deleted: 'deleted',
+    /* What waits by the time it is deleted. */
+    more: null as WaitingTold[] | null,
+    held: null as Promise<void> | null,
+}));
+/* What each delete that went through was about: the item's change, and what was told. */
+const about = vi.hoisted(() => [] as unknown[]);
 const toasts = vi.hoisted(() => [] as string[]);
 vi.mock('@/components/ui/toast', () => ({
     toast: { add: (said: { title: string }) => toasts.push(said.title) },
 }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
 /* What waits for this person's links, by the folders above each, and whether the server says. */
-const waits = vi.hoisted(() => ({ links: [] as { path: string[]; files: number }[], down: false }));
+const waits = vi.hoisted(() => ({
+    links: [] as { path: string[]; files: number }[],
+    down: false,
+}));
 vi.mock('@/lib/auth/auth-client', () => ({ authClient: {} }));
 vi.mock('@/lib/groups/api', () => ({ groupsApi: {} }));
 vi.mock('@/lib/families/families-shell', () => ({
@@ -35,12 +48,26 @@ vi.mock('@/lib/drive/drive', () => ({
             return waits.links;
         },
     },
-    driveKeys: { all: ['drive'] },
+    driveKeys: { all: ['drive'], trash: ['drive', 'trash'] },
     driveError: (error: Error) => error.message,
     clientHere: () => ({ opensNowhere: () => look.nowhere }),
     clientFor: () => ({
-        deleteShut: async () => {
+        deleteShut: async (
+            item: DriveNode,
+            waiting: WaitingTold[],
+            back: (item: DriveNode) => void,
+        ) => {
             asked.push('delete');
+            await look.held;
+            const more = look.more;
+            if (more && waiting.length < more.length) {
+                // Out of the Trash again, at a later change.
+                back({ ...item, changeSeq: item.changeSeq! + 2 });
+                throw new DriveApiError('More files came in.', 'files-waiting', 409, {
+                    waiting: more,
+                });
+            }
+            about.push([item.changeSeq, waiting]);
             return look.deleted;
         },
     }),
@@ -67,13 +94,15 @@ const node = (over: Partial<DriveNode> = {}) =>
 const area = (manager: boolean) => ({ manager }) as FamilyArea;
 function shown(item: DriveNode, family: FamilyArea | null = null) {
     const queries = new QueryClient({ defaultOptions: { queries: { retryDelay: 1 } } });
-    return render(
+    const info = (node: DriveNode) => (
         <QueryClientProvider client={queries}>
             <FamilyAreaProvider value={family}>
-                <FrozenNote node={item} />
+                <FrozenNote node={node} />
             </FamilyAreaProvider>
-        </QueryClientProvider>,
+        </QueryClientProvider>
     );
+    const { rerender, ...rest } = render(info(item));
+    return { ...rest, select: (node: DriveNode) => rerender(info(node)) };
 }
 
 beforeEach(() => {
@@ -82,6 +111,9 @@ beforeEach(() => {
     look.nowhere = false;
     look.outcome = 'shut';
     look.deleted = 'deleted';
+    look.more = null;
+    look.held = null;
+    about.length = 0;
     Object.assign(waits, { links: [], down: false });
 });
 
@@ -125,16 +157,40 @@ test('says how many files sent to a folder go with it, and waits until that is k
     await user.click(screen.getByRole('button', { name: 'Delete forever' }));
     const remove = await screen.findByRole('button', { name: 'Delete forever' });
     expect(remove).toBeDisabled();
-    expect(
-        await screen.findByText(/Couldn’t check for files sent through its links/),
-    ).toBeVisible();
+    expect(await screen.findByText(/Couldn’t check for files sent through links/)).toBeVisible();
     expect(remove).toBeDisabled();
     waits.down = false;
     await user.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(await screen.findByText(/^3 files sent through its links aren’t added/)).toBeVisible();
+    expect(await screen.findByText(/^3 files sent through links aren’t added/)).toBeVisible();
     expect(asked).toEqual([]);
     await user.click(remove);
     await vi.waitFor(() => expect(asked).toEqual(['delete']));
+});
+test('asked again after more came, it is deleted as it is now, and as told', async () => {
+    look.nowhere = true;
+    look.more = [{ linkId: 'link', files: 4, until: '2026-12-30T09:00:00.000001Z' }];
+    const user = userEvent.setup();
+    shown(node({ kind: 'folder', changeSeq: 7 }));
+    await user.click(screen.getByRole('button', { name: 'Delete forever' }));
+    await user.click(await screen.findByRole('button', { name: 'Delete forever' }));
+    expect(await screen.findByText(/^4 files sent through links aren’t added/)).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Delete forever' }));
+    await vi.waitFor(() => expect(about).toEqual([[9, look.more]]));
+});
+test('another item in Info by the time it is refused is never the one asked about', async () => {
+    look.nowhere = true;
+    look.more = [{ linkId: 'link', files: 4, until: '2026-12-30T09:00:00.000001Z' }];
+    let answer = () => {};
+    look.held = new Promise((resolve) => (answer = resolve));
+    const user = userEvent.setup();
+    const { select } = shown(node({ kind: 'folder', changeSeq: 7 }));
+    await user.click(screen.getByRole('button', { name: 'Delete forever' }));
+    await user.click(await screen.findByRole('button', { name: 'Delete forever' }));
+    await vi.waitFor(() => expect(asked).toEqual(['delete']));
+    select(node({ id: 'other', kind: 'folder', changeSeq: 3 }));
+    answer();
+    await vi.waitFor(() => expect(toasts).toEqual(['Couldn’t delete it']));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
 });
 test.each([
     ['opens', 'It opens again'],

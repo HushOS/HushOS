@@ -100,7 +100,7 @@ import Testing
         var state = ImageSaveState(apart: false, width: 100, height: 100, hasLocation: false, versionId: "v1")
         let edit = ImageEdit([Self.redaction])
         #expect(state.atLock(ImageEdit()) == .clear && state.atLock(edit) == .keep)
-        state.landed(edit, as: "v2", .replaced(.notAll))
+        state.landed(edit, as: "v2", .replaced(.left))
         #expect(state.atLock(edit) == .stay)
         state.acknowledged()
         #expect(state.atLock(edit) == .clear)
