@@ -117,7 +117,8 @@ export async function account(userId: string) {
         Object.assign(now, { identity: next.identity, history: [...now.history, before] });
         return next;
     };
-    return { userId, identity, now, served: publicIdentity(identity), stored, device, upgrade };
+    const served = publicIdentity(identity);
+    return { userId, root, identity, now, served, stored, device, upgrade };
 }
 
 export async function pinOf(who: Awaited<ReturnType<typeof account>>): Promise<ContactPin> {

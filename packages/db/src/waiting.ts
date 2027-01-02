@@ -94,6 +94,30 @@ async function waitingInTrash(
 }
 
 /*
+ * Every folder that files sent through a link of `which` wait for, and every folder above one: what the clean-up of
+ * the Trash passes over, however old it is, until they are taken in or somebody deletes them. Up from the links, which
+ * are few, and never down through the Trash; each folder looked up by its id (`limit`), or with some hundred links
+ * all of drive_nodes is read for it, under the lock too. `waiting` is the count that drive_sent_files' trigger keeps.
+ */
+export const withWaiting = (which: SQL = sql`true`) => sql`
+    with recursive up as (
+        select l.node_id as id from drive_add_links l where l.waiting > 0 and ${which}
+        union
+        select above.parent_id from up cross join lateral (
+            select n.parent_id from drive_nodes n where n.id = up.id limit 1
+        ) above where above.parent_id is not null
+    )
+    select id from up`;
+
+/* Whether any wait for the folder or for one in it, in the Trash too. */
+export async function hasWaitingIn(tx: Tx, workspaceId: string, nodeId: string) {
+    const { rows } = await tx.execute<{ has: boolean }>(
+        sql`select ${nodeId}::uuid in (${withWaiting(sql`l.workspace_id = ${workspaceId}`)}) as has`,
+    );
+    return rows[0]!.has;
+}
+
+/*
  * What `userId` is told: each link with some on a folder they may delete for good, in every drive they hold. Those
  * are links they can read of anyway, with all that waits in the drives they hold (take-in.ts, `everyone`).
  * `trash`: only what emptying that drive's Trash takes, with the `upTo` the emptying is to have (emptyTrash).

@@ -217,8 +217,7 @@ export async function saveCopy(
         const [made] = await driveClient.createFolderPath(into, [name], {
             signAs: (await formsOf(node)).metadata,
             attributes: attributesFor(node),
-            // The last thing before it is sent.
-            onMinted: () => stop?.throwIfAborted(),
+            stillWanted: () => stop?.throwIfAborted(),
         });
         tick();
         const children = ahead

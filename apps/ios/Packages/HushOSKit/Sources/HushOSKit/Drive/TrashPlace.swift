@@ -94,16 +94,23 @@ public struct TrashRead: Sendable {
     private var kept: TrashList?
     /* Whether the server's list was ever read. */
     public private(set) var loaded = false
+    /* Emptied, of what was shown or a part of it, and not read since: neither a list from before nor an empty Trash is shown. */
+    public private(set) var stale = false
     public init() {}
 
     /* What is on screen. */
     public var rows: [TrashRow] { loaded ? list.rows : kept?.rows ?? [] }
 
-    public mutating func show(_ list: TrashList) { (self.list, kept, loaded) = (list, nil, true) }
-    public mutating func showKept(_ list: TrashList) { if !loaded { kept = list } }
+    public mutating func show(_ list: TrashList) { (self.list, kept, loaded, stale) = (list, nil, true, false) }
+    public mutating func showKept(_ list: TrashList) { if !loaded, !stale { kept = list } }
     public mutating func dropKept() { kept = nil }
-    /* The server said that nothing is left in it: read, and empty. */
-    public mutating func emptied() { show(TrashList()) }
+    /* The server said that nothing is left of what was `shown`. Of everything: read, and empty. Up to a mark, something newer may be there, which only a read tells. */
+    public mutating func emptied(of shown: TrashShown) {
+        show(TrashList())
+        if shown.upTo != nil { emptiedInPart() }
+    }
+    /* Some of it went, or may have, and nobody can tell which: none of the rows from before may be picked or restored. */
+    public mutating func emptiedInPart() { (list, kept, loaded, stale) = (TrashList(), nil, false, true) }
 
     /* Of the rows asked for, those a run may take: never this phone's own copy, nor one under way already. */
     public func taking(_ asked: [TrashRow], working: Set<String>) -> [TrashRow] { loaded ? asked.filter { !working.contains($0.id) } : [] }
@@ -223,13 +230,28 @@ public enum TrashRuns {
         return run
     }
 
-    /* My files' Trash emptied by the server a batch at a time, until nothing is left or nothing moves: whether nothing is. */
-    @MainActor public static func drain(_ batch: () async throws -> EmptyTrashResult?) async rethrows -> Bool {
-        while let step = try await batch() {
-            if step.remaining == 0 { return true }
-            if step.purged == 0 { return false }
+    public struct Drained: Sendable {
+        /* The server said that nothing is left of it. */
+        public var empty = false
+        /* Something went, or may have: a batch was sent and not answered. */
+        public var touched = false
+        public var why: (any Error)?
+    }
+
+    /* What was shown of My files' Trash deleted by the server, a batch at a time, until nothing is left, nothing moves, or one fails. */
+    @MainActor public static func drain(_ batch: () async throws -> EmptyTrashResult?) async -> Drained {
+        var run = Drained()
+        do {
+            while let step = try await batch() {
+                if step.purged > 0 { run.touched = true }
+                run.empty = step.remaining == 0
+                if run.empty || step.purged == 0 { return run }
+            }
+        } catch {
+            run.touched = run.touched || EarlierVersions.mayHaveLanded(error)
+            run.why = error
         }
-        return false
+        return run
     }
 }
 
@@ -266,19 +288,41 @@ public struct EmptyTrashPlan: Sendable {
 }
 
 /*
- * What Empty trash asks about where the Trash isn't on screen: its list and what waits there from links, both read for this question.
- * `read` is nil where the list couldn't be read now, whatever an earlier read left: the question names no number then, as all of it
- * goes. Without an answer on what waits there is no question, and nothing is deleted.
+ * What somebody was shown of My files' Trash before it is emptied: the words, and the server's mark every batch is held to
+ * (never read here, only sent back), both of one reading of the figures. Made for the question, and the only thing the requests take. What came into the Trash or changed after the reading stays.
  */
-public struct EmptyTrashAsk: Sendable {
-    public let plan: EmptyTrashPlan
-    public let waiting: Int
+public struct TrashShown: Sendable, Equatable {
+    public static let asks = "Empty the Trash?"
+    public static let none = "The Trash is empty."
 
-    @MainActor public static func of(read: () async -> TrashList?, waiting: () async -> Int?, refused: (TrashRow) -> TrashRefused?) async -> EmptyTrashAsk? {
-        let list = await read() ?? TrashList()
-        // After the list: what waits in a folder that came meanwhile counts too.
-        guard let files = await waiting() else { return nil }
-        return EmptyTrashAsk(plan: EmptyTrashPlan(list, refused: refused), waiting: files)
+    public let says: String
+    let upTo: String?
+    /* There is nothing to ask about. */
+    public let nothing: Bool
+
+    private init(_ says: String, upTo: String? = nil, nothing: Bool = false) { (self.says, self.upTo, self.nothing) = (says, upTo, nothing) }
+
+    /* `figures`: nil where they couldn't be read. Without them, or of a server that gives no mark, no number is said: nothing would hold the requests to it. */
+    public static func of(_ figures: StorageBreakdown?) -> TrashShown {
+        let everything = TrashShown("Everything in the Trash is deleted for good. This can’t be undone.")
+        guard let figures else { return everything }
+        if figures.trashItems == 0 || figures.trashUpTo == .nothing { return TrashShown(none, nothing: true) }
+        guard case .said(let upTo) = figures.trashUpTo else { return everything }
+        let one = figures.trashItems == 1
+        let versions = figures.removable.bytes > Int64(figures.supersededBytes) ?? 0 ? " with earlier versions" : ""
+        return TrashShown("\(one ? "1 item" : "All \(figures.trashItems) items") (\(formatSpace(Int64(figures.trashBytes) ?? 0))\(versions)) \(one ? "is" : "are") deleted. This can’t be undone.", upTo: upTo)
+    }
+}
+
+/* What Empty Trash asks about My files', read for this question. `waiting`: what waits there from links; nil where that isn't known, and then it can't be answered. */
+public struct EmptyTrashAsk: Sendable {
+    public let shown: TrashShown
+    public let waiting: Int?
+
+    @MainActor public static func of(figures: () async -> StorageBreakdown?, waiting: () async -> Int?) async -> EmptyTrashAsk {
+        let shown = TrashShown.of(await figures())
+        // After the figures: what waits in a folder that came meanwhile counts too.
+        return EmptyTrashAsk(shown: shown, waiting: shown.nothing ? 0 : await waiting())
     }
 }
 
@@ -332,34 +376,30 @@ public enum TrashWords {
         plan.others == 0 && (!plan.going.isEmpty || (place == .mine && !plan.unread.isEmpty))
     }
 
-    public static func emptyTitle(_ plan: EmptyTrashPlan, in place: TrashPlace) -> String {
-        let count = plan.going.count + (place == .mine ? plan.unread.count : 0)
-        if place == .mine, count == 0 { return "Empty the Trash?" }
+    /* A family's Trash; My files' is `TrashShown`'s. */
+    public static func emptyTitle(_ plan: EmptyTrashPlan) -> String {
+        let count = plan.going.count
         if count == 1 { return "Delete this item forever?" }
-        if place == .mine { return "Delete all \(count) items forever?" }
         return plan.stays == 0 && !plan.unopened && plan.unread.isEmpty ? "Delete all \(count) items forever?" : "Delete \(count) items forever?"
     }
 
-    /* What Delete All says: what goes and for whom, and what stays. */
-    public static func emptying(_ plan: EmptyTrashPlan, in place: TrashPlace) -> String {
-        // Asked where its list isn't on screen, before it was read.
-        if place == .mine, plan.going.isEmpty, plan.unread.isEmpty { return "Everything in the Trash is deleted for good. This can’t be undone." }
-        // My files' is emptied by the server whole, with what this phone can't list.
-        if place == .mine, !plan.unread.isEmpty {
-            let one = plan.unread.count == 1, shut = "\(items(plan.unread.count)) this phone couldn’t open"
-            let folders = plan.going.filter(\.item.isFolder)
-            var parts: [String] = []
-            if !folders.isEmpty { parts.append("Everything inside goes too.") }
-            parts.append(plan.going.isEmpty ? "\(shut) \(one ? "is" : "are") deleted for good." : "\(shut) \(one ? "goes" : "go") too.")
-            return (parts + ["This can’t be undone."]).joined(separator: " ")
-        }
-        var parts = [delete(plan.going, in: place)]
+    /* What Delete All says of a family's: what goes and for whom, and what stays. */
+    public static func emptying(_ plan: EmptyTrashPlan, in family: String) -> String {
+        var parts = [delete(plan.going, in: .family(family))]
         if plan.stays > 0 { parts.append("\(items(plan.stays)) this device can’t change \(plan.stays == 1 ? "stays" : "stay").") }
         let inside = plan.unreadInside(Set(plan.going.map(\.id))), left = plan.unread.count - inside
         if inside > 0 { parts.append("\(items(inside)) this phone couldn’t open \(inside == 1 ? "goes with its folder" : "go with their folders").") }
         if left > 0 { parts.append("\(items(left)) this phone couldn’t open \(left == 1 ? "stays" : "stay").") }
         if plan.unopened { parts.append("Trash in family folders that couldn’t be opened stays.") }
         return parts.joined(separator: " ")
+    }
+
+    /*
+     * What is said once the server has deleted what was shown of My files'. `now`: its figures, read once more; nil where they
+     * couldn't be. What came into the Trash or changed after the question is still there, and only they say whether anything is.
+     */
+    public static func emptied(now: StorageBreakdown?) -> String {
+        (now?.trashItems ?? 0) > 0 ? "Trash emptied, except for what changed meanwhile" : "Trash emptied"
     }
 
     /*

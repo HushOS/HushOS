@@ -1184,6 +1184,9 @@ extension OnFakeDrive {
         #expect(words(again, 1) != nil)
         again.remove([ref(1)])
         #expect(words(again, 1) == nil && words(RestoredMarks(session: session, folder: folder, now: now), 1) == nil)
+        // The Trash emptied. Fails if what was spared loses its mark: still there, standing elsewhere, or nobody can tell.
+        again.emptied([ref(2), ref(3), ref(4)], still: [ref(3)], standings: [ref(2): .absent, ref(3): .removed, ref(4): .removed])
+        #expect(words(again, 2) != nil && words(again, 3) != nil && words(again, 4) == nil)
         // Two thousand at most, the oldest first to go.
         for n in 10 ..< 10 + RestoredMarks.most { again.add(RestoredItem(ref: ref(n), by: nil), now: now) }
         #expect(words(again, 2) == nil && words(again, 10) != nil)

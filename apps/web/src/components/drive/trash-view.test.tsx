@@ -323,6 +323,48 @@ test('someone else’s item arriving while it asks to empty the Trash takes the 
     expect(sent).toEqual([]);
 });
 
+test('a folder that files wait for says so to who may delete it, until the Trash is read again and none do', async () => {
+    const folder = (id: string, workspaceId: string, name: string) => {
+        const at = row(id, workspaceId, name);
+        at.node.kind = 'folder';
+        return at;
+    };
+    const waiting = (workspaceId: string, trashed: string[], files: number) => ({
+        workspaceId,
+        trashed,
+        files,
+    });
+    waits.counts = async () => [
+        waiting('house', ['same'], 2),
+        // On a folder inside both, which was put in the Trash before them and is listed too.
+        waiting('house', ['inner', 'same', 'theirs'], 1),
+    ];
+    const user = await show(
+        [
+            folder('same', 'house', 'Summer'),
+            folder('same', 'photos', 'Beach'),
+            folder('inner', 'house', 'Autumn'),
+            { ...folder('theirs', 'house', 'Winter'), mayDelete: false },
+        ],
+        { refused: ({ node }) => (node.id === 'theirs' ? 'read-only' : null) },
+    );
+    await screen.findByText('Stays while 3 sent files wait');
+    const said = () =>
+        screen.queryAllByText(/^Stays while/).map((at) => at.closest('tr')!.textContent);
+    expect(said()).toEqual([
+        expect.stringMatching(/Summer.*Stays while 3 sent files wait/),
+        expect.stringMatching(/Autumn.*Stays while 1 sent file waits/),
+    ]);
+    expect(screen.getByText(/Items this device can’t change stay\.$/)).toBeVisible();
+
+    // The one inside is put back, and nothing waits in the Trash any more: as the app reads it again.
+    waits.counts = async () => [];
+    refetch.now = (at) => (at as QueryClient).invalidateQueries({ queryKey: ['trash'] });
+    await user.click(screen.getByRole('button', { name: 'Restore “Autumn”' }));
+    await vi.waitFor(() => expect(said()).toEqual([]));
+    expect(screen.getByText('Summer')).toBeInTheDocument();
+});
+
 test('files that wait for a folder are told of before it is deleted, and nothing goes until it is known', async () => {
     const summer = row('a', 'house', 'Summer');
     summer.node.kind = 'folder';
@@ -405,7 +447,8 @@ test('her own Trash, emptied in several requests, says how many went before one 
             throw new DriveApiError('More files came in.', 'files-waiting', 409, { waiting });
         return { purged: 1, remaining: 1 };
     };
-    waits.counts = async () => (requests === 4 ? waiting : []);
+    const there = waiting.map((link) => ({ ...link, workspaceId: 'mine', trashed: ['b'] }));
+    waits.counts = async () => (requests === 4 ? there : []);
     const wrapper = ({ children }: { children: ReactNode }) => (
         <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
     );

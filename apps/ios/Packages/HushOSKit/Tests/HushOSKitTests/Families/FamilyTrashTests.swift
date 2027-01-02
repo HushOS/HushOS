@@ -292,7 +292,7 @@ extension OnFakeDrive {
             leave.given = true
             await #expect(throws: FamilyWriteError.notOpen) { _ = try await vault.restore(tax.item, parentTrashed: true, top: rootId, from: place, allowed: allowed) }
             leave.given = true
-            await #expect(throws: FamilyWriteError.notOpen) { _ = try await vault.emptyTrash(allowed: allowed) }
+            await #expect(throws: FamilyWriteError.notOpen) { _ = try await vault.emptyTrash(.of(nil), allowed: allowed) }
             // Versions go for good too: one, all of a file's, and every file's.
             let photo = b.family.photo.ref, item = try #require(rows.first { $0.item.id == photo.nodeId }?.item)
             let older = FamilyWriteTests.listed(try #require(b.family.photo.currentVersion))

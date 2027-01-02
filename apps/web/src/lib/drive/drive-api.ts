@@ -5,9 +5,11 @@ import {
     type DriveApi,
     type LinkApi,
     type ReportApi,
+    type SignatureHalves,
 } from '@hushos/drive/api';
 import { givenShares, receivedShares } from '@hushos/drive/people';
 import { LINK_TOKEN_HEADER } from '@hushos/drive/protocol';
+import { signing, type OwnSignatures } from '@hushos/drive/signed-writes';
 import { createWriteGate } from '@hushos/drive/write-gate';
 import { anonymousApiClient, apiClient } from '@/lib/platform/api-client';
 import { OFFLINE_WORDS } from '@/lib/platform/network';
@@ -130,14 +132,21 @@ async function unwrapDrive<
     return data as NonNullable<R['data']>;
 }
 
+/* A request without any has no such field: it is byte for byte the one it was before there were halves. */
+const withHalves = (halves?: SignatureHalves) => (halves ? { halves } : {});
+
 /* Every Drive request this browser sends, as sent: reached only through `driveApi`, below. */
 const serverApi: DriveApi = {
     capabilities: () => unwrapDrive(api().capabilities.get()),
     workspace: () => unwrapDrive(api().workspace.get()),
     allocateEpochs: (workspaceId, count) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).epochs.post({ count })),
-    createRoot: (workspaceId, input) =>
-        unwrapDrive(api().workspaces({ id: workspaceId }).root.post(input)),
+    createRoot: (workspaceId, input, halves) =>
+        unwrapDrive(
+            api()
+                .workspaces({ id: workspaceId })
+                .root.post({ ...input, ...withHalves(halves) }),
+        ),
     children: (workspaceId, parentId, after, token = viaLink(workspaceId)) => {
         if (token) return linkApi.children(token, parentId, after);
         const reportId = viaReport(workspaceId);
@@ -148,13 +157,13 @@ const serverApi: DriveApi = {
                 .children.get({ query: after ? { workspaceId, after } : { workspaceId } }),
         );
     },
-    createFolders: (workspaceId, folders) =>
-        unwrapDrive(api().folders.post({ workspaceId, folders })),
-    rename: (workspaceId, nodeId, input) =>
+    createFolders: (workspaceId, folders, halves) =>
+        unwrapDrive(api().folders.post({ workspaceId, folders, ...withHalves(halves) })),
+    rename: (workspaceId, nodeId, input, halves) =>
         unwrapDrive(
             api()
                 .nodes({ id: nodeId })
-                .metadata.post({ workspaceId, ...input }),
+                .metadata.post({ workspaceId, ...input, ...withHalves(halves) }),
         ),
     move: (workspaceId, nodeId, input) =>
         unwrapDrive(
@@ -186,7 +195,8 @@ const serverApi: DriveApi = {
                 .workspaces({ id: workspaceId })
                 ['purge-batch'].post({ frozen: [frozen], waiting }),
         ),
-    beginUpload: (workspaceId, input) => unwrapDrive(api().uploads.post({ workspaceId, ...input })),
+    beginUpload: (workspaceId, input, halves) =>
+        unwrapDrive(api().uploads.post({ workspaceId, ...input, ...withHalves(halves) })),
     uploadState: (workspaceId, uploadId) =>
         unwrapDrive(api().uploads({ id: uploadId }).get({ query: { workspaceId } })),
     uploadPartUrls: (workspaceId, uploadId, from, count) =>
@@ -195,10 +205,18 @@ const serverApi: DriveApi = {
                 .uploads({ id: uploadId })
                 .parts.get({ query: count ? { workspaceId, from, count } : { workspaceId, from } }),
         ),
-    completeUpload: (workspaceId, uploadId, parts, name) =>
-        unwrapDrive(api().uploads({ id: uploadId }).complete.post({ workspaceId, parts, name })),
-    attachUpload: (workspaceId, uploadId, attach) =>
-        unwrapDrive(api().uploads({ id: uploadId }).attach.post({ workspaceId, attach })),
+    completeUpload: (workspaceId, uploadId, parts, name, halves) =>
+        unwrapDrive(
+            api()
+                .uploads({ id: uploadId })
+                .complete.post({ workspaceId, parts, name, ...withHalves(halves) }),
+        ),
+    attachUpload: (workspaceId, uploadId, attach, halves) =>
+        unwrapDrive(
+            api()
+                .uploads({ id: uploadId })
+                .attach.post({ workspaceId, attach, ...withHalves(halves) }),
+        ),
     abortUpload: (workspaceId, uploadId) =>
         unwrapDrive(api().uploads({ id: uploadId }).abort.post({ workspaceId })),
     beginUploads: (workspaceId, input) =>
@@ -266,11 +284,11 @@ const serverApi: DriveApi = {
         unwrapDrive(api().workspaces({ id: workspaceId })['version-time'].put({ keep })),
     emptyTrash: (workspaceId, counted) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).trash.empty.post(counted)),
-    copy: (workspaceId, sourceNodeId, input) =>
+    copy: (workspaceId, sourceNodeId, input, halves) =>
         unwrapDrive(
             api()
                 .nodes({ id: sourceNodeId })
-                .copy.post({ workspaceId, ...input }),
+                .copy.post({ workspaceId, ...input, ...withHalves(halves) }),
         ),
     versions: (workspaceId, nodeId) =>
         unwrapDrive(api().nodes({ id: nodeId }).versions.get({ query: { workspaceId } })),
@@ -295,8 +313,12 @@ const serverApi: DriveApi = {
                 .history.beneath({ currentId })
                 .delete({ workspaceId, ...seen }),
         ),
-    restoreVersions: (workspaceId, files) =>
-        unwrapDrive(api().workspaces({ id: workspaceId }).versions.restore.post({ files })),
+    restoreVersions: (workspaceId, files, halves) =>
+        unwrapDrive(
+            api()
+                .workspaces({ id: workspaceId })
+                .versions.restore.post({ files, ...withHalves(halves) }),
+        ),
     removeUnsharedCopy: (workspaceId, nodeId, versionId, created) =>
         unwrapDrive(
             api()
@@ -392,8 +414,14 @@ const serverApi: DriveApi = {
                 query: trash ? { trash: trash.workspaceId, upTo: trash.upTo } : {},
             }),
         ),
-    takeIn: (workspaceId, files) =>
-        unwrapDrive(api()['add-links'].waiting['take-in'].post({ workspaceId, files })),
+    takeIn: (workspaceId, files, halves) =>
+        unwrapDrive(
+            api()['add-links'].waiting['take-in'].post({
+                workspaceId,
+                files,
+                ...withHalves(halves),
+            }),
+        ),
     deleteWaiting: (workspaceId, linkId, id) =>
         unwrapDrive(
             api()['add-links']({ id: linkId }).waiting({ fileId: id }).delete({ workspaceId }),
@@ -488,7 +516,15 @@ const serverApi: DriveApi = {
  * workspace whose rows it drew from the device until its feed is at the server's head.
  */
 export const writeGate = createWriteGate();
-export const driveApi: DriveApi = writeGate.wrap(serverApi);
+/* Who signs here (lib/drive/drive.ts): the worker with this account's identity open. */
+let ownSignatures: OwnSignatures | null = null;
+export function signWith(own: OwnSignatures) {
+    ownSignatures = own;
+}
+export const driveApi: DriveApi = writeGate.wrap(
+    serverApi,
+    signing(() => ownSignatures),
+);
 
 /* A link's visitor routes take no session, and are sent none; the token goes in a header, never the path. */
 export const visitorCapabilities = () => unwrapDrive(anonymousApiClient().drive.capabilities.get());
