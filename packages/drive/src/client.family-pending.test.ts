@@ -1427,12 +1427,18 @@ describe('a share and an end that cross', () => {
     });
 });
 
-test('what is owed is settled where this browser had no room to keep how far it goes', async () => {
+test('no list is written until this browser has kept how far an open end goes', async () => {
     const a = await recordOf('viewer');
     const h = harness([a.entry]);
     await h.client.open(USER);
-    h.owes([{ nodeId: N1, grantee: GRANTEE }]);
+    const pair = { nodeId: N1, grantee: GRANTEE };
+    h.owes([pair]);
     h.fillStorage();
+    expect(await h.client.retryFamilyRemovals(WS)).toBe(1);
+    expect(h.asked.filter((at) => at.startsWith('write'))).toEqual([]);
+    expect(h.stored()).toEqual([a.digest]);
+    expect(h.pending()).toEqual([pair]);
+    h.fillStorage(false);
     expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
     expect(h.stored()).toEqual([]);
 });

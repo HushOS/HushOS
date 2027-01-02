@@ -823,6 +823,8 @@ export const FAMILY_SHARES_DOCUMENT = 'family-shares';
 /* A list is repaired, read again, or edited once more for what the server no longer serves (`compared`), this often. */
 const LIST_TRIES = 3;
 const LIST_CHANGING = 'This is changing somewhere else. Try again.';
+/* What is owed a list couldn't be kept first: nothing is sent, and it stays owed. */
+const NOT_KEPT = 'This browser has no room left. Free some space, then try again.';
 /* A list refused against this device's mark as one a manager's device repairs (@hushos/crypto family-shares.ts). */
 const repairable = (error: unknown) =>
     error instanceof Error && REPAIRABLE_LISTS.has(error.message);
@@ -6692,7 +6694,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // shared its record again, since then has the say.
             const owed = stillOwed(ws, current.owed).filter((at) => !isLook(at));
             const ends = eachOnce([...closing(owed), ...change.ends]);
-            const { given } = turn(ws, owed, (at) => closing([at]));
+            const { given, kept } = turn(ws, owed, (at) => closing([at]));
+            // Not kept, an end would be closed again at a later list, and take off what is listed by then.
+            if (!kept && owed.some((at) => at.addedAt === undefined)) throw new Error(NOT_KEPT);
             const off = new Set(endedEntries(ends, current.entries).map((at) => at.digest));
             let entries = current.entries.filter(
                 (at) => at.digest !== add?.digest && !off.has(at.digest),
