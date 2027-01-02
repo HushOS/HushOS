@@ -104,12 +104,12 @@ struct NodeRow: View {
     /*
      * One line when it fits. When it doesn't (large text, a long access sentence), who can
      * open it keeps the first line and the kept mark, date and size wrap onto the next,
-     * rather than being cut off.
+     * rather than being cut off. A note of two lines keeps both.
      */
     @ViewBuilder private var subtitleView: some View {
         let (lead, rest) = subtitleParts
         ViewThatFits(in: .horizontal) {
-            Self.join([lead, rest].compactMap { $0 }).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+            if note?.contains("\n") != true { Self.join([lead, rest].compactMap { $0 }).lineLimit(1).fixedSize(horizontal: true, vertical: false) }
             VStack(alignment: .leading, spacing: 1) {
                 if let lead { lead.fixedSize(horizontal: false, vertical: true) }
                 if let rest { rest.fixedSize(horizontal: false, vertical: true) }

@@ -23,7 +23,7 @@ const refused = { refused: true };
 test.each(rings)('ring: $name', async ({ expected, ...input }) => {
     const made = ringCase(input);
     if (JSON.stringify(expected) === JSON.stringify(refused))
-        return expect(made).rejects.toThrow(/^Invalid |^This file was stored in a way /);
+        return expect(made).rejects.toThrow(/^Invalid |^Update HushOS /);
     expect(await made).toEqual(expected);
 });
 

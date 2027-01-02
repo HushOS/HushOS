@@ -57,6 +57,8 @@ export const downloads = createDownloadManager({
     openSinkEarly: serviceWorkerUnavailable,
     listFolder: (folderId) => clientOfNode(folderId).listFolder(folderId),
     ensureOpen,
+    // Loaded where a file turns out not to be what was saved, and never otherwise.
+    savedBy: async (node) => (await import('@/lib/trust/saved-by')).savedBy(node),
     versionNow: (node, listings) => clientFor(node.workspaceId).versionNow(node, listings),
     current: (node) => (maybeBeforeSave(node) ? fileNow(node) : node),
     zip,

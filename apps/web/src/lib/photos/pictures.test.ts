@@ -45,7 +45,8 @@ function set({ kept = [] as string[], broken = [] as string[] } = {}) {
             if (paused.on) await new Promise<void>((go) => waiting.push(go));
             return { urls: versionIds.map((versionId) => ({ versionId, url: `u:${versionId}` })) };
         },
-        open: async ({ version, url, keep }) => {
+        open: async ({ version, keep, ...address }) => {
+            const url = 'url' in address ? address.url : null;
             if (typeof url !== 'string' && broken.includes(version.id)) throw new Error('Damaged.');
             calls.opened.push(`${version.id} ${typeof url === 'string' ? 'server' : 'here'}`);
             return {
@@ -71,6 +72,23 @@ function set({ kept = [] as string[], broken = [] as string[] } = {}) {
         later: (ms: number) => void (clock += ms),
     };
 }
+
+test('a picture of a file in pieces is read in its piece', async () => {
+    const pieces = [{ url: 'p', from: '0', bytes: '9' }];
+    const open = vi.fn(async () => ({ plaintext: new Uint8Array(1) }));
+    const urls = async (_: string, ids: string[]) => ({
+        urls: ids.map((versionId) => ({ versionId, pieces })),
+    });
+    const store = {
+        read: async () => new Map(),
+        writing: async () => async () => {},
+        forget: async () => {},
+    };
+    const some = createPictures({ source: { urls, open }, store: store as never });
+    some.want(nodes(0, 1));
+    await expect.poll(() => some.get('v0')).not.toBeNull();
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ pieces, keep: true }));
+});
 
 describe('the pictures of what is on screen', () => {
     test('a fast scroll drops what it passed: only what is asked for already and the last screen come', async () => {
