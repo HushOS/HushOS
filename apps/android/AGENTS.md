@@ -1056,6 +1056,15 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
     - So leaving the family can't delete the copy, and a completion of the failed one that landed after all can't pass for it. The file may be in two places then.
 - A row rebuilt from a failed WorkManager job (`FailedTransfer.fromWork`) keeps its family, folder workspace and ledger key.
 
+### Waiting for room
+
+The server answers an upload's begin, or a copy, with a 503 that carries `retryInSeconds` while it clears earlier versions out of a full drive (`data/transfers/MakingRoom.kt`; `cases.json`, `makingRoom`). It undid that ask whole and noted only its size.
+
+- **Queued uploads and saves from other apps** (`TransferQueue.waitingForRoom`): five minutes a run, then the other jobs' turn, with no end and no try counted. `SaveRecord.roomAt` keeps when it may ask again, so a later run, or a new process, holds to it. One further off than 15 minutes is a clock that was set back, and is ignored.
+- **Between two runs** (`TransferQueue.pace`): WorkManager multiplies a job's pause by its runs, so it is given the part that comes to the pause wanted. 10 seconds or what the server named while the app is on screen; longer each time, an hour at most, while it is closed. `askForRoom` (app opened, unlocked) begins the next run at once. After any other failure the ordinary pause is set again: without that the short one would stay.
+- **A pasted copy** (`Vault.copy(room = …)`, `RoomWait`) waits outside the write, so nothing else is held up. After each pause the target folder, the item, this person's right and whom they trust are looked up again. A file that left its folder is left out and said; one with a newer version ends the copy as `stale`, as on the web. Cancel, lock, sign-out and the model's end stop it within a second. What was copied stays.
+- **Key numbers** (`UnusedNumbers`): in a family's folder a refused ask's number is used again, only while the folder is still at the key it was drawn for.
+
 ### Testing uploads
 
 - `UploadWorker` runs whole in `UploadWorkerTest` (androidx.work:work-testing).
