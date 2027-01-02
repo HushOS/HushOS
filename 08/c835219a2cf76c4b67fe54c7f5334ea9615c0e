@@ -1,0 +1,41 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/TextEditing.swift
+  s_4677cab5ae2f49::t_8e861db3153a8e 540-543,551-553
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_8ce2f148309260 1715,1717-1719,1722,1724
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Compress.swift
+  s_4677cab5ae2f49::t_36aa085be2316b 97,125-133,314-315,318
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/ActEvidence.swift
+  s_4677cab5ae2f49::t_65b91e6c49dd76 1-172
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Integrity.swift
+  s_4677cab5ae2f49::t_bcda1ffe1c387b 291-300,304
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/LookedAt.swift
+  s_4677cab5ae2f49::t_7bd0231d5ddaad 196-203
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/SignatureEvidence.swift
+  s_4677cab5ae2f49::t_7d0bd80fc2771c 54-55,121-125
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Families.swift
+  s_4677cab5ae2f49::t_744c6691f58c66 66-67,69,570,690-691,695-696
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Kept.swift
+  s_4677cab5ae2f49::t_ea693463508425 708-709
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Looks.swift
+  s_4677cab5ae2f49::t_ce9fdb2bb07147 144-145,149
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Rotation.swift
+  s_4677cab5ae2f49::t_7aa5b5260a0c1f 54-62,792-793,906,925
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_ed33249f7cee66 116,120-123,235,380,419-420,454,558-559,573,591-592,1131-1135,1322,1953,2236-2237,2240,2252
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "08c835219a2cf76c4b67fe54c7f5334ea9615c0e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
