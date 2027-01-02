@@ -50,7 +50,12 @@ import {
 } from '@/lib/drive/drive';
 import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import { useTrashQuestion } from '@/lib/drive/trash-question';
-import { NO_LOSS, useWaitingLoss, type WaitingLoss } from '@/lib/drive/waiting-loss';
+import {
+    NO_LOSS,
+    useWaitingInTrash,
+    useWaitingLoss,
+    type WaitingLoss,
+} from '@/lib/drive/waiting-loss';
 import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { useOpenNode } from '@/lib/drive/open-node';
 import { cue } from '@/lib/platform/sounds';
@@ -63,6 +68,7 @@ import {
     restoreRequests,
     othersStay,
     staysLine,
+    waitsLine,
     trashKey,
     type TrashListing,
     type TrashPlace,
@@ -255,7 +261,8 @@ export function TrashView({
     const mayChange = (item: TrashItem) => place.refused(item) === null;
     // What Empty Trash deletes and what stays, from the same reading as the list and the line under it.
     const plan = emptyPlan(rows, place.refused, trash.data?.unopened);
-    const stays = staysLine(plan);
+    const waitingIn = useWaitingInTrash(rows);
+    const stays = staysLine(plan, waitingIn.may);
     // Not with others' items there: it could empty only some of it.
     const emptiable = plan.going.length > 0 && plan.others === 0;
     // Only what may be acted on is selected, so Select all and the keys skip the rest. All of it can be
@@ -680,6 +687,7 @@ export function TrashView({
                                 );
                             const rowBusy = active?.key === key ? active.verb : null;
                             const rowFailed = failedKeys.has(key);
+                            const filesWaiting = waitingIn.files.get(key);
                             const mark = (
                                 <FileMark node={item.node} size={mobile ? 'row' : 'list'} />
                             );
@@ -706,12 +714,21 @@ export function TrashView({
                                         )}
                                     >
                                         <td className="min-w-0 p-0">
-                                            <span className="grid min-w-0 grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-3 pl-5 sm:pl-8 md:grid-cols-[2.5rem_minmax(0,1fr)] md:gap-x-4">
+                                            <span
+                                                className={cn(
+                                                    'grid min-w-0 grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-3 pl-5 sm:pl-8 md:grid-cols-[2.5rem_minmax(0,1fr)] md:gap-x-4',
+                                                    // A third line makes the row taller than its least height.
+                                                    filesWaiting && 'py-1.5',
+                                                )}
+                                            >
                                                 <span
                                                     className={cn(
-                                                        'row-span-2',
-                                                        // Two lines while Was in sits under the name.
-                                                        !rowFailed && TRASH_COLUMN.whereSpan,
+                                                        filesWaiting ? 'row-span-3' : 'row-span-2',
+                                                        // A line less where Was in has a column of its own.
+                                                        !rowFailed &&
+                                                            (filesWaiting
+                                                                ? TRASH_COLUMN.whereSpanWaiting
+                                                                : TRASH_COLUMN.whereSpan),
                                                     )}
                                                 >
                                                     {changeable ? (
@@ -748,6 +765,11 @@ export function TrashView({
                                                         Was in {whereFolder}
                                                         {item.parentTrashed &&
                                                             ', also in the Trash'}
+                                                    </span>
+                                                )}
+                                                {!!filesWaiting && (
+                                                    <span className="col-start-2 text-[13px] text-muted-foreground">
+                                                        {waitsLine(filesWaiting)}
                                                     </span>
                                                 )}
                                             </span>
@@ -989,6 +1011,7 @@ const TRASH_COLUMN = {
     where: 'hidden @min-[66rem]/list:table-cell',
     whereLine: '@min-[66rem]/list:hidden',
     whereSpan: '@min-[66rem]/list:row-span-1',
+    whereSpanWaiting: '@min-[66rem]/list:row-span-2',
     trashed: 'hidden @min-[37rem]/list:table-cell',
     size: 'hidden @min-[51rem]/list:table-cell',
     actionsWide: '@min-[45rem]/list:w-64',
