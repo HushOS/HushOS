@@ -1212,6 +1212,19 @@ extension OnFakeDrive {
         #expect(await vault.catalogueTrash()?.isEmpty == true)
     }
 
+    /*
+     * A page from something between the app and the server answers a batch. Fails if that is taken for HushOS's no, after which every row
+     * is taken to be there still; or if HushOS's own no isn't.
+     */
+    @Test @MainActor func aPageInBetweenIsNoAnswerToAnEmptying() async throws {
+        let feed = try FeedServer(), vault = try await vault(feed, at: Self.newMirror())
+        for (status, body, touched) in [(403, ["error": "blocked"], true), (404, ["message": "Not found"], true), (409, ["code": "frozen", "message": "Not now."], false)] as [(Int, [String: String], Bool)] {
+            feed.drive.intercept = { method, parts, _ in method == "POST" && parts.suffix(2) == ["trash", "empty"] ? (status, body) : nil }
+            let run = await TrashRuns.drain { try await vault.emptyTrash(.of(nil), allowed: { true }) }
+            #expect(!run.empty && run.why != nil && run.touched == touched, "\(status)")
+        }
+    }
+
     /* Another device emptied the Trash, which only the figures said so far. Fails if what went is listed again from the catalogue. */
     @Test func aTrashFoundEmptyIsReadFromTheServer() async throws {
         let feed = try FeedServer()

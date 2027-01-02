@@ -395,11 +395,11 @@ public enum TrashWords {
     }
 
     /*
-     * What is said once the server has deleted what was `shown` of My files'. `now`: its figures, read once more; nil where they
+     * What is said once the server has deleted what was shown of My files'. `now`: its figures, read once more; nil where they
      * couldn't be. What came into the Trash or changed after the question is still there, and only they say whether anything is.
      */
-    public static func emptied(_ shown: TrashShown, now: StorageBreakdown?) -> String {
-        shown.upTo != nil && (now?.trashItems ?? 0) > 0 ? "Trash emptied, except for what changed meanwhile" : "Trash emptied"
+    public static func emptied(now: StorageBreakdown?) -> String {
+        (now?.trashItems ?? 0) > 0 ? "Trash emptied, except for what changed meanwhile" : "Trash emptied"
     }
 
     /*

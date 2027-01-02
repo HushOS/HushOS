@@ -458,7 +458,7 @@ struct StorageFullSheet: View {
     /* What each question is about, as it was pressed: what goes is held to that. */
     @State private var emptying = DeletionAsk<EmptyTrashAsk>()
     @State private var removing: EarlierVersions.Asked?
-    /* Something pressed here didn't free all of it, or nobody can tell. */
+    /* Something pressed here didn't free all of it, nobody can tell, or it was freed elsewhere. */
     @State private var unsettled = false
 
     private var waiting: [TransferRowModel] { rows.filter(\.noRoom) }
@@ -571,8 +571,12 @@ struct StorageFullSheet: View {
             busy = nil
             guard session == store.sessionKey else { return }
             loss = asked?.waiting.map { .known($0) } ?? .failed
-            if asked?.shown.nothing == true { breakdown = (try? await store.vault.storageBreakdown()) ?? breakdown }
-            else if let asked, asked.waiting != nil { emptying.counted(asked, token) }
+            if asked?.shown.nothing == true {
+                // Emptied elsewhere, so there may be room by now: Try again is offered beside what could still be removed.
+                unsettled = true
+                breakdown = (try? await store.vault.storageBreakdown()) ?? breakdown
+                allowance = (try? await Auth.storage()) ?? allowance
+            } else if let asked, asked.waiting != nil { emptying.counted(asked, token) }
         }
     }
 

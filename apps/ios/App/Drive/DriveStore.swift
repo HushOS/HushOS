@@ -3841,17 +3841,18 @@ final class DriveStore {
         let drained = await TrashRuns.drain { try await inSession(run.session) { try await $0.emptyTrash(shown, allowed: here) } }
         if let why = drained.why { report(why) }
         guard stands(run) else { return false }
+        let marked = trash.map(\.item.ref).filter(restoredMarks.has)
         // Before anything is read again, and if that fails: what went is off the screen, and no list asked for before now shows over it.
-        if drained.empty {
-            restoredMarks.remove(Set(trash.map(\.item.ref)))
-            trashes[place, default: TrashState()].read.emptied(of: shown)
-        } else if drained.touched { trashes[place, default: TrashState()].read.emptiedInPart() }
+        if drained.empty { trashes[place, default: TrashState()].read.emptied(of: shown) } else if drained.touched { trashes[place, default: TrashState()].read.emptiedInPart() }
         if drained.touched || drained.empty { closeTrashReads() }
         await settleTrash(run)
+        if !marked.isEmpty, stands(run), trashes[place]?.loaded == true, let standings = try? await inSession(run.session, { await $0.standings(of: marked) }), stands(run) {
+            restoredMarks.emptied(marked, still: Set(trash.map(\.item.ref)), standings: standings)
+        }
         let now = drained.empty ? await trashFigures(run.session) : nil
         guard stands(run) else { return false }
         // Done, or what is left and why; offline, the offline line already says why.
-        if drained.empty { notify(TrashWords.emptied(shown, now: now) + also) } else if !offline { notify("Some items are still in the Trash. Try again.") }
+        if drained.empty { notify(TrashWords.emptied(now: now) + also) } else if !offline { notify("Some items are still in the Trash. Try again.") }
         return drained.empty
     }
 

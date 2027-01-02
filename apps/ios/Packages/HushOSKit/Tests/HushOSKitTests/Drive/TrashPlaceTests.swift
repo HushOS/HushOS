@@ -286,9 +286,9 @@ import Testing
         #expect(!trash.loaded && trash.rows.isEmpty && trash.stale)
         trash.show(TrashList(rows: [beach]))
         #expect(trash.loaded && trash.rows.map(\.id) == ["beach"] && !trash.stale)
-        // Fails if what stayed isn't told of, or is where nobody knows or nothing did.
-        #expect(TrashWords.emptied(shown, now: try figures(1, upTo: #""4712""#)) == "Trash emptied, except for what changed meanwhile")
-        for now in [nil, try figures(0, upTo: "null")] { #expect(TrashWords.emptied(shown, now: now) == "Trash emptied") }
+        // Fails if what stayed isn't told of, by a server that gives no mark too, or is where nobody knows or nothing did.
+        for mark in [#""4712""#, nil] { #expect(TrashWords.emptied(now: try figures(1, upTo: mark)) == "Trash emptied, except for what changed meanwhile") }
+        for now in [nil, try figures(0, upTo: "null")] { #expect(TrashWords.emptied(now: now) == "Trash emptied") }
     }
 
     /*
