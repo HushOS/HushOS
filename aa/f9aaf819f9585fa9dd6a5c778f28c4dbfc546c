@@ -1,0 +1,33 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyRemoval.kt
+  s_4677cab5ae2f49::t_fceefa23bd44c4 4,50,68-69,82,165,187,254-257
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/LinksSeen.kt
+  s_4677cab5ae2f49::t_e442b2bcacfef7 1-43
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_141c3102c017d4 709
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_4677cab5ae2f49::t_3b70483f781be3 4,623,1261-1262
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_d5096fbbf7f7c3 779
+apps/android/app/src/test/kotlin/com/hushos/app/data/FamilyFixture.kt
+  s_4677cab5ae2f49::t_7be5f6af8f1585 248-250,256-258
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyRemovalTest.kt
+  s_4677cab5ae2f49::t_d2a5c8d70adf7a 5,252-284,2659-2660,2669-2670
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_e7e322720cae88 494,497
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "aaf9aaf819f9585fa9dd6a5c778f28c4dbfc546c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
