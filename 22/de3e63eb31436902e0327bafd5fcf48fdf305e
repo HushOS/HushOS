@@ -1,0 +1,14 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/LookedAt.swift
+  h_f7ba60a6997566 165-168
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "22de3e63eb31436902e0327bafd5fcf48fdf305e",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
