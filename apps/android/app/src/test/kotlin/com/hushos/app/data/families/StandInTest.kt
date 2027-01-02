@@ -98,11 +98,13 @@ class StandInTest {
     /* Offered only where the server says so: an older one leaves it out. */
     @Test
     fun offeredWhereTheServerSaysSo() {
-        assertFalse(phone.sync.standInsOffered())
+        var says = JSONObject().put("addLinks", true)
         val served = server.extraRoutes
         server.extraRoutes = { method, parts, query, body ->
-            if (parts == listOf("drive", "capabilities")) 200 to JSONObject().put("identityV3", true) else served?.invoke(method, parts, query, body)
+            if (parts == listOf("drive", "capabilities")) 200 to says else served?.invoke(method, parts, query, body)
         }
+        assertFalse(phone.sync.standInsOffered())
+        says = JSONObject().put("identityV3", true)
         assertTrue(phone.sync.standInsOffered())
     }
 }

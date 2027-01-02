@@ -106,6 +106,8 @@ class StandInMenuTest {
         stop()
         settle()
         assertEquals("Grace is no longer the stand-in", host.said.last())
+        // The page is drawn anew after it is said: waited for here.
+        runBlocking { model.refreshFamilies(force = true) }
         assertNull(view.standIn)
     }
 
