@@ -422,6 +422,7 @@ describe('the Trash', () => {
             );
         expect(await counted()).toHaveLength(3);
         const told = await counted(trashUpTo!);
+        expect(told).toEqual([{ linkId: link.id, files: 1, until: expect.any(String) }]);
         expect(await empties(told)).toEqual({ status: 'ok', purged: 1, remaining: 0 });
         expect(await sentRows()).toHaveLength(2);
     });

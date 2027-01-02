@@ -8,25 +8,34 @@ import type { WaitingLoss } from '@/lib/drive/waiting-loss';
  * of which can be deleted on its own.
  */
 export function WaitingLossLine({ loss, families }: { loss: WaitingLoss; families?: boolean }) {
+    const { since = false, gone = 0 } = loss.again ?? {};
+    // Whatever is known of the rest: that much can't be undone.
+    const went = gone > 0 && `${gone} ${gone === 1 ? 'item is' : 'items are'} already deleted.`;
     if (loss.state === 'failed')
         return (
             <p role="alert" className="text-sm" data-waiting-loss="failed">
                 Couldn’t check for files sent through links.{' '}
-                <Button variant="link" className="h-auto p-0" onClick={loss.again}>
+                <Button variant="link" className="h-auto p-0" onClick={loss.retry}>
                     Try again
                 </Button>
+                {went && <br />}
+                {went}
             </p>
         );
     if (loss.state === 'many')
         return (
             <p role="alert" className="text-sm" data-waiting-loss="many">
                 Files sent through more than {MAX_WAITING_LINKS} links aren’t added yet. Delete{' '}
-                {families ? 'the family’s folders' : 'them'} one by one first.
+                {families ? 'the family’s folders' : 'them'} one by one first. {went}
             </p>
         );
-    if (loss.state !== 'known' || !loss.files) return null;
+    if (loss.state !== 'known' || !loss.files)
+        return went ? (
+            <p role="alert" className="text-sm">
+                {went}
+            </p>
+        ) : null;
     const one = loss.files === 1;
-    const { since = false, gone = 0 } = loss.again ?? {};
     return (
         <p
             role={loss.again ? 'alert' : undefined}
@@ -34,9 +43,9 @@ export function WaitingLossLine({ loss, families }: { loss: WaitingLoss; familie
             data-waiting-loss={loss.files}
         >
             {`${loss.files} ${one ? 'file' : 'files'} sent through links ${one ? 'isn’t' : 'aren’t'} added yet and ${one ? 'is' : 'are'} deleted too.`}
-            {(since || gone > 0) && <br />}
+            {(since || went) && <br />}
             {since && 'More files came in. '}
-            {gone > 0 && `${gone} ${gone === 1 ? 'item is' : 'items are'} already deleted.`}
+            {went}
         </p>
     );
 }

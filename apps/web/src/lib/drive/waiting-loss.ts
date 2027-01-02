@@ -1,4 +1,4 @@
-import { waitingNow, type WaitingTold } from '@hushos/drive/api';
+import { DriveApiError, waitingNow, type WaitingTold } from '@hushos/drive/api';
 import type { DriveClient } from '@hushos/drive/client';
 import { MAX_WAITING_LINKS } from '@hushos/drive/protocol';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
@@ -15,9 +15,9 @@ import { GroupApiError, groupsApi } from '@/lib/groups/api';
  * asked again with the number there is.
  */
 export type WaitingCount = Awaited<ReturnType<DriveClient['waitingCounts']>>[number];
-export type WaitingLoss =
+export type WaitingLoss = (
     | { state: 'asking' }
-    | { state: 'failed'; again: () => void }
+    | { state: 'failed'; retry: () => void }
     /* From more links than one delete can name (MAX_WAITING_LINKS). */
     | { state: 'many' }
     | {
@@ -25,9 +25,11 @@ export type WaitingLoss =
           files: number;
           /* The same link by link, as every request of the delete sends it. */
           told: WaitingTold[];
-          /* Asked again: `since`, after a number was said that is no longer right; `gone`, how many items went by then. */
-          again?: { since: boolean; gone: number };
-      };
+      }
+) & {
+    /* Asked again: `since`, after a number was said that is no longer right; `gone`, how many items went by then. */
+    again?: { since: boolean; gone: number };
+};
 export const NO_LOSS: WaitingLoss = { state: 'known', files: 0, told: [] };
 
 const waitingAnywhere = () => driveClient.waitingCounts();
@@ -77,8 +79,11 @@ type Question = {
     now?: Refusal;
     next?: Refusal;
 };
-/* `since`: whether a number had been said; `gone`: how many items went before it. */
-type Refusal = { told: WaitingTold[]; since: boolean; gone: number };
+/* `since`: whether a number had been said; `gone`: how many items went before it; `upTo`: what the delete went by. */
+type Refusal = { told: WaitingTold[]; since: boolean; gone: number; upTo?: string };
+
+/* Links switched off: the server no longer says what waits, but refuses a delete that would take it. */
+const notOffered = (error: unknown) => error instanceof DriveApiError && error.status === 404;
 
 /* What is in the Trash and how much room everything takes: read again before the question is asked again. */
 const readAgain = (queryClient: QueryClient) =>
@@ -98,14 +103,18 @@ const readAgain = (queryClient: QueryClient) =>
  *
  * `reading`: where what goes depends on a reading of its own (useTrashQuestion). What waits is asked of the server
  * once that one is there, and anew for the next one, also after a refusal: what the server said then was of the
- * reading before.
+ * reading before. Where it can't be asked, that is all there is, and holds with the `upTo` it was refused with (`by`).
  */
 export function useWaitingLoss(
     open: boolean,
     goes: (link: WaitingCount) => boolean = () => true,
     ask: (queryClient: QueryClient) => Promise<WaitingCount[]> = waitingAnywhere,
-    reading?: { id: number; ready: boolean },
-): { loss: WaitingLoss; refused: (error: unknown, gone?: number) => Promise<boolean> } {
+    reading?: { id: number; ready: boolean; upTo: string | undefined },
+): {
+    loss: WaitingLoss;
+    refused: (error: unknown, gone?: number) => Promise<boolean>;
+    by?: { upTo?: string };
+} {
     const queryClient = useQueryClient();
     const { data: can } = useQuery(capabilitiesQueryOptions);
     const page = useId();
@@ -117,21 +126,24 @@ export function useWaitingLoss(
                 : { ...asked, open },
         );
     const { now } = asked;
-    // A refusal says there are some, whatever was known of the server.
-    const none = can !== undefined && !can.addLinks && !now;
-    const answered = reading ? undefined : now?.told;
+    const none = can !== undefined && !can.addLinks;
     const waiting = useQuery({
-        queryKey: [...driveKeys.all, 'waiting', page, asked.count, reading?.id],
+        queryKey: [...driveKeys.all, 'waiting', page, asked.count, reading?.id, reading?.upTo],
         queryFn: async () => {
             const { addLinks } = await queryClient.fetchQuery(capabilitiesQueryOptions);
-            return addLinks || now ? ask(queryClient) : [];
+            if (!addLinks) return null;
+            return ask(queryClient).catch((error: unknown) => {
+                if (notOffered(error)) return null;
+                throw error;
+            });
         },
-        enabled: open && asked.open && !none && !answered && (!reading || reading.ready),
+        enabled: open && asked.open && !none && (reading ? reading.ready : !now),
         staleTime: Infinity,
         gcTime: 0,
         retry: 1,
     });
-    const again = now && { since: now.since, gone: now.gone };
+    const off = none || waiting.data === null;
+    const by = now && (!reading || off) ? now : undefined;
     const known = (told: WaitingTold[]): WaitingLoss =>
         told.length > MAX_WAITING_LINKS
             ? { state: 'many' }
@@ -139,30 +151,34 @@ export function useWaitingLoss(
                   state: 'known',
                   files: told.reduce((sum, { files }) => sum + files, 0),
                   told,
-                  again,
               };
-    const found = () =>
+    const counted = () =>
         waiting
             .data!.filter(open ? goes : asked.goes)
             .map(({ linkId, files, until }) => ({ linkId, files, until }));
-    const loss: WaitingLoss = answered
-        ? known(answered)
-        : none
+    const found: WaitingLoss = by
+        ? known(by.told)
+        : off
           ? NO_LOSS
           : waiting.isFetching
             ? { state: 'asking' }
             : waiting.isError
-              ? { state: 'failed', again: () => void waiting.refetch() }
+              ? { state: 'failed', retry: () => void waiting.refetch() }
               : waiting.data
-                ? known(found())
+                ? known(counted())
                 : { state: 'asking' };
+    const loss: WaitingLoss = now
+        ? { ...found, again: { since: now.since, gone: now.gone } }
+        : found;
     const refused = async (error: unknown, gone = 0) => {
         const told = waitingNow(error);
         if (!told) return false;
         const since = loss.state === 'known' && loss.files > 0;
         await readAgain(queryClient);
-        setAsked((at) => ({ ...at, [at.open ? 'now' : 'next']: { told, since, gone } }));
+        const { upTo } = by ?? reading ?? {};
+        const refusal: Refusal = { told, since, gone, upTo };
+        setAsked((at) => ({ ...at, [at.open ? 'now' : 'next']: refusal }));
         return true;
     };
-    return { loss, refused };
+    return { loss, refused, by };
 }

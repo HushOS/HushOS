@@ -112,7 +112,7 @@ test('not to be told is said, and tried again, whichever answer is missing', asy
         const { result, unmount } = ask();
         await waitFor(() => expect(result.current.state).toBe('failed'));
         Object.assign(server, back);
-        if (result.current.state === 'failed') result.current.again();
+        if (result.current.state === 'failed') result.current.retry();
         await waitFor(() => expect(result.current).toEqual(known(['mine', 4])));
         unmount();
     }
