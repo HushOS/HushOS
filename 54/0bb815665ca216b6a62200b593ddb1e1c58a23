@@ -1,0 +1,21 @@
+.github/workflows/webkit.yml
+  s_4677cab5ae2f49::t_b5453c3959190f 178
+packages/auth/src/client.ts
+  s_4677cab5ae2f49::t_e12b0b94672288 956-958,1224
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "540bb815665ca216b6a62200b593ddb1e1c58a23",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
