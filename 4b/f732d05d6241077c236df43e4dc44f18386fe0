@@ -1,0 +1,89 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_f8ea5c3d0a225a 788
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_496fd13f9da083 5,41-42,1149-1150,1536-1541,1543,1560,1564
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/AddLinkWords.kt
+  s_4677cab5ae2f49::t_b47b084f2d6b3f 148-166
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/AddLinks.kt
+  s_4677cab5ae2f49::t_ad9f963cd75a9c 107-110
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_e6affe2e3ad887 16,1246,1248-1249,1251-1252,1254,1303-1304,1306,1308,1317,1319
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/FilesWaiting.kt
+  s_4677cab5ae2f49::t_64f5b60d6902e6 1-72
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/TrashBatches.kt
+  s_4677cab5ae2f49::t_6c4ea4ed885816 242
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/TrashShown.kt
+  s_4677cab5ae2f49::t_5df980c7071272 4,9,11-16,18-23
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_4677cab5ae2f49::t_c9ebe65d672be5 5,567-568
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyRemoval.kt
+  s_4677cab5ae2f49::t_f7cc1477711fe5 4,1250-1251,1258-1259,1261,1272,1322
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyShares.kt
+  s_4677cab5ae2f49::t_1dd9ad8075e4a2 1287,1295
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_f35e266c77bb00 3,317-322,740,742,751,755,776-777
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_4677cab5ae2f49::t_6340a1025b4cdb 8,48-49,78,521-523,525-527
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveRuns.kt
+  s_4677cab5ae2f49::t_0031c899644628 8,1986-1987,2012,2018
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Looks.kt
+  s_4677cab5ae2f49::t_83649f4bb17c31 5,7,15,26,222-227,259,261,283-289,292-308
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_c92933a944a4b0 4346-4347,4349,4353
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultTakingIn.kt
+  s_4677cab5ae2f49::t_ceef328d99fad6 10,14,25,152-170
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_9de734429f25c5 1009-1014
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Screens.kt
+  s_4677cab5ae2f49::t_e0a201d0643c9b 4-9,107,116,139-140,142,262-263,374,378,390,404,406-409,411-422,431-433,440-446,452-453,456-457,460-472,475,477,480-486,522-523,526
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SettingsPages.kt
+  s_4677cab5ae2f49::t_6de8c321fbc5f0 286,296-300,315,322,325-337,340
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_465a24a45e838f 3781-3786,4607-4611,4617,4788-4789,4791,4796,4799,4807-4812,4820,5022-5029,5034-5037,5046-5049,6455,6504-6526,6532,6535,6537-6538,6545,6551,6553-6556,6568,6573-6575
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_4677cab5ae2f49::t_e098cb21ccab99 598-600
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/NodeRow.kt
+  s_4677cab5ae2f49::t_d0cfe5d44325c0 24-25,279-302,308,311
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/TrashPlace.kt
+  s_4677cab5ae2f49::t_93cfe6e6b9b113 4,10,57-66,84-85,118-119,132-139,141,147-148,151,156,161-163,166,205-210
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_4677cab5ae2f49::t_dc8aa1ce22b529 548-554,561,564,569-571,1082-1083,1090,1094
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_2285cd17948aee 257-259,270-272,921-925,932,949-950,1247-1249,1251,1256,1266-1272,1803-1804,1806,1808-1815,1818-1819,1822,1826-1828,2377-2379,2381
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/AddLinksModel.kt
+  s_4677cab5ae2f49::t_d46dd9a485bcd9 15,32,43,188-190,195-197,200,202-203,205,208-216,218,221-245,247-256
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/WaitingLoss.kt
+  s_4677cab5ae2f49::t_cf8b4de2f53b24 1-123
+apps/android/app/src/test/kotlin/com/hushos/app/data/FamilyFixture.kt
+  s_4677cab5ae2f49::t_bd80f9614cdbaa 187,376
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyRemovalTest.kt
+  s_4677cab5ae2f49::t_c8cd94994f1561 2573-2602
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharingTest.kt
+  s_4677cab5ae2f49::t_a02af36c43c025 831,836
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/LooksTest.kt
+  s_4677cab5ae2f49::t_2ad2f5557a90d4 8,586-612
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_d04795bf77b744 551-553,561-566,576-583,645-841,862-863,882,907,3301-3303,3307,3314
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/TrashPlaceTest.kt
+  s_4677cab5ae2f49::t_9530434928f2cc 133-135,175,179,199,237
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamilyTrashModelTest.kt
+  s_4677cab5ae2f49::t_a89a2793fa2017 190,271
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/LeaveDialogStateTest.kt
+  s_4677cab5ae2f49::t_430e7fd1ae475d 5,80-111
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4bf732d05d6241077c236df43e4dc44f18386fe0",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
