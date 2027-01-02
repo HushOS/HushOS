@@ -1853,7 +1853,8 @@ export interface DriveApi {
     purgeFrozen(workspaceId: string, frozen: FrozenNode): Promise<{ results: PurgeBatchItem[] }>;
     trashListing(workspaceId: string, after?: string): Promise<TrashListing>;
     purge(workspaceId: string, nodeId: string): Promise<{ purged: boolean }>;
-    emptyTrash(workspaceId: string): Promise<{ purged: number; remaining: number }>;
+    /* `upTo`: only what was counted at that reading (StorageBreakdown's `trashUpTo`), `remaining` too. */
+    emptyTrash(workspaceId: string, upTo?: string): Promise<{ purged: number; remaining: number }>;
     storageBreakdown(workspaceId: string): Promise<StorageBreakdown>;
     /*
      * `remaining` leaves out those of files in the Trash: the released phone apps stop at 0, and show a size
