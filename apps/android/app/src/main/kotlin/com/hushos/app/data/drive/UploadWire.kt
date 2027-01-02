@@ -101,7 +101,7 @@ private fun time(text: String): Long? = runCatching { java.time.Instant.parse(te
 
 /*
  * What `ask` was answered. A refusal counts only in the server's own words: the same status from something in front of it, and
- * an answer nobody can read, are none. What stops the request here (the session's end, a family's gate) is thrown on, and so is
+ * an answer nobody can read, are none, as if nothing had come back. What stops the request here (the session's end, a family's gate) is thrown on, and so is
  * a server that makes room first: whoever wanted in waits for that, for as long as it takes.
  */
 private inline fun hear(ask: () -> UploadHeard): UploadHeard = try {
@@ -110,17 +110,17 @@ private inline fun hear(ask: () -> UploadHeard): UploadHeard = try {
     throw ended
 } catch (room: MakingRoom) {
     throw room
-} catch (none: Unreachable) {
-    UploadHeard(UploadAnswer.Missing, refusal = none)
-} catch (unread: JSONException) {
-    UploadHeard(UploadAnswer.Missing, refusal = unread)
+} catch (_: Unreachable) {
+    UploadHeard(UploadAnswer.Missing)
+} catch (_: JSONException) {
+    UploadHeard(UploadAnswer.Missing)
 } catch (ended: NotAuthenticated) {
     refused(ended, "", 401)
 } catch (gone: NotFound) {
-    if (gone.said) refused(gone, "not-found", 404) else UploadHeard(UploadAnswer.Missing, refusal = gone)
+    if (gone.said) refused(gone, "not-found", 404) else UploadHeard(UploadAnswer.Missing)
 } catch (error: ApiError) {
     val code = if (error.held) "held" else error.code
-    if (code == null && error.status != 426) UploadHeard(UploadAnswer.Missing, refusal = error) else refused(error, code.orEmpty(), error.status, error.data)
+    if (code == null && error.status != 426) UploadHeard(UploadAnswer.Missing) else refused(error, code.orEmpty(), error.status, error.data)
 }
 
 private fun refused(error: Exception, code: String, status: Int, data: JSONObject? = null): UploadHeard {

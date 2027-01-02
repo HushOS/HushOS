@@ -302,7 +302,8 @@ object Reservations {
     class Landed(cause: Throwable? = null) : Exception("Uploaded.", cause)
 
     /* It was signed, and neither the upload nor its file is there any more: somebody may have deleted it since. Only the person sends it again. */
-    class Unsure : com.hushos.app.data.drive.Refused("Check your files", "This may have uploaded already. Check before you retry.")
+    class Unsure : com.hushos.app.data.drive.Refused("Check your files", UNSURE)
+    const val UNSURE = "This may have uploaded already. Check before you retry."
 
     /*
      * Settles every record no upload in this process is still running (another job's leftovers, a dead process's). Never a photo

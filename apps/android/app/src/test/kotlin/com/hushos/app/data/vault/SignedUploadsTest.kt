@@ -114,7 +114,10 @@ class SignedUploadsTest {
         val row = com.hushos.app.data.transfers.FailedTransfer(java.util.UUID.randomUUID().toString(), TransferQueue.UPLOAD, "Notes.bin", "Not sent.", 1L,
             file = copy.path, folder = server.root, ledger = job.toString())
         androidx.work.WorkManager.getInstance(app).cancelWorkById(job).result.get()
-        // What goes again by itself, and the notification's, which says nothing of it.
+        // Its notification has no Retry, which would say nothing of it.
+        assertTrue(com.hushos.app.data.TransferNotices.canRetry(row))
+        assertFalse(com.hushos.app.data.TransferNotices.canRetry(row.copy(reason = com.hushos.app.data.platform.Problems.say(Reservations.Unsure(), "Not sent."))))
+        // What goes again by itself, and one that an older notification still offers.
         for (again in listOf({ TransferQueue.retryOutcome(app, row, pressed = false) }, { TransferQueue.retry(app, row) })) {
             again()
             androidx.work.WorkManager.getInstance(app).cancelAllWork().result.get()
@@ -222,7 +225,8 @@ class SignedUploadsTest {
     @Test
     fun anEndThatSaysNothingIsNone() {
         server.extraRoutes = { _, segments, _, _ -> if (segments.last() == "complete") 200 to JSONObject() else null }
-        assertThrows(Exception::class.java) { send(file(5)) }
+        // Asked again by a later run, like any end that wasn't answered.
+        assertThrows(Unreachable::class.java) { send(file(5)) }
         assertFalse(Reservations.landed(app, "a-job"))
         assertEquals(0, files().size)
     }
