@@ -31,7 +31,7 @@ struct BackupNotice: BackupNotices {
     private static func add(_ id: String, _ words: (title: String, body: String), _ later: UNNotificationTrigger?) async -> Bool {
         let content = UNMutableNotificationContent()
         (content.title, content.body, content.threadIdentifier) = (words.title, words.body, "photo-backup")
-        content.userInfo = ["target": TransferNotices.encode(.backup)]
+        content.userInfo = ["target": await TransferNotices.encode(.backup)]
         return (try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: later))) != nil
     }
 }
