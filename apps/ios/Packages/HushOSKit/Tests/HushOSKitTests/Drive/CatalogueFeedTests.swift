@@ -1601,7 +1601,7 @@ extension OnFakeDrive {
         feed.failing = [feed.asked.count + 1]
         #expect(await !vault.buildCatalogue())
         await #expect(throws: SessionOver.self) {
-            try await SendPermit.$current.withValue({ vault.close(); return true }) { try await vault.finalGate(feed.drive.workspace) }
+            try await SendPermit.$current.withValue({ _ = vault.api.calls.end(); return true }) { try await vault.finalGate(feed.drive.workspace) }
         }
     }
 
