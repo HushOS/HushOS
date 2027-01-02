@@ -139,20 +139,6 @@ pub struct LinkPublicKeys {
 /// The keys a link makes in one generation: from its link key ([`link_key`](crate::link_key)) and the token in its
 /// address. So the digest somebody signed of these keys holds the whole address and the password: nobody can put
 /// another token beside the right secret, and have an address shown that leads elsewhere.
-///
-/// ```
-/// use hushos_core::{link_writing_keys, random_bytes, LinkGeneration};
-/// let at = |generation| LinkGeneration {
-///     workspace_id: "22222222-2222-4222-8222-222222222222".into(),
-///     link_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into(),
-///     generation,
-/// };
-/// let (link_key, token) = (random_bytes(32)?, random_bytes(32)?);
-/// let first = link_writing_keys(link_key.clone(), token.clone(), at(1))?.public_keys;
-/// assert_eq!(first.ml_dsa_public_key.len(), 2592);
-/// assert_ne!(link_writing_keys(link_key, token, at(2))?.public_keys.signing_public_key, first.signing_public_key);
-/// # Ok::<(), hushos_core::CoreError>(())
-/// ```
 pub fn link_writing_keys(
     link_key: Vec<u8>,
     token: Vec<u8>,

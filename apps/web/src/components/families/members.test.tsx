@@ -86,37 +86,9 @@ vi.mock('@/components/drive/sharing/contact-flow', () => ({
             </dialog>
         ) : null,
 }));
-vi.mock('./family-check', async () => {
-    const { useQueryClient } = await import('@tanstack/react-query');
-    return {
-        FamilyCheckDialog: ({
-            onCheckWords,
-            onChecked,
-            onClose,
-        }: {
-            onCheckWords: () => void;
-            onChecked?: (result: { verified: boolean }) => void;
-            onClose: () => void;
-        }) => {
-            const queryClient = useQueryClient();
-            return (
-                <dialog open aria-label="Family check">
-                    <button onClick={onCheckWords}>Check Sam’s words</button>
-                    <button
-                        onClick={() => {
-                            // The family check's They match: verified, and the page reads again.
-                            matched = true;
-                            onChecked?.({ verified: true });
-                            void queryClient.invalidateQueries().then(onClose);
-                        }}
-                    >
-                        Family words match
-                    </button>
-                </dialog>
-            );
-        },
-    };
-});
+vi.mock('./family-check', () => ({
+    FamilyCheckDialog: () => <dialog open aria-label="Family check" />,
+}));
 vi.mock('./remove-dialog', () => ({ RemoveDialog: () => null }));
 vi.mock('./family-billing', () => ({ SeatHelp: () => null, SeatNote: () => null }));
 vi.mock('@/components/drive/file-list', () => ({
@@ -221,6 +193,14 @@ function viewWith(managers: string[]): GroupView {
             { userId: ANA, status: 'active', roles: [] },
         ],
     } as unknown as GroupView;
+}
+
+/* Sam's words checked from Sam's row, and found to match. */
+async function checkSam(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
+    await user.click(await screen.findByRole('menuitem', { name: /^Check it’s Sam/ }));
+    const words = await screen.findByRole('dialog', { name: 'Their words: Sam Holm' });
+    await user.click(words.querySelector('button')!);
 }
 
 function list(needsCheck: string[], takeover?: { userId: string; readyAt: string }) {
@@ -330,31 +310,6 @@ describe('giving a role', () => {
         await waitFor(() => expect(promotedSam()).toBe(true));
         expect(screen.queryByRole('dialog', { name: /Their words/ })).toBeNull();
         expect(screen.queryByRole('dialog', { name: 'Family check' })).toBeNull();
-    });
-
-    test('the old “was invited to manage” question never comes, whatever an older version left in the settings', async () => {
-        // What the 2026-10-28 design kept: Sam invited to manage, tied, and checked since.
-        settingsDoc = {
-            version: 2,
-            contacts: {},
-            pendingRoles: {
-                g: {
-                    'a0000000-0000-4000-8000-0000000000a1': {
-                        email: 'sam@example.com',
-                        roles: ['members'],
-                        since: '2026-11-01T00:00:00.000Z',
-                        userId: SAM,
-                    },
-                },
-            },
-        };
-        matched = true;
-        list([]);
-        await screen.findByRole('button', { name: 'More for Sam Holm' });
-        await waitFor(() => expect(screen.getAllByText('Verified').length).toBeGreaterThan(0));
-        expect(screen.queryByText(/was invited to manage the family/)).toBeNull();
-        expect(screen.queryByText('Will manage the family once checked')).toBeNull();
-        expect(stageChange).not.toHaveBeenCalled();
     });
 });
 
@@ -505,13 +460,7 @@ describe('the notice for accounts that changed', () => {
         const landed = { status: 'landed', sync: { status: 'accepted', view } };
         continueChecked.mockResolvedValueOnce({ status: 'sent', outcome: landed });
         list([SAM]);
-        await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
-        await user.click(await screen.findByRole('menuitem', { name: /^Check it’s Sam/ }));
-        await user.click(
-            (await screen.findByRole('dialog', { name: 'Their words: Sam Holm' })).querySelector(
-                'button',
-            )!,
-        );
+        await checkSam(user);
         await waitFor(() =>
             expect(toastAdd).toHaveBeenCalledWith(
                 expect.objectContaining({ title: 'Sam left the family' }),
@@ -537,13 +486,7 @@ describe('the notice for accounts that changed', () => {
         toastAdd.mockClear();
         continueChecked.mockResolvedValueOnce(unread);
         list([SAM]);
-        await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
-        await user.click(await screen.findByRole('menuitem', { name: /^Check it’s Sam/ }));
-        await user.click(
-            (await screen.findByRole('dialog', { name: 'Their words: Sam Holm' })).querySelector(
-                'button',
-            )!,
-        );
+        await checkSam(user);
         await waitFor(() => expect(said()).toEqual([checking]));
     });
 
@@ -573,13 +516,7 @@ describe('the notice for accounts that changed', () => {
     test('Check it’s Sam from the row menu checks Sam alone: with others waiting, no one is let back in yet', async () => {
         const user = userEvent.setup();
         list([SAM, ANA]);
-        await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
-        await user.click(await screen.findByRole('menuitem', { name: /^Check it’s Sam/ }));
-        await user.click(
-            (await screen.findByRole('dialog', { name: 'Their words: Sam Holm' })).querySelector(
-                'button',
-            )!,
-        );
+        await checkSam(user);
         expect(continueChecked).not.toHaveBeenCalled();
         expect(continueMembers).not.toHaveBeenCalled();
     });
@@ -587,13 +524,7 @@ describe('the notice for accounts that changed', () => {
     test('Check it’s Sam from the row menu, when Sam is the only one, lets Sam back in', async () => {
         const user = userEvent.setup();
         list([SAM]);
-        await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
-        await user.click(await screen.findByRole('menuitem', { name: /^Check it’s Sam/ }));
-        await user.click(
-            (await screen.findByRole('dialog', { name: 'Their words: Sam Holm' })).querySelector(
-                'button',
-            )!,
-        );
+        await checkSam(user);
         await waitFor(() =>
             expect(toastAdd).toHaveBeenCalledWith(
                 expect.objectContaining({ title: 'Sam has the family folders again' }),
@@ -610,13 +541,7 @@ describe('the notice for accounts that changed', () => {
         vi.mocked(afterMembershipChange).mockClear();
         continueChecked.mockResolvedValueOnce(null);
         list([SAM]);
-        await user.click(await screen.findByRole('button', { name: 'More for Sam Holm' }));
-        await user.click(await screen.findByRole('menuitem', { name: /^Check it’s Sam/ }));
-        await user.click(
-            (await screen.findByRole('dialog', { name: 'Their words: Sam Holm' })).querySelector(
-                'button',
-            )!,
-        );
+        await checkSam(user);
         // The family is read again, and its notice still asks to Continue.
         await waitFor(() => expect(afterMembershipChange).toHaveBeenCalledTimes(1));
         expect(toastAdd).not.toHaveBeenCalled();

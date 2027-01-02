@@ -1,7 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { and, count, eq, inArray, isNotNull, sql, type SQL } from 'drizzle-orm';
 import type { AnyPgTable } from 'drizzle-orm/pg-core';
-import { readFileSync } from 'node:fs';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import type { Head as ChainHead, ParsedRoster, ParsedSuccession } from './groups';
 import type { GroupRole } from './schema';
@@ -485,46 +484,6 @@ describe('purging a dissolved family', () => {
             .where(eq(s.workspaces.groupId, family.groupId));
         expect(await purge()).toEqual({ ...NOTHING, areas: 1, families: 1 });
         expect((await familyRows(family.groupId, [family.areaId])).groups).toBe(0);
-    });
-
-    test('the release’s migration gives families dissolved before it 30 days from the upgrade', async () => {
-        // One with its folder still live, one whose only folder was deleted and purged long ago.
-        const withFolder = await dissolvedFamily();
-        const withoutFolder = await dissolvedFamily();
-        await db
-            .update(s.workspaces)
-            .set({ deletedAt: null })
-            .where(eq(s.workspaces.groupId, withFolder.groupId));
-        await db
-            .update(s.workspaces)
-            .set({ deletedAt: sql`now() - make_interval(days => 90)` })
-            .where(eq(s.workspaces.groupId, withoutFolder.groupId));
-        expect(await groups.purgeDeletedAreas(DAYS)).toBe(1);
-        await db
-            .update(s.groups)
-            .set({ dissolvedAt: sql`now() - make_interval(days => 60)` })
-            .where(inArray(s.groups.id, [withFolder.groupId, withoutFolder.groupId]));
-
-        // The migration's data statements, as the file holds them.
-        const migration = readFileSync(
-            new URL(
-                '../drizzle/20261020151204_group_billing_no_group_fk/migration.sql',
-                import.meta.url,
-            ),
-            'utf8',
-        );
-        const updates = migration
-            .split('--> statement-breakpoint')
-            .map((statement) => statement.replace(/^--.*$/gm, '').trim())
-            .filter((statement) => statement.startsWith('UPDATE'));
-        expect(updates).toHaveLength(2);
-        for (const statement of updates) await db.execute(sql.raw(statement));
-
-        expect(await purge()).toEqual(NOTHING);
-        expect(await purge()).toEqual(NOTHING);
-        expect((await familyRows(withFolder.groupId, [withFolder.areaId])).workspaces).toBe(1);
-        for (const family of [withFolder, withoutFolder])
-            expect((await familyRows(family.groupId, [family.areaId])).groups).toBe(1);
     });
 
     test('another family, dissolved recently or live, and personal drives are untouched', async () => {

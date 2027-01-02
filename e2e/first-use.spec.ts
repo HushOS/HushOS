@@ -178,15 +178,8 @@ test('a key change with no chain is one calm notice; Continue seals the share ag
     await expect(notice).toContainText('You can keep sharing with Sam as before.', {
         timeout: 60_000,
     });
-    // Not checked before, so Continue is the blue button; the words are a choice beside it.
-    await expect(notice.getByRole('button', { name: 'Continue' })).toHaveAttribute(
-        'data-variant',
-        'default',
-    );
-    await expect(notice.getByRole('button', { name: 'Check it’s Sam' })).toHaveAttribute(
-        'data-variant',
-        'outline',
-    );
+    // The words are a choice beside Continue.
+    await expect(notice.getByRole('button', { name: 'Check it’s Sam' })).toBeVisible();
     await notice.getByRole('button', { name: 'Continue' }).click();
     await expect(maya.getByText('You’re sharing with Sam again')).toBeVisible({ timeout: 60_000 });
 

@@ -69,6 +69,8 @@ class FamilyJoinTest {
         val verdict = phone.sync.verdicts(listOf(file.node), family.groupId).single()
         assertNull(verdict.mark)
         assertNull(verdict.verifiedBy)
+        // Info names who wrote it, as the family serves them, and offers the check.
+        assertEquals(FamilySeen("Sam Lindqvist", family.creator.id.lowercase(), "sam@example.org"), verdict.seen)
     }
 
     /*
@@ -87,22 +89,6 @@ class FamilyJoinTest {
         assertFalse(phone.vault.isFamilyWorkspace(family.workspaceId))
         assertThrows(GuardUnsaved::class.java) { phone.vault.refuseFamilyWrite(family.workspaceId) }
         assertThrows(GuardUnsaved::class.java) { phone.vault.sendingIntoFamily(family.workspaceId) }
-    }
-
-    /*
-     * Round 7, item 2: after a first-use join, Sam's file reads as written by someone nobody checked. No mark, and Info
-     * gets its attribution from the family's verdict: Sam by the name and address the family serves, by account id, so
-     * "Added by Sam Lindqvist · Not verified · Check it's Sam" opens the family's check. Fails if the verdict carries no
-     * writer (Info then says nothing and offers no check).
-     */
-    @Test
-    fun aFirstUseJoinNamesTheUncheckedWriterForInfo() {
-        val phone = family.phone()
-        assertTrue((phone.sync.joinStatus(family.groupId) as? JoinOutcome.Joined)?.state is FamilyState.Accepted)
-        val file = phone.vault.listChildren(family.rootId).single()
-        val verdict = phone.sync.verdicts(listOf(file.node), family.groupId).single()
-        assertNull(verdict.mark)
-        assertEquals(FamilySeen("Sam Lindqvist", family.creator.id.lowercase(), "sam@example.org"), verdict.seen)
     }
 
     /*

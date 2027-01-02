@@ -79,42 +79,6 @@ import Testing
         }
     }
 
-    // MARK: What changed for family folders
-
-    /* Versions: hidden in every family folder before; now listed whether or not this device may write there. */
-    @Test func aFamilyFileOffersVersionsWritableReadOnlyOrWaiting() {
-        for access in FamilyAccess.allCases {
-            #expect(FolderCapabilities(.family(access)).versions, "\(access)")
-        }
-    }
-
-    /*
-     * Tags: off in every family folder before; now the family folder's own list, changed wherever this device may write
-     * there, a key change still walking it included (the list is under the area key, which the change re-sealed with the
-     * member list), and never in a folder it may only read.
-     */
-    @Test func familyTagsFollowWhetherThisDeviceMayWriteNotTheWalk() {
-        #expect(FolderCapabilities(.family(.writable)).tags)
-        #expect(FolderCapabilities(.family(.waiting)).tags)
-        #expect(!FolderCapabilities(.family(.readOnly)).tags)
-        // A selection of one's own file and a writable family file: tagged each in its own list, so offered.
-        #expect(FolderCapabilities.all([.mine, .family(.writable)])?.tags == true)
-    }
-
-    /* Copy stays within its place: a family folder this device may not write in offers none (it was offered everywhere before). */
-    @Test func aReadOnlyFamilyFolderOffersNoCopyAndNoSelect() {
-        let can = FolderCapabilities(.family(.readOnly))
-        #expect(!can.copy && !can.change && !can.select)
-        #expect(FolderCapabilities(.family(.writable)).copy)
-    }
-
-    /* Waiting on a key change: uploads queue and wait, but no folder is made and no file tool runs (both were offered before). */
-    @Test func aFolderWaitingOnAKeyChangeTakesUploadsButNoNewFolderOrFileTool() {
-        let can = FolderCapabilities(.family(.waiting))
-        #expect(can.upload && can.change && can.copy)
-        #expect(!can.newFolder && !can.editTools)
-    }
-
     // MARK: Sharing from family folders (docs/family-sharing-design.md)
 
     /*

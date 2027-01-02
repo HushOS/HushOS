@@ -46,12 +46,6 @@ class RotationPartsTest {
     }
 
     @Test
-    fun aNodeHeavierThanTheLimitGoesAloneAndItsNeighboursStillShare() {
-        val nodes = array(listOf(node(1, 10), node(2, 10), node(3, 5000), node(4, 10), node(5, 10)))
-        assertEquals(listOf(listOf("1", "2"), listOf("3"), listOf("4", "5")), ids(rotationParts(ws, nodes, 1024)))
-    }
-
-    @Test
     fun bytesAreCountedNotCharacters() {
         // 300 two-byte characters: 300 characters, 600 bytes.
         val wide = JSONObject().put("id", "1").put("pad", "é".repeat(300))

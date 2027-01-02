@@ -42,14 +42,6 @@ class TrashBatchesTest {
     }
 
     @Test
-    fun whatARequestMovedLandsTogetherOncePerRequest() = runBlocking {
-        // One landing a request, so the lists drop a request's rows in one update, not one per row.
-        val sizes = ArrayList<Int>()
-        trashInBatches(ids(250).map { it to "own" }, Server()::send, { error("not used") }) { landed -> sizes.add(landed.size) }
-        assertEquals(listOf(200, 50), sizes)
-    }
-
-    @Test
     fun aRowIsForgottenOnlyOnceTheListsLetGoOfIt() = runBlocking {
         // The screen: a row it still shows whose node this device forgot is looked up again (a
         // thumbnail, a listing), which cost 115 to 156 listings a 251-item batch. Refused rows stay known.

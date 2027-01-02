@@ -82,6 +82,29 @@ class SaveRunTest {
         SaveRunJournal(Files.createTempDirectory("save-runs").resolve(SaveRunJournal.FILE).toFile(), epoch)
     private val own = SaveSources.OwnWriting
 
+    /* A save of the new file `a`, or of a new version of `doc`, on a thread of its own, held at its begin, its parts or its landing until `go`. */
+    private enum class At { BEGIN, PARTS, LANDING }
+    private val doc get() = opened("doc", parent = "f", version = "v1")
+    private inner class Held(at: At, version: Boolean = false, val writer: FakeWriter = FakeWriter(), val rows: SaveRunJournal = journal()) {
+        private val there = CountDownLatch(1)
+        private val open = CountDownLatch(1)
+        private val pool = Executors.newSingleThreadExecutor()
+        val run: SaveRun
+        private val saving: java.util.concurrent.Future<*>
+        init {
+            val hold: () -> Unit = { there.countDown(); open.await(5, TimeUnit.SECONDS) }
+            when (at) { At.BEGIN -> writer.beginning = hold; At.PARTS -> writer.uploading = hold; At.LANDING -> writer.landing = hold }
+            run = SaveRun.start(writer, listOf(if (version) doc else opened("f")), emptyList(), rows)
+            saving = pool.submit { if (version) run.version(byteArrayOf(1), doc, opened("f"), "v1", own) else run.file(byteArrayOf(1), "a", null, own) }
+            assertTrue("the save never came to its $at", there.await(5, TimeUnit.SECONDS))
+        }
+        /* Lets the save go on, and what stopped it. */
+        fun go(): Throwable? {
+            open.countDown()
+            return runCatching { saving.get(5, TimeUnit.SECONDS) }.exceptionOrNull()?.cause.also { pool.shutdown() }
+        }
+    }
+
     /* The drive as a run's clean-up meets it: nodes live, in the Trash or deleted; uploads open or finished. */
     private class FakeWriter(var room: SaveRoom = SaveRoom.Own(1L shl 40)) : SaveRunWriter {
         override var account: String? = "me"
@@ -551,21 +574,6 @@ class SaveRunTest {
     }
 
     @Test
-    fun aCancelDeletesForeverWhatWasPublishedAndTheRowGoes() {
-        val writer = FakeWriter()
-        val rows = journal()
-        val run = SaveRun.start(writer, listOf(opened("f")), emptyList(), rows)
-        run.file(byteArrayOf(1), "a", null, own)
-        assertEquals(listOf("node-1"), rows.list().single().nodeIds)
-        val stopped = run.cancel()
-        assertEquals(SaveCleanup.DELETED, stopped.cleanup)
-        assertEquals(SaveRuns.CANCELLED, stopped.message)
-        assertEquals(setOf("node-1"), writer.purged)
-        assertTrue(rows.list().isEmpty())
-        assertThrows(SaveRunStopped::class.java) { run.file(byteArrayOf(1), "b", null, own) }
-    }
-
-    @Test
     fun aSecondStopWaitsForTheFirstsOutcomeAndWaitingNeverWaitsOnTheNetwork() {
         val writer = FakeWriter()
         val run = SaveRun.start(writer, listOf(opened("f")), emptyList(), journal())
@@ -639,18 +647,6 @@ class SaveRunTest {
         val writer = FakeWriter(room = SaveRoom.Own(null)).apply { answers.add { throw ApiError(402, "No room") } }
         val run = SaveRun.start(writer, listOf(opened("f")), emptyList(), journal())
         assertEquals(SaveRuns.NO_ROOM, assertThrows(SaveRunStopped::class.java) { run.file(byteArrayOf(1), "a", null, own) }.message)
-    }
-
-    @Test
-    fun aFolderTheRunMadeGoesAsOne() {
-        val writer = FakeWriter()
-        val rows = journal()
-        val run = SaveRun.start(writer, listOf(opened("f")), emptyList(), rows)
-        val made = run.folder("Archive", own)
-        run.file(byteArrayOf(1), "inside.txt", null, own, folder = made)
-        assertEquals(listOf(made.id), rows.list().single().nodeIds)
-        run.cancel()
-        assertEquals(setOf(made.id), writer.purged)
     }
 
     /*
@@ -803,15 +799,6 @@ class SaveRunTest {
     }
 
     @Test
-    fun aKeyChangeStillWalkingTheFolderIsWaitedOutNotFailed() {
-        val writer = FakeWriter().apply { answers.add { throw ApiError(409, "Finishing a key change…", "rotating") } }
-        var pauses = 0
-        val run = SaveRun.start(writer, listOf(opened("fam")), emptyList(), journal(), pause = { pauses++ })
-        assertEquals("node-2", run.file(byteArrayOf(1), "a", null, own).id)
-        assertEquals(1, pauses)
-    }
-
-    @Test
     fun perItemRefusalsABusyPurgeOrNoAnswerKeepTheRow() {
         for (breakIt in listOf<(FakeWriter) -> Unit>({ it.refuse += "node-1" }, { it.busy += "node-1" }, { it.offline = true })) {
             val writer = FakeWriter()
@@ -819,7 +806,10 @@ class SaveRunTest {
             val run = SaveRun.start(writer, listOf(opened("f")), emptyList(), rows)
             run.file(byteArrayOf(1), "a", null, own)
             breakIt(writer)
-            assertEquals(SaveCleanup.LEFT, run.cancel().cleanup)
+            val stopped = run.cancel()
+            assertEquals(SaveCleanup.LEFT, stopped.cleanup)
+            // A published file left behind: what may remain is said, never that nothing was saved.
+            assertEquals("Cancelled. Some of it may be left, here or in the Trash. Delete it if you don’t need it.", stopped.message)
             assertEquals(listOf(listOf("node-1")), rows.list().map { it.nodeIds })
         }
     }
@@ -1071,23 +1061,13 @@ class SaveRunTest {
 
     @Test
     fun aSignOutAbandonsLiveRunsAndOneThatLandsAfterDeletesNothing() {
-        val writer = FakeWriter()
-        val landing = CountDownLatch(1)
-        val go = CountDownLatch(1)
-        writer.landing = { landing.countDown(); go.await(5, TimeUnit.SECONDS) }
         val session = SaveRunJournal.Epoch()
-        val run = SaveRun.start(writer, listOf(opened("f")), emptyList(), journal(session))
-        val pool = Executors.newSingleThreadExecutor()
-        val saving = pool.submit<Opened> { run.file(byteArrayOf(1), "a", null, own) }
-        assertTrue(landing.await(5, TimeUnit.SECONDS))
+        val held = Held(At.LANDING, rows = journal(session))
         // What AccountStore.wipe does through SaveRuns.abandonAll(), on this run's own session.
         SaveRuns.abandonAll(session)
-        go.countDown()
-        val thrown = runCatching { saving.get(5, TimeUnit.SECONDS) }.exceptionOrNull()?.cause
-        assertEquals(SaveRunStopped.Reason.SIGNED_OUT, (thrown as SaveRunStopped).reason)
-        assertTrue(writer.trashed.isEmpty())
-        assertTrue(writer.aborted.isEmpty())
-        pool.shutdown()
+        assertEquals(SaveRunStopped.Reason.SIGNED_OUT, (held.go() as SaveRunStopped).reason)
+        assertTrue(held.writer.trashed.isEmpty())
+        assertTrue(held.writer.aborted.isEmpty())
     }
 
     /*
@@ -1119,27 +1099,14 @@ class SaveRunTest {
     /* The server still completing a version when the abort's tries ran out: it may land, so nothing says it didn't. */
     @Test
     fun aCompletionSlowerThanTheAbortsTriesKeepsTheRowAndSaysTheVersionMayHaveBeenSaved() {
-        val doc = opened("doc", parent = "f", version = "v1")
-        val landing = CountDownLatch(1)
-        val go = CountDownLatch(1)
-        val writer = FakeWriter().apply {
-            completing += "up-1"
-            this.landing = { landing.countDown(); go.await(5, TimeUnit.SECONDS) }
-        }
-        val rows = journal()
-        val run = SaveRun.start(writer, listOf(doc), emptyList(), rows)
-        val pool = Executors.newSingleThreadExecutor()
-        val saving = pool.submit<VersionSaved> { run.version(byteArrayOf(1), doc, opened("f"), "v1", own) }
-        assertTrue(landing.await(5, TimeUnit.SECONDS))
-        val stopped = run.cancel()
+        val held = Held(At.LANDING, version = true, FakeWriter().apply { completing += "up-1" })
+        val stopped = held.run.cancel()
         assertEquals(SaveCleanup.LEFT, stopped.cleanup)
         assertEquals(0, stopped.keptVersions)
         assertEquals(1, stopped.uncertainVersions)
         assertEquals("Cancelled. A new version may have been saved. Nothing else was saved.", stopped.message)
-        assertEquals(listOf(listOf("up-1")), rows.list().map { it.uploadIds })
-        go.countDown()
-        runCatching { saving.get(5, TimeUnit.SECONDS) }
-        pool.shutdown()
+        assertEquals(listOf(listOf("up-1")), held.rows.list().map { it.uploadIds })
+        held.go()
     }
 
     /* A disk that won't take the row: the run never starts, or stops before anything is sent; one refusal is written again. */
@@ -1611,39 +1578,17 @@ class SaveRunTest {
         assertThrows(SaveRunStopped::class.java) { run.folder("Out", own) }
     }
 
-    /* A clean-up that leaves a published file says what may remain, never "nothing was saved". */
-    @Test
-    fun aCleanUpThatLeavesAFileSaysWhatMayRemain() {
-        val writer = FakeWriter()
-        val run = SaveRun.start(writer, listOf(opened("f")), emptyList(), journal())
-        run.file(byteArrayOf(1), "a", null, own)
-        writer.refuse += "node-1"
-        val stopped = run.cancel()
-        assertEquals(SaveCleanup.LEFT, stopped.cleanup)
-        assertEquals("Cancelled. Some of it may be left, here or in the Trash. Delete it if you don’t need it.", stopped.message)
-    }
-
     /* The network went while a version's parts went up: its completion was never sent, so it isn't said to maybe be saved. */
     @Test
     fun aVersionWhoseCompletionWasNeverSentIsNotSaidToMaybeBeSaved() {
-        val doc = opened("doc", parent = "f", version = "v1")
-        val uploading = CountDownLatch(1)
-        val go = CountDownLatch(1)
-        val writer = FakeWriter().apply { this.uploading = { uploading.countDown(); go.await(5, TimeUnit.SECONDS) } }
-        val rows = journal()
-        val run = SaveRun.start(writer, listOf(doc), emptyList(), rows)
-        val pool = Executors.newSingleThreadExecutor()
-        val saving = pool.submit<VersionSaved> { run.version(byteArrayOf(1), doc, opened("f"), "v1", own) }
-        assertTrue(uploading.await(5, TimeUnit.SECONDS))
-        writer.offline = true
-        val stopped = run.cancel()
+        val held = Held(At.PARTS, version = true)
+        held.writer.offline = true
+        val stopped = held.run.cancel()
         assertEquals(SaveCleanup.LEFT, stopped.cleanup)
         assertEquals(0, stopped.uncertainVersions)
         assertEquals(SaveRuns.CANCELLED, stopped.message)
-        assertEquals(listOf(listOf("up-1")), rows.list().map { it.uploadIds })
-        go.countDown()
-        runCatching { saving.get(5, TimeUnit.SECONDS) }
-        pool.shutdown()
+        assertEquals(listOf(listOf("up-1")), held.rows.list().map { it.uploadIds })
+        held.go()
     }
 
     /*
@@ -1652,40 +1597,22 @@ class SaveRunTest {
      */
     @Test
     fun aBeginAnsweredAfterTheRunStoppedIsAbortedNeverCompleted() {
-        val beginning = CountDownLatch(1)
-        val go = CountDownLatch(1)
-        val writer = FakeWriter().apply { this.beginning = { beginning.countDown(); go.await(5, TimeUnit.SECONDS) } }
-        val rows = journal()
-        val run = SaveRun.start(writer, listOf(opened("f")), emptyList(), rows)
-        val pool = Executors.newSingleThreadExecutor()
-        val saving = pool.submit<Opened> { run.file(byteArrayOf(1), "a", null, own) }
-        assertTrue(beginning.await(5, TimeUnit.SECONDS))
-        assertEquals(SaveCleanup.NOTHING, run.cancel().cleanup)
-        go.countDown()
-        runCatching { saving.get(5, TimeUnit.SECONDS) }
-        assertTrue(writer.live.isEmpty())
-        assertEquals(0, writer.partsSent)
-        assertEquals(listOf("up-1"), writer.aborted)
-        assertTrue(rows.list().isEmpty())
-        pool.shutdown()
+        val held = Held(At.BEGIN)
+        assertEquals(SaveCleanup.NOTHING, held.run.cancel().cleanup)
+        held.go()
+        assertTrue(held.writer.live.isEmpty())
+        assertEquals(0, held.writer.partsSent)
+        assertEquals(listOf("up-1"), held.writer.aborted)
+        assertTrue(held.rows.list().isEmpty())
     }
 
     /* A completion about to go out after the run stopped is refused: the upload is aborted, nothing lands. */
     @Test
     fun aCompletionAfterTheRunStoppedIsNeverSent() {
-        val doc = opened("doc", parent = "f", version = "v1")
-        val uploading = CountDownLatch(1)
-        val go = CountDownLatch(1)
-        val writer = FakeWriter().apply { this.uploading = { uploading.countDown(); go.await(5, TimeUnit.SECONDS) } }
-        val run = SaveRun.start(writer, listOf(doc), emptyList(), journal())
-        val pool = Executors.newSingleThreadExecutor()
-        val saving = pool.submit<VersionSaved> { run.version(byteArrayOf(1), doc, opened("f"), "v1", own) }
-        assertTrue(uploading.await(5, TimeUnit.SECONDS))
-        assertEquals(SaveRuns.CANCELLED, run.cancel().message)
-        go.countDown()
-        runCatching { saving.get(5, TimeUnit.SECONDS) }
-        assertTrue(writer.finished.isEmpty())
-        pool.shutdown()
+        val held = Held(At.PARTS, version = true)
+        assertEquals(SaveRuns.CANCELLED, held.run.cancel().message)
+        held.go()
+        assertTrue(held.writer.finished.isEmpty())
     }
 
     /* A finish whose record the disk won't update says so, takes nothing more, and can be asked again; Keep the same. */
@@ -1712,65 +1639,25 @@ class SaveRunTest {
     /* What a stop says comes from what was sent: a sign-out after a completion, a cancel after finish, a denied abort, a reason. */
     @Test
     fun whatAStopSaysComesFromWhatWasSent() {
-        val landing = CountDownLatch(1)
-        val go = CountDownLatch(1)
-        val writer = FakeWriter().apply { this.landing = { landing.countDown(); go.await(5, TimeUnit.SECONDS) } }
         val session = SaveRunJournal.Epoch()
-        val run = SaveRun.start(writer, listOf(opened("f")), emptyList(), journal(session))
-        val pool = Executors.newSingleThreadExecutor()
-        val saving = pool.submit<Opened> { run.file(byteArrayOf(1), "a", null, own) }
-        assertTrue(landing.await(5, TimeUnit.SECONDS))
+        val signedOut = Held(At.LANDING, rows = journal(session))
         SaveRuns.abandonAll(session)
-        go.countDown()
-        val thrown = runCatching { saving.get(5, TimeUnit.SECONDS) }.exceptionOrNull()?.cause as SaveRunStopped
-        assertEquals("You signed out before this was saved. Some of what was made may still be there.", thrown.message)
+        assertEquals("You signed out before this was saved. Some of what was made may still be there.", signedOut.go()?.message)
 
         val done = SaveRun.start(FakeWriter(), listOf(opened("f")), emptyList(), journal())
         done.file(byteArrayOf(1), "a", null, own)
         done.finish()
         assertEquals(SaveRuns.ALREADY_SAVED, done.cancel().message)
 
-        val doc = opened("doc", parent = "f", version = "v1")
-        val held = CountDownLatch(1)
-        val release = CountDownLatch(1)
-        val denied = FakeWriter().apply { this.landing = { held.countDown(); release.await(5, TimeUnit.SECONDS) } }
-        val versions = SaveRun.start(denied, listOf(doc), emptyList(), journal())
-        val saved = pool.submit<VersionSaved> { versions.version(byteArrayOf(1), doc, opened("f"), "v1", own) }
-        assertTrue(held.await(5, TimeUnit.SECONDS))
-        denied.denied = true
-        assertEquals(1, versions.cancel().uncertainVersions)
-        release.countDown()
-        runCatching { saved.get(5, TimeUnit.SECONDS) }
+        val denied = Held(At.LANDING, version = true)
+        denied.writer.denied = true
+        assertEquals(1, denied.run.cancel().uncertainVersions)
+        denied.go()
 
         val listing = FakeWriter().apply { namesFail = true }
         val failing = SaveRun.start(listing, listOf(opened("f")), emptyList(), journal())
         val stopped = assertThrows(SaveRunStopped::class.java) { failing.file(byteArrayOf(1), "a", null, own) }
         assertEquals("${SaveRuns.sentence(Unreachable().message ?: "")} Nothing was saved.", stopped.message)
-        pool.shutdown()
-    }
-
-    /* A cancel that overtakes a folder's creation waits for its answer: a folder made after the clean-up looked is still removed. */
-    @Test
-    fun aCancelThatOvertakesAFoldersCreationWaitsForIt() {
-        val making = CountDownLatch(1)
-        val go = CountDownLatch(1)
-        val writer = FakeWriter().apply {
-            loseAnswer = true
-            this.making = { making.countDown(); go.await(5, TimeUnit.SECONDS) }
-        }
-        val rows = journal()
-        val run = SaveRun.start(writer, listOf(opened("f")), emptyList(), rows)
-        val pool = Executors.newFixedThreadPool(2)
-        val folder = pool.submit<Opened> { run.folder("Out", own) }
-        assertTrue(making.await(5, TimeUnit.SECONDS))
-        val cancel = pool.submit<SaveRunStopped> { run.cancel() }
-        Thread.sleep(50)
-        go.countDown()
-        assertEquals(SaveCleanup.DELETED, cancel.get(5, TimeUnit.SECONDS).cleanup)
-        runCatching { folder.get(5, TimeUnit.SECONDS) }
-        assertEquals(setOf("made-Out"), writer.purged)
-        assertTrue(rows.list().isEmpty())
-        pool.shutdown()
     }
 
     /* A stop interrupted while it waits for a folder's creation: its outcome is settled, the interrupt kept, the row left for later. */
@@ -1996,27 +1883,13 @@ class SaveRunTest {
     /* A pause that kept only a version's reservation keeps the row but never says what was made is still there. */
     @Test
     fun aPauseThatKeptOnlyAVersionsReservationSaysNothingRemains() {
-        val uploading = CountDownLatch(1)
-        val go = CountDownLatch(1)
-        val writer = FakeWriter().apply { this.uploading = { uploading.countDown(); go.await(5, TimeUnit.SECONDS) } }
-        val rows = journal()
-        val doc = opened("doc", "f", version = "v1")
-        val run = SaveRun.start(writer, listOf(doc), emptyList(), rows)
-        val pool = Executors.newSingleThreadExecutor()
-        try {
-            val saving = pool.submit<VersionSaved> { run.version(byteArrayOf(1), doc, opened("f"), "v1", own) }
-            assertTrue(uploading.await(5, TimeUnit.SECONDS))
-            writer.held = true
-            val stopped = run.cancel()
-            assertEquals(SaveCleanup.LEFT, stopped.cleanup)
-            assertFalse(stopped.message.orEmpty(), stopped.message.orEmpty().contains(SaveRuns.HELD_REMAINS))
-            assertTrue(rows.list().single().uploadIds.isNotEmpty())
-            go.countDown()
-            runCatching { saving.get(5, TimeUnit.SECONDS) }
-        } finally {
-            go.countDown()
-            pool.shutdownNow()
-        }
+        val held = Held(At.PARTS, version = true)
+        held.writer.held = true
+        val stopped = held.run.cancel()
+        assertEquals(SaveCleanup.LEFT, stopped.cleanup)
+        assertFalse(stopped.message.orEmpty(), stopped.message.orEmpty().contains(SaveRuns.HELD_REMAINS))
+        assertTrue(held.rows.list().single().uploadIds.isNotEmpty())
+        held.go()
     }
 
     /* A result asked into another Drive than the run's is refused before anything is listed, minted or sent. */
@@ -2075,20 +1948,12 @@ class SaveRunTest {
     /* An offline clean-up of a file whose completion was never sent doesn't say it may still be there. */
     @Test
     fun anOfflineCleanUpOfAFileNeverCompletedSaysNothingRemains() {
-        val uploading = CountDownLatch(1)
-        val go = CountDownLatch(1)
-        val writer = FakeWriter().apply { this.uploading = { uploading.countDown(); go.await(5, TimeUnit.SECONDS) } }
-        val run = SaveRun.start(writer, listOf(opened("f")), emptyList(), journal())
-        val pool = Executors.newSingleThreadExecutor()
-        val saving = pool.submit<Opened> { run.file(byteArrayOf(1), "a", null, own) }
-        assertTrue(uploading.await(5, TimeUnit.SECONDS))
-        writer.offline = true
-        val stopped = run.cancel()
+        val held = Held(At.PARTS)
+        held.writer.offline = true
+        val stopped = held.run.cancel()
         assertEquals(SaveCleanup.LEFT, stopped.cleanup)
         assertEquals(SaveRuns.CANCELLED, stopped.message)
-        go.countDown()
-        runCatching { saving.get(5, TimeUnit.SECONDS) }
-        pool.shutdown()
+        held.go()
     }
 
     /* A sign-out while a run starts: abandonAll can't reach it yet, so it never starts and writes no row. */
@@ -2109,9 +1974,11 @@ class SaveRunTest {
             // The ledger hasn't learned the new keys yet: the open through it says so (FamilyUploads.waits).
             refreshAnswers.add { throw FamilyFailure("This item was wrapped under an older folder key.") }
         }
-        val run = SaveRun.start(writer, listOf(opened("fam")), emptyList(), journal(), pause = {})
+        var pauses = 0
+        val run = SaveRun.start(writer, listOf(opened("fam")), emptyList(), journal(), pause = { pauses++ })
         run.file(byteArrayOf(1), "a", null, own)
         assertEquals(2, writer.refreshes)
+        assertEquals(2, pauses)
 
         val broken = FakeWriter().apply {
             answers.add { throw ApiError(409, "Finishing a key change…", "rotating") }

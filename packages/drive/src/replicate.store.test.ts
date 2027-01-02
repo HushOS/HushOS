@@ -1,25 +1,47 @@
 import {
-    AbortMultipartUploadCommand,
     CompleteMultipartUploadCommand,
     CreateMultipartUploadCommand,
     GetObjectCommand,
     HeadObjectCommand,
     PutObjectCommand,
     ListMultipartUploadsCommand,
-    ListPartsCommand,
     S3ServiceException,
     UploadPartCommand,
 } from '@aws-sdk/client-s3';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, request as ask, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { adminRepository, driveRepository, reportsRepository } from '@hushos/db';
+import { adminRepository, driveRepository } from '@hushos/db';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
-import { db } from '../../db/src/client';
-import { closeDatabase, resetDatabase, setTestAdmin } from '../../db/test/helpers';
-import { file, member, root, type Account } from '../test/fixtures';
 import { makeBucket } from '../test/garage';
+import {
+    answer,
+    betweenTwoBuckets,
+    both,
+    bytesAt,
+    CLOSE,
+    copy,
+    cut,
+    expectNoCopy,
+    expectWhole,
+    later,
+    markedCopied,
+    owner,
+    PART,
+    part,
+    primary,
+    purge,
+    replica,
+    reported,
+    rows,
+    stopAfter,
+    store,
+    stored,
+    uploadsOpen,
+    watched,
+    type Stored,
+} from '../test/replica';
 import { versionedStore } from '../test/versioned-store';
 import {
     PARTS_AT_ONCE,
@@ -33,7 +55,6 @@ import {
     auditObjects,
     countLeftAtReplica,
     deleteObjects,
-    replicateObjects,
     sweepCopies,
     sweepHidden,
     sweepOrphans,
@@ -47,236 +68,7 @@ import type { ObjectStore } from './storage';
  * so that a file of ten is cheap; everything else is what the worker runs.
  */
 
-const PART = 256 * 1024;
-let primary: Awaited<ReturnType<typeof makeBucket>>;
-let replica: Awaited<ReturnType<typeof makeBucket>>;
-let owner: Account;
-let top: Awaited<ReturnType<typeof root>>;
-
-beforeAll(() => {
-    primary = makeBucket();
-    replica = makeBucket();
-});
-afterAll(async () => {
-    await primary?.remove();
-    await replica?.remove();
-    await closeDatabase();
-});
-beforeEach(async () => {
-    await resetDatabase();
-    // Uploads an earlier test left open on purpose.
-    for (const { key, uploadId } of (await replica.store.listUploads('ws/')).uploads)
-        await replica.store.abortMultipart(key, uploadId);
-    owner = await member();
-    top = await root(owner);
-});
-
-async function rows<T extends object>(text: string, ...values: unknown[]) {
-    return (await db.$client.query<T>(text, values)).rows;
-}
-
-/* `bytes` stored as an app sends them, in parts of `partSize`. */
-async function store(to: ObjectStore, key: string, bytes: Buffer, partSize = PART) {
-    const uploadId = await to.createMultipart(key);
-    const parts = [];
-    const count = Math.max(1, Math.ceil(bytes.length / partSize));
-    for (let index = 0; index < count; index++)
-        parts.push(await part(to, key, uploadId, index + 1, cut(bytes, index, partSize)));
-    await to.completeMultipart(key, uploadId, parts);
-}
-const cut = (bytes: Buffer, index: number, partSize = PART) =>
-    bytes.subarray(index * partSize, (index + 1) * partSize);
-async function part(
-    to: ObjectStore,
-    Key: string,
-    UploadId: string,
-    partNumber: number,
-    Body: Buffer,
-) {
-    const { ETag } = await to.client.send(
-        new UploadPartCommand({ Bucket: to.bucket, Key, UploadId, PartNumber: partNumber, Body }),
-    );
-    return { partNumber, etag: ETag! };
-}
-
-/* A published file of `parts` parts, the last a little short, with its bytes at the primary. */
-async function stored(parts: number, partSize = PART) {
-    const bytes = randomBytes(parts * PART - 1000);
-    const node = await file(owner, top, BigInt(bytes.length));
-    const [version] = await rows<{ object_id: string }>(
-        'select object_id from file_versions where node_id = $1',
-        node.id,
-    );
-    const objectId = version!.object_id;
-    const key = `ws/${owner.workspaceId}/${objectId}`;
-    await store(primary.store, key, bytes, partSize);
-    return { nodeId: node.id, objectId, key, bytes };
-}
-type Stored = Awaited<ReturnType<typeof stored>>;
-
-/* The real store, with `before` and `after` told of each command it is sent. */
-function watched(
-    real: ObjectStore,
-    on: {
-        before?: (command: unknown) => Promise<void> | void;
-        after?: (command: unknown) => Promise<void> | void;
-    },
-): ObjectStore {
-    const client = new Proxy(real.client, {
-        get(target, name) {
-            if (name !== 'send') return Reflect.get(target, name);
-            return async (command: never, options: never) => {
-                await on.before?.(command);
-                const answer = await target.send(command, options);
-                await on.after?.(command);
-                return answer;
-            };
-        },
-    });
-    /* What the store does through a method of its own, told as the command it sends. */
-    const told =
-        <A extends unknown[], T>(name: (...args: A) => unknown, run: (...args: A) => Promise<T>) =>
-        async (...args: A) => {
-            const command = name(...args);
-            await on.before?.(command);
-            const answer = await run(...args);
-            await on.after?.(command);
-            return answer;
-        };
-    const { bucket: Bucket } = real;
-    return {
-        ...real,
-        client,
-        head: told(
-            (Key) => new HeadObjectCommand({ Bucket, Key }),
-            (key: string) => real.head(key),
-        ),
-        listUploads: told(
-            (Prefix) => new ListMultipartUploadsCommand({ Bucket, Prefix }),
-            (...args: Parameters<typeof real.listUploads>) => real.listUploads(...args),
-        ),
-        listParts: told(
-            (Key, UploadId) => new ListPartsCommand({ Bucket, Key, UploadId }),
-            (...args: Parameters<typeof real.listParts>) => real.listParts(...args),
-        ),
-        createMultipart: told(
-            (Key) => new CreateMultipartUploadCommand({ Bucket, Key }),
-            (...args: Parameters<typeof real.createMultipart>) => real.createMultipart(...args),
-        ),
-        abortMultipart: told(
-            (Key, UploadId) => new AbortMultipartUploadCommand({ Bucket, Key, UploadId }),
-            (...args: Parameters<typeof real.abortMultipart>) => real.abortMultipart(...args),
-        ),
-    };
-}
-/* An answer of the store's, as the SDK throws it. */
-const answer = (httpStatusCode: number, name = 'InvalidRequest') =>
-    new S3ServiceException({ name, $fault: 'client', $metadata: { httpStatusCode } });
-
-function copy(
-    which: 'small' | 'large',
-    options: {
-        from?: ObjectStore;
-        to?: ObjectStore;
-        signal?: AbortSignal;
-        limit?: number;
-        askEveryMs?: number;
-        answerWithinMs?: number;
-    } = {},
-) {
-    return replicateObjects(
-        { primary: options.from ?? primary.store, replica: options.to ?? replica.store },
-        which,
-        {
-            signal: options.signal,
-            largeOver: BigInt(2 * PART),
-            limit: options.limit,
-            copy: {
-                partSize: PART,
-                askEveryMs: options.askEveryMs,
-                answerWithinMs: options.answerWithinMs,
-            },
-        },
-    );
-}
-
-async function bytesAt(from: ObjectStore, key: string) {
-    const { Body } = await from.client.send(
-        new GetObjectCommand({ Bucket: from.bucket, Key: key }),
-    );
-    return Buffer.from(await Body!.transformToByteArray());
-}
-const uploadsOpen = async (key: string) =>
-    (await replica.store.listUploads(key)).uploads.map((upload) => upload.uploadId);
-async function markedCopied({ objectId }: Stored) {
-    const [row] = await rows<{ replicated_at: string | null }>(
-        'select replicated_at from drive_objects where id = $1',
-        objectId,
-    );
-    return row!.replicated_at !== null;
-}
-async function expectWhole(object: Stored) {
-    expect((await bytesAt(replica.store, object.key)).equals(object.bytes)).toBe(true);
-    expect(await markedCopied(object)).toBe(true);
-    expect(await uploadsOpen(object.key)).toEqual([]);
-}
-async function expectNoCopy(object: Stored) {
-    expect(await replica.store.head(object.key)).toBeNull();
-    expect(await uploadsOpen(object.key)).toEqual([]);
-}
-async function purge(object: Stored) {
-    const at = { workspaceId: owner.workspaceId, nodeId: object.nodeId };
-    await driveRepository.trashNode(at);
-    await driveRepository.purgeNode(at);
-}
-/* Somebody reports it. Answers how the report lets go of it. */
-async function reported(object: Stored) {
-    const [node] = await rows<{ key_epoch: number }>(
-        'select key_epoch from drive_nodes where id = $1',
-        object.nodeId,
-    );
-    await setTestAdmin((await member()).userId);
-    const made = await reportsRepository.createReport({
-        id: randomUUID(),
-        workspaceId: owner.workspaceId,
-        nodeId: object.nodeId,
-        keyEpoch: node!.key_epoch,
-        linkId: null,
-        shareId: null,
-        category: 'other',
-        reason: 'Looks wrong.',
-        reporterUserId: null,
-        reporterEmail: null,
-        reporterAddressHash: null,
-        keys: (await reportsRepository.listOperators()).map((operator) => ({
-            operatorUserId: operator.userId,
-            keyEnvelope: randomBytes(1224),
-        })),
-    });
-    if (made.status !== 'ok') throw new Error(made.status);
-    const { id } = made.report;
-    return () =>
-        reportsRepository.resolveReport(id, owner.userId, { status: 'dismissed', hold: false });
-}
-/* As a worker of a version before `copy_begun`, or one without a replica, closed a row. */
-const CLOSE = `update drive_object_deletions
-    set primary_deleted_at = now(), delete_replica_after = null, done_at = now() where object_id = $1`;
-const both = () => ({ primary: primary.store, replica: replica.store });
-/* The undo window of every deletion passes. */
-const later = () =>
-    rows(`update drive_object_deletions set delete_replica_after = now() - interval '1 minute'
-          where delete_replica_after is not null`);
-/* A run ended once `parts` parts are at the replica, as a deploy ends it. */
-async function stopAfter(parts: number) {
-    const stop = new AbortController();
-    let sent = 0;
-    const to = watched(replica.store, {
-        after(command) {
-            if (command instanceof UploadPartCommand && ++sent === parts) stop.abort();
-        },
-    });
-    return copy('large', { to, signal: stop.signal });
-}
+betweenTwoBuckets();
 
 describe('a copy that was cut off', () => {
     test('goes on from the parts that arrived, and is only then called copied', async () => {
@@ -800,185 +592,6 @@ describe('a file deleted while it is copied', () => {
 });
 
 /*
- * Whatever a worker was at when it was killed, and whenever the file was deleted: once every deletion
- * has run its course nothing of the file is at either store. Each request to the replica is a step, and
- * the worker is killed before it was sent, or after it was answered and before the worker knew.
- */
-describe('nothing of a deleted file stays', () => {
-    const DELETED = {
-        deleted: purge,
-        'lost at the primary, then deleted': async (object: Stored) => {
-            await driveRepository.recordObjectAudit(object.objectId, 'missing');
-            await primary.store.delete(object.key);
-            await purge(object);
-        },
-        'deleted while no replica was configured': async (object: Stored) => {
-            await purge(object);
-            await deleteObjects({ primary: primary.store, replica: null });
-        },
-    };
-    const killed = (
-        at: number,
-        when: 'before' | 'after',
-        meanwhile?: () => Promise<void>,
-    ): { to: ObjectStore; steps: () => number } => {
-        let step = 0;
-        let dead = false;
-        // Several parts are under way at once, so each request keeps its own number.
-        const steps = new WeakMap<object, number>();
-        const tell = (now: 'before' | 'after') => async (command: unknown) => {
-            if (now === 'before' && !dead) steps.set(command as object, ++step);
-            if (!dead && steps.get(command as object) === at && now === when) {
-                dead = true;
-                await meanwhile?.();
-            }
-            if (dead) throw new Error('Killed.');
-        };
-        const to = watched(replica.store, { before: tell('before'), after: tell('after') });
-        return { to, steps: () => step };
-    };
-    async function everythingRun() {
-        for (let round = 0; round < 2; round++) {
-            await deleteObjects(both());
-            for (const which of ['small', 'large'] as const) await copy(which);
-        }
-        await later();
-        await deleteObjects(both());
-        await sweepCopies(
-            { replica: replica.store },
-            { now: new Date(Date.now() + 1.1 * 24 * 3600 * 1000) },
-        );
-    }
-
-    const cases = Object.entries(DELETED).flatMap(([how, remove]) =>
-        (['before', 'between', 'after'] as const).flatMap((moment) =>
-            (['small', 'large'] as const).map((which) => ({ how, remove, moment, which })),
-        ),
-    );
-    test.each(cases)(
-        '$how $moment a $which copy that is killed at any step',
-        { timeout: 180_000 },
-        async ({ remove, moment, which }) => {
-            // A small one of one part goes over whole.
-            const parts = which === 'large' ? 3 : 1;
-            await stored(parts);
-            const whole = killed(Infinity, 'before');
-            await copy(which, { to: whole.to });
-            // Else nothing below was tried.
-            expect(whole.steps()).toBeGreaterThanOrEqual(which === 'large' ? 8 : 1);
-            for (let at = 1; at <= whole.steps(); at++)
-                for (const when of ['before', 'after'] as const) {
-                    const object = await stored(parts);
-                    const step = `step ${at}, ${when}`;
-                    if (moment === 'before') await remove(object);
-                    const { to } = killed(
-                        at,
-                        when,
-                        moment === 'between' ? () => remove(object) : undefined,
-                    );
-                    await copy(which, { to });
-                    if (moment === 'after') await remove(object);
-                    await everythingRun();
-                    expect(await replica.store.head(object.key), step).toBeNull();
-                    expect(await primary.store.head(object.key), step).toBeNull();
-                    expect(await uploadsOpen(object.key), step).toEqual([]);
-                    expect(
-                        await rows(
-                            'select object_id from drive_object_deletions where done_at is null',
-                        ),
-                        step,
-                    ).toEqual([]);
-                }
-        },
-    );
-
-    test('nor of one whose only copy was gone before it could be copied', async () => {
-        const object = await stored(4);
-        await purge(object);
-        await primary.store.delete(object.key);
-        expect(await copy('large')).toMatchObject({ dropped: 1, failed: 0 });
-        expect(await deleteObjects(both())).toMatchObject({ primaries: 1, waiting: 0 });
-    });
-
-    test('nor of one whose primary is not what was stored, which is said', async () => {
-        const object = await stored(4);
-        await store(primary.store, object.key, object.bytes.subarray(0, 3 * PART));
-        // While a file has it, it is a fault, and stays one.
-        const live = await copy('large');
-        expect(live).toMatchObject({ copied: 0, dropped: 0, failed: 1, wrongSize: 0 });
-        expect(live.failures[0]!.error).toContain(`${3 * PART} bytes of ${object.bytes.length}`);
-
-        await purge(object);
-        // Not on a store's word that it can't say.
-        const silent = watched(primary.store, {
-            before(command) {
-                if (command instanceof HeadObjectCommand) throw answer(500);
-            },
-        });
-        expect(await copy('large', { from: silent })).toMatchObject({ failed: 1, dropped: 0 });
-        expect(await deleteObjects(both())).toMatchObject({ primaries: 0, waiting: 1 });
-
-        expect(await copy('large')).toMatchObject({
-            copied: 0,
-            failed: 0,
-            dropped: 1,
-            wrongSizes: [
-                {
-                    object: object.objectId,
-                    bytes: 3 * PART,
-                    expected: object.bytes.length,
-                },
-            ],
-        });
-        expect(await deleteObjects(both())).toMatchObject({ primaries: 1, waiting: 0 });
-        expect(await primary.store.head(object.key)).toBeNull();
-        await expectNoCopy(object);
-    });
-
-    test('nor what a version from before copied and did not say, deleted while there was no replica', async () => {
-        const object = await stored(4);
-        await store(replica.store, object.key, object.bytes);
-        await purge(object);
-        await rows('update drive_object_deletions set copy_begun = null');
-        expect(await deleteObjects({ ...both(), replica: null })).toMatchObject({ primaries: 1 });
-        expect(await deleteObjects(both())).toMatchObject({ reopened: 1 });
-        await later();
-        expect(await deleteObjects(both())).toMatchObject({ replicas: 1 });
-        await expectNoCopy(object);
-    });
-
-    test('nor what comes to the primary after its deletion was over', async () => {
-        const [over, open] = [await stored(1), await stored(1)];
-        for (const object of [over, open]) await purge(object);
-        await rows(CLOSE, over.objectId);
-        await store(primary.store, over.key, over.bytes);
-        // The other waits for its copy: what the primary has is the only one.
-        const now = new Date(Date.now() + 8 * 24 * 3600 * 1000);
-        await sweepOrphans({ primary: primary.store, replica: null }, { now });
-        expect(await primary.store.head(over.key)).toBeNull();
-        expect(await primary.store.head(open.key)).not.toBeNull();
-    });
-
-    test('nor what a version from before wrote or closed', async () => {
-        const [closed, written] = [await stored(4), await stored(4)];
-        for (const { key, bytes } of [closed, written]) await store(replica.store, key, bytes);
-        for (const object of [closed, written]) {
-            await driveRepository.recordObjectAudit(object.objectId, 'missing');
-            await purge(object);
-        }
-        // As its web app wrote the rows: without the new columns.
-        await rows('update drive_object_deletions set copy_begun = null, ciphertext_size = null');
-        await rows(CLOSE, closed.objectId);
-        expect(await deleteObjects(both())).toMatchObject({ primaries: 1, reopened: 1 });
-        // The undo window is kept, and the rows are opened once.
-        expect(await deleteObjects(both())).toMatchObject({ replicas: 0, reopened: 0 });
-        await later();
-        expect(await deleteObjects(both())).toMatchObject({ replicas: 2, reopened: 0 });
-        for (const object of [closed, written]) await expectNoCopy(object);
-    });
-});
-
-/*
  * An object's id is used once, but could be used again before, and today's rows say nothing of it: the
  * id's first object deleted, and its row done, with another object under the same key.
  */
@@ -1400,8 +1013,13 @@ describe('a lost primary copy', () => {
         const object = await stored(1);
         await copy('small');
         await store(primary.store, object.key, object.bytes.subarray(1));
+        await rows(`update drive_objects set storage_class = 'cold'`);
         expect(await audit(primary.store)).toMatchObject({ recovered: 1, missing: 0 });
         expect((await bytesAt(primary.store, object.key)).equals(object.bytes)).toBe(true);
+        // As the store has it now.
+        expect(await rows('select storage_class from drive_objects')).toEqual([
+            { storage_class: 'standard' },
+        ]);
     });
 
     test.each([

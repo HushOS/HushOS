@@ -380,8 +380,8 @@ function AdminPage() {
                             />
                             <p className="max-w-2xl pt-3 text-[13px] text-muted-foreground">
                                 The primary copy isn’t what its writer signed, so the file doesn’t
-                                open. HushOS leaves it as it is. Restore it by hand: see the
-                                self-hosting guide.
+                                open. If the replica has a good one, the next nightly repair copies
+                                it back. Otherwise restore it by hand: see the self-hosting guide.
                             </p>
                         </>
                     )}

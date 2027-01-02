@@ -36,6 +36,22 @@ pub fn unsigned(value: &Value) -> Option<u64> {
     (f.fract() == 0.0 && (0.0..18_446_744_073_709_551_616.0).contains(&f)).then_some(f as u64)
 }
 
+/*
+ * A document as JSON.stringify writes it: a number a u64 holds in digits (`1` for `1.0` and `1e0`),
+ * all else as it is. For the targets whose cases, or the server's pages in them, are read as
+ * integers in digits only: JSON.parse keeps no spelling, so the web's half judges these.
+ */
+pub fn in_digits(value: &Value) -> Value {
+    match value {
+        Value::Number(_) => unsigned(value).map_or_else(|| value.clone(), Value::from),
+        Value::Array(items) => items.iter().map(in_digits).collect(),
+        Value::Object(fields) => {
+            Value::Object(fields.iter().map(|(name, field)| (name.clone(), in_digits(field))).collect())
+        }
+        _ => value.clone(),
+    }
+}
+
 pub fn number(value: &Value, key: &str) -> Option<u64> {
     unsigned(value.get(key)?)
 }
@@ -162,7 +178,7 @@ pub fn roster(value: &Value) -> Option<Roster> {
     };
     let format = match value.get("format") {
         None | Some(Value::Null) => 1,
-        Some(format) => u8::try_from(format.as_u64()?).ok()?,
+        Some(format) => u8::try_from(unsigned(format)?).ok()?,
     };
     Some(Roster {
         group_id: text(value, "groupId")?,

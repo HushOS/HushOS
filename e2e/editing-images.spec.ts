@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { appModule, sha256 } from './helpers';
-import { earlierVersions, slowListings } from './editing';
+import { earlierVersions, holdListings, watchRequests } from './editing';
 import {
     CANARY,
     closeEditor,
@@ -78,9 +78,9 @@ test('the editor and libvips come with the first image Edit, never before', asyn
         .click();
     await expect(dialog(page).getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
     // A pointer passing over Edit fetches nothing of the image editor: only pressing it does.
+    const settled = watchRequests(page);
     await dialog(page).getByRole('button', { name: 'Edit', exact: true }).hover();
-    // Long enough for the preload (and any hover) to have asked for everything it asks for.
-    await page.waitForTimeout(3_000);
+    await settled();
     expect(drive!.fetched.filter((path) => appModule('image-editor').test(path))).toEqual([]);
     expect(drive!.fetched.filter((path) => /\/assets\/vips-[\w-]+\.wasm$/.test(path))).toEqual([]);
     const worker = page.waitForResponse((response) =>
@@ -220,12 +220,12 @@ test('the checkbox alone is a change: off until ticked, saved without its detail
     await removeDetails(page, false, true);
     // However late the list is after the save, the download is of what was saved: the version before
     // it still says where the photo was taken.
-    const restore = await slowListings(page, 3_000);
+    const release = await holdListings(page, { afterSave: true });
     await save(page).click();
     await expect(status(page)).toContainText('Saved', { timeout: 60_000 });
     await closeEditor(page);
     const removed = await download(page, 'camera.jpg');
-    await restore();
+    expect(await release()).toBeGreaterThan(0);
     for (const field of ['exif-data', 'xmp-data', 'iptc-data'])
         expect(read(vips, removed).has(field)).toBe(false);
     expect(Buffer.from(removed).includes(CANARY)).toBe(false);
