@@ -1,0 +1,25 @@
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_f73477049f0939 214
+apps/ios/docs/families.md
+  s_4677cab5ae2f49::t_829dcb8f94c751 206
+docs/families-clients.md
+  s_4677cab5ae2f49::t_0746634eeaa712 145-148
+docs/groups-design.md
+  s_4677cab5ae2f49::t_1c7b8ae9a7100e 1780
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8a29dfdbc3735a305ca84edc1e91c270297c3aab",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
