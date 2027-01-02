@@ -18,7 +18,7 @@ public struct DocumentKeyChanged: WordedError, Equatable, Sendable {
 }
 
 /*
- * A delete held to a version (`DELETE /versions/:id/beneath/:currentId`, `/nodes/:id/while-only/:versionId`) that the
+ * A delete held to a version (`DELETE /nodes/:id/history/beneath/:currentId`, `/nodes/:id/while-only/:versionId`) that the
  * server has no route for: nothing deleted.
  */
 public struct HeldDeleteUnsupported: Error, LocalizedError, Sendable {
@@ -731,26 +731,19 @@ public final class DriveAPI: Sendable {
         return try TrashBatch.answers(status: status, data: data, session: session.tag).first
     }
 
-    /* Removes every file's earlier version now, a batch at a time; the same shape as emptying the trash. */
-    public func discardSuperseded(workspaceId: String) async throws -> EmptyTrashResult {
-        try await perform(try mutation("/workspaces/\(workspaceId)/versions/discard-superseded", body: [:]), as: EmptyTrashResult.self)
+    /* Every file's earlier versions deleted now, a batch at a time, as the trash is emptied. `upTo`: only those replaced by then. A page that isn't HushOS's is no answer (`worded`). */
+    func discardSuperseded(workspaceId: String, upTo: String?) async throws -> EmptyTrashResult {
+        try await perform(try mutation("/workspaces/\(workspaceId)/versions/discard-superseded", body: upTo.map { ["upTo": $0] } ?? [:]), as: EmptyTrashResult.self, worded: true)
     }
 
     public func emptyTrash(workspaceId: String) async throws -> EmptyTrashResult {
         try await perform(try mutation("/workspaces/\(workspaceId)/trash/empty", body: [:]), as: EmptyTrashResult.self)
     }
 
-    /*
-     * Deletes an earlier version now rather than after its 30 days; the current one is never touched. `whileCurrent`:
-     * only while that version is the file's current one, checked in the deletion's own transaction (409 `stale`
-     * otherwise); the Versions screen sends none.
-     */
-    public func discardVersion(_ versionId: String, workspaceId: String, whileCurrent: String? = nil) async throws {
+    /* Deletes an earlier version now rather than when its time is over; the current one is never touched. */
+    func discardVersion(_ versionId: String, workspaceId: String) async throws {
         struct Done: Decodable {}
-        // Held to a version on a route of its own, which a server from before answers 404 (HeldDeleteUnsupported): never
-        // the plain route, which that server would serve under whatever version is current.
-        let path = whileCurrent.map { "/versions/\(versionId)/beneath/\($0)" } ?? "/versions/\(versionId)"
-        _ = try await perform(try mutation(path, method: "DELETE", body: ["workspaceId": workspaceId]), as: Done.self)
+        _ = try await perform(try mutation("/versions/\(versionId)", method: "DELETE", body: ["workspaceId": workspaceId]), as: Done.self)
     }
 
     /*
