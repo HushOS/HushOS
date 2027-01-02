@@ -278,7 +278,9 @@ class PhotoBackupTest {
         change { it.with(trip) }
         assertEquals(PhotoBackup.Outcome.DONE, pass())
         assertEquals(Triple(setOf("one.jpg", "trip.jpg", "late.jpg"), 3, 3), Triple(there(), puts, photos()))
-        change { it.without(trip).with(DocumentsContract.buildTreeDocumentUri("photos.test", "other")).without(tree).with(tree) }
+        val other = DocumentsContract.buildTreeDocumentUri("photos.test", "other")
+        assertEquals("picked again, and another in its place since", setOf("other"), BackupChoice(listOf(tree, trip), true).without(trip).with(trip).with(other, inPlaceOf = trip).besides(tree))
+        change { it.without(trip).with(other).without(tree).with(tree) }
         late("later", 4)
         storage.entries["other"] = PickedFolderTest.Storage.Entry(null, Document.MIME_TYPE_DIR, "", null, 1)
         assertEquals(PhotoBackup.Outcome.DONE, pass())
@@ -380,6 +382,8 @@ class PhotoBackupTest {
         assertEquals(BackupSays.Going(1, 1), says())
         run()
         assertTrue(says() is BackupSays.Done)
+        list.looksAnew()
+        assertEquals("before any run", BackupSays.Going(1, 1), says())
         take("one", 1)
         onPut = list::looksAnew
         assertEquals(PhotoBackup.Outcome.RETRY, pass())
