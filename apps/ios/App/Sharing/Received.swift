@@ -597,6 +597,7 @@ struct LinkBrowserView: View {
     @State private var shown: Shown?
     /* The link, while it wants its password. */
     @State private var asking: LinkVault?
+    @State private var unlocking = false
     @State private var wrongPassword = false
     @State private var password = ""
     @State private var problem: Problem?
@@ -717,7 +718,7 @@ struct LinkBrowserView: View {
             }
             BareSection {
                 Button { Task { await unlock() } } label: { Text("Open").frame(maxWidth: .infinity) }
-                    .buttonStyle(PrimaryCapsuleStyle()).disabled(password.isEmpty)
+                    .buttonStyle(PrimaryCapsuleStyle()).disabled(password.isEmpty || unlocking)
             }
         }
     }
@@ -811,11 +812,7 @@ struct LinkBrowserView: View {
     }
 
     private func start() async {
-        if let vault = asking ?? shown?.vault { return await again(vault) }
-        if let vault, let folder {
-            do { try await show(folder, of: vault) } catch { fail(error) }
-            return
-        }
+        if let vault = asking ?? shown?.vault ?? vault { return await again(vault) }
         let made: LinkVault
         do { made = try LinkVault(origin: model.origin, url: address) } catch {
             // The URL itself didn't parse: usually the key after the # was cut off.
@@ -828,20 +825,22 @@ struct LinkBrowserView: View {
     }
 
     /*
-     * Back on this page, from a folder in it or another tab: the link as it is now, also whether it wants a password; what was
-     * typed of one stays. Not reached, the page stays as it was.
+     * A folder inside the link, or back on this page from one or from another tab: the link as it is now, also whether it wants
+     * a password; what was typed of one stays. Not reached, a page already here stays as it was.
      */
     private func again(_ old: LinkVault) async {
         do {
             let (vault, root) = try await old.anew()
             // Opened with its password meanwhile.
-            guard old === (asking ?? shown?.vault) else { return }
+            guard old === (asking ?? shown?.vault ?? self.vault) else { return }
             if let root { try await show(folder ?? root, of: vault) } else { (asking, shown) = (vault, nil) }
-        } catch where classify(error) != .failed { fail(error) } catch {}
+        } catch where classify(error) != .failed || (asking == nil && shown == nil) { fail(error) } catch {}
     }
 
     private func unlock() async {
-        guard let vault = asking else { return }
+        guard let vault = asking, !unlocking else { return }
+        unlocking = true
+        defer { unlocking = false }
         let root: Opened
         do { root = try await vault.open(password: password) } catch is LinkItemUnreadable {
             (asking, problem) = (nil, .damaged)

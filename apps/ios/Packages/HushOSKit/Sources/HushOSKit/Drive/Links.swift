@@ -355,8 +355,11 @@ public actor LinkVault {
      * still reads from it. Without a root, the link wants a password that this one doesn't have.
      */
     public func anew() async throws -> (vault: LinkVault, root: Opened?) {
-        let vault = LinkVault(as: self)
-        let locked = try await vault.needsPassword()
+        let vault = LinkVault(as: self), fetched = try await vault.load(), locked = fetched.link.hasPassword
+        // Sealed as it was: the key is the one worked out of the password before.
+        if let link, link.node.id == fetched.node.id, link.link.linkEnvelope == fetched.link.linkEnvelope, let key = nodeKeys[fetched.node.id] {
+            return (vault, try await vault.open(fetched.node, key: key, password: password))
+        }
         if locked, password == nil { return (vault, nil) }
         do { return (vault, try await vault.open(password: locked ? password : nil)) } catch where locked && !(error is LinkItemUnreadable) { return (vault, nil) }
     }
@@ -394,7 +397,10 @@ public actor LinkVault {
             ctx: ctx, envelope: try base64urlDecode(value: fetched.link.linkEnvelope), secret: try base64urlDecode(value: secret),
             password: password, salt: try base64urlDecode(value: fetched.link.linkSalt)
         )
-        let node = fetched.node
+        return try open(fetched.node, key: key, password: password)
+    }
+
+    private func open(_ node: NodeView, key: Data, password: String?) throws -> Opened {
         let metadata: NodeMetadata
         do {
             metadata = try metadataOpen(
