@@ -7,6 +7,7 @@ import {
     familyItem,
     grip,
     newContext,
+    newFolder,
     registerAccount,
     sampleFiles,
     sha256,
@@ -43,6 +44,17 @@ async function openFamilyFolder({ page }: Person) {
     await expect(
         page.getByRole('navigation', { name: 'Folder path' }).getByRole('heading', { level: 1 }),
     ).toHaveText('Family', { timeout: 60_000 });
+}
+const FOLDER = 'From school';
+/* The folder in there that the link is on. */
+async function openLinkFolder(who: Person) {
+    await openFamilyFolder(who);
+    await fileRow(who.page, FOLDER).getByRole('link').first().click({ timeout: 60_000 });
+    await expect(
+        who.page
+            .getByRole('navigation', { name: 'Folder path' })
+            .getByRole('heading', { level: 1 }),
+    ).toHaveText(FOLDER, { timeout: 60_000 });
 }
 const away = ({ page }: Person) => page.goto('about:blank');
 
@@ -150,7 +162,18 @@ test.describe.serial('what a link brings to a family’s folder', () => {
             { timeout: 90_000 },
         );
         await openFamilyFolder(sam);
-        await sam.page.getByRole('button', { name: 'Share', exact: true }).first().click();
+        // The family's own folder is shared with nobody else: one in it can be.
+        await newFolder(sam.page);
+        const create = sam.page.getByRole('dialog', { name: 'New folder' });
+        await create.getByPlaceholder('Reports/2026').fill(FOLDER);
+        await sam.page.keyboard.press('Enter');
+        await expect(create).toHaveCount(0);
+        const folder = fileRow(sam.page, FOLDER);
+        await expect(folder).toBeVisible({ timeout: 60_000 });
+        await folder.locator('button').first().click(grip);
+        await sam.page
+            .getByRole('button', { name: 'Share', exact: true })
+            .click({ timeout: 60_000 });
         const sheet = dialog(sam.page).first();
         await sheet.getByRole('button', { name: 'New link' }).click({ timeout: 60_000 });
         await sheet.getByRole('radio', { name: 'Can add files' }).click();
@@ -162,7 +185,7 @@ test.describe.serial('what a link brings to a family’s folder', () => {
         await send(browser, samples.binary);
         expect(await sentFiles()).toBe(1);
 
-        await openFamilyFolder(maya);
+        await openLinkFolder(maya);
         const file = fileRow(maya.page, 'payload.bin');
         await expect(file).toBeVisible({ timeout: 120_000 });
         await expect(file).toContainText('Erik, by link');
@@ -178,11 +201,28 @@ test.describe.serial('what a link brings to a family’s folder', () => {
         );
     });
 
+    test('a manager hands out the address of a link somebody else made', async ({
+        browserName,
+    }) => {
+        // The test reads the clipboard back; WebKit under Playwright cannot grant that.
+        test.skip(browserName === 'webkit', 'WebKit cannot grant clipboard permissions');
+        const { page } = maya;
+        await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+        await openFamilyFolder(maya);
+        await fileRow(page, FOLDER).locator('button').first().click(grip);
+        await page.getByRole('button', { name: 'Share', exact: true }).click();
+        const link = dialog(page).locator('[data-link]');
+        await expect(link).toContainText('Made by Sam Holm', { timeout: 60_000 });
+        await link.getByRole('button', { name: 'Copy link' }).click();
+        await expect(page.getByText('Link copied')).toBeVisible({ timeout: 30_000 });
+        expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(url);
+    });
+
     test('with two devices there at once, each file is there once', async ({ browser }) => {
         test.setTimeout(300_000);
         await Promise.all([away(sam), away(maya)]);
         await send(browser, samples.markdown, samples.text, samples.csv);
-        await Promise.all([openFamilyFolder(sam), openFamilyFolder(maya)]);
+        await Promise.all([openLinkFolder(sam), openLinkFolder(maya)]);
         for (const { page } of [sam, maya])
             for (const path of [samples.markdown, samples.text, samples.csv])
                 await expect(fileRow(page, path.split('/').pop()!)).toHaveCount(1, {
@@ -214,7 +254,7 @@ test.describe.serial('what a link brings to a family’s folder', () => {
         expect(await sentFiles()).toBe(1);
 
         await maya.page.unroute(waiting);
-        await openFamilyFolder(maya);
+        await openLinkFolder(maya);
         await expect(fileRow(maya.page, samples.image.split('/').pop()!)).toBeVisible({
             timeout: 120_000,
         });
