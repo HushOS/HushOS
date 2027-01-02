@@ -486,13 +486,14 @@ export type SaveRunDeps = {
     /* A new folder, signed as `signAs`; waits out a family folder's key change, refuses otherwise. */
     /*
      * `minted` hears the folder's id before its creation is sent (the run records it first);
-     * a throw from it sends nothing.
+     * a throw from it sends nothing. `stillWanted` is asked with the send, and throws once the run stops.
      */
     makeFolder: (
         parent: DriveNode,
         name: string,
         signAs: SignatureForm,
         minted: (id: string) => Promise<void>,
+        stillWanted: () => void,
     ) => Promise<DriveNode>;
     /* `id` as listed in `parent` now (asked fresh), or null: a creation answered 409 for its own id. */
     findChild?: (parent: DriveNode, id: string) => Promise<DriveNode | null>;
@@ -1392,9 +1393,12 @@ function createRun(
                 let sent: Promise<unknown> | null = null;
                 sentId = null;
                 mintedId = null;
-                const making = deps.makeFolder(parentNow, given, signAs, async (id) => {
-                    // Its id on disk before its creation is sent, or the creation is not sent.
+                const stillWanted = () => {
                     if (stopping || !current()) throw new Error('This save run is stopping.');
+                };
+                const noted = async (id: string) => {
+                    // Its id on disk before its creation is sent, or the creation is not sent.
+                    stillWanted();
                     if (recordIt) {
                         row.nodeIds.push(id);
                         note(id, asMade(id));
@@ -1409,7 +1413,8 @@ function createRun(
                     mintedId = id;
                     if (recordIt) sentId = id;
                     if (sent) creating.add(sent);
-                });
+                };
+                const making = deps.makeFolder(parentNow, given, signAs, noted, stillWanted);
                 // Settled before the stop it causes cleans up: an unanswered creation may exist.
                 // An answer settles it in the row too (written with the row's next write).
                 sent = making.then(

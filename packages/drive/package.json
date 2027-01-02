@@ -20,6 +20,7 @@
         "./copy-room": "./src/copy-room.ts",
         "./device-reader": "./src/device-reader.ts",
         "./transfers": "./src/transfers.ts",
+        "./signed-writes": "./src/signed-writes.ts",
         "./save-runs": "./src/save-runs.ts",
         "./save-runs-live": "./src/save-runs-live.ts",
         "./reach": "./src/reach.ts",
