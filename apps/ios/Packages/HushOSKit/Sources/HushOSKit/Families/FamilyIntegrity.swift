@@ -82,7 +82,7 @@ public struct FamilyMark: Sendable, Equatable, Hashable {
 
 enum FamilyLines {
     /* The re-keyer verdicts that leave the record unmarked: said in Info, never as a mark (decision D5). */
-    static let infoOnly: [GroupVerdict] = [.verified, .savedFromLink, .retiredKey, .unknownSigner, .seen, .unchecked, .newerApp, .formerMember, .resealed]
+    static let infoOnly: [GroupVerdict] = [.verified, .savedFromLink, .retiredKey, .unknownSigner, .seen, .unchecked, .unasked, .newerApp, .formerMember, .resealed]
 
     /* Who wrote a re-keyed item is named only when every record verified (rekeyedLines' `trusted`). */
     static func trusted(_ verdict: GroupVerdict) -> Bool { verdict == .verified || verdict == .savedFromLink }
@@ -90,9 +90,10 @@ enum FamilyLines {
     /*
      * The verdicts that are no issue at all (trust.ts UNMARKED): a verified record, a first-seen
      * writer's (`seen`: what a family taken on first use vouches for, docs/optional-verification.md
-     * 2.6, no mark), and a copy saved from a link.
+     * 2.6, no mark), and a copy saved from a link. Nor is one signed in version 2 whose second signature nobody
+     * asked for, as a list doesn't: but it names nobody either.
      */
-    static func unmarked(_ verdict: GroupVerdict) -> Bool { trusted(verdict) || verdict == .seen }
+    static func unmarked(_ verdict: GroupVerdict) -> Bool { trusted(verdict) || verdict == .seen || verdict == .unasked }
 
     /* trust.ts recordIssues. */
     static func recordIssues(_ record: FamilyRecordKind, _ integrity: GroupVerdict, signer: String?, note: RekeyNote?) -> [FamilyIssue] {
@@ -132,7 +133,7 @@ enum FamilyLines {
             case .resealed: 6
             case .unchecked: 7
             case .newerApp: 8
-            case .verified, .savedFromLink: 9
+            case .verified, .savedFromLink, .unasked: 9
             }
         }
         func of(_ issue: FamilyIssue) -> Int { issue.rekey?.cause == .unattested ? rank(.resealed) : rank(issue.integrity) }
@@ -270,7 +271,7 @@ enum FamilyLines {
             default: by = "someone you haven’t checked"
             }
             return Line(text: "\(version ? "This version was re-locked" : "Re-locked") by \(by); HushOS couldn’t confirm who wrote it before.")
-        case .verified, .savedFromLink:
+        case .verified, .savedFromLink, .unasked:
             return Line(text: "")
         }
     }
@@ -385,10 +386,10 @@ enum FamilyLines {
     /*
      * The first-seen writer Info names, with no mark speaking instead: the content's writer first
      * (who added what is there now), then the name's. Someone nobody can name gets no line, nor
-     * does this account.
+     * does this account, nor any while one of the two isn't told yet: who wrote the name didn't add the file.
      */
     static func seenWriter(_ records: [FamilyJudged], issues: [FamilyIssue], names: FamilyNames) -> FamilySeen? {
-        guard issues.isEmpty else { return nil }
+        guard issues.isEmpty, !records.contains(where: { $0.verdict == .unasked }) else { return nil }
         for record in records.sorted(by: { ($0.record == .version ? 0 : 1) < ($1.record == .version ? 0 : 1) }) {
             guard record.verdict == .seen, record.note == nil, let id = record.signer?.lowercased() else { continue }
             switch name(id, names) {

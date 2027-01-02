@@ -9,6 +9,7 @@ import { newWait } from './act-wait';
 import type { DriveNode } from './client';
 import { createMemoryMirror } from './mirror';
 import { integrityIssues, PENDING, RECORD_UNSURE } from './trust';
+import { isUnsent } from './write-gate';
 
 /*
  * What a person does with records signed in version 2, whose lattice halves the server keeps apart: it waits for them
@@ -68,7 +69,7 @@ const onTheClock = () => vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clea
 
 describe('records signed in version 1', () => {
     test('are listed, renamed, copied, put back and given new keys with nothing asked of the server', async () => {
-        const drive = await driveInVersionTwo();
+        const drive = await driveInVersionTwo(undefined, { before: true });
         const { client, put, save, top, owner, friend } = drive;
         const folder = await put('folder', 'Trip', top, owner, 1);
         const file = await put('file', 'plan.txt', folder, friend, 1);
@@ -86,6 +87,37 @@ describe('records signed in version 1', () => {
         await client.rotate(await drive.listed(file.id));
         expect(drive.sent).toHaveLength(1);
         expect(askedFor(drive)).toEqual(NOTHING);
+    });
+});
+
+/*
+ * Signed as it leaves, a request takes a moment that it didn't before: what ended meanwhile is asked about after that.
+ * Fails where a copy goes out that was cancelled, or is of a session that is over.
+ */
+describe('a copy that ends while it is signed', () => {
+    test.each([
+        ['a file’s, cancelled', 'file', 'cancel'],
+        ['a folder’s, cancelled', 'folder', 'cancel'],
+        ['a file’s, at a lock', 'file', 'lock'],
+        ['a folder’s, at a lock', 'folder', 'lock'],
+    ] as const)('%s, isn’t sent', async (_, kind, how) => {
+        const drive = await driveInVersionTwo();
+        const { client, server, call } = drive;
+        const item = await drive.put(kind, 'Trip', drive.top, drive.owner, 2);
+        const [row, into] = [await drive.listed(item.id), await rootOf(drive)];
+        const cancelled = new AbortController();
+        server.worker.driveSignatures = async (input) => {
+            const signed = await call('driveSignatures', input);
+            if (how === 'cancel') cancelled.abort();
+            else client.close();
+            return signed;
+        };
+        const wait = { making: () => {}, signal: cancelled.signal };
+        const error = await client
+            .copyTree(row, into, 'Trip 2', undefined, undefined, wait)
+            .catch((reason: unknown) => reason);
+        expect(isUnsent(error)).toBe(true);
+        expect([...drive.asked('createFolders'), ...drive.asked('copy')]).toEqual([]);
     });
 });
 
@@ -929,6 +961,43 @@ describe('a key change', () => {
         const never = await byTheClock(walk(next.id));
         expect(never.value).toBe('resealed');
         expect(never.took).toBeLessThan(19_000);
+    });
+
+    test.each([
+        ['one’s own drive', false],
+        ['a family folder', true],
+    ])('in %s asks for the halves of the lists its past keys were closed by', async (_, family) => {
+        const drive = await driveInVersionTwo(() =>
+            family
+                ? {
+                      rotationTrust: async () => ({ groupId: 'family', staged: null, writers: [] }),
+                  }
+                : {},
+        );
+        const { top, owner, rows } = drive;
+        const file = await drive.put('file', 'a.txt', top, owner, 1);
+        // Any two signatures that have a half: the worker is asked no further than what it is handed.
+        const lists = [
+            (await drive.put('folder', 'One', top, owner, 2)).metadataSignature!,
+            (await drive.put('folder', 'Two', top, owner, 2)).metadataSignature!,
+        ];
+        const [now, before] = lists.map((signature) => ({
+            entries: [{ keyEnvelope: null, closed: { signature } }, { closed: null }],
+            open: [],
+        }));
+        const history = { ...now, unnamed: [], before: { ...before, keyEpoch: 1 } };
+        rows.set(file.id, { ...rows.get(file.id)!, history } as never);
+        const handed: string[][] = [];
+        drive.server.worker.driveRotateNodes = (input: CryptoRequests['driveRotateNodes']) => {
+            const { halves } = family ? input.group! : input;
+            handed.push((halves?.records ?? []).map(({ id }) => id));
+            throw new Error('Far enough.');
+        };
+        await expect(drive.client.rotate(await drive.listed(file.id))).rejects.toThrow(
+            'Far enough.',
+        );
+        expect(handed).toHaveLength(1);
+        expect(new Set(handed[0])).toEqual(new Set(lists.map((each) => halfId(each))));
     });
 
     test('that goes on after a lock signs nothing as if it couldn’t be checked', async () => {

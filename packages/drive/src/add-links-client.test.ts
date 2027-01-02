@@ -10,6 +10,8 @@ import {
     type TakeInInput,
 } from './api';
 import type { Rpc } from './client';
+import { SignedTooLongAgo } from './signed-writes';
+import { markUnsent } from './write-gate';
 
 /*
  * A visitor's page as it talks to the server: what it sends before the address and password have
@@ -136,15 +138,22 @@ function maker(waits: string[]) {
             ? { id, status: 'taken', node: { id: node.id } }
             : { id, status: 'gone' };
     };
+    /* What the worker was told waits no more. */
+    const forgotten: string[] = [];
     type TakeIn = { name: string; objectId: string; node: { parentId: string } };
-    const rpc = (async (operation: string, input: TakeIn) => {
+    const rpc = (async (operation: string, input: TakeIn & { objectIds: string[] }) => {
+        if (operation === 'driveSentForget') forgotten.push(...input.objectIds);
         if (operation === 'driveSentTakeIn') {
             sealed.push(input.name);
             folders.push(input.node.parentId);
             await slow.get(input.name)?.();
             // The same whenever it is asked, as the worker makes them of the link and the object.
             const idOf = (kind: string) => ({ id: `${kind}-${input.objectId}`, seed: '' });
-            return { node: idOf('node'), version: idOf('version') };
+            return {
+                node: idOf('node'),
+                version: idOf('version'),
+                metadataSignature: `name of ${input.name}`,
+            };
         }
         return {};
     }) as unknown as Rpc;
@@ -176,7 +185,7 @@ function maker(waits: string[]) {
     const takeIn = (id: string, name?: string, beforeSend?: () => void, folder = FOLDER) =>
         links.takeIn(folder, [drop(id, name)], '', beforeSend);
     const takeBoth = () => links.takeIn(FOLDER, [drop('a'), drop('b')], '');
-    return { takeIn, takeBoth, files, filed, sealed, folders, next, slow, sent };
+    return { takeIn, takeBoth, files, filed, sealed, forgotten, folders, next, slow, sent };
 }
 
 test.each([
@@ -204,6 +213,21 @@ test.each([
         expect(sealed).toEqual(['a.jpg']);
     },
 );
+
+test('one without an answer beside one that is in goes again as it was, and waits until then', async () => {
+    const { takeIn, takeBoth, files, sealed, forgotten, next } = maker(['a', 'b']);
+    next.push((ask) => {
+        const [a] = ask().results;
+        return { results: [a, { id: 'b', status: 'unanswered', error: new TypeError('network') }] };
+    });
+    expect(await takeBoth()).toMatchObject([
+        { id: 'a', status: 'taken' },
+        { id: 'b', status: 'unanswered' },
+    ]);
+    expect(forgotten).toEqual(['object-a']);
+    expect(await takeIn('b', 'b (1).jpg')).toMatchObject([{ status: 'taken' }]);
+    expect([sealed, files.size]).toEqual([['a.jpg', 'b.jpg'], 2]);
+});
 
 test('one whose answer was lost goes to the folder chosen since, and once it is in the first it stays there', async () => {
     const { takeIn, files, filed, folders, next } = maker(['a', 'b']);
@@ -250,6 +274,25 @@ test('stopped as its request leaves, nothing is sent and it is sealed anew for w
     expect(sent).toEqual([]);
     expect(await takeIn('a', 'b.jpg')).toMatchObject([{ status: 'taken' }]);
     expect(sealed).toEqual(['a.jpg', 'b.jpg']);
+});
+
+test('one that is too old to go again as it was is made anew, and the one beside it goes as it was', async () => {
+    const { takeBoth, files, sealed, sent, next } = maker(['a', 'b']);
+    next.push((ask) => {
+        // Both are in, and nobody hears of it.
+        ask();
+        throw new TypeError('network');
+    });
+    await expect(takeBoth()).rejects.toThrow('network');
+    next.push(() => {
+        throw markUnsent(new SignedTooLongAgo(['name of b.jpg']));
+    });
+    expect(await takeBoth()).toMatchObject([
+        { id: 'a', status: 'taken', node: { id: 'node-object-a' } },
+        { id: 'b', status: 'taken', node: { id: 'node-object-b' } },
+    ]);
+    expect(sealed).toEqual(['a.jpg', 'b.jpg', 'b.jpg']);
+    expect([sent.length, files.size]).toEqual([3, 2]);
 });
 
 test('two batches at once ask for a file in one way, and one that is refused spoils no other', async () => {
