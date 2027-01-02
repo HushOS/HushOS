@@ -1,0 +1,27 @@
+apps/web/src/components/drive/command-palette.tsx
+  s_4677cab5ae2f49::t_f22fb14eb8dde0 552-565
+apps/web/src/components/drive/dialogs/storage-full-dialog.test.tsx
+  s_4677cab5ae2f49::t_5e21f1e449837d 73,171,176-181,187-190,195,198
+apps/web/src/components/drive/trash-view.test.tsx
+  s_4677cab5ae2f49::t_e259321c001885 344,347,400-411
+apps/web/src/lib/drive/trash-question.ts
+  s_4677cab5ae2f49::t_32017e672f857c 6,52-56
+e2e/palette.spec.ts
+  s_4677cab5ae2f49::t_9b7a917e415240 87-90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d4ac31a2e97f172b0d62b11f4863d9a26a02be05",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
