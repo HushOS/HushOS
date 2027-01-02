@@ -174,6 +174,7 @@ import {
     publicIdentityOf,
     type AnyIdentityEnvelope,
     type MemberLink,
+    type UpgradeLink,
 } from '../account/identity-v3';
 import { decodeMlDsaPublicKey, isMlDsa87PublicKey } from '../primitives/identity-signatures';
 import { GROUP_OPERATIONS } from '../protocol';
@@ -477,6 +478,8 @@ export type FamilyCarryReport = {
 export type AdmitInvitation = SignedInvitation & {
     invitationId: string;
     inviterMlDsaPublicKey: string;
+    /* The link of the inviter's upgrade, where the server has one; without it only the keys on the list count. */
+    upgrade?: UpgradeLink | null;
     email: string;
     /* The admitting device's clock, whole seconds since the epoch: a statement past its expiry gives nothing. */
     now: number;
@@ -3903,6 +3906,7 @@ export function createGroupSession(host: GroupHost) {
                 { statement: decode(given.statement), signature: decode(given.signature) },
                 decode(given.inviterMlDsaPublicKey),
                 { email: given.email, invitationId: given.invitationId, now: given.now },
+                given.upgrade,
             );
         } catch {
             return null;

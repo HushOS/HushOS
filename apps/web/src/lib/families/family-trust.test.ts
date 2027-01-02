@@ -432,7 +432,7 @@ describe('Invite someone with Let them manage the family (docs/groups-design.md 
                 email: BOB_EMAIL,
                 invitation: { ...signed, invitedBy: 'd4d4d4d4-0000-4000-8000-000000000004' },
             }),
-        ).resolves.toEqual({ roles: [], refused: true });
+        ).resolves.toEqual({ roles: [], refused: true, withoutManaging: true });
         expect(warn).toHaveBeenCalledTimes(1);
         warn.mockRestore();
     });
@@ -579,6 +579,7 @@ describe('Invite someone with Let them manage the family (docs/groups-design.md 
         expect(await invitedRolesFor(f.ctx, f.groupId, carol)).toEqual({
             roles: [],
             refused: true,
+            withoutManaging: true,
         });
     });
 
@@ -618,13 +619,13 @@ describe('Invite someone with Let them manage the family (docs/groups-design.md 
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         await expect(
             invitedRolesFor(f.ctx, f.groupId, { email: BOB_EMAIL, invitation: tampered }),
-        ).resolves.toEqual({ roles: [], refused: true });
+        ).resolves.toEqual({ roles: [], refused: true, withoutManaging: true });
         expect(warn).toHaveBeenCalledTimes(1);
         warn.mockRestore();
-        // Signed for someone else's address: the same.
+        // Signed for someone else's address: the same, and what it asks for isn't about them.
         await expect(
             invitedRolesFor(f.ctx, f.groupId, { email: 'carol@example.com', invitation: signed }),
-        ).resolves.toMatchObject({ roles: [], refused: true });
+        ).resolves.toEqual({ roles: [], refused: true });
         await f.letBobIn(undefined, tampered);
         expect(admitted(f)).toEqual({ roles: [], keySeal: undefined });
         expect(f.server.members.get(BOB)?.roles).toEqual([]);

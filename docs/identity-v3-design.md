@@ -250,7 +250,7 @@ An answer that got lost is no third case, and the device keeps nothing of the ch
 
 - **The person invited upgrades before accepting:** nothing to do. An invitation names an address and no keys.
 - **They upgrade between accepting and being let in:** the manager's device reads their keys when it lets them in, and a pin from before follows the link. If the change that lets them in was already under way (above), the manager lets them in again.
-- **The inviter upgrades before the person is let in.** An invitation that makes somebody a manager counts only under the key version the list has for the inviter. The person comes in as a plain member then, and a manager can give them the role. An invitation made after the start isn't affected.
+- **The inviter upgrades before the person is let in.** An invitation that makes somebody a manager counts under the keys the list has for the inviter, and along the link of their upgrade: the keys before it and after it count alike, whichever of the two the list names, if the link's signatures hold and it leads to the key served now. The inviter still has to be an active manager on that list. Keys they replaced themselves don't count: the person comes in as a plain member, Let them in says so first, and a manager can give them the role. The web passes the link; the phones don't yet, and there only the keys on the list count.
 - **The inviter upgrades and invites at once:** their device puts its own new keys in the list first, and signs with those.
 - **The manager who lets them in upgrades right after:** the list stays signed by the old key and holds.
 
@@ -260,7 +260,7 @@ An answer that got lost is no third case, and the device keeps nothing of the ch
 - A list signed by the new key while the entry has the old one, and the reverse: both refused. A link by somebody else, or one the server made up, moves nobody's entry.
 - Each pair of seals, and a folder key from before the upgrade opened after it, by its giver's signature and by the list alone. The folder key through a whole session, with the reader's identity upgraded in between: no test does that today.
 - A list, a mark and a guard kept by 1.16.0 that stopped at an upgraded manager's list: the new app goes on from them to the newest list.
-- The two changes refused above: neither gets stuck, and both say what to do. An invitation by a key the inviter has replaced gives no role.
+- The two changes refused above: neither gets stuck, and both say what to do. An invitation by a key the inviter has replaced themselves gives no role.
 - A key change with 50 folders and eight members who all upgraded fits its calls, each full of the largest grants there are.
 - The family key's own change: it runs once the first manager is on 3 and not before, also with another still on 2, not with somebody's leaving unmarked or a folder's key change running. Two managers' devices at once, and one manager's two: one lands, the other takes it and makes none of its own. The answer lost, and the app closed halfway. A manager who was on 2 all along opens the family afterwards.
 
