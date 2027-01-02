@@ -2064,6 +2064,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             }
             return made
         }
+        source.node.currentVersion?.let { if (!begun.asks(it.id)) throw changedSince() }
         val directory = File(context.cacheDir, "copy-" + UUID.randomUUID())
         try {
             val file = File(directory, source.name)
@@ -2076,8 +2077,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
     }
 
+    private fun changedSince() = ApiError(409, "This item changed since you last saw it.", "stale")
+
     /* This person's own files, or a family folder of theirs: the places a move may cross between. Never a share. */
-    internal fun ownPlace(workspaceId: String): Boolean = isFamilyWorkspace(workspaceId) || workspaceId.equals(this.workspaceId, ignoreCase = true)
+    private fun ownPlace(workspaceId: String): Boolean = isFamilyWorkspace(workspaceId) || workspaceId.equals(this.workspaceId, ignoreCase = true)
 
     /*
      * Whether Move may take `id` under `parentId`: within one drive always; across drives only between this person's own
@@ -2160,7 +2163,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     failures.add(error)
                 }
             }
-            if (failures.size == 1) throw failures[0]
+            // None of them fit: there is no more to say than of one, and what is left goes once there is room.
+            if (failures.size == 1 || failures.isNotEmpty() && failures.all { it is ApiError && it.status == 402 }) throw failures[0]
             if (failures.isNotEmpty()) throw Refused(MOVE_REFUSED_TITLE, folderStayed(source.name, failures.size))
             if (!onlyFolders(source, taken)) throw Refused(MOVE_REFUSED_TITLE, folderStayed(source.name, 1))
             // Everything moved: the emptied folder goes to the Trash. Refused now (no answer, a key change), it only stays empty
@@ -2171,6 +2175,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
         // A file without a version has nothing to move; one whose version changes from here on fails the move `stale`.
         val current = source.node.currentVersion ?: throw Refused(MOVE_REFUSED_TITLE, "“${source.name}” has no content yet, so it can’t move.")
+        // Since it didn't fit: what was cut is gone from there, and the server would delete what is there now.
+        if (!begun.asks(current.id, source.node.changeSeq)) throw Refused(MOVE_REFUSED_TITLE, movedMeanwhile(source.name))
         val directory = File(context.cacheDir, "move-" + UUID.randomUUID())
         try {
             val file = File(directory, source.name)
@@ -4101,7 +4107,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* The folder `begun` made, if it is still where it was made as the server has it now. Null once it isn't: it begins anew. */
     private fun standing(begun: PasteBegun, parentId: String): Opened? {
         val made = begun.made ?: return null
-        listedNow(parentId, workspaceOf(parentId)).rows.firstOrNull { it.id == made && it.isFolder }?.let { return it }
+        val now = listedNow(parentId, workspaceOf(parentId))
+        now.rows.firstOrNull { it.id == made && it.isFolder }?.let { return it }
+        // There, and it doesn't open here now: what is in it isn't made a second time.
+        if (now.unread.any { it.id == made && it.trashedAt == null }) throw ItemUnreadable()
         begun.anew()
         return null
     }
@@ -4109,20 +4118,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* A copy under way. `waits`: how often it has waited for room. What was looked up before a wait is looked up again after it. */
     private class Copying(var trust: Trust?, val room: com.hushos.app.data.transfers.RoomWait?, val left: () -> Unit) { var waits = 0 }
 
-    /* The version of a file that the server was first asked to copy. */
-    private class AskedVersion { var id: String? = null }
-
     /*
      * One item, and what is in it. A file the server has no room for is waited with, and goes on as the same file. Null only for one
      * in a folder that is copied (`within`), which isn't in that folder any more after the wait.
      */
     private fun copyInside(id: String, parentId: String, name: String?, copying: Copying, begun: PasteBegun, within: Boolean = false): Opened? {
         var waited = false
-        val asked = AskedVersion()
         try {
             while (true) {
                 try {
-                    return copyOnce(id, parentId, name, copying, asked, begun).also { if (!it.isFolder) copying.room?.made() }
+                    return copyOnce(id, parentId, name, copying, begun).also { if (!it.isFolder) copying.room?.made() }
                 } catch (full: com.hushos.app.data.transfers.MakingRoom) {
                     val room = copying.room ?: throw full
                     if (!waited) room.making(true)
@@ -4174,7 +4179,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return there
     }
 
-    private fun copyOnce(id: String, parentId: String, name: String?, copying: Copying, asked: AskedVersion, begun: PasteBegun): Opened {
+    private fun copyOnce(id: String, parentId: String, name: String?, copying: Copying, begun: PasteBegun): Opened {
         val unused = unusedNumbers.take("copy:$id:$parentId")
         val source = resolve(id)
         val parent = resolve(parentId)
@@ -4194,7 +4199,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val full = if (source.isFolder && checked == null) source else inFull(source)
         val prior = if (checked != null) Prior.of(full.node, checked) else movePrior(full)
         if (source.isFolder) {
-            val made = standing(begun, parent.id)
+            val before = standing(begun, parent.id)
+            // The folder it goes into may be in this very one by now, which the look above says: it would copy its own copy.
+            if (before != null && descends(parent.id, source.id)) throw Refused("Nothing was copied", "Can’t paste a folder into itself.")
+            val made = before
                 ?: createFolder(parent.id, newName, prior, source.metadata.attributes, copyWithin = family, last = { copying.room?.going() }).also { begun.made = it.id }
             val listed = list(source.id, source.node.workspaceId.takeIf { family })
             repeat(listed.unread.size) { copying.left() }
@@ -4212,9 +4220,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
             return made
         }
         val version = source.node.currentVersion ?: throw NotFound("This file has no content yet.")
-        // Saved again while it waited: that isn't what was copied, nor the size room is made for. The web's request names it all along.
-        if (asked.id != null && asked.id != version.id) throw ApiError(409, "This item changed since you last saw it.", "stale")
-        asked.id = version.id
+        // Saved again while it waited, or since it didn't fit. The web's request names the version all along.
+        if (!begun.asks(version.id)) throw changedSince()
         val opened = openVersion(full)
         val stands = familyEpoch(ws)
         val epoch = unused?.ifFor(parent, stands) ?: newEpoch(ws, family)
@@ -4247,6 +4254,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         } catch (error: Exception) {
             // The server didn't take it: the key the ledger made for it goes (the web's forgetNodeKey).
             if (family) areaLedger.forgetNodeKey(ws, newId)
+            // Somebody else's drive, which nothing this person deletes makes room in (`upload` says it so too).
+            if (error is ApiError && error.status == 402 && !ownPlace(ws)) throw SharedFolderFull()
             if (error is com.hushos.app.data.transfers.MakingRoom) unusedNumbers.keep("copy:$id:$parentId", com.hushos.app.data.transfers.UnusedNumbers.Number(parent, stands, epoch))
             throw error
         }

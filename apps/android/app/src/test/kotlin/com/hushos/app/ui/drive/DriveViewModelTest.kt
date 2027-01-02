@@ -3347,34 +3347,67 @@ class DriveViewModelTest {
         assertEquals(5, copies)
     }
 
-    /* The two are for a folder in somebody else's drive. Fails if emptying this person's own Trash sends them, or if Try again doesn't. */
+    /*
+     * Somebody else's drive is full, for a copy within it and for one from this person's own files. Fails if the person is sent to make
+     * room in their own, if emptying their Trash sends it, or if Retry doesn't, or sends it twice.
+     */
     @Test
-    fun whatDidntFitSomebodyElsesDriveGoesOnlyWhenItIsPressed() {
+    fun whatDidntFitSomebodyElsesDriveHasRetry() {
         server.pinGrace()
         val shared = server.folder(server.graceRoot, "Shared")
         val (from, into) = listOf("From", "Into").map { server.folder(shared, it) }
-        val photo = server.file(from, "Photo.jpg", "photo".toByteArray())
+        server.file(from, "Photo.jpg", "photo".toByteArray())
         server.shareWithMe(shared)
         var full = true
         val before = server.extraRoutes
         server.extraRoutes = { method, segments, query, body ->
-            if (full && method == "POST" && segments.lastOrNull() == "copy") 402 to org.json.JSONObject().put("code", "quota-exceeded").put("message", "Not enough storage.")
+            if (full && method == "POST" && (segments.lastOrNull() == "copy" || segments == listOf("drive", "uploads"))) 402 to org.json.JSONObject().put("code", "quota-exceeded").put("message", "Not enough storage.")
             else before?.invoke(method, segments, query, body)
         }
         model.refreshShares()
         eventually("the share is mounted") { model.state.value.shares?.isNotEmpty() == true }
-        for (folder in listOf(shared, from)) { model.refresh(folder); eventually("listed") { model.state.value.folders[folder]?.isNotEmpty() == true } }
-        model.copy(model.state.value.folders[from]!!.filter { it.id == photo })
+        for (folder in listOf(shared, from, trips)) { model.refresh(folder); eventually("listed") { model.state.value.folders[folder]?.isNotEmpty() == true } }
+        for ((at, source) in listOf(from, trips).withIndex()) {
+            full = true
+            model.copy(model.state.value.folders[source]!!)
+            model.paste(into)
+            eventually("$at: it doesn't fit") { model.state.value.transfers.singleOrNull()?.failed == true }
+            val row = model.state.value.transfers.single()
+            assertEquals("$at", false to "There isn’t enough room in this shared folder.", row.noRoom to row.message)
+            full = false
+            val emptying = model.emptyOwnTrash(TrashShown.EVERYTHING, setOf(row.id))
+            eventually("$at: emptied") { emptying.isCompleted }
+            settle()
+            assertEquals("$at", at, server.children(into).size)
+            row.retry!!()
+            row.retry()
+            eventually("$at: it landed") { server.children(into).size > at && model.state.value.transfers.all { it.done } }
+            settle()
+            assertEquals("$at: once", at + 1, server.children(into).size)
+            assertTrue("$at", model.state.value.transfers.none { it.failed })
+            model.clearFinished()
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(5))
+        }
+    }
+
+    /* A paste is refused in words that speak of room, and for something else. Fails if it is sent again by itself or offered to be. */
+    @Test
+    fun onlyAPasteThatDidntFitGoesAgain() {
+        val into = server.folder(server.root, "Into")
+        for (folder in listOf(server.root, trips)) model.refresh(folder)
+        eventually("listed") { model.state.value.folders[trips]?.size == 1 && model.item(into) != null }
+        val before = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "POST" && segments.lastOrNull() == "copy") 409 to org.json.JSONObject().put("code", "stale").put("message", "“Quota.xlsx” changed. Not enough storage was asked for.")
+            else before?.invoke(method, segments, query, body)
+        }
+        model.copy(model.state.value.folders[trips]!!)
         model.paste(into)
-        eventually("it doesn't fit") { model.state.value.transfers.singleOrNull()?.noRoom == true }
-        full = false
-        val row = setOf(model.state.value.transfers.single().id)
-        val emptying = model.emptyOwnTrash(TrashShown.EVERYTHING, row)
-        eventually("emptied") { emptying.isCompleted }
+        eventually("refused") { model.state.value.transfers.singleOrNull()?.failed == true }
+        val row = model.state.value.transfers.single()
+        assertEquals(false to null, row.noRoom to row.retry)
+        model.sendAgain(setOf(row.id))
         settle()
         assertEquals(1, copies)
-        model.sendAgain(row)
-        eventually("it landed") { server.children(into).size == 1 }
-        assertEquals(2, copies)
     }
 }

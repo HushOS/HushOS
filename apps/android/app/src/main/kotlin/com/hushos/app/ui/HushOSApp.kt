@@ -939,7 +939,7 @@ fun TransferSheet(model: DriveViewModel, transfers: List<TransferItem>, offline:
             if (onlyRoom || retryable.size >= 2 || finished || running.size > 1) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (onlyRoom) Button(onClick = makeRoom) { Text("Make room") }
                 // One failed row already has its own Retry; the foot offers Retry failed from two (as iOS).
-                else if (retryable.size >= 2) SecondButton(onClick = { retryable.forEach { it.retry?.invoke() } }) { Text("Retry failed") }
+                else if (retryable.size >= 2) SecondButton(onClick = { model.goAgain(retryable) }) { Text("Retry failed") }
                 if (finished) TextButton(onClick = model::clearFinished) { Text("Clear finished") }
                 Spacer(Modifier.weight(1f))
                 if (running.size > 1) TextButton(onClick = { cancelling = running }) { Text("Cancel all", color = alpine.danger) }
