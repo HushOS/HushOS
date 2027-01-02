@@ -9,7 +9,7 @@ import {
     uuid,
 } from '../primitives/canonical';
 import { CryptoError } from '../primitives/errors';
-import { decode, encode } from '../primitives/keys';
+import { copyOf, decode, encode } from '../primitives/keys';
 import {
     decodeMlDsaPublicKey,
     signIdentity,
@@ -159,10 +159,11 @@ export type InvitationExpectation = {
  * their entry's Ed25519 key and the served ML-DSA key only if the entry names
  * it by digest. An inviter who has since left, lost the role or moved to other
  * keys gives nothing, with one exception: `upgrade`, the link with which they
- * upgraded their identity to the keys their entry names, lets the keys it
- * replaced count as well (docs/identity-v3-design.md 3), since nobody chose to
- * give those up. Keys they replaced themselves never count. Never throws: anything that does not hold is null, and
- * the person is let in as a plain member.
+ * upgraded their identity (docs/identity-v3-design.md 3), makes the keys before
+ * it and after it count alike, whichever of them their entry names, since nobody
+ * chose to give those up. Keys they replaced themselves never count. Never
+ * throws: anything that does not hold is null, and the person is let in as a
+ * plain member.
  */
 export async function invitedRolesOn(
     roster: Roster,
@@ -175,7 +176,6 @@ export async function invitedRolesOn(
         const invitation = parseInvitation(signed.statement);
         if (invitation.groupId !== roster.groupId) return null;
         if (invitation.invitationId !== expected.invitationId.toLowerCase()) return null;
-        if (invitation.emailDigest !== (await invitationEmailDigest(expected.email))) return null;
         if (!(expected.now < invitation.expiresAt)) return null;
         // A family invitation gives managing the family or nothing: the only role Let them in
         // says it gives (route 11 takes no other). A company's roles are its kind's.
@@ -183,17 +183,26 @@ export async function invitedRolesOn(
             roster.kind === 'family' ? ['members'] : groupRolesOf(roster.kind);
         if (invitation.roles.some((role) => !allowed.includes(role))) return null;
         const inviter = rosterEntry(roster, invitation.inviterUserId);
-        if (!activeWith(inviter, 'members')) return null;
-        let signer: HybridPublicKey | null = null;
-        if (inviter!.keyVersion !== invitation.inviterKeyVersion)
-            signer = upgrade && (await beforeUpgrade(inviter!, invitation, upgrade));
-        else if ((await digest(inviterMlDsaPublicKey)) === inviter!.mlDsaPublicKeyDigest)
-            signer = {
-                signingPublicKey: decode(inviter!.signingPublicKey, 32),
-                mlDsaPublicKey: inviterMlDsaPublicKey,
-            };
+        if (!inviter || !activeWith(inviter, 'members')) return null;
+        // What is needed after the first await, as it was handed over.
+        const [entry, link, key] = [
+            { ...inviter },
+            upgrade && { ...upgrade },
+            copyOf(inviterMlDsaPublicKey),
+        ];
+        const [statement, signature] = [copyOf(signed.statement), copyOf(signed.signature)];
+        if (invitation.emailDigest !== (await invitationEmailDigest(expected.email))) return null;
+        const listed =
+            entry.keyVersion === invitation.inviterKeyVersion &&
+            (await digest(key)) === entry.mlDsaPublicKeyDigest;
+        const signer: HybridPublicKey | null = listed
+            ? {
+                  signingPublicKey: decode(entry.signingPublicKey, 32),
+                  mlDsaPublicKey: key,
+              }
+            : link && (await alongUpgrade(entry, invitation, key, link));
         if (!signer) return null;
-        const holds = await verifyIdentitySignature(signed.statement, signed.signature, signer);
+        const holds = await verifyIdentitySignature(statement, signature, signer);
         return holds ? invitation.roles : null;
     } catch {
         return null;
@@ -201,31 +210,74 @@ export async function invitedRolesOn(
 }
 
 /*
- * The keys `upgrade` replaced, if the invitation was signed at their version
- * and the link leads to exactly the keys the inviter's entry names. The link
- * is signed by those too, so it is their word that the old ones were theirs.
+ * The keys on either side of `upgrade` that the invitation names by their
+ * version: the link is signed by both, so each is the other's word. Only if the
+ * inviter's entry names exactly the keys on one side, and the other leads to the
+ * key served now: an account that has replaced its keys since has given up both.
  */
-async function beforeUpgrade(
+async function alongUpgrade(
     entry: RosterMember,
     invitation: GroupInvitation,
+    servedMlDsaPublicKey: Uint8Array,
     upgrade: UpgradeLink,
 ): Promise<HybridPublicKey | null> {
     const old = {
         signingPublicKey: upgrade.signingPublicKey,
         mlDsaPublicKey: upgrade.oldMlDsaPublicKey,
     };
-    const leadsToEntry =
-        upgrade.oldKeyVersion === invitation.inviterKeyVersion &&
-        upgrade.newKeyVersion === entry.keyVersion &&
-        upgrade.signingPublicKey === entry.signingPublicKey &&
-        upgrade.newEncryptionPublicKey === entry.encryptionPublicKey &&
-        (await digest(decode(upgrade.newMlDsaPublicKey))) === entry.mlDsaPublicKeyDigest &&
-        (await digest(decode(upgrade.newKemPublicKey))) === entry.kemPublicKeyDigest;
-    if (!leadsToEntry || !(await verifyUpgradeLink(entry.userId, upgrade, old))) return null;
+    const named = async (keyVersion: number, encryption: string, mlDsa: string) =>
+        entry.keyVersion === keyVersion &&
+        entry.signingPublicKey === upgrade.signingPublicKey &&
+        entry.encryptionPublicKey === encryption &&
+        entry.mlDsaPublicKeyDigest === (await digest(decode(mlDsa)));
+    const onList =
+        // The link has no ML-KEM key of before: the others, and its signatures, say whose it is.
+        (await named(
+            upgrade.oldKeyVersion,
+            upgrade.oldEncryptionPublicKey,
+            upgrade.oldMlDsaPublicKey,
+        )) ||
+        ((await named(
+            upgrade.newKeyVersion,
+            upgrade.newEncryptionPublicKey,
+            upgrade.newMlDsaPublicKey,
+        )) &&
+            (await digest(decode(upgrade.newKemPublicKey))) === entry.kemPublicKeyDigest);
+    if (
+        !onList ||
+        upgrade.newMlDsaPublicKey !== encode(servedMlDsaPublicKey) ||
+        !(await verifyUpgradeLink(entry.userId, upgrade, old))
+    )
+        return null;
+    const by = {
+        [upgrade.oldKeyVersion]: upgrade.oldMlDsaPublicKey,
+        [upgrade.newKeyVersion]: upgrade.newMlDsaPublicKey,
+    }[invitation.inviterKeyVersion];
+    if (by === undefined) return null;
     return {
-        signingPublicKey: decode(old.signingPublicKey, 32),
-        mlDsaPublicKey: decodeMlDsaPublicKey(old.mlDsaPublicKey),
+        signingPublicKey: decode(upgrade.signingPublicKey, 32),
+        mlDsaPublicKey: decodeMlDsaPublicKey(by),
     };
+}
+
+/*
+ * What an invitation says it asks for, where it can be read and is this one: for
+ * the words where it gives nothing (invitedRoles). No role is ever given by it.
+ */
+export async function rolesAskedFor(
+    signed: SignedInvitation,
+    expected: { groupId: string; invitationId: string; email: string },
+): Promise<GroupRole[]> {
+    try {
+        const invitation = parseInvitation(decode(signed.statement));
+        const same =
+            invitation.groupId === expected.groupId.toLowerCase() &&
+            invitation.invitationId === expected.invitationId.toLowerCase() &&
+            invitation.emailDigest === (await invitationEmailDigest(expected.email));
+        return same ? invitation.roles : [];
+    } catch {
+        return [];
+    }
 }
 
 /* invitedRolesOn over the head of the chain this device accepted. */

@@ -1,5 +1,7 @@
 import type { AdmitInvitation, GroupRole, GroupView, PairCode } from '@hushos/crypto';
 import { rosterDigest } from '@hushos/crypto/groups';
+import { readableLinks } from '@hushos/crypto/identity-links';
+import { rolesAskedFor } from '@hushos/crypto/invitation';
 import { entryAfterUpgrade, entryBeforeUpgrade } from '@hushos/crypto/entry-upgrade';
 import { entryCommitment, keyCommitment, pinKeysOfServed, pinTrust } from '@hushos/crypto/pins';
 import { INVITATION_DAYS } from '@hushos/groups/protocol';
@@ -180,10 +182,10 @@ export async function pinForFamily(
 /*
  * A waiting person's invitation as the worker checks it (docs/groups-design.md
  * 3.2): the inviter's signed statement route 16 serves with them, the
- * inviter's ML-DSA key as route 6 serves it, and the address this page shows
- * for them. Null for an invitation nobody signed (an older client's), or one
- * whose inviter the family no longer lists: either lets them in as a plain
- * member.
+ * inviter's ML-DSA key as route 6 serves it, with the link of their upgrade if
+ * their keys have moved on by one, and the address this page shows for them.
+ * Null for an invitation nobody signed (an older client's), or one whose inviter
+ * the family no longer lists: either lets them in as a plain member.
  */
 export async function admitInvitationOf(
     ctx: GroupContext,
@@ -192,13 +194,18 @@ export async function admitInvitationOf(
 ): Promise<AdmitInvitation | null> {
     const signed = person.invitation;
     if (!signed?.invitedBy) return null;
-    const inviter = (await fetchIdentities(ctx, groupId)).get(signed.invitedBy)?.identity;
+    const served = (await fetchIdentities(ctx, groupId)).get(signed.invitedBy);
+    const inviter = served?.identity;
     if (!inviter) return null;
+    // Nothing is picked out of a reply with a link in it that can't be read.
+    const links: unknown = served.links;
+    const upgrade = readableLinks(links) && links.find((link) => link.kind === 'upgrade');
     return {
         invitationId: signed.id,
         statement: signed.statement,
         signature: signed.signature,
         inviterMlDsaPublicKey: inviter.mlDsaPublicKey,
+        ...(upgrade ? { upgrade } : {}),
         email: person.email,
         // A statement past its expiry gives nothing (an earlier invitation's, served again).
         now: Math.floor(ctx.now().getTime() / 1000),
@@ -211,17 +218,28 @@ export async function admitInvitationOf(
  * signed it may manage no more), the worker's check, which the admission makes again. `refused` for a statement that does
  * not hold (signed by no manager, for another family, invitation or address,
  * or changed after signing): they go in as a plain member, nothing alarming is
- * said, and it is reported as the integrity failure it is.
+ * said, and it is reported as the integrity failure it is. `withoutManaging`
+ * if it asked for managing the family all the same: the dialog says they don't get it.
  */
 export async function invitedRolesFor(
     ctx: GroupContext,
     groupId: string,
     person: Pick<PendingPerson, 'email' | 'invitation'>,
-): Promise<{ roles: GroupRole[]; refused: boolean }> {
+): Promise<{ roles: GroupRole[]; refused: boolean; withoutManaging?: true }> {
     // An admission confirmed here before and kept is settled by this sync too.
     const synced = await syncGroup(ctx, groupId);
     if (synced.status !== 'accepted') throw new Error('HushOS couldn’t check this right now.');
     const invitation = await admitInvitationOf(ctx, groupId, person);
+    const refused = async () => {
+        const { id, ...signed } = person.invitation!;
+        const asked = { groupId, invitationId: id, email: person.email };
+        const managing = (await rolesAskedFor(signed, asked)).includes('members');
+        return {
+            roles: [],
+            refused: true,
+            ...(managing ? { withoutManaging: true as const } : {}),
+        };
+    };
     if (!invitation) {
         // Signed, but by someone route 6 doesn't serve (their account is gone, or they are no
         // longer in the family): nothing it says can be checked, so it is refused, not unsigned.
@@ -230,15 +248,15 @@ export async function invitedRolesFor(
             'An invitation’s signer could not be found on this family: let in as a plain member.',
             { groupId, invitationId: person.invitation.id },
         );
-        return { roles: [], refused: true };
+        return refused();
     }
     const { roles } = await ctx.rpc('groupInvitedRoles', { groupId, invitation });
-    if (roles === null)
-        console.warn(
-            'An invitation’s statement did not check out on this device: let in as a plain member.',
-            { groupId, invitationId: invitation.invitationId },
-        );
-    return { roles: roles ?? [], refused: roles === null };
+    if (roles !== null) return { roles, refused: false };
+    console.warn(
+        'An invitation’s statement did not check out on this device: let in as a plain member.',
+        { groupId, invitationId: invitation.invitationId },
+    );
+    return refused();
 }
 
 /*

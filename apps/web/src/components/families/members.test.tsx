@@ -58,7 +58,10 @@ const letInWithoutWords = vi.fn(async (..._args: unknown[]) => ({
     staged: { status: 'sent', outcome: { status: 'landed', sync: null } },
 }));
 /* What this device's worker makes of a waiting person's invitation (invitedRolesFor). */
-let invitedRoles: { roles: string[]; refused: boolean } = { roles: [], refused: false };
+let invitedRoles: { roles: string[]; refused: boolean; withoutManaging?: true } = {
+    roles: [],
+    refused: false,
+};
 const invitedRolesFor = vi.fn(async (..._args: unknown[]) => invitedRoles);
 
 vi.mock('@/components/drive/sharing/contact-flow', () => ({
@@ -716,6 +719,18 @@ describe('Let them in', () => {
             expect(within(dialog).getByRole('button', { name: 'Let them in' })).toBeEnabled(),
         );
         expect(within(dialog).queryByText(/will manage the family/)).toBeNull();
+        expect(within(dialog).queryByText(/without managing/)).toBeNull();
+    });
+
+    test('says he joins without managing where the invitation asked for it and gives nothing', async () => {
+        const user = userEvent.setup();
+        invitedRoles = { roles: [], refused: true, withoutManaging: true };
+        waiting([sam]);
+        await user.click(await screen.findByRole('button', { name: 'Let them in' }));
+        const dialog = await screen.findByRole('alertdialog', { name: 'Let Sam in?' });
+        expect(
+            await within(dialog).findByText('Sam joins without managing Holm family.'),
+        ).toBeTruthy();
     });
 
     test('a notification naming Sam opens his dialog with the page, once', async () => {
