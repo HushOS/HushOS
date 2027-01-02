@@ -98,7 +98,7 @@ test('an upload that does not fit offers the ways out, and emptying the trash fi
     const transfers = page.locator('section[aria-label=Transfers]');
     await expect(transfers).toContainText('Not enough room');
     await transfers.getByRole('button', { name: 'Make room' }).click();
-    const empty = dialog(page).getByRole('button', { name: /^Empty trash/ });
+    const empty = dialog(page).getByRole('button', { name: /^Empty Trash/ });
     await expect(empty).toContainText('Frees');
     await empty.click();
     // It asks first, and Cancel leaves the ways out as they were.

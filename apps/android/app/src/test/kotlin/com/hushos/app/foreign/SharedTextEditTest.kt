@@ -737,6 +737,75 @@ class SharedTextEditTest {
         } finally { server.beforeAnswer = null; AppLock.forget() }
     }
 
+    /* The server has no room yet for what the editor saves, and says so once `answer` lets it. */
+    private fun noRoomYet(reached: java.util.concurrent.CountDownLatch, answer: java.util.concurrent.CountDownLatch) {
+        server.extraRoutes = { method, segments, _, _ ->
+            if (method == "POST" && segments == listOf("drive", "uploads")) {
+                reached.countDown(); answer.await(20, java.util.concurrent.TimeUnit.SECONDS)
+                503 to JSONObject().put("code", "unavailable").put("message", "HushOS is making room in this drive.").put("data", JSONObject().put("retryInSeconds", 600))
+            } else null
+        }
+    }
+
+    /*
+     * The app locks with a save on its way, and then the server has no room for it yet: a photo's, and a table's with a cell typed into
+     * meanwhile. Fails if the lock waits with it, which may take hours with the drive open behind it, or if the changes aren't there
+     * after the unlock.
+     */
+    @Test
+    fun aSaveThatComesToWaitForRoomDoesntHoldTheLock() {
+        val app = RuntimeEnvironment.getApplication()
+        val photo = server.file(server.root, "boats.jpg", java.io.File("../../../e2e/fixtures/images/edit/details/camera.jpg").readBytes())
+        val table = server.file(server.root, "t.csv", "a,b\nc,d\n".toByteArray())
+        model.refresh(server.root)
+        fun row(id: String) = model.state.value.folders[server.root]?.firstOrNull { it.id == id }
+        eventually("the files are listed") { row(photo) != null && row(table) != null }
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val before = listOf(photo, table).map { server.node(it).version!!.id }
+        val answers = ArrayList<java.util.concurrent.CountDownLatch>()
+        fun lockedOver(save: () -> Unit, then: () -> Unit = {}) {
+            val reached = java.util.concurrent.CountDownLatch(1)
+            val answer = java.util.concurrent.CountDownLatch(1).also { answers += it }
+            noRoomYet(reached, answer)
+            save()
+            assertTrue("nothing was sent", reached.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            then()
+            AppLock.lock(app)
+            assertEquals("the save may still land", AppLock.State.COVERED, AppLock.state.value)
+            val from = System.nanoTime()
+            answer.countDown()
+            eventually("the lock waits for room") { AppLock.state.value == AppLock.State.LOCKED && model.state.value.gate == Gate.LOCKED }
+            // Not only once it lost its patience with a save (SaveUnderWay.PATIENCE_MS).
+            assertTrue("the lock waited", System.nanoTime() - from < 8_000_000_000L)
+            assertTrue(AppLock.unlock(app, name, key))
+        }
+        try {
+            assertTrue(AppLock.turnOn(app, com.hushos.app.data.drive.Shared.session(app)!!, name, key))
+            model.editImage(row(photo)!!)
+            val picture = model.imageEdit!!
+            eventually("the photo is open") { picture.phase == com.hushos.app.ui.viewers.ImageEdit.Phase.Editing }
+            val turn = com.hushos.core.ImageEditOp.Rotate(1u)
+            picture.add(turn)
+            lockedOver(picture::save)
+            eventually("the photo is open again") { model.imageEdit.let { it != null && it !== picture && it.phase == com.hushos.app.ui.viewers.ImageEdit.Phase.Editing } }
+            assertEquals(listOf(turn), model.imageEdit!!.operations)
+            model.closeImageEditor()
+
+            model.refresh(server.root)
+            eventually("the table is listed again") { row(table) != null }
+            model.edit(row(table)!!)
+            val cells = model.textEdit!!
+            eventually("the table is open") { cells.phase == TextEdit.Phase.Editing }
+            cells.tableEdit { it.set(0u, 0u, "first") }
+            lockedOver(cells::save) { cells.cellEdit = com.hushos.app.ui.viewers.CellEdit(1, 1, "typed") }
+            eventually("the table is open again") { model.textEdit.let { it != null && it !== cells && it.phase == TextEdit.Phase.Editing } }
+            val again = model.textEdit!!
+            assertEquals("first,b\nc,typed\n", again.offer?.draft?.text ?: again.buffer.toString())
+            assertEquals(before, listOf(photo, table).map { server.node(it).version!!.id })
+        } finally { answers.forEach { it.countDown() }; AppLock.forget(); server.extraRoutes = null }
+    }
+
     /*
      * The text is on the disk before the main thread is done asking for it: the write goes on in place, and asks for the lock from within
      * the lock. Fails if that one doesn't end it, or if the outer one, which was told to wait, covers it up again or lets go of the text.

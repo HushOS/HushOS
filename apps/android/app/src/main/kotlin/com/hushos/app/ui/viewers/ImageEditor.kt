@@ -102,6 +102,7 @@ import com.hushos.app.data.editor.keptPicture
 import com.hushos.app.data.editor.removePicture
 import com.hushos.app.data.transfers.ImageClean
 import com.hushos.app.data.transfers.ImagesPdf
+import com.hushos.app.data.transfers.RoomWait
 import com.hushos.app.data.transfers.SaveRunJournal
 import com.hushos.app.data.transfers.SaveRunStopped
 import com.hushos.app.data.transfers.SaveRuns
@@ -389,7 +390,19 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     private var saveJob: Job? = null
     private var asking: Job? = null
 
-    private fun writer(vault: Vault) = VaultSaveWriter(vault, storage = { Auth.storage(context) })
+    /* Who waits with the save where the drive makes room first, and whether it does so now. */
+    private var room = RoomWait()
+    var makingRoom by mutableStateOf(false); private set
+    private fun waits() = RoomWait(making = { now ->
+        makingRoom = now
+        // Closed, or the app about to lock, before it came to wait: asked again, now that it does.
+        if (now) scope.launch {
+            if (closing) room.end()
+            com.hushos.app.data.account.AppLock.putAwayAgain(context)
+        }
+    }).also { room = it }
+
+    private fun writer(vault: Vault, waits: RoomWait? = null) = VaultSaveWriter(vault, waits = waits) { Auth.storage(context) }
 
     /* The device's memory and the app's heap: the decode cap, and how much of the heap a source and a result may take. */
     private val memory: Pair<Long, Long> by lazy {
@@ -623,9 +636,11 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         marking?.release()
     }
 
-    /* Close while saving: wait for the save to settle. */
+    /* Close while saving: wait for the save to settle. One that waits for room may take hours: it is given up, and the changes are asked about. */
     fun closeWhenSaved() {
-        if (saving) closing = true
+        if (!saving) return
+        closing = true
+        if (makingRoom) room.end()
     }
 
     fun closeHandled() {
@@ -635,9 +650,11 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     /*
      * Whether the changes and the picture they are made on are on the disk, sealed: the app is about to lock, and nothing can be sealed
      * after. Where they aren't yet, they are written off the main thread, and the lock is asked for again once they are. HushOS stays
-     * covered and keeps them while a save is on its way, and where the file may not open again to give them back.
+     * covered and keeps them while a save is on its way, and where the file may not open again to give them back. A save that waits
+     * for room is given up for it: that may take hours.
      */
     fun keepNow(): Boolean {
+        if (makingRoom) room.end()
         if (busy || puttingAway) return false
         // An earlier version left by Replace and delete is read before anything goes.
         if (purgeLeft) return false
@@ -717,7 +734,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         if (stale == null) marking?.release()
         if (closing) {
             closing = false
-            closeAfter = landed
+            closeAfter = landed || room.ended
         }
         // A lock that waited for this goes on.
         com.hushos.app.data.account.AppLock.putAwayAgain(context)
@@ -873,6 +890,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         marking?.hold()
         failure = null
         status = EditorWords.SAVING
+        val waits = waits()
         saveJob?.cancel()
         saveJob = scope.launch {
             var gone = false
@@ -898,7 +916,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                             throw refusal.get() ?: error
                         }
                         val stillOn = { session.live(token) }
-                        val writer = writer(vault)
+                        val writer = writer(vault, waits)
                         val found = if (mine && plan is ImageEditing.Plan.NewFile) writer.myFiles().also { into = it } to null
                             else writer.editTargetIfThere(file, destination).also { gone = it == null }
                         val (folder, listed) = found ?: return@runCatching Result(ImageSaved(TextSaved.Stale(null)), null, null)
@@ -975,7 +993,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                 }
             }.onFailure { error ->
                 status = null
-                failure = if (confirmed()) failureWords(error) else null
+                failure = if (confirmed() && !waits.ended) failureWords(error) else null
             }
             settledSave(result.getOrNull()?.saved?.saved is TextSaved.Saved)
         }
@@ -1217,7 +1235,7 @@ private fun Tools(edit: ImageEdit, wide: Boolean, checkAgain: () -> Unit) {
     Box(Modifier.fillMaxWidth().background(alpine.surface).windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).let { if (edit.cropping) it.union(WindowInsets.ime) else it }.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
         val low = androidx.compose.ui.platform.LocalWindowInfo.current.containerDpSize.height < 480.dp
         Column {
-            val said = edit.failure ?: edit.status ?: edit.unchangeable
+            val said = if (edit.makingRoom) com.hushos.app.data.transfers.MakingRoom.WORDS else edit.failure ?: edit.status ?: edit.unchangeable
             if (edit.saysUnsure) AccessUnsure(checkAgain)
             else if (!low || said != null) Note(said ?: "", failed = edit.failure != null)
             Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {

@@ -3387,12 +3387,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * is held: by its id alone, neither a family's folder nor what somebody shared is found again after a key change.
      */
     fun findAgain(item: Opened, folder: String, drive: String) {
-        if (nodes.row(drive, folder) == null) {
-            if (!ownPlace(drive)) openShareOf(folder, drive)
-            resolve(folder, drive)
-        }
+        findFolder(folder, drive)
         val from = item.node.workspaceId
         nodes.row(from, item.id) ?: foundAgain(item.id, from) ?: throw NotFound("This item no longer exists.")
+    }
+
+    /* The folder alone, for what comes from nowhere in this vault: a link's item. */
+    fun findFolder(folder: String, drive: String) {
+        if (nodes.row(drive, folder) != null) return
+        if (!ownPlace(drive)) openShareOf(folder, drive)
+        resolve(folder, drive)
     }
 
     /* The shares opened again, for `id` of someone's `drive`. Throws the refusal of the one it is, or was last seen in, where none of those opens now. */
@@ -4126,7 +4130,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         writing { leavingOut { left -> copyInside(id, parentId, name, Copying(trust, room, left), begun)!! } }
 
     /* The folder `begun` made of `id`, if it is still where it was made as the server has it now. Null once it isn't: it is made anew. */
-    private fun standing(begun: PasteBegun, id: String, parentId: String): Opened? {
+    internal fun standing(begun: PasteBegun, id: String, parentId: String): Opened? {
         val made = begun.folder(id, parentId) ?: return null
         val now = listedNow(parentId, workspaceOf(parentId))
         now.rows.firstOrNull { it.id == made && it.isFolder }?.let { return it }
@@ -4747,7 +4751,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
                              attributes: Map<String, String>, job: String, moveOf: MoveOf?, progress: (Float) -> Unit,
                              expected: Expected? = null, onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {},
                              result: Boolean = false, held: Opened? = null, editSession: EditSessionSave? = null): Opened {
-        val unused = if (job.isEmpty()) null else unusedNumbers.take("upload:$job")
+        // A queued job's tries by its key, a save's by the very bytes it sends again: nothing of a name is kept with the number.
+        val asksAgain = if (job.isNotEmpty()) "upload:$job" else when (plain) {
+            is Plain.InMemory -> "save:${System.identityHashCode(plain.bytes)}"
+            is Plain.Streamed -> "save:${System.identityHashCode(plain.stream)}"
+            else -> null
+        }
+        val unused = asksAgain?.let(unusedNumbers::take)
         var refusedForRoom: () -> Unit = {}
         // The folder written into: `held`, a save run's checked destination, as the very row it names (workspace and all),
         // never looked up again by id (which answers with the own Drive's row first); else the folder its id resolves to.
@@ -4831,7 +4841,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             if (!family) nodes.key(parent) ?: throw ApiError(500, "Open the containing folder first.")
             val stands = familyEpoch(ws)
             val epoch = unused?.ifFor(parent, stands) ?: newEpoch(ws, family)
-            if (job.isNotEmpty()) refusedForRoom = { unusedNumbers.keep("upload:$job", com.hushos.app.data.transfers.UnusedNumbers.Number(parent, stands, epoch)) }
+            if (asksAgain != null) refusedForRoom = { unusedNumbers.keep(asksAgain, com.hushos.app.data.transfers.UnusedNumbers.Number(parent, stands, epoch)) }
             val madeNode = IdField.NODE.mint(ws)
             nodeId = madeNode.id
             val made = newNodeKey(nodeId, parent, epoch, family)
@@ -5227,7 +5237,7 @@ internal sealed interface Plain {
     }
 
     /* Read once, in order, as the core inflates it: never held whole. */
-    class Streamed(private val stream: com.hushos.app.data.transfers.EntryStream, override val modified: Long) : Plain {
+    class Streamed(internal val stream: com.hushos.app.data.transfers.EntryStream, override val modified: Long) : Plain {
         override val size get() = stream.size
         override fun open(): Reader = object : Reader {
             override fun read(offset: Long, into: ByteArray) = stream.read(offset, into)

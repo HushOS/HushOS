@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -65,15 +64,14 @@ fun CompressSheet(model: DriveViewModel, @Suppress("UNUSED_PARAMETER") state: Dr
                 Text("$files$folders, ${formatBytes(it.plan.total.toLong())}", color = alpine.inkMuted)
                 if (large) Text("Compressing ${formatBytes(it.plan.total.toLong())} takes a while.")
             }
-            run.progress?.takeIf { run.running }?.let { progress ->
-                val (line, fraction) = when (progress) {
+            if (run.running) {
+                val shown = when (val progress = run.progress) {
+                    null -> null
                     is Compress.Progress.Reading -> "Reading ${progress.done} of ${progress.of} ${if (progress.of == 1) "file" else "files"}" to
                         progress.done.toFloat() / progress.of.coerceAtLeast(1)
                     Compress.Progress.Saving -> "Saving" to null
                 }
-                Text(line)
-                if (fraction != null) LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
-                else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                ToolProgress(run.makingRoom, shown?.first, shown?.second)
             }
             run.failure?.let { Text(it, color = alpine.danger) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

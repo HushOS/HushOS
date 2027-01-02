@@ -16,6 +16,7 @@ import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.account.StorageAllowance
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyState
@@ -528,6 +529,200 @@ class MakingRoomTest {
         assertEquals(2, copies)
     }
 
+    private val mine = SaveSources.OwnWriting
+    /* A tool's or an editor's save into `into`, which waits with `wait`. */
+    private fun saving(wait: RoomWait?, into: String = trips, epoch: SaveRunJournal.Epoch = SaveRunJournal.Epoch(), pause: ((Int) -> Unit)? = {}): SaveRun {
+        val writer = VaultSaveWriter(vault, epoch, wait) { StorageAllowance(1L shl 40, 0L, 1L shl 40) }
+        return SaveRun.start(writer, listOf(vault.resolve(into)), emptyList(), SaveRunJournal(File.createTempFile("save-runs", ".json").apply { delete() }, epoch), pause = pause, now = { clock })
+    }
+
+    /*
+     * Eleven hours without room, for bytes held whole and for a file streamed as it is made. Fails if the save gives up, if it lands twice
+     * or with other bytes, if the stream is read before it may go, or if whoever watches isn't told, once, that it waits and that it goes on.
+     */
+    @Test
+    fun aSaveWaitsForRoomForAsLongAsItTakesAndLandsOnce() {
+        val sends = listOf<Pair<String, (SaveRun) -> Opened>>("Held.txt" to { it.file("made".toByteArray(), "Held.txt", null, mine) },
+            "Streamed.txt" to { run -> EntryStream(4).let { stream -> stream.write("made".toByteArray()); stream.finish(); run.file(stream, "Streamed.txt", null, mine) } })
+        for ((name, send) in sends) {
+            val asked = answers(*Array(11) { room() })
+            val told = ArrayList<Pair<Boolean, Int>>()
+            val rests = ArrayList<Long>()
+            val landed = server.children(trips).size
+            val run = saving(RoomWait(rest = { rests += it; clock += 3_600_000L }, making = { told += it to server.children(trips).size }))
+            val made = send(run)
+            run.finish()
+            assertEquals(name, List(11) { 60_000L }, rests)
+            assertEquals("it goes on as its bytes do", listOf(true to landed, false to landed), told)
+            assertEquals("the server makes room for one size", 1, asked.map { it.getString("ciphertextSize") }.toSet().size)
+            assertEquals("made", File(app.cacheDir, "read").also { vault.download(made.id, it) }.readText())
+        }
+        assertEquals(listOf("Held.txt", "Plan.txt", "Streamed.txt"), names(trips))
+    }
+
+    /*
+     * Given up, its owner gone, signed out, or its folder in the Trash while it waited. Fails if the save asks again all the same, or if its
+     * record stays for the next start.
+     */
+    @Test
+    fun aSaveIsNotSentThatMayNotGoAnyMoreAfterTheWait() {
+        answers(*Array(10) { room() })
+        fun ends(why: String, what: (SaveRun, RoomWait, SaveRunJournal.Epoch) -> Unit): SaveRunStopped {
+            val epoch = SaveRunJournal.Epoch()
+            lateinit var wait: RoomWait
+            lateinit var run: SaveRun
+            val told = ArrayList<Boolean>()
+            wait = RoomWait(rest = { what(run, wait, epoch) }, making = { told += it })
+            run = saving(wait, epoch = epoch)
+            val before = begins
+            return assertThrows(why, SaveRunStopped::class.java) { run.file("made".toByteArray(), "Made.txt", null, mine) }
+                .also { assertEquals(why, 1 to listOf(true, false), begins - before to told) }
+        }
+        assertEquals(SaveRunStopped.Reason.CANCELLED, ends("given up") { _, wait, _ -> wait.end() }.reason)
+        assertEquals(SaveRunStopped.Reason.CANCELLED, ends("its owner gone") { run, _, _ -> run.holdTo { false } }.reason)
+        assertEquals(SaveRunStopped.Reason.CANCELLED, ends("stopped") { run, _, _ -> run.cancel() }.reason)
+        assertEquals(SaveRunStopped.Reason.SIGNED_OUT, ends("signed out") { _, _, epoch -> epoch.end() }.reason)
+        assertEquals(SaveRunStopped.Reason.FAILED, ends("in the Trash") { _, _, _ -> server.trash(trips) }.reason)
+        server.putBack(trips)
+        assertEquals(listOf("Plan.txt"), names(trips))
+    }
+
+    /*
+     * Given up once its wait was over: as its folder is looked up again, as the server gives it its room, and as a key change holds it up
+     * then. Fails if the file is there after all, if its room stays taken, or if giving up takes as long as the key change's pause.
+     */
+    @Test
+    fun aSaveGivenUpAfterTheWaitIsNotSentEither() {
+        fun ends(why: String, sent: Int, vararg said: Pair<Int, JSONObject>, pause: ((Int) -> Unit)? = {}, at: (method: String, path: String, asked: Int, wait: RoomWait) -> Unit) {
+            // The clean-up's look: nothing was made.
+            server.extraRoutes = { method, segments, _, body ->
+                if (method == "POST" && segments.lastOrNull() == "trash-batch") body.getJSONArray("nodeIds").let { ids ->
+                    200 to JSONObject().put("results", org.json.JSONArray((0 until ids.length()).map { JSONObject().put("id", ids.getString(it)).put("status", "refused").put("reason", "not-found") }))
+                } else null
+            }
+            val asked = answers(*said)
+            var waited = false
+            val wait = RoomWait(rest = { waited = true })
+            server.beforeAnswer = { method, path -> if (waited) at(method, path, asked.size, wait) }
+            val from = System.nanoTime()
+            val end = assertThrows(why, SaveRunStopped::class.java) { saving(wait, pause = pause).file("made".toByteArray(), "Made.txt", null, mine) }
+            server.beforeAnswer = null
+            assertEquals(why, sent, asked.size)
+            assertTrue("$why: it took ${(System.nanoTime() - from) / 1_000_000} ms", System.nanoTime() - from < 10_000_000_000L)
+            assertTrue(why, end.cleanup != SaveCleanup.LEFT)
+            assertTrue(why, server.requests.none { it.contains("/complete") })
+        }
+        ends("as its folder is looked up", 1, room()) { method, _, _, wait -> if (method == "GET") wait.end() }
+        ends("as it gets its room", 2, room()) { method, path, _, wait -> if (method == "POST" && path.endsWith("/uploads")) wait.end() }
+        assertTrue("its room stays taken", server.requests.any { it.contains("/abort") })
+        val rotating = 409 to JSONObject().put("code", "rotating").put("message", "Keys are changing.")
+        ends("as keys change", 2, room(), rotating, pause = null) { method, path, _, wait -> if (method == "POST" && path.endsWith("/uploads")) java.util.Timer(true).schedule(object : java.util.TimerTask() { override fun run() = wait.end() }, 500) }
+        assertEquals(listOf("Plan.txt"), names(trips))
+    }
+
+    /*
+     * Its family ended for this person while a tool's save waited, or was looked up again after that, and let them in again at once. Fails
+     * if it waits on, as nobody gives it up, if it isn't told why, or if the file goes into the folder all the same.
+     */
+    @Test
+    fun aSaveEndsWithItsFamily() {
+        val family = inFamily()
+        answers(room(60))
+        fun ended() = com.hushos.app.data.families.FamilyEnds.post(Shared.session(app)!!.userId!!, listOf(family.workspaceId))
+        val wait = RoomWait(making = { now -> if (now) java.util.Timer(true).schedule(object : java.util.TimerTask() { override fun run() = ended() }, 300) })
+        val from = System.nanoTime()
+        val end = assertThrows(SaveRunStopped::class.java) { saving(wait, into = family.rootId).file("made".toByteArray(), "Made.txt", null, mine) }
+        assertTrue(System.nanoTime() - from < 20_000_000_000L)
+        assertTrue(end.message, end.message!!.contains(FamilyWords.NOT_IN_FAMILY))
+        assertEquals(1, begins)
+        answers(room())
+        server.beforeAnswer = { method, _ -> if (begins == 2 && method == "GET") ended() }
+        val late = assertThrows(SaveRunStopped::class.java) { saving(RoomWait(rest = {}), into = family.rootId).file("made".toByteArray(), "Made.txt", null, mine) }
+        server.beforeAnswer = null
+        assertTrue(late.message, late.message!!.contains(FamilyWords.NOT_IN_FAMILY))
+        assertEquals(2, begins)
+    }
+
+    /*
+     * What the server says to the look after the wait. Fails if a busy one ends the save, if one that will never answer is asked for ever,
+     * or if a session refused by then isn't said as one: the app would stay signed in to nothing.
+     */
+    @Test
+    fun aBusyServerIsWaitedOnAndARefusalIsNot() {
+        fun looked(status: Int, code: String): Pair<Int, Result<Opened>> {
+            val asked = answers(room())
+            val before = server.extraRoutes
+            var rests = 0
+            var once = true
+            server.extraRoutes = { method, segments, query, body ->
+                if (rests > 0 && once && method == "GET") { once = false; status to JSONObject().put("code", code).put("message", "No.") } else before?.invoke(method, segments, query, body)
+            }
+            val made = runCatching { saving(RoomWait(rest = { rests++ })).file("made".toByteArray(), "Made.txt", null, mine) }
+            server.extraRoutes = before
+            assertEquals(if (made.isSuccess) 2 else 1, asked.size)
+            return rests to made
+        }
+        looked(429, "rate-limited").let { (rests, made) -> assertEquals(2 to true, rests to made.isSuccess) }
+        looked(501, "not-implemented").let { (rests, made) -> assertEquals(1, rests); assertFalse((made.exceptionOrNull() as SaveRunStopped).sessionRefused) }
+        looked(401, "unauthorized").let { (rests, made) -> assertEquals(1, rests); assertTrue((made.exceptionOrNull() as SaveRunStopped).sessionRefused) }
+    }
+
+    /* Two files of one run wait at once, as a tool's do. Fails if whoever watches hears of each, or that it goes on while one still waits. */
+    @Test
+    fun whoeverWatchesHearsOfTheFirstWaitAndTheLast() {
+        answers(room(), room())
+        val told = java.util.Collections.synchronizedList(ArrayList<Boolean>())
+        val both = java.util.concurrent.CyclicBarrier(2)
+        val turn = java.util.concurrent.Semaphore(1)
+        val run = saving(RoomWait(rest = { both.await(20, TimeUnit.SECONDS); turn.acquire(); told.toList().let { assertEquals(listOf(true), it) } }, making = { told += it }))
+        val sends = listOf("A.txt", "B.txt").map { name -> java.util.concurrent.FutureTask { run.file(name.toByteArray(), name, null, mine).also { turn.release() } }.also { Thread(it).apply { isDaemon = true }.start() } }
+        sends.forEach { it.get(30, TimeUnit.SECONDS) }
+        assertEquals(listOf(true, false), told)
+        assertEquals(listOf("A.txt", "B.txt", "Plan.txt"), names(trips))
+    }
+
+    /* Nobody waits with it, as where an interrupted save is cleaned up. Fails if it waits at all. */
+    @Test
+    fun aSaveNobodyWaitsWithIsRefused() {
+        answers(room())
+        assertEquals("HushOS is making room in this drive.", assertThrows(SaveRunStopped::class.java) { saving(null).file("made".toByteArray(), "Made.txt", null, mine) }.message!!.substringBefore(" Nothing"))
+        assertEquals(1, begins)
+    }
+
+    /* Someone else saved the file while the save waited. Fails if the save goes over theirs. */
+    @Test
+    fun aSaveOverAFileSavedMeanwhileIsStale() {
+        answers(room())
+        val file = vault.resolve(plan)
+        var theirs: String? = null
+        val run = saving(RoomWait(rest = { server.newVersion(plan, "theirs".toByteArray()); theirs = server.node(plan).version!!.id }))
+        val saved = run.version("mine".toByteArray(), file, vault.resolve(trips), file.node.currentVersion!!.id, mine)
+        assertEquals(VersionSaved.Stale(theirs), saved)
+        assertEquals(theirs, server.node(plan).version!!.id)
+    }
+
+    /* The folder got new keys while a save waited, and the phone had no connection for a while after. Fails if it is given up, or goes under the old keys. */
+    @Test
+    fun aSaveGoesUnderTheKeysOfByThenOnceItIsAnswered() {
+        answers(room())
+        var rests = 0
+        val made = saving(RoomWait(rest = {
+            if (++rests == 1) { server.startRun(trips, maxOf(server.node(trips).keyEpoch, server.node(plan).keyEpoch) + 1); server.finishedElsewhere(trips) }
+            server.dropReply = if (rests < 3) { _, _ -> true } else null
+        })).file("made".toByteArray(), "Made.txt", null, mine)
+        assertEquals(3 to 2, rests to begins)
+        assertEquals(server.node(trips).keyEpoch, server.node(made.id).parentKeyEpoch)
+    }
+
+    /* A key change met after two hours without room has the half hour a key change has. Fails if the save is given up at once. */
+    @Test
+    fun aSavesKeyChangeAfterALongWaitHasItsOwnHalfHour() {
+        val rotating = 409 to JSONObject().put("code", "rotating").put("message", "Keys are changing.")
+        answers(rotating, room(), rotating)
+        saving(RoomWait(rest = { clock += 2 * 3_600_000L })).file("made".toByteArray(), "Made.txt", null, mine)
+        assertEquals(listOf("Made.txt", "Plan.txt"), names(trips))
+    }
+
     private fun inFamily(): FamilyFixture {
         val family = FamilyFixture(server).apply { storePin(pin(listOf(r1, r2))) }
         val phone = family.phone()
@@ -564,7 +759,7 @@ class MakingRoomTest {
     private fun inFamilyAgain(family: FamilyFixture): Vault = family.phone().also { assertTrue(it.sync.sync(family.summary) is FamilyState.Accepted) }.vault
 
     /*
-     * In a family's folder every new file takes a key number. Fails if a refused upload, or a copy, asks for another one at each look,
+     * In a family's folder every new file takes a key number. Fails if a refused upload, a copy or a save asks for another one at each look,
      * or if what it lands with isn't the one it asked for.
      */
     @Test
@@ -572,7 +767,9 @@ class MakingRoomTest {
         val family = inFamily()
         val numbers = { server.requests.count { it == "POST /api/drive/workspaces/${family.workspaceId}/epochs" } }
         val of = TransferQueue.Family(family.groupId, family.workspaceId)
-        for (send in listOf({ run(folder = family.rootId, family = of) }, { vault.copy(family.fileId, family.rootId, "Copy.txt", room = RoomWait(rest = {})) })) {
+        val bytes = "made".toByteArray()
+        for (send in listOf({ run(folder = family.rootId, family = of) }, { vault.copy(family.fileId, family.rootId, "Copy.txt", room = RoomWait(rest = {})) },
+            { saving(RoomWait(rest = {}), into = family.rootId).file(bytes, "Made.txt", null, mine) })) {
             val asked = answers(*Array(4) { room() })
             val before = numbers()
             val made = send()

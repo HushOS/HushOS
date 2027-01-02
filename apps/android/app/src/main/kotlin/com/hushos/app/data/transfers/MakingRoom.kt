@@ -34,7 +34,7 @@ class MakingRoom private constructor(val waitMs: Long, refusal: ApiError) : ApiE
     }
 }
 
-/* Somebody who waits with a copy while the app is open: `making` hears when it begins to wait and goes on. They may end it at any moment. */
+/* Somebody who waits with a copy or a save while the app is open: `making` hears when it begins to wait and goes on. They may end it at any moment. */
 class RoomWait(private val rest: ((Long) -> Unit)? = null, @Volatile internal var making: (Boolean) -> Unit = {}) {
     private val over = CountDownLatch(1)
     /* How many files it made. */
@@ -43,8 +43,9 @@ class RoomWait(private val rest: ((Long) -> Unit)? = null, @Volatile internal va
     internal fun made() { made++ }
 
     fun end() = over.countDown()
+    val ended: Boolean get() = over.count == 0L
     /* Right before each item is sent, and as a pause ends. */
-    fun going() { if (over.count == 0L) throw RoomWaitEnded() }
+    fun going() { if (ended) throw RoomWaitEnded() }
 
     /* `gone`: whom it waits with is there no more (the app locked, its session ended), which the next look says. */
     internal fun pause(ms: Long, gone: () -> Boolean) {
@@ -55,7 +56,7 @@ class RoomWait(private val rest: ((Long) -> Unit)? = null, @Volatile internal va
     }
 }
 
-/* The copy was given up while it waited: nothing of the item it waited with was made. */
+/* It was given up while it waited: nothing of the item it waited with was made. */
 class RoomWaitEnded : Exception("Cancelled.")
 
 /*

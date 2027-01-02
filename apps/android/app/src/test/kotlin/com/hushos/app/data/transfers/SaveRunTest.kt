@@ -108,6 +108,7 @@ class SaveRunTest {
     /* The drive as a run's clean-up meets it: nodes live, in the Trash or deleted; uploads open or finished. */
     private class FakeWriter(var room: SaveRoom = SaveRoom.Own(1L shl 40)) : SaveRunWriter {
         override var account: String? = "me"
+        override var waits: RoomWait? = null
         var refusal: String? = null
         var names = listOf<String>()
         var member = true
@@ -1975,6 +1976,20 @@ class SaveRunTest {
         val folders = SaveRun.start(folderBroken, listOf(opened("fam")), emptyList(), journal(), pause = {})
         assertThrows(SaveRunStopped::class.java) { folders.folder("Archive", own) }
         assertThrows(SaveRunStopped::class.java) { folders.file(byteArrayOf(1), "b", null, own) }
+    }
+
+    /* The folder got a new key while a file waited for room. Fails if the file is sealed for the folder as it was before. */
+    @Test
+    fun aFileThatWaitedForRoomIsSealedForTheFolderAsItIsThen() {
+        val writer = FakeWriter().apply {
+            waits = RoomWait(rest = {})
+            // Refused at the begin: nothing is reserved and nothing sent.
+            beginning = { beginning = null; open.clear(); throw MakingRoom.still(1) }
+        }
+        SaveRun.start(writer, listOf(opened("fam")), emptyList(), journal(), pause = {}).file(byteArrayOf(1), "a", null, own)
+        assertEquals(1, writer.refreshes)
+        assertEquals(1, writer.partsSent)
+        assertEquals(2, writer.folderEpochs.toSet().size)
     }
 
     /* Real statements: a result of a verified source and one nobody could check is re-sealed (never refused, never vouched for). */

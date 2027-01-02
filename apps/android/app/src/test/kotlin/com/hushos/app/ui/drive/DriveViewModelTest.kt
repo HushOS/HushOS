@@ -622,7 +622,7 @@ class DriveViewModelTest {
         }
 
         fun press(text: String) {
-            eventually(text) { named(text)?.config?.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled) == false }
+            eventually(text) { named(text)?.config?.let { androidx.compose.ui.semantics.SemanticsActions.OnClick in it && androidx.compose.ui.semantics.SemanticsProperties.Disabled !in it } == true }
             named(text)!!.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!.invoke()
             settle()
         }
@@ -3726,6 +3726,36 @@ class DriveViewModelTest {
     }
 
     /*
+     * Two pasted files didn't fit, and go on as one paste: the first waits for room, and the second for its turn. Fails if the second is
+     * asked for beside it, or still goes after Cancel.
+     */
+    private fun oneCancelEndsWhatGoesOn(again: (Set<String>) -> Unit) {
+        val into = server.folder(server.root, "Into")
+        val rows = pasteThatDoesntFit(into) { true }
+        val before = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "POST" && segments.lastOrNull() == "copy") 503 to org.json.JSONObject().put("code", "unavailable")
+                .put("message", "HushOS is making room in this drive.").put("data", org.json.JSONObject().put("retryInSeconds", 600))
+            else before?.invoke(method, segments, query, body)
+        }
+        again(rows)
+        eventually("one waits") { model.state.value.transfers.any { it.makingRoom } }
+        settle()
+        assertEquals("the first alone is asked for", 3 to listOf("Trip.txt"), copies to model.state.value.transfers.filter { it.makingRoom }.map { it.name })
+        model.state.value.transfers.single { it.makingRoom }.cancel!!()
+        eventually("it ended") { model.state.value.transfers.none { !it.done } }
+        settle()
+        assertEquals(3, copies)
+        assertEquals(emptyList<String>(), server.children(into).map { it.id })
+    }
+
+    @Test
+    fun oneCancelEndsWhatTryAgainSent() = oneCancelEndsWhatGoesOn(model::sendAgain)
+
+    @Test
+    fun oneCancelEndsWhatAnEmptiedTrashSent() = oneCancelEndsWhatGoesOn(model::roomMade)
+
+    /*
      * Two pasted files didn't fit, and the Trash is emptied from Not enough room while more files come in through a link. Fails if either
      * goes while the question is asked again, or after Cancel where nothing was deleted, if the sheet loses them by then, or if they don't
      * go once each when the Trash is empty.
@@ -3863,7 +3893,8 @@ class DriveViewModelTest {
 
     /*
      * Move takes a folder into a family's, and a file shared with this person is saved to their own; the drive fills up on the way. Fails
-     * if Try again sends nothing, sends it twice, makes the folder a second time, or leaves what moved where it was.
+     * if Try again sends nothing, sends it twice, makes the folder a second time, or leaves what moved where it was; or if it asks a
+     * folder of somebody else's that goes by the id of this person's own.
      */
     @Test
     fun aMoveOrASavedCopyThatDidntFitGoesOn() {
@@ -3891,10 +3922,15 @@ class DriveViewModelTest {
             fits = first
             go()
             eventually("$what: it doesn't fit") { model.state.value.transfers.singleOrNull()?.noRoom == true }
+            val kind = if (name.endsWith(".txt")) "file" else "folder"
+            assertEquals("Not enough room for this $kind.", com.hushos.app.ui.transferReason(model.state.value.transfers.single()))
             val row = setOf(model.state.value.transfers.single().id)
             fits = 9
-            // As after a key change here: the rows are read again, the folder's own too.
-            model.currentVault!!.nodes.forgetRows()
+            // As after a key change here: the rows are read again, the folder's own too, and somebody else's by its id came first.
+            val nodes = model.currentVault!!.nodes
+            val theirs = if (into != server.root) null else nodes.row(server.workspace, into)!!.let { it.copy(node = it.node.copy(workspaceId = server.graceWorkspace)) to nodes.key(it)!! }
+            nodes.forgetRows()
+            theirs?.let { (row, key) -> nodes.put(row, key) }
             model.sendAgain(row)
             model.sendAgain(row)
             eventually("$what: it landed") { model.state.value.transfers.singleOrNull()?.let { it.done && !it.failed } == true }
@@ -3907,6 +3943,48 @@ class DriveViewModelTest {
         assertEquals(listOf("Second.txt", "Trip.txt"), server.children(server.child(family.rootId, "Trips").id).map { server.record(it.id).name }.sorted())
         assertTrue("the emptied folder", server.node(trips).trashedAt != null)
         goesOn("Saved", 0, server.root, "Theirs.txt") { model.saveCopy(listOf(shared)) }
+        // Out of a link: to somebody's folder, and to one in the very drive it is saved to.
+        for ((name, parent) in listOf("Sent" to server.graceRoot, "Shown" to server.folder(server.root, "Out"))) {
+            val sent = server.folder(parent, name)
+            val inside = server.folder(sent, "Inside")
+            for (into in listOf(sent, inside)) { server.file(into, "A.txt", "a".toByteArray()); server.file(into, "B.txt", "b".toByteArray()) }
+            val link = com.hushos.app.data.drive.LinkVault(server.origin, server.link(sent))
+            val top = link.open(null)
+            goesOn(name, 2, server.root, name) { model.saveLinkCopy(link, top) }
+            val made = server.child(server.root, name).id
+            assertEquals(name, listOf("A.txt", "B.txt", "Inside"), server.children(made).map { server.record(it.id).name }.sorted())
+            assertEquals(name, listOf("A.txt", "B.txt"), server.children(server.child(made, "Inside").id).map { server.record(it.id).name }.sorted())
+        }
+    }
+
+    /*
+     * The only file of an archive waits for room, so nothing of it was counted yet. Fails if its sheet doesn't say so, or if Stop waits
+     * with it.
+     */
+    @Test
+    fun aToolsSheetSaysThatItsDriveMakesRoom() {
+        val zip = java.io.ByteArrayOutputStream().also { out ->
+            java.util.zip.ZipOutputStream(out).use { it.putNextEntry(java.util.zip.ZipEntry("Notes.txt")); it.write("notes".toByteArray()); it.closeEntry() }
+        }.toByteArray()
+        val archive = server.file(trips, "Box.zip", zip)
+        model.refresh(trips)
+        eventually("listed") { model.item(archive) != null }
+        val full = java.util.concurrent.atomic.AtomicInteger()
+        val before = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "POST" && segments == listOf("drive", "uploads")) 503 to org.json.JSONObject().put("code", "unavailable").put("message", "HushOS is making room in this drive.")
+                .put("data", org.json.JSONObject().put("retryInSeconds", 600)).also { full.incrementAndGet() }
+            else before?.invoke(method, segments, query, body)
+        }
+        val page = page { val state by model.state.collectAsState(); com.hushos.app.ui.viewers.ExtractSheet(model, state, model.item(archive)!!) {} }
+        page.press("Extract")
+        eventually("the sheet says nothing of it") { page.named("Making room") != null }
+        page.press("Stop")
+        eventually("it asks") { page.named("Stop extracting?") != null }
+        page.press("Stop")
+        eventually("Stop waits for room") { !model.extractRun.value.running }
+        assertEquals(1 to false, full.get() to model.extractRun.value.makingRoom)
+        assertTrue(page.named("Making room") == null)
     }
 
     /* A paste is refused in words that speak of room, and for something else. Fails if it is sent again by itself or offered to be. */
