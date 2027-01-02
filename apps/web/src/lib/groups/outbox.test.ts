@@ -1176,7 +1176,6 @@ describe('review round 1', () => {
                 joinCode: null,
                 needsCheck: [],
                 replaced: [{ workspaceId: AREA, kind: 'tags' }],
-                linksRead: [],
             });
             const restage = h.results.groupRestage!;
             h.results.groupRestage = (input) => ({
@@ -1214,43 +1213,48 @@ describe('review round 1', () => {
     });
 
     test.each([
-        ['as it is staged', 'staged'],
-        ['as it is made again for the server', 'rebuilt'],
-    ])(
-        'a folder’s list of links the worker opened for a key change %s counts as read on this device, and no other',
-        async (_, when) => {
-            for (const linksRead of [[{ workspaceId: AREA, version: 3 }], []]) {
-                const h = harness();
-                await synced(h);
-                const read: object[] = [];
-                h.ctx.rotations!.linksRead = (workspaceId, version) =>
-                    void read.push({ workspaceId, version });
-                const restage = h.results.groupRestage!;
-                h.results.groupRestage = (input) => ({ ...(restage(input) as object), linksRead });
-                if (when === 'rebuilt') {
-                    const stale = { stale: [{ workspaceId: AREA, kind: 'add-links' }] };
-                    h.server.script.push(refusal(409, 'document-stale', stale));
-                    await sendChainCall(h.ctx, entry());
-                } else {
-                    const stage = h.results.groupStage!;
-                    h.results.groupStage = async (input) => ({
-                        ...((await stage(input)) as object),
-                        body: { ...rosterBody('rotate'), expectedRevision: input.expectedRevision },
-                        linksRead,
-                    });
-                    await stageChange(h.ctx, GROUP, {
-                        kind: 'rotate',
-                        rotation: {
-                            workspaceId: AREA,
-                            targetEpoch: 9,
-                            root: {} as never,
-                            // The worker leaves a change it was given out where none is needed.
-                            documents: [{ kind: 'add-links', version: 3, envelope: 'list' }],
-                        },
-                    });
-                }
-                expect(read).toEqual(linksRead);
+        ['as it is staged', 'groupStage', false],
+        ['as it is made again for the server', 'groupRestage', false],
+        ['and then can’t make', 'groupStage', true],
+    ] as const)(
+        'a folder’s list of links the worker opened for a key change %s counts as read on this device',
+        async (_, operation, fails) => {
+            const h = harness();
+            await synced(h);
+            const read: object[] = [];
+            h.ctx.rotations!.linksRead = (workspaceId, version) =>
+                void read.push({ workspaceId, version });
+            // The worker knows of it once that call opened it, and not before.
+            const opened: object[] = [];
+            h.results.driveAddLinksSeen = () => ({ lists: [...opened] });
+            const made = h.results[operation]!;
+            h.results[operation] = (async (input: never) => {
+                opened.push({ workspaceId: AREA, version: 3 });
+                if (fails) throw new Error('This item changed.');
+                return {
+                    ...((await made(input)) as object),
+                    ...(operation === 'groupStage' ? { body: rosterBody('rotate') } : {}),
+                };
+            }) as never;
+            if (operation === 'groupRestage') {
+                const stale = { stale: [{ workspaceId: AREA, kind: 'add-links' }] };
+                h.server.script.push(refusal(409, 'document-stale', stale));
+                await sendChainCall(h.ctx, entry());
+            } else {
+                const change = stageChange(h.ctx, GROUP, {
+                    kind: 'rotate',
+                    rotation: {
+                        workspaceId: AREA,
+                        targetEpoch: 9,
+                        root: {} as never,
+                        // The worker leaves a change it was given out where none is needed.
+                        documents: [{ kind: 'add-links', version: 3, envelope: 'list' }],
+                    },
+                });
+                if (fails) await expect(change).rejects.toThrow('This item changed.');
+                else await change;
             }
+            expect(read).toEqual([{ workspaceId: AREA, version: 3 }]);
         },
     );
 });

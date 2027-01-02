@@ -471,7 +471,7 @@ describe('ending', () => {
         const ticket = await on.visit();
         const { id } = await sending.beginSentFile(on.token, ADDRESS, input(ticket));
         store.meanwhile = async () => {
-            await addLinksRepository.stopAddLink(owner.workspaceId, on.id, owner.userId);
+            await addLinksRepository.stopAddLink(owner.workspaceId, on.id, owner.userId, null);
         };
         await expect(
             sending.completeSentFile(on.token, ADDRESS, { ticket, ...(await ending(id)) }),
@@ -581,7 +581,7 @@ describe('the clean-up', () => {
     test('closes uploads through a link that ended', async () => {
         const on = await link();
         await sending.beginSentFile(on.token, ADDRESS, input(await on.visit()));
-        await addLinksRepository.stopAddLink(owner.workspaceId, on.id, owner.userId);
+        await addLinksRepository.stopAddLink(owner.workspaceId, on.id, owner.userId, null);
         expect(await sweep(async () => null)).toMatchObject({ released: 1 });
         expect(store.dropped).toEqual(store.opened);
         expect(await storage()).toEqual({ used: 0n, reserved: 0n });

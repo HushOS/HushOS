@@ -2,7 +2,7 @@ import type { LinkView } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { useQueryClient } from '@tanstack/react-query';
 import { cn } from 'cn';
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -56,7 +56,7 @@ export function Segments<T extends string>({
     value,
     onChange,
 }: {
-    legend: string;
+    legend: ReactNode;
     options: readonly { value: T; label: string }[];
     value: T;
     onChange: (value: T) => void;

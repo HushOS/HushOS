@@ -67,6 +67,8 @@ const sealFields = {
     hasPassword: t.Boolean(),
 };
 const endSchema = t.String({ format: 'date-time' });
+/* The choice a link was shown with. Left out, as by an app that doesn't know of them, it is null: shown with none. */
+const shownWith = t.Optional(t.Nullable(endSchema));
 /* 0 for a document that isn't there. */
 const documentVersionSchema = t.Integer({ minimum: 0, maximum: 2147483646 });
 /* 296 to 4,392 bytes in steps; the service checks the steps (DROP_BODY). */
@@ -251,7 +253,17 @@ const routes = new Elysia()
                                 workspaceKeyVersion: epochSchema,
                             }),
                         ),
-                        replaces: t.Optional(uuidSchema),
+                        // The link whose place it takes, as this person was shown it.
+                        replaces: t.Optional(
+                            t.Object({
+                                id: uuidSchema,
+                                generation: epochSchema,
+                                title: sealFields.title,
+                                spaceLimit: linkSpaceSchema,
+                                expiresAt: endSchema,
+                                since: t.Nullable(endSchema),
+                            }),
+                        ),
                     }),
                     response: { 200: madeAddLinkResponse },
                 },
@@ -340,11 +352,11 @@ const routes = new Elysia()
                 '/drive/add-links/:id',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    body: t.Object({ workspaceId: uuidSchema }),
+                    body: t.Object({ workspaceId: uuidSchema, since: shownWith }),
                     response: { 200: revokedResponse },
                 },
                 async ({ user, params, body }) =>
-                    addLinks.stopAddLink(user.id, body.workspaceId, params.id),
+                    addLinks.stopAddLink(user.id, body.workspaceId, params.id, body.since ?? null),
             )
             .post(
                 '/drive/add-links/:id/undo',
@@ -353,11 +365,18 @@ const routes = new Elysia()
                     body: t.Object({
                         workspaceId: uuidSchema,
                         waitingUntil: t.Nullable(endSchema),
+                        since: shownWith,
                     }),
                     response: { 200: undoneResponse },
                 },
                 async ({ user, params, body }) =>
-                    addLinks.undoAddLink(user.id, body.workspaceId, params.id, body.waitingUntil),
+                    addLinks.undoAddLink(
+                        user.id,
+                        body.workspaceId,
+                        params.id,
+                        body.waitingUntil,
+                        body.since ?? null,
+                    ),
             )
             // What was sent, for whoever holds the drive to take in, and for the maker or a manager to delete.
             .get(

@@ -490,6 +490,9 @@ describe('in a family’s folder', () => {
             written: () => void (device.read.links = []),
             stale: 0,
             lost: [] as [string, number][],
+            /* What a new link is asked for with, and what becomes of its answer. */
+            makes: [] as { linkId: string; replaces?: object }[],
+            answer: () => {},
         };
         /* Another device was first: what this one made of the older list is refused, and the next list is newer. */
         const first = () => {
@@ -539,6 +542,11 @@ describe('in a family’s folder', () => {
                     ...(list ? { links: { over, envelope: 'next', workspaceKeyVersion: 2 } } : {}),
                 };
             }
+            if (operation === 'driveAddLinkTitles' || operation === 'driveAddLinkTitlesByList') {
+                const by = operation === 'driveAddLinkTitles' ? 'record' : 'list';
+                const asked = links as { title: string }[];
+                return { titles: asked.map(({ title }) => `${by}: ${title}`) };
+            }
             if (operation === 'driveAddLinkSecret') return { token: 'own', secret: 'record' };
             if (operation === 'driveAddLinkAddress') return { token: 'any', secret: 'list' };
             if (operation === 'driveSentForget') device.forgotten.push(...objectIds);
@@ -573,9 +581,15 @@ describe('in a family’s folder', () => {
                 device.put.push(input);
                 device.written();
             },
-            createAddLink: async (_ws: string, _node: string, input: { document?: object }) => {
+            createAddLink: async (
+                _ws: string,
+                _node: string,
+                input: { linkId: string; replaces?: object; document?: object },
+            ) => {
                 first();
                 device.put.push(input.document ?? {});
+                device.makes.push({ linkId: input.linkId, replaces: input.replaces });
+                device.answer();
                 return { link: { id: 'new' } };
             },
             loseAddLink: async (_ws: string, linkId: string, version: number) => {
@@ -930,6 +944,54 @@ describe('in a family’s folder', () => {
         // And not for ever.
         device.stale = 9;
         await expect(links.createAddLink(folder, choices)).rejects.toThrow('Changed.');
+    });
+
+    test.each([
+        ['made all the same', true],
+        ['not made', false],
+    ])('a new address without an answer is looked for first: %s', async (_, landed) => {
+        const { device, links } = member();
+        device.answer = () => {
+            const [{ linkId }] = device.makes as [{ linkId: string }];
+            if (landed) device.made.links = [made(linkId)];
+            throw new TypeError('network');
+        };
+        const shown = { id: 'old', spaceLimit: '5', expiresAt: '2027-02-01' };
+        const choice = { after: 'removed', since: '2027-01-02' };
+        const manage = { generation: 3, salt: 's', title: 'sealed' };
+        const old = made('old', { ...shown, choice, manage }) as AddLinkView;
+        const renewed = links.renewAddLink(AREA, old, { title: '', password: null });
+        if (landed) expect(await renewed).toMatchObject({ link: { id: device.makes[0]!.linkId } });
+        else await expect(renewed).rejects.toThrow('network');
+        // Asked for once: another would leave two.
+        const replaces = { ...shown, generation: 3, title: 'sealed', since: '2027-01-02' };
+        expect(device.makes).toMatchObject([{ replaces }]);
+    });
+
+    test('a manager sees the titles the folder’s list opens, and a maker those of their own', async () => {
+        const { device, links } = member();
+        const sealed = (title: string) => ({ generation: 1, salt: 's', title });
+        const theirs = (id: string, over: object = {}) =>
+            made(id, { maker: null, manage: sealed(id), ...over });
+        const all = [
+            made('mine', { maker: { ...sealed('mine'), record: '' } }),
+            theirs('ana'),
+            theirs('locked', { hasPassword: true }),
+            // Another member's, to somebody who doesn't manage the family.
+            made('other', { maker: null }),
+            // One's own that a manager gave another password, and then none.
+            made('again', { maker: { ...sealed('again'), record: '', recordGeneration: 1 } }),
+        ].map((link) => ({ workspaceId: AREA, link: link as AddLinkView }));
+        expect(await links.addLinkTitles(all)).toEqual([
+            'record: mine',
+            'list: ana',
+            null,
+            null,
+            'list: again',
+        ]);
+        // A list that gives no answer takes only its own links' titles.
+        device.list = () => Promise.reject(new TypeError('network'));
+        expect(await links.addLinkTitles(all.slice(0, 2))).toEqual(['record: mine', null]);
     });
 
     test('in My files there is no list', async () => {

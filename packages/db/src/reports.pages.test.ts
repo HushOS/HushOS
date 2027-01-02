@@ -104,7 +104,7 @@ test('is taken only of the page as it is, from somebody on a visit there', async
     const seal = addLinkSeal();
     await updateAddLink({ ...on, linkId: on.id, userId: on.makerUserId, generation: 1, seal });
     expect(await report({ title: seal.title })).toEqual({ status: 'changed' });
-    await stopAddLink(workspaceId, other.id, d.owner.userId);
+    await stopAddLink(workspaceId, other.id, d.owner.userId, null);
     expect(await report({ title: other.title }, visitOf(other))).toEqual({ status: 'gone' });
     // An operator the key isn't sealed to would find a report they can't open.
     const later = (await createTestAccount()).userId;
@@ -208,7 +208,7 @@ test('never removes an item, nor does the report of an item end one link', async
 
 test('says so when the link was off already', async () => {
     const { id } = await reported();
-    await stopAddLink(workspaceId, on.id, d.owner.userId);
+    await stopAddLink(workspaceId, on.id, d.owner.userId, null);
     expect(await endLink(id, false)).toBe('ok');
     expect((await notes(id)).at(-1)).toEqual(['link-ended', 'already off']);
 });

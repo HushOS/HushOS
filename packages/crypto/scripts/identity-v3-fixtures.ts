@@ -10,6 +10,7 @@ import {
 } from '../src/account/identity';
 import {
     completeIdentity,
+    createIdentityV3,
     publicIdentityV3,
     replaceIdentityV3,
     upgradeToV3,
@@ -21,7 +22,8 @@ import { encode } from '../src/primitives/keys';
  * web makes it, for the Rust core to open and follow
  * (`crates/hushos-core/tests/identity_v3_fixtures.rs`): two version 2
  * identities, the upgrade from two devices, a replacement after it, somebody
- * else's upgrade, and two version 1 identities completed. Writes
+ * else's upgrade, somebody who began on version 3, and two version 1 identities
+ * completed. Writes
  * `crates/hushos-core/fixtures/web-identity-v3.json`; the core's mirror is
  * `examples/identity_v3_fixtures.rs`. Regenerate both with
  * `bun run fixtures:identity-v3` at the root. Every key is new each time.
@@ -64,6 +66,7 @@ const upgrade = await upgradeToV3(root, userId, second);
 const again = await upgradeToV3(root, userId, second);
 const replacement = await replaceIdentityV3(root, userId, upgrade.identity);
 const stranger = await upgradeToV3(root, userId, (await succeed(first)).identity);
+const newcomer = await createIdentityV3(root, userId);
 const versionOne = [];
 for (const withKem of [true, false]) {
     const envelope = before(first, withKem);
@@ -83,6 +86,7 @@ await writeFile(
                 second,
                 third: upgrade.identity,
                 fourth: replacement.identity,
+                newcomer,
             },
             identities: {
                 first: publicIdentity(first),
@@ -90,6 +94,7 @@ await writeFile(
                 third: publicIdentityV3(upgrade.identity),
                 fourth: publicIdentityV3(replacement.identity),
                 stranger: publicIdentityV3(stranger.identity),
+                newcomer: publicIdentityV3(newcomer),
             },
             links: {
                 succession: succession.link,

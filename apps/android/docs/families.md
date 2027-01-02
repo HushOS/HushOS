@@ -728,7 +728,7 @@ Code: `files/ProviderFamilies.kt`.
 - Reads go to the copy kept on this phone when it is the current version, else to `opened/family/<ws>/files/<node>/<version>`.
     - Each download goes into its own `incoming/<random>` in the folder's copies, and is kept under the copies lock.
 - Edits go to `edits/family/<ws>/<node>/<random>` (`FamilyCopies.edits`).
-    - Every forget deletes them with the copies, but no allowlist sweep does: an app vault's first sweep once deleted an edit under way.
+    - They are somebody's unsent work: only the family's end deletes them (`FamilySync.end`), never a forget or a sweep, which take the read copies.
 - Writes (create, rename, move within the folder, Move to Trash) are the vault's family write path.
 - A read or an edit that keeps the contents lists the file's folder again first (`current`).
     - So a version the queue landed from another vault is the one read and built on.
@@ -740,9 +740,9 @@ Code: `files/ProviderFamilies.kt`.
 ### Revocation counts
 
 - Every family plaintext the provider writes reads the folder's invalidation count before its access check, and checks it again with the session under `FamilyCopies.LOCK` before writing.
-    - That covers a read's download, a pending read's copy, an edit, and a save into the queue.
+    - That covers a read's download, a pending read's copy, and an edit.
     - `afterAccessChecked` is the tests' hook between the two.
-- An open carries its count to its save (`epochOf`), so a family let go of between open and close keeps nothing.
+- A save goes by its edit instead: it is kept while the edit is there, whether or not the folder was let go of since the open.
 - That count is the revocation count: removal, refusal, fork, a family no longer accepted, the session's end.
 - The allowlist sweep of read copies moves only the copies count (`FamilySessionState.copyEpochs`).
     - It stops a download into a swept folder, and nothing else.
@@ -753,10 +753,11 @@ Code: `files/ProviderFamilies.kt`.
     - It uses `WriteBacks`, shared with the personal path: one slot per file holding only the newest save, one job per slot with its `Family`.
 - The close asks nothing of the network.
     - Whatever blocks a write only for now (no answer, a guard owed, keys being checked) is the job's to wait out.
-    - A family that let go of the file first deleted its edits, leaving nothing to save.
+    - A family that ended first deleted its edits, leaving nothing to save. The rename at the close is outside the copies lock, which it may have to wait under for another file's copy: that end is over only once the folder itself is gone, so a renamed edit keeps it open.
+    - An edit such an end couldn't delete yet is never published, by the close or by a Retry (`FamilyRecords.ending`).
 - A family save copies and syncs its generation outside the copies lock, as `.bin.staged`/`.json.staged`.
     - No look publishes or removes those.
-    - It then rechecks the folder and publishes under the lock. If revoked meanwhile, the copy goes.
+    - It then looks for the edit again and publishes under the lock. If the family ended meanwhile, the copy goes.
 - A family save tells the folder's plain node id (what its listing watches).
 - The job opens the family in its own vault and finds the file by workspace and node where it is now (`FamilyUploads`).
     - Listed afresh on every look of a key-change wait.
@@ -764,9 +765,8 @@ Code: `files/ProviderFamilies.kt`.
     - A folder gone or in the trash holds nothing, never a failure to answer.
 - It keeps the reservation on the ledger, waits out key changes, and is retried until it lands.
 - A removal ends it and its slot (`endFamily`).
-- A family save that can't be kept in its slot keeps its edit with a retry row (`ProviderFamilies.EditKept`), which records the folder's revocation count.
-    - Its Retry keeps the edit only under `FamilyCopies.LOCK`, while the folder's count is no higher than the row's and the edit is still there.
-    - Otherwise it deletes the edit, and the row says not in family.
+- A family save that can't be kept in its slot keeps its edit with a retry row (`ProviderFamilies.EditKept`).
+    - Its Retry keeps the save under `FamilyCopies.LOCK`, while the edit is still there. Gone with its family, the row says not in family.
 
 ### Proving it live
 

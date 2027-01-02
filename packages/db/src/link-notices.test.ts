@@ -111,7 +111,7 @@ describe('new files', () => {
         await d.waiting(on);
         const file = await d.waiting(emptied);
         for (const { id } of [on, emptied])
-            expect(await links.stopAddLink(d.owner.workspaceId, id, userId)).toBe('ok');
+            expect(await links.stopAddLink(d.owner.workspaceId, id, userId, null)).toBe('ok');
         expect(await removed(file)).toBe('deleted');
         expect((await recordedNow()).map(({ kind, id }) => [kind, id])).toEqual([
             ['link-files', expect.any(String)],

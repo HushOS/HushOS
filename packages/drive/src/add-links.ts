@@ -139,7 +139,14 @@ export async function createAddLink(
             keyVersion: document.workspaceKeyVersion,
             limits: DOCUMENT_LIMITS,
         },
-        replaces: input.replaces,
+        replaces: input.replaces && {
+            id: input.replaces.id,
+            generation: input.replaces.generation,
+            title: decodeEnvelope(input.replaces.title, SIZES.addFiles.title),
+            spaceLimit: linkSpace(input.replaces.spaceLimit),
+            expiresAt: new Date(input.replaces.expiresAt),
+            since: input.replaces.since === null ? null : new Date(input.replaces.since),
+        },
     });
     switch (result.status) {
         case 'not-found':
@@ -179,6 +186,9 @@ export async function createAddLink(
             throw folderOwedKeys();
         case 'replaced-gone':
             throw linkEnded();
+        // A code of its own: nothing that is made again by itself may pass over it.
+        case 'replaced-changed':
+            throw new DriveError('link-changed', 'This link was changed meanwhile.', 409);
         case 'forbidden':
             throw notYours();
         case 'ok':
@@ -209,10 +219,11 @@ export async function listAddLinks(
     const undo = await undoLinkRepository.listUndo(workspaceId, nodeId, userId);
     return {
         links: links.map(addLinkView),
-        undo: undo.map(({ makerUserId, endedAt, waitingUntil, ...counts }) => ({
+        undo: undo.map(({ makerUserId, endedAt, since, waitingUntil, ...counts }) => ({
             ...counts,
             madeById: madeBy(makerUserId, counts.linkId),
             endedAt: endedAt?.toISOString() ?? null,
+            since: since?.toISOString() ?? null,
             waitingUntil: waitingUntil?.toISOString() ?? null,
         })),
     };
@@ -333,9 +344,17 @@ function chosen(result: Chosen) {
     }
 }
 
-export async function stopAddLink(userId: string, workspaceId: string, linkId: string) {
+export async function stopAddLink(
+    userId: string,
+    workspaceId: string,
+    linkId: string,
+    since: string | null,
+) {
     await requireMember(userId, workspaceId);
-    switch (await addLinksRepository.stopAddLink(workspaceId, linkId, userId)) {
+    const at = since === null ? null : new Date(since);
+    switch (await addLinksRepository.stopAddLink(workspaceId, linkId, userId, at)) {
+        case 'stale':
+            throw stale();
         case 'not-found':
             throw linkEnded();
         case 'forbidden':
@@ -357,14 +376,17 @@ export async function undoAddLink(
     workspaceId: string,
     linkId: string,
     waitingUntil: string | null,
+    since: string | null,
 ) {
     await requireMember(userId, workspaceId);
+    const at = since === null ? null : new Date(since);
     const until = waitingUntil === null ? null : new Date(waitingUntil);
     const done = { trashed: 0, deleted: 0 };
     for (;;) {
-        const batch = await undoLinkRepository.undoLink(workspaceId, linkId, userId, until);
+        const batch = await undoLinkRepository.undoLink(workspaceId, linkId, userId, until, at);
         if (batch.status === 'not-found') throw linkEnded();
         if (batch.status === 'forbidden') throw notYours();
+        if (batch.status === 'stale') throw stale();
         done.trashed += batch.trashed;
         done.deleted += batch.deleted;
         if (!batch.more) return done;

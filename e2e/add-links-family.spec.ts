@@ -18,7 +18,7 @@ import {
  * A link that lets people add files to a family's folder (docs/editable-links-design.md 19): what comes
  * through it is the family's to take in, whoever made it. Maya's and Sam's family; Sam makes the link. With
  * only Maya there, her device has the file. With both there at once, each file is there once. With Sam
- * removed while files wait, Maya has them all the same.
+ * removed while files wait, Maya has them all the same, and the link goes on at the new address she chose.
  *
  * Needs a server with DRIVE_ADD_LINKS_ENABLED and GROUPS_ENABLED.
  */
@@ -234,7 +234,9 @@ test.describe.serial('what a link brings to a family’s folder', () => {
         expect(await files()).toBe(4);
     });
 
-    test('a member removed with a file waiting leaves it to the others', async ({ browser }) => {
+    test('a member removed with a file waiting leaves it to the others, and the link goes on at a new address', async ({
+        browser,
+    }) => {
         test.setTimeout(300_000);
         await Promise.all([away(sam), away(maya)]);
         await send(browser, samples.image);
@@ -244,16 +246,23 @@ test.describe.serial('what a link brings to a family’s folder', () => {
         await maya.page.goto('/app/family');
         await maya.page.getByRole('button', { name: 'More for Sam Holm' }).click();
         await maya.page.getByRole('menuitem', { name: 'Remove from family' }).click();
-        await maya.page
-            .getByRole('alertdialog', { name: `Remove Sam from ${family}?` })
-            .getByRole('button', { name: 'Remove from family' })
-            .click();
-        await expect(
-            maya.page
-                .getByRole('dialog', { name: 'Remove Sam' })
-                .locator('[data-outcome="removed"]'),
-        ).toBeVisible({ timeout: 120_000 });
+        const ask = maya.page.getByRole('alertdialog', { name: `Remove Sam from ${family}?` });
+        await ask
+            .getByRole('group', { name: FOLDER })
+            .getByRole('button', { name: 'New address' })
+            .click({ timeout: 60_000 });
+        await ask.getByRole('button', { name: 'Remove from family' }).click();
+        const removal = maya.page.getByRole('dialog', { name: 'Remove Sam' });
+        await expect(removal.locator('[data-outcome="removed"]')).toBeVisible({ timeout: 180_000 });
+        const made = await removal.locator('[data-link] button[data-url]').getAttribute('data-url');
         expect(await sentFiles()).toBe(1);
+        const sender = await (await newContext(browser)).newPage();
+        await sender.goto(url);
+        await expect(sender.getByText('This link no longer works')).toBeVisible({
+            timeout: 60_000,
+        });
+        await sender.context().close();
+        url = made!;
 
         await maya.page.unroute(waiting);
         await openLinkFolder(maya);
@@ -262,5 +271,8 @@ test.describe.serial('what a link brings to a family’s folder', () => {
         });
         await nothingWaits();
         expect(await files()).toBe(5);
+        await send(browser, samples.markdown);
+        await nothingWaits();
+        expect(await files()).toBe(6);
     });
 });

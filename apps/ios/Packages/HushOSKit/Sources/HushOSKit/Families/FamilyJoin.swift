@@ -135,7 +135,7 @@ extension FamilySync {
     public func joinStatusRevised(_ groupId: String) async throws -> (outcome: JoinOutcome, revision: UInt64?) {
         guard FamilyRecords.valid(groupId) else { throw FamilyFailure(message: "Please try again.") }
         // First of all: it needs no answer from the server, and what follows does.
-        try await exclusive(groupId) { try await self.finishEnd(groupId) }
+        try await exclusive(groupId) { try await self.finishEndJoining(groupId) }
         guard let summary = try await admitted(groupId) else { return (.waiting, nil) }
         try await vault.prepareLedger()
         // Kept before acceptance: a relaunch finishes from it.
@@ -144,6 +144,14 @@ extension FamilySync {
         }
         if records.read(userId: userId, groupId: groupId) != nil { return (.member, nil) }
         return try await joinOnFirstUse(summary)
+    }
+
+    /* `finishEnd`, for a caller already in the family's turn that lets go of nothing itself: the server's not-member is the removal, then thrown on. */
+    private func finishEndJoining(_ groupId: String) async throws {
+        do { try await finishEnd(groupId) } catch let error as GroupsAPIError where error.isNotMember {
+            _ = await removedInTurn(groupId)
+            throw error
+        }
     }
 
     /* Route 2's row for the family once it says active (let in); nil while it doesn't. */
@@ -156,7 +164,7 @@ extension FamilySync {
         // Read first, so the ledger holds the settings' pin of the family (a rejoin's mark).
         _ = try await vault.familyPin(summary.id)
         return try await exclusive(summary.id) {
-            try await self.finishEnd(summary.id)
+            try await self.finishEndJoining(summary.id)
             if let before = try await self.finishedBefore(summary) { return (before, Self.revise()) }
             return (try await self.firstUse(summary.id, served: try await self.fetchServed(summary.id, after: 0)), Self.revise())
         }
@@ -222,7 +230,7 @@ extension FamilySync {
     private func completeJoin(_ summary: GroupSummary, joins: String) async throws -> (outcome: JoinOutcome, revision: UInt64?) {
         _ = try await vault.familyPin(summary.id)
         return try await exclusive(summary.id) {
-            try await self.finishEnd(summary.id)
+            try await self.finishEndJoining(summary.id)
             if let before = try await self.finishedBefore(summary) { return (before, Self.revise()) }
             return (try await self.resume(summary.id, joins: joins), Self.revise())
         }

@@ -596,8 +596,8 @@ function PendingRow({
         }
     }
 
-    const willManage =
-        invited.isSuccess && !invited.isFetching && invited.data.roles.includes('members');
+    const gives = invited.isSuccess && !invited.isFetching ? invited.data : null;
+    const willManage = gives?.roles.includes('members');
     return (
         <>
             <Row
@@ -739,6 +739,11 @@ function PendingRow({
                     {willManage && (
                         <p className="text-sm" data-will-manage>
                             {first} will manage the family.
+                        </p>
+                    )}
+                    {gives?.withoutManaging && (
+                        <p className="text-sm" data-without-managing>
+                            {first} joins without managing {family}.
                         </p>
                     )}
                     {blocked && (

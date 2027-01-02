@@ -57,28 +57,41 @@ class GuardRaced : Refused("Nothing was changed", GuardWords.MOVED)
  * A trust-changing act on its way: the key commitment it moves to, from `revision`, and `base`, the stored settings
  * sequence its save was sent over (the server's compare-and-set lands it only while that is still stored).
  */
-data class PendingAct(val target: String, val revision: ULong, val at: String, val base: ULong?) {
+data class PendingAct(val target: String, val revision: ULong, val at: String, val base: ULong?,
+    /* Whether what was shared with them is sealed again once it is done; null on one from before this was kept, which does as the pin says. */
+    val reseals: Boolean? = null,
+    /* What the act notes of their keys (a pin's `onlyVersion2`): the settings may have had no room for it. */
+    val onlyVersion2: List<String> = emptyList(),
+) {
     fun json(): JSONObject = JSONObject().put("target", target).put("revision", revision.toLong()).put("at", at).put("base", base?.toLong() ?: JSONObject.NULL)
+        .apply {
+            reseals?.let { put("reseals", it) }
+            if (onlyVersion2.isNotEmpty()) put("onlyVersion2", JSONArray(onlyVersion2))
+        }
 
     companion object {
         fun from(json: JSONObject) = PendingAct(json.getString("target"), json.getLong("revision").toULong(), json.optString("at"),
-            if (json.isNull("base")) null else json.getLong("base").toULong())
+            if (json.isNull("base")) null else json.getLong("base").toULong(), json.opt("reseals") as? Boolean,
+            json.optJSONArray("onlyVersion2")?.let { a -> (0 until a.length()).mapNotNull { a.opt(it) as? String } }.orEmpty())
     }
 }
 
 /* A guard entry's keys as a pin's: what its key commitment is worked out over. */
-val GuardEntry.keys: PinKeys get() = PinKeys(keyVersion, encryptionPublicKey, signingPublicKey, mlDsaPublicKeyHash, kemPublicKeyHash, "")
+val GuardEntry.keys: PinKeys get() = PinKeys(keyVersion, encryptionPublicKey, signingPublicKey, mlDsaPublicKeyHash, kemPublicKeyHash, "", onlyVersion2)
 
 internal fun GuardEntry.json(): JSONObject = JSONObject().put("revision", revision.toLong()).put("keyVersion", keyVersion?.toLong() ?: JSONObject.NULL)
     .put("encryptionPublicKey", encryptionPublicKey).put("signingPublicKey", signingPublicKey).put("mlDsaPublicKeyHash", mlDsaPublicKeyHash)
     .put("kemPublicKeyHash", kemPublicKeyHash).put("previousSigningKeys", JSONArray(previousSigningKeys)).put("verified", verified)
+    // As a pin's. An app from before it drops it from every entry it writes; the settings' come back to it (`guardedView`).
+    .apply { if (onlyVersion2.isNotEmpty()) put("onlyVersion2", JSONArray(onlyVersion2)) }
 
 /* The entry, or null when it is not one the guard could have written: read as unreadable. */
 internal fun guardEntryOf(json: JSONObject): GuardEntry? = runCatching {
     val previous = json.getJSONArray("previousSigningKeys").let { a -> (0 until a.length()).map { a.getString(it) } }
     val entry = GuardEntry(json.getLong("revision").toULong(), if (json.isNull("keyVersion")) null else json.getLong("keyVersion").toULong(),
         json.getString("encryptionPublicKey"), json.getString("signingPublicKey"), json.getString("mlDsaPublicKeyHash"),
-        json.getString("kemPublicKeyHash"), previous, json.getBoolean("verified"))
+        json.getString("kemPublicKeyHash"), previous, json.getBoolean("verified"),
+        json.optJSONArray("onlyVersion2")?.let { a -> (0 until a.length()).mapNotNull { a.opt(it) as? String } }.orEmpty())
     // Keys that make no commitment would match nothing: a damaged entry, never one to judge by.
     entry.takeIf { it.revision >= 1uL && previous.none(String::isEmpty) && keyCommitment(it.keys) != null }
 }.getOrNull()

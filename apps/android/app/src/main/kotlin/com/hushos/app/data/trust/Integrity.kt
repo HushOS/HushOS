@@ -22,6 +22,7 @@ import com.hushos.core.versionCopySign
 import com.hushos.core.versionIntegrity
 import com.hushos.core.versionResealSign
 import com.hushos.core.versionSign
+import com.hushos.core.onlyVersion2Noted
 import org.json.JSONObject
 
 /*
@@ -43,8 +44,9 @@ class Trust private constructor(
 ) {
     /* Whether both say the same of everybody: each load makes a new one. */
     fun sameAs(other: Trust): Boolean {
+        fun same(a: List<ByteArray>, b: List<ByteArray>) = a.size == b.size && a.indices.all { a[it].contentEquals(b[it]) }
         fun same(a: TrustedKeys, b: TrustedKeys) =
-            a.seen == b.seen && a.current.contentEquals(b.current) && a.retired.size == b.retired.size && a.retired.indices.all { a.retired[it].contentEquals(b.retired[it]) }
+            a.seen == b.seen && a.current.contentEquals(b.current) && same(a.retired, b.retired) && same(a.onlyVersion2, b.onlyVersion2)
         return this === other || userId == other.userId && names == other.names && unchecked == other.unchecked && emails == other.emails &&
             same(own, other.own) && contacts.keys == other.contacts.keys && contacts.all { (id, keys) -> same(keys, other.contacts.getValue(id)) }
     }
@@ -82,7 +84,8 @@ class Trust private constructor(
                 if (id == userId.lowercase()) continue
                 val current = if (pin.held) runCatching { base64urlDecode(pin.signingPublicKey) }.getOrNull() else null
                 if (current == null) { if (pin.email.isNotEmpty()) unchecked[id] = pin.email to pin.name; continue }
-                contacts[id] = TrustedKeys(current, pin.previousSigningKeys.mapNotNull { runCatching { base64urlDecode(it) }.getOrNull() }, seen = !pin.verified)
+                contacts[id] = TrustedKeys(current, pin.previousSigningKeys.mapNotNull { runCatching { base64urlDecode(it) }.getOrNull() },
+                    seen = !pin.verified, onlyVersion2 = onlyVersion2Noted(listOf(pin.onlyVersion2)))
                 // Their own words: what every line that names them says (the core's shown_name).
                 names[id] = shownName(pin.name) ?: shownAddress(pin.email) ?: "Someone"
                 emails[id] = pin.email
