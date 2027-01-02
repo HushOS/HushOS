@@ -477,9 +477,10 @@ test('a browser signed in before the step was on is asked for it when it unlocks
     await expect(code).toBeFocused();
     await code.fill(await app.next());
     await expect(dialog(earlier)).toHaveCount(0, { timeout: 60_000 });
-    await expect(earlier.getByRole('button', { name: 'Lock on this browser' })).toBeVisible({
-        timeout: 60_000,
-    });
+    // Exact: "Unlock on this browser", still locked, holds these words too.
+    await expect(
+        earlier.getByRole('button', { name: 'Lock on this browser', exact: true }),
+    ).toBeVisible({ timeout: 60_000 });
 
     // Off and on again, this time leaving the offer ticked: the codes are on screen first, and the
     // other browser has to sign in again, though this page is left the moment they are shown.
