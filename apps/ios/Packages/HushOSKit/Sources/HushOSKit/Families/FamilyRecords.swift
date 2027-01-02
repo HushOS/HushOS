@@ -205,14 +205,14 @@ public struct FamilyRecords: Sendable {
         }
     }
 
-    /* The folders the record and the notes of a family name, each put there once it was proven the family's; `all` where every one of them could be read. */
-    func named(userId: String, groupId: String) -> (folders: Set<String>, all: Bool) {
+    /* The folders the record and the notes of a family name, each put there once it was proven the family's; `all` where every one of them could be read, `end` where the end's note could. */
+    func named(userId: String, groupId: String) -> (folders: Set<String>, all: Bool, end: Bool) {
         let read = [
             Result { try textOf(file(userId, groupId)).flatMap { try? JSONDecoder().decode(Row.self, from: $0) }?.ownedAreas ?? [] },
             Result { try areas(userId: userId, groupId: groupId) },
             Result { try foldersIn(userId, groupId, "end") ?? [] },
         ].map { try? $0.get() }
-        return (Set(read.compactMap { $0 }.joined().map { $0.lowercased() }), read.allSatisfy { $0 != nil })
+        return (Set(read.compactMap { $0 }.joined().map { $0.lowercased() }), read.allSatisfy { $0 != nil }, read[2] != nil)
     }
 
     /*

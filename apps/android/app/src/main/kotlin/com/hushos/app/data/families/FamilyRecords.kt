@@ -123,8 +123,8 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
      */
     fun ending(userId: String, groupId: String): Boolean = runCatching { readEnd(userId, groupId) != null }.getOrDefault(true)
 
-    /* The folders the record and the notes of a family name, each put there once it was proven the family's; `all` where every one of them could be read. */
-    class Named(val folders: Set<String>, val all: Boolean)
+    /* The folders the record and the notes of a family name, each put there once it was proven the family's; `all` where every one of them could be read, `end` where the end's note could. */
+    class Named(val folders: Set<String>, val all: Boolean, val end: Boolean)
 
     fun named(userId: String, groupId: String): Named = synchronized(LOCK) {
         val read = listOf(
@@ -132,7 +132,7 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
             runCatching { readAreas(userId, groupId) },
             runCatching { readEnd(userId, groupId) },
         )
-        Named(read.flatMap { it.getOrNull().orEmpty() }.map { it.lowercase() }.toSet(), read.all { it.isSuccess })
+        Named(read.flatMap { it.getOrNull().orEmpty() }.map { it.lowercase() }.toSet(), read.all { it.isSuccess }, read.last().isSuccess)
     }
 
     /* The folders any family kept here names. Null where the phone can't say. */

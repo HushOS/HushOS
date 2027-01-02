@@ -924,6 +924,31 @@ extension OnFakeDrive {
         }
 
         /*
+         * The note of an end can't be read, and the server, asked once, says they aren't in the family. Fails if a join or a list leaves
+         * what is unsaved in the family's folders for another answer.
+         */
+        @Test(arguments: [true, false]) func theFirstNotMemberIsActedOnByWhoeverAsked(joining: Bool) async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: family.fileId)
+            try await keep(family, phone, ref)
+            phone.records.noteEnd(userId: family.member.userId, groupId: family.groupId, [family.workspaceId])
+            let shut = try note(phone)
+            try may(0, shut)
+            defer { try? may(0o600, shut) }
+            server.notMember = true
+            server.listed = joining
+            server.clearRequests()
+            if joining { _ = try? await phone.sync.joinStatus(family.groupId) } else { _ = try await phone.sync.listReconciling() }
+            #expect(await held(phone, ref) == 0)
+            #expect(server.count("/api/groups/\(family.groupId)/rosters") == 1, "its first answer was no answer")
+            #expect(!phone.sync.lastCheckAccepted(family.groupId))
+        }
+
+        /*
          * The member list names a folder that was never proven the family's: a share from somebody else, say, with somebody's work in it.
          * An end was noted before and can't be read, says nothing, or knows no folder, and the server says they are in the family. Fails
          * if the list's word deletes that work, or if a note that says nothing shuts the family for ever.

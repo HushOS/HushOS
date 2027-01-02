@@ -441,6 +441,37 @@ class FamilySyncTest {
     }
 
     /*
+     * The note of an end can't be read, and the server's one answer, to whoever asks, is that they aren't in the family; then it is out
+     * of reach. Fails if a join or a list leaves what is unsaved in the family's folders for another answer.
+     */
+    @Test
+    fun theFirstNotMemberIsActedOnByWhoeverAsked() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        for (by in listOf("a join", "a list")) {
+            val phone = family.phone()
+            accepted(phone)
+            keep(phone)
+            phone.records.putEnd(family.member.id, family.groupId, listOf(family.workspaceId))
+            val note = note(phone)
+            assertTrue(note.setReadable(false))
+            var asked = 0
+            server.falseReply = { _, path ->
+                if (!path.endsWith("/rosters")) null
+                else org.json.JSONObject().put("code", "not-member").put("message", "Not now.").let { if (asked++ == 0) 404 to it else 503 to it }
+            }
+            family.listed = by == "a join"
+            if (by == "a join") assertTrue(runCatching { phone.sync.joinStatus(family.groupId) }.isFailure) else phone.sync.listReconciling()
+            assertFalse(by, held(phone))
+            assertFalse(by, phone.sync.stands(family.groupId))
+            server.falseReply = null
+            family.listed = true
+            assertTrue(note.setReadable(true))
+            accepted(phone)
+            phone.vault.close()
+        }
+    }
+
+    /*
      * The member list names a folder that was never proven the family's: a share from somebody else, say, with somebody's work in it. An
      * end was noted before and can't be read, says nothing, or knows no folder, and the server says they are in the family. Fails if the
      * list's word deletes that work, or if a note that says nothing shuts the family for ever.

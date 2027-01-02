@@ -639,11 +639,10 @@ public actor FamilySync: FamilyJudge {
     }
 
     private func askUnlisted(_ groupId: String) async -> Unlisted {
-        // It ended before, and may be left with a note alone: its end is finished whatever the server says now.
-        try? await finishEnd(groupId)
-        let after = Int(records.read(userId: userId, groupId: groupId)?.rosterVersion ?? 0)
         do {
-            _ = try await api.rosters(groupId, after: after)
+            // It ended before, and may be left with a note alone: its end is finished whatever the server says now.
+            try await finishEnd(groupId)
+            _ = try await api.rosters(groupId, after: Int(records.read(userId: userId, groupId: groupId)?.rosterVersion ?? 0))
             // Still served: a list caught mid-change, never a removal.
             return .kept
         } catch let error as GroupsAPIError where error.isNotMember {
@@ -1061,8 +1060,8 @@ public actor FamilySync: FamilyJudge {
         var workspaces = Set(await knownAreas(groupId).map { $0.lowercased() })
         for folder in named.folders where await owned(folder, by: groupId) { workspaces.insert(folder) }
         let ended = workspaces.sorted()
-        // One there that can't be read may name more than is known now: it stays as it is.
-        if case .success = Result(catching: { try records.end(userId: userId, groupId: groupId) }) { records.noteEnd(userId: userId, groupId: groupId, ended) }
+        // One there that couldn't be read then may name more than is known now: it stays as it is.
+        if named.end { records.noteEnd(userId: userId, groupId: groupId, ended) }
         await step?("drafts")
         let over = await vault.removeDrafts(in: ended, store: drafts) && named.all && records.endFinished(userId: userId, groupId: groupId)
         await step?("told")
@@ -1074,7 +1073,7 @@ public actor FamilySync: FamilyJudge {
     /*
      * An end noted before that isn't finished goes on first, whatever the server says now: they may have been let in again. Where the
      * phone can't say whether there is one, or it can't be finished, the family is refused, and the server asked: its not-member is
-     * thrown, and is an end by itself.
+     * thrown, an end by itself, and whoever asked lets go of the family on it.
      */
     func finishEnd(_ groupId: String) async throws {
         do {

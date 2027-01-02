@@ -424,11 +424,10 @@ class FamilySync(
     private fun askUnlisted(groupId: String): FamilyState? {
         // Whatever comes of it, it is no accepted check of the family.
         vault.familyState.checkEnded(groupId, ok = false)
-        // It ended before, and may be left with a note alone: its end is finished whatever the server says now.
-        runCatching { finishEnd(groupId) }
-        val after = records.read(userId, groupId)?.rosterVersion?.toInt() ?: 0
         return try {
-            api.rosters(groupId, after)
+            // It ended before, and may be left with a note alone: its end is finished whatever the server says now.
+            finishEnd(groupId)
+            api.rosters(groupId, records.read(userId, groupId)?.rosterVersion?.toInt() ?: 0)
             // Still served: a list caught mid-change, never a removal.
             null
         } catch (error: GroupsApiError) {
@@ -797,8 +796,8 @@ class FamilySync(
         val named = records.named(userId, groupId)
         // Never this account's own drive, whatever names it.
         var workspaces = (everyArea(groupId) + named.folders).filter { !it.equals(vault.ownWorkspaceId, ignoreCase = true) && ownedBy(it, groupId) }
-        // One there that can't be read may name more than is known now: it stays as it is.
-        fun note() { if (runCatching { records.readEnd(userId, groupId) }.isSuccess) records.putEnd(userId, groupId, workspaces.map { it.lowercase() }.distinct().sorted()) }
+        // One there that couldn't be read then may name more than is known now: it stays as it is.
+        fun note() { if (named.end) records.putEnd(userId, groupId, workspaces.map { it.lowercase() }.distinct().sorted()) }
         if (runCatching { note() }.isFailure) return false
         val edits = vault.endFamilyEdits(groupId, workspaces) { found ->
             workspaces = found
@@ -817,7 +816,7 @@ class FamilySync(
     /*
      * An end noted before that isn't finished goes on first, whatever the server says now: they may have been let in again. Where the
      * phone can't say whether there is one, or it can't be finished, the family is refused, and the server asked: its not-member is
-     * thrown, and is an end by itself.
+     * thrown, an end by itself, and whoever asked lets go of the family on it.
      */
     internal fun finishEnd(groupId: String) {
         val noted = runCatching { records.readEnd(userId, groupId) != null }
