@@ -739,13 +739,13 @@ class MakingRoomTest {
     @Test
     fun aFileMovedWithinWhatIsPastedGoesByWhereItIsNow() {
         val family = inFamily()
-        for (move in listOf(false, true)) {
-            val own = tree(server.root, "Own $move")
+        for ((move, trashed) in listOf(false to false, false to true, true to false)) {
+            val own = tree(server.root, "Own $move $trashed")
             vault.listChildren(server.root); vault.list(own, fresh = true)
             val sub = server.child(own, "Sub").id
             vault.list(sub, fresh = true)
             val begun = PasteBegun()
-            val go = { if (move) vault.moveAcross(own, family.rootId, begun = begun) else vault.copy(own, server.root, "Copied", begun = begun) }
+            val go = { if (move) vault.moveAcross(own, family.rootId, begun = begun) else vault.copy(own, server.root, "Copied $trashed", begun = begun) }
             // Of a copy one file lands. Of a move none does.
             val asked = if (move) answers(*Array(4) { full() }) else answers(null, full())
             assertEquals(402, assertThrows(ApiError::class.java) { go() }.status)
@@ -759,16 +759,17 @@ class MakingRoomTest {
                 assertEquals("only the other three", 4 + 3, asked.size)
                 assertNull(server.node(first).trashedAt)
             } else {
-                // With what it was copied into in the Trash, if that was the folder inside.
-                val made = server.child(server.root, "Copied").id
-                server.children(made).find { it.kind == "folder" }?.let { server.trash(it.id) }
+                // It was copied into the folder inside, which comes first: there still, or in the Trash.
+                assertFalse(first in top)
+                val made = server.child(server.root, "Copied $trashed").id
+                if (trashed) server.trash(server.child(made, "Sub").id)
                 go()
                 fun inside(folder: String): Map<String, List<String>> = mapOf("" to server.children(folder).filter { it.kind == "file" && it.trashedAt == null && it.id != first }.map { server.record(it.id).name }.sorted()) +
                     server.children(folder).filter { it.kind == "folder" && it.trashedAt == null }.associate { server.record(it.id).name to names(it.id) }
                 val (from, copied) = inside(own) to inside(made)
                 for ((folder, files) in from) assertTrue("$folder: $files of ${copied[folder]}", copied[folder].orEmpty().containsAll(files))
                 val name = server.record(first).name
-                assertTrue("where it is now", name in copied.getValue(if (first in top) "Sub" else ""))
+                assertTrue("where it is now", name in copied.getValue(""))
             }
         }
     }
