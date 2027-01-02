@@ -102,7 +102,7 @@ struct SharedView: View {
             .contactSheet($step, store: store) { Task { await store.refreshMounts() } }
             .navigationDestination(for: Opened.self) { folder in FolderView(folderId: folder.id, title: folder.name, opened: folder).environment(store) }
             .navigationDestination(for: OpenLink.self) { link in
-                LinkBrowserView(url: link.url, copy: link.copy).environment(store).environment(model)
+                LinkBrowserView(url: link.url, copies: link.copies).environment(store).environment(model)
             }
             .nodeActionSheets(action: $action, store: store)
             .fileViewer($viewing, among: store.mounts.compactMap(\.root), store: store)
@@ -137,11 +137,11 @@ struct SharedView: View {
         }
     }
 
-    /* Whoever takes a link's page away ends the copy it shows. */
+    /* Whoever takes a link's pages away ends the copies they show. */
     private func open(_ next: OpenLink?) {
         var now = path
         if let link {
-            link.page.copy.end()
+            link.page.copies.end(from: 0)
             now.removeLast(max(0, now.count - link.depth + 1))
         }
         if let next { now.append(next) }
@@ -152,7 +152,8 @@ struct SharedView: View {
     /* A page was opened, or left by Back, on `path`. */
     private func went(to now: NavigationPath) {
         path = now
-        if let link, now.count < link.depth { open(nil) }
+        guard let link else { return }
+        if now.count < link.depth { open(nil) } else { link.page.copies.end(from: now.count - link.depth + 1) }
     }
 
     private var peopleButton: some View {
@@ -574,8 +575,9 @@ struct LinkBrowserView: View {
     @Environment(DriveStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let url: String
-    /* The copy `preview` shows, the same for the folders inside the link. */
-    let copy: PageCopy
+    /* The copies `preview` shows, here and in the folders inside the link; this page is `level` folders in. */
+    let copies: PageCopies
+    var level = 0
     var folder: Opened? = nil
     var vault: LinkVault? = nil
 
@@ -644,7 +646,7 @@ struct LinkBrowserView: View {
                     if current.isFolder {
                         ForEach(children) { child in
                             if child.isFolder {
-                                NavigationLink(value: LinkTarget(url: address, folder: child)) { linkRow(child) }.itemRow()
+                                NavigationLink(value: LinkTarget(url: address, folder: child, level: level + 1)) { linkRow(child) }.itemRow()
                             } else {
                                 fileRow(child)
                             }
@@ -674,7 +676,7 @@ struct LinkBrowserView: View {
             }
         }
         .navigationDestination(for: LinkTarget.self) { target in
-            LinkBrowserView(url: target.url, copy: copy, folder: target.folder, vault: linkVault).environment(store).environment(model)
+            LinkBrowserView(url: target.url, copies: copies, level: target.level, folder: target.folder, vault: linkVault).environment(store).environment(model)
         }
         .sheet(isPresented: $reporting) {
             if let report = current, let linkVault {
@@ -686,7 +688,7 @@ struct LinkBrowserView: View {
         // Let go as Quick Look itself closes: in a tab that isn't shown (a link opened over it) no onChange runs.
         .quickLookPreview(Binding { preview } set: { url in
             preview = url
-            if url == nil { copy.closed() }
+            if url == nil { copies.page(level).closed() }
         })
         .onDisappear { TemporaryCopies.brokeOff(nil) }
         .task { await start() }
@@ -849,10 +851,10 @@ struct LinkBrowserView: View {
     }
 
     private func openFile(_ item: Opened) async {
-        let tap = store.tapped.tap(item.ref)
+        let tap = store.tapped.tap(item.ref), page = copies.page(level)
         defer { store.tapped.ended(item.ref, tap) }
-        // Another was tapped since, which is shown; or the app locked.
-        guard let file = await linkFile(item), file.stands, store.tapped.isLast(tap), copy.show(file) else { return }
+        // Another was tapped since, which is shown; or the app locked; or this page was left.
+        guard let file = await linkFile(item), file.stands, store.tapped.isLast(tap), page.show(file) else { return }
         preview = file.file
     }
 
@@ -880,16 +882,18 @@ struct LinkBrowserView: View {
 /* A link opened over Shared. Opened again, it is another page. */
 struct OpenLink: Hashable {
     let url: String
-    let copy = PageCopy()
+    let copies = PageCopies()
 
     init(_ url: String) { self.url = url }
-    static func == (one: OpenLink, other: OpenLink) -> Bool { one.copy === other.copy }
-    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(copy)) }
+    static func == (one: OpenLink, other: OpenLink) -> Bool { one.copies === other.copies }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(copies)) }
 }
 
 struct LinkTarget: Hashable {
     let url: String
     let folder: Opened?
+    /* How many folders into the link. */
+    let level: Int
 }
 
 /* MARK: Report */
