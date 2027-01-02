@@ -1217,7 +1217,7 @@ public actor BackupRun {
             // This very session: another one's turn is another's.
             try calls.standing()
             if try word?.choice(of: target) != choice { throw Stop(ends: .stopped(.later), changed: true) }
-        }, isVideo: { [library] in library.isVideo($0) }, videos: videosToo, held: { [phone] in
+        }, isVideo: { [kinds = library.kinds] in kinds.isVideo($0) }, videos: videosToo, held: { [phone] in
             if let hold = backupHeld(now: phone.now(), mobileData: phone.mobileData) { throw Stop(ends: .held(hold)) }
         })
     }
@@ -1358,18 +1358,25 @@ struct BackupMay: Sendable {
 /* The library as a run reads it: nothing comes out of it unasked (`BackupMay`), in the middle of a batch or of a photo either. */
 private final class OpenLibrary: PhotoLibrary {
     private let its: any PhotoLibrary
-    private let word = Mutex<(may: BackupMay?, videos: Set<PhotoRef>)>((nil, []))
+    private let word = Mutex<BackupMay?>(nil)
+    /* By itself: the word asks it, and this holds the word. Were it this one, neither would ever go, nor the pass's connection with them. */
+    let kinds = Kinds()
     init(_ its: any PhotoLibrary) { self.its = its }
-    func goes(by may: BackupMay) { word.withLock { $0.may = may } }
+    func goes(by may: BackupMay) { word.withLock { $0 = may } }
+    func listed(_ all: [PickedPhoto]) { kinds.listed(all) }
+
     /* Of all that a round is about, those that are videos. */
-    func listed(_ all: [PickedPhoto]) {
-        let videos = Set(all.filter(\.isVideo).flatMap(\.files))
-        word.withLock { $0.videos = videos }
+    final class Kinds: Sendable {
+        private let videos = Mutex<Set<PhotoRef>>([])
+        func listed(_ all: [PickedPhoto]) {
+            let its = Set(all.filter(\.isVideo).flatMap(\.files))
+            videos.withLock { $0 = its }
+        }
+        func isVideo(_ photo: PhotoRef) -> Bool { videos.withLock { $0.contains(photo) } }
     }
-    func isVideo(_ photo: PhotoRef) -> Bool { word.withLock { $0.videos.contains(photo) } }
     private func asks(_ photo: PhotoRef) throws -> @Sendable () throws -> Void {
         // Before a run began nobody may read by it.
-        guard let may = word.withLock({ $0.may }) else { throw CancellationError() }
+        guard let may = word.withLock({ $0 }) else { throw CancellationError() }
         return { try may.ask(.takes(photo)) }
     }
 

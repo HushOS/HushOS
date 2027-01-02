@@ -1415,6 +1415,36 @@ extension OnFakeDrive {
         #expect(said() == ["off"])
     }
 
+    /* How a run comes to its end. */
+    enum Over: CaseIterable, Sendable { case through, stopped, threw }
+    /* Fails if a run that is over stays in memory, with the library it read, its connection to the database and all it was given to ask by. */
+    @Test(arguments: Over.allCases) func nothingOfARunStaysBehind(over: Over) async throws {
+        final class Given: Sendable {}
+        struct Left { weak var it: Given? }
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "photo 1", 1)
+        func run() async throws -> Left {
+            let its = Given(), turn = BackupTurn()
+            if over == .stopped { here.gallery.whileRead = { turn.stops() } }
+            let ran = await Result { [gallery = here.gallery] in
+                try await here.made().run({
+                    if over == .threw { throw URLError(.cannotOpenFile) }
+                    return gallery.listed()
+                }, videosToo: { withExtendedLifetime(its) { true } }, turn: turn)
+            }
+            here.gallery.whileRead = {}
+            switch ran {
+            case .success(let ran): #expect(over == .through && ran?.ends == .through)
+            case .failure: #expect(over != .through)
+            }
+            return Left(it: its)
+        }
+        let left = try await run()
+        for _ in 0 ..< 100 where left.it != nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(left.it == nil)
+    }
+
     /*
      * Two connections: a choice lands, or another pass begins, as one is about to write. Fails if that one decides by what it read
      * before: what was left out of the folder photos go to by now would all go up, its work be finished after Turn off, or what
