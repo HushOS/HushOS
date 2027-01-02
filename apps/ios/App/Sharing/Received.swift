@@ -598,8 +598,8 @@ struct LinkBrowserView: View {
     /* The link, while it wants its password. */
     @State private var asking: LinkVault?
     @State private var unlocking = false
-    /* Counted up for each opening: what an earlier one comes back with is no longer shown. */
-    @State private var turn = 0
+    /* The link being read, one at a time: the next one ends it. */
+    @State private var reading: Task<Void, Never>?
     @State private var wrongPassword = false
     @State private var password = ""
     @State private var problem: Problem?
@@ -814,37 +814,43 @@ struct LinkBrowserView: View {
     }
 
     private func start() async {
-        if let vault = asking ?? shown?.vault ?? vault { return await again(vault) }
-        let made: LinkVault
-        do { made = try LinkVault(origin: model.origin, url: address) } catch {
-            // The URL itself didn't parse: usually the key after the # was cut off.
-            problem = .incomplete
-            return
-        }
-        do {
-            if try await made.needsPassword() { asking = made } else { try await show(try await made.open(password: nil), of: made, turn) }
-        } catch { fail(error, turn) }
+        // With the password somebody just gave, it is being read already.
+        guard !unlocking else { return }
+        reading?.cancel()
+        let now = Task { await read() }
+        reading = now
+        await now.value
     }
 
     /*
-     * A folder inside the link, or back on this page from one or from another tab: the link as it is now, also whether it wants
-     * a password; what was typed of one stays. Not reached, a page already here stays as it was.
+     * The link as it is now, also whether it wants a password: as it is opened, for a folder inside it, and back on this page from
+     * one or from another tab. What was typed of a password stays. Not reached, what is here stays as it was.
      */
-    private func again(_ old: LinkVault) async {
-        guard !unlocking else { return }
-        turn += 1
-        let mine = turn
+    private func read() async {
         do {
-            let (vault, root) = try await old.anew()
-            if let root { try await show(folder ?? root, of: vault, mine) } else if mine == turn { (asking, shown) = (vault, nil) }
-        } catch where classify(error) != .failed || (asking == nil && shown == nil) { fail(error, mine) } catch {}
+            let vault: LinkVault, root: Opened?
+            if let old = asking ?? shown?.vault ?? self.vault {
+                (vault, root) = try await old.anew()
+            } else {
+                // The URL itself didn't parse: usually the key after the # was cut off.
+                guard let made = try? LinkVault(origin: model.origin, url: address) else {
+                    problem = .incomplete
+                    return
+                }
+                (vault, root) = (made, try await made.needsPassword() ? nil : try await made.open(password: nil))
+            }
+            if let root { return try await show(folder ?? root, of: vault) }
+            if !Task.isCancelled { (asking, shown, problem) = (vault, nil, nil) }
+        } catch where classify(error) != .failed || (asking == nil && shown == nil) { fail(error) } catch {}
     }
 
     private func unlock() async {
-        guard let vault = asking, !unlocking else { return }
-        (unlocking, turn) = (true, turn + 1)
-        let mine = turn
+        guard !unlocking else { return }
+        unlocking = true
         defer { unlocking = false }
+        // Checked against the link as it is now: back on this page, it may have another password.
+        await reading?.value
+        guard let vault = asking else { return }
         let root: Opened
         do { root = try await vault.open(password: password) } catch is LinkItemUnreadable {
             (asking, problem) = (nil, .damaged)
@@ -853,19 +859,19 @@ struct LinkBrowserView: View {
             (wrongPassword, password) = (true, "")
             return
         }
-        do { try await show(folder ?? root, of: vault, mine) } catch { fail(error, mine) }
+        do { try await show(folder ?? root, of: vault) } catch { fail(error) }
     }
 
     /* `item` of that vault, put on screen whole: never a row of one opening beside the keys of another. */
-    private func show(_ item: Opened, of vault: LinkVault, _ mine: Int) async throws {
+    private func show(_ item: Opened, of vault: LinkVault) async throws {
         let contents = item.isFolder ? try await vault.contents(of: item.id) : FolderContents(), now = await vault.item(item.id) ?? item
-        guard mine == turn else { return }
+        guard !Task.isCancelled else { return }
         shown = Shown(vault: vault, item: now, contents: contents)
         (asking, problem, wrongPassword, password) = (nil, nil, false, "")
     }
 
-    private func fail(_ error: Error, _ mine: Int) {
-        if mine == turn, !ErrorWords.isCancellation(error) { (asking, shown, problem) = (nil, nil, classify(error)) }
+    private func fail(_ error: Error) {
+        if !Task.isCancelled, !ErrorWords.isCancellation(error) { (asking, shown, problem) = (nil, nil, classify(error)) }
     }
 
     private func openFile(_ item: Opened, of vault: LinkVault, on page: PageCopy) async {
