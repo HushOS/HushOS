@@ -1,0 +1,55 @@
+crates/hushos-core/src/drive/upload_steps.rs
+  s_4677cab5ae2f49::t_6725131221d34d 12-13,586
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_b3b1924913e436 72
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_a222e3e2c2d2da 146-147,525-526
+crates/hushos-core/src/drive/upload_sealing.rs
+  s_4677cab5ae2f49::t_54dff48dc0169d 33,102,160,164,168,198-199
+crates/hushos-core/src/drive/backup_waiting.rs
+  s_4677cab5ae2f49::t_c8c3192a9734a6 15,76-79,188,219-277,309-310
+crates/hushos-core/src/drive/record_signing.rs
+  s_d1b86bebb5fb4e::t_3d33103291c7f3 1-211
+crates/hushos-core/src/drive.rs
+  s_4677cab5ae2f49::t_da6d8d81fafc9f 40
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_164821cd29ac81 592
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/UploadWire.kt
+  s_4677cab5ae2f49::t_78b2862767fbd8 1-128
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/Reservations.kt
+  s_4677cab5ae2f49::t_37435a595670b6 40-46,113-114,116,129-130,145,147,157-172,212-213,228-235,237-244,246,255-257,282-284
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/PhotoValue.kt
+  s_4677cab5ae2f49::t_1276e0ffabdaf4 138-140
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/SignedUploads.kt
+  s_4677cab5ae2f49::t_2b14d024dbccbb 1-328
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_1a16699c5ed053 4581-4585,4588,4731-4733,4798,4803-4815
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_9acf58737b16f8 734-781,791-801,972-976,1212,1529,1542-1548,1571-1576,1584
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/SignedUploadsTest.kt
+  s_4677cab5ae2f49::t_645f829d846b01 1-125
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b9b26431b5507228b84c740af3de70d69f666197",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_d1b86bebb5fb4e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-af34ab002bacb83ce",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
