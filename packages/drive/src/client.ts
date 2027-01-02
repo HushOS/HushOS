@@ -8156,9 +8156,21 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 for (const part of rotationParts(ws, batch, options.rotationPartBytes)) {
                     await ready(ws);
                     sendingRotation = heldKeys;
+                    const send = () => server.rotateNodes(ws, rootId, part);
+                    // Once more as it leaves, since it is signed first: news that came meanwhile keeps the first
+                    // part back, as it does before that. Never the hold on other writes, which is this change's own,
+                    // so this stands for the gate's second look (`commits`).
+                    const first = !heldKeys;
+                    const check = () => {
+                        const refused = first ? writeRefusal(ws) : null;
+                        if (refused && refused !== KEY_CHANGE_PENDING)
+                            throw new WriteRefused(refused);
+                    };
                     let rotating: ReturnType<DriveApi['rotateNodes']>;
                     try {
-                        rotating = server.rotateNodes(ws, rootId, part);
+                        rotating = options.writeGate?.gates(server)
+                            ? options.writeGate.dispatch(undefined, send, { commits: true, check })
+                            : send();
                     } finally {
                         sendingRotation = false;
                     }

@@ -490,9 +490,8 @@ export function createWriteGate() {
                         }
                         // Behind again meanwhile, it is refused unsent and the caller undoes what `run` did.
                         // Unless that commits the caller to sending (a stop's ledger entry taken out): then
-                        // the request goes, as the person asked. Or it is a key change's part: the changes it is
-                        // held back by from its call on are its own, and the server takes no item changed since.
-                        if (!beforeSend?.commits && method !== 'rotateNodes') refuse();
+                        // the request goes, as the person asked.
+                        if (!beforeSend?.commits) refuse();
                     },
                 });
                 learn(asked, method, args, result);

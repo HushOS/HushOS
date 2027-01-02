@@ -1037,7 +1037,16 @@ describe('a key change', () => {
         expect(signed).toBe(1);
         expect(drive.sent.map(({ id }) => id)).toEqual([file.id]);
         expect(drive.asked('rotateNodes')).toHaveLength(1);
-        await client.rename(await drive.listed(other.id), 'c.txt');
+        // What another device changed meanwhile keeps it back, and it is made again after that.
+        signed = 0;
+        server.changing = async () => {
+            if (signed++) return;
+            await put('file', 'late.txt', top, owner, 1);
+            await client.listFolder(top.id);
+        };
+        await client.rotate(await drive.listed(other.id));
+        expect(signed).toBe(2);
+        expect(drive.sent.map(({ id }) => id)).toEqual([file.id, other.id]);
     });
 
     test('that goes on after a lock signs nothing as if it couldn’t be checked', async () => {

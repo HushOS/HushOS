@@ -31,7 +31,7 @@ import type { Vouched } from './group-trust';
 import { openPastKey } from '../drive/past-versions';
 import type { PastRepair } from '../drive/replaced-history';
 import { rekeyRing, type Ring, type ServedHistory } from '../drive/ring';
-import { decode, encode } from '../primitives/keys';
+import { copyOf, decode, encode } from '../primitives/keys';
 import { LINK_KDF_VERSION, openLinkSecret, sealLinkKeyWith, sealLinkSecret } from '../drive/links';
 import { decodeKemPublicKey } from '../primitives/identity-signatures';
 import { SHARED_IN_FAMILY } from '../protocol';
@@ -489,12 +489,17 @@ function paddedName(raw: Uint8Array) {
     padded.set(raw);
     return padded;
 }
-async function padName(envelope: Uint8Array, old: Uint8Array, fresh: Uint8Array, aad: Uint8Array) {
-    const raw = await openEnvelopeBytes(envelope, old, aad);
+async function padName(given: Pick<ResealInput, 'envelope' | 'aad' | 'old' | 'fresh'>) {
+    const [envelope, aad] = [copyOf(given.envelope), copyOf(given.aad)];
+    const [old, fresh] = [copyOf(given.old), copyOf(given.fresh)];
+    const secret = [old, fresh];
     try {
-        return await sealRaw(paddedName(raw), fresh, aad);
+        secret.push(await openEnvelopeBytes(envelope, old, aad));
+        const padded = paddedName(secret.at(-1)!);
+        secret.push(padded);
+        return await sealRaw(padded, fresh, aad);
     } finally {
-        raw.fill(0);
+        for (const each of secret) each.fill(0);
     }
 }
 const isPaddedName = (envelope: Uint8Array) =>
@@ -605,7 +610,7 @@ export async function rekeyRecord(
     const asItIs = record === 'version' || isPaddedName(envelope);
     const next = asItIs
         ? await rekeyEnvelope(envelope, old, fresh, input.aad)
-        : await padName(envelope, old, fresh, input.aad);
+        : await padName(input);
     const statementsOver = (bytes: Uint8Array) => async () =>
         record === 'metadata'
             ? metadataStatements(statement as MetadataStatement, bytes)
