@@ -6,23 +6,6 @@
 
 # Development tools only: neither the web app, the worker nor the relay ships them.
 
-# The e-mail template preview.
-
-[[IgnoredVulns]]
-id = "GHSA-37g9-w4hg-h9qr"
-effectiveUntil = 2027-03-22
-reason = "2026-12-22: ws, in the e-mail template preview (react-email), a server on the developer's own machine. Goes with its next upgrade."
-
-[[IgnoredVulns]]
-id = "GHSA-c8pq-854x-25q2"
-effectiveUntil = 2027-03-22
-reason = "2026-12-22: engine.io, in the e-mail template preview (react-email), a server on the developer's own machine. Goes with its next upgrade."
-
-[[IgnoredVulns]]
-id = "GHSA-v775-f652-7rv6"
-effectiveUntil = 2027-03-22
-reason = "2026-12-22: engine.io, as above."
-
 # domutils 3.2.2, slow or out of stack on deeply nested HTML from a stranger. It comes with react-email,
 # whose html-to-text writes the plain text of our own e-mail templates, when they are built
 # (packages/emails/scripts/render.tsx). html-to-text doesn't take the fixed domutils 4.1 yet.
