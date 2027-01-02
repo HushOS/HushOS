@@ -21,9 +21,10 @@ struct SharedView: View {
     @State private var mineLoaded = false
     @State private var mineError: String?
     @State private var pasting = false
-    @State private var openingLink: String?
-    /* The folders open over the list. */
+    /* What is open over the list: folders, a link, the folders in it. The link is on it too: pushed beside it, it would lie over its own folders. */
     @State private var path = NavigationPath()
+    /* The link on `path`, and how much was on it with the link. Set by `open` alone. */
+    @State private var link: (page: OpenLink, depth: Int)?
     /* Shared has finished appearing: a link may push onto its stack. */
     @State private var onScreen = false
     @State private var showingPeople = false
@@ -58,7 +59,7 @@ struct SharedView: View {
         switch link {
         case .shared(let mine):
             store.route = nil
-            openingLink = nil
+            open(nil)
             // The list itself, not the folder left open over it.
             path = NavigationPath()
             byMe = mine
@@ -77,7 +78,7 @@ struct SharedView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack(path: Binding { path } set: { went(to: $0) }) {
             List {
                 // The picker over the list's first card, at the list's own first-section margin, the same gap under the
                 // title as the other tabs' first card.
@@ -100,7 +101,13 @@ struct SharedView: View {
             .sheet(isPresented: $showingPeople) { PeopleView().environment(store) }
             .contactSheet($step, store: store) { Task { await store.refreshMounts() } }
             .navigationDestination(for: Opened.self) { folder in FolderView(folderId: folder.id, title: folder.name, opened: folder).environment(store) }
-            .navigationDestination(item: $openingLink) { url in LinkBrowserView(url: url).environment(store).environment(model) }
+            .navigationDestination(for: OpenLink.self) { link in
+                LinkBrowserView(url: link.url, copies: link.copies).environment(store).environment(model)
+            }
+            // Here, not on a link's page: a folder's page would else take what the one nearest the top hands down.
+            .navigationDestination(for: LinkTarget.self) { target in
+                LinkBrowserView(url: target.url, copies: target.copies, level: target.level, folder: target.folder, vault: target.vault).environment(store).environment(model)
+            }
             .nodeActionSheets(action: $action, store: store)
             .fileViewer($viewing, among: store.mounts.compactMap(\.root), store: store)
             .alert(stopTitle, isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } })) {
@@ -126,12 +133,31 @@ struct SharedView: View {
 
     /* A link from outside replaces one already open: back out of it first, then push the new one. */
     private func show(link: String) {
-        guard openingLink != nil else { openingLink = link; return }
-        openingLink = nil
+        guard self.link != nil else { return open(OpenLink(link)) }
+        open(nil)
         Task {
             try? await Task.sleep(for: .milliseconds(450))
-            openingLink = link
+            open(OpenLink(link))
         }
+    }
+
+    /* Whoever takes a link's pages away ends the copies they show. */
+    private func open(_ next: OpenLink?) {
+        var now = path
+        if let link {
+            link.page.copies.end(from: 0)
+            now.removeLast(max(0, now.count - link.depth + 1))
+        }
+        if let next { now.append(next) }
+        link = next.map { ($0, now.count) }
+        path = now
+    }
+
+    /* A page was opened, or left by Back, on `path`. */
+    private func went(to now: NavigationPath) {
+        path = now
+        guard let link else { return }
+        if now.count < link.depth { open(nil) } else { link.page.copies.end(from: now.count - link.depth + 1) }
     }
 
     private var peopleButton: some View {
@@ -153,11 +179,11 @@ struct SharedView: View {
 
     /* A pasted link opens here only if it is this server's; another server's says so plainly. */
     private func openPasted(_ text: String) {
-        guard let url = URL(string: text) else { openingLink = text; return }
+        guard let url = URL(string: text) else { return open(OpenLink(text)) }
         switch AppLinks.parse(url, server: model.origin) {
-        case .success(.share(let rebuilt)): openingLink = rebuilt
+        case .success(.share(let rebuilt)): open(OpenLink(rebuilt))
         case .failure(.otherServer(let host)): store.notify("That link is for another HushOS server (\(host)).")
-        default: openingLink = text
+        default: open(OpenLink(text))
         }
     }
 
@@ -553,30 +579,40 @@ struct LinkBrowserView: View {
     @Environment(DriveStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let url: String
+    /* The copies `preview` shows, here and in the folders inside the link; this page is `level` folders in. */
+    let copies: PageCopies
+    var level = 0
     var folder: Opened? = nil
     var vault: LinkVault? = nil
 
     enum Problem { case gone, incomplete, failed, damaged }
 
-    @State private var linkVault: LinkVault?
-    @State private var root: Opened?
-    @State private var children: [Opened] = []
-    @State private var unreadable: [UnreadableItem] = []
-    @State private var loaded = false
-    @State private var needsPassword = false
+    /* What is on screen: one opening of the link, replaced whole. */
+    private struct Shown: Identifiable {
+        let vault: LinkVault
+        let item: Opened
+        let contents: FolderContents
+        var id: String { item.id }
+    }
+
+    @State private var shown: Shown?
+    /* The link, while it wants its password. */
+    @State private var asking: LinkVault?
+    @State private var unlocking = false
+    /* The link being read, one at a time: the next one ends it, and so does leaving the page. */
+    @State private var reading: Task<Void, Never>?
     @State private var wrongPassword = false
     @State private var password = ""
     @State private var problem: Problem?
     @State private var preview: URL?
-    /* The copy `preview` shows. */
-    @State private var shown: CopyUse?
     @State private var downloading: String?
-    @State private var reporting = false
+    /* What a report is being written about: as it was when it was started, whatever the page reads meanwhile. */
+    @State private var reporting: Shown?
     @State private var retyped = ""
     /* The whole link pasted on "This link is incomplete", which replaces the one that came in. */
     @State private var replaced: String?
 
-    private var current: Opened? { folder ?? root }
+    private var name: String { (shown?.item ?? folder)?.name ?? "Shared link" }
     private var address: String { replaced ?? url }
 
     private func reopen() {
@@ -589,8 +625,7 @@ struct LinkBrowserView: View {
             replaced = text
         }
         retyped = ""
-        problem = nil
-        loaded = false
+        (problem, shown) = (nil, nil)
         Task { await start() }
     }
 
@@ -598,39 +633,40 @@ struct LinkBrowserView: View {
         List {
             if let problem {
                 problemView(problem).bareRow(top: Alpine.Space.s8)
-            } else if needsPassword {
+            } else if asking != nil {
                 gate
-            } else if let current {
+            } else if let shown {
+                let current = shown.item, children = shown.contents.items, unreadable = shown.contents.unreadable
                 Section {
                     VStack(alignment: .leading, spacing: Alpine.Space.s3) {
                         let count = children.count + unreadable.count
-                        AccessText.line("Opened from a link\(current.isFolder && loaded ? " · \(count == 1 ? "1 item" : "\(count) items")" : "")", link: true)
+                        AccessText.line("Opened from a link\(current.isFolder ? " · \(count == 1 ? "1 item" : "\(count) items")" : "")", link: true)
                             .font(Theme.Text.footnote)
                         Button { save() } label: { Label("Save a copy to My files", systemImage: "plus.square.on.square").frame(maxWidth: .infinity) }
                             .buttonStyle(PrimaryCapsuleStyle())
                     }
                     .padding(.horizontal, Alpine.Space.s1)
-                    .bareRow(top: Alpine.Space.s1)
+                    .bareRow(top: Alpine.Space.s1, bottom: 0)
                 }
                 Section {
                     if !current.isFolder {
-                        fileRow(current)
-                    } else if !loaded {
-                        ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
+                        fileRow(current, of: shown.vault)
                     } else if children.isEmpty && unreadable.isEmpty {
-                        Text("This folder is empty").foregroundStyle(Alpine.inkMuted).alpineRow()
+                        EmptyStateView(title: "This folder is empty").bareRow(top: Alpine.Space.s12)
                     }
                     if current.isFolder {
                         ForEach(children) { child in
                             if child.isFolder {
-                                NavigationLink(value: LinkTarget(url: address, folder: child)) { linkRow(child) }.itemRow()
+                                NavigationLink(value: LinkTarget(url: address, folder: child, level: level + 1, copies: copies, vault: shown.vault)) { linkRow(child) }.itemRow()
                             } else {
-                                fileRow(child)
+                                fileRow(child, of: shown.vault)
                             }
                         }
                         ForEach(unreadable) { item in UnreadableRow(item: item).itemRow() }
                     }
                 }
+            } else if folder != nil {
+                ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
             } else {
                 ProgressView("Opening the link").frame(maxWidth: .infinity).listRowBackground(Color.clear)
             }
@@ -638,35 +674,34 @@ struct LinkBrowserView: View {
         .listStyle(.insetGrouped)
         .alpineGrouped()
         .environment(\.defaultMinListRowHeight, 1)
-        .navigationTitle(current?.name ?? "Shared link")
-        .screenChrome(title: current?.name ?? "Shared link") {
-            if current != nil {
+        .listSectionSpacing(Alpine.Space.s4)
+        .navigationTitle(name)
+        .screenChrome(title: name) {
+            if shown != nil {
                 Menu {
                     Group {
                         Button("Save a copy to My files", systemImage: "plus.square.on.square") { save() }
                         Divider()
-                        Button("Report", systemImage: "flag") { reporting = true }
+                        Button("Report", systemImage: "flag") { reporting = shown }
                     }.menuItems()
                 } label: { HeaderIcon(symbol: "ellipsis") }
                 .accessibilityLabel("More")
             }
         }
-        .navigationDestination(for: LinkTarget.self) { target in
-            LinkBrowserView(url: target.url, folder: target.folder, vault: linkVault).environment(store).environment(model)
-        }
-        .sheet(isPresented: $reporting) {
-            if let report = current, let linkVault {
-                ReportSheet(item: report, from: nil) { category, reason, email in
-                    try await linkVault.report(report, category: category, reason: reason, email: email)
-                }
+        .sheet(item: $reporting) { what in
+            ReportSheet(item: what.item, from: nil) { category, reason, email in
+                try await what.vault.report(what.item, category: category, reason: reason, email: email)
             }
         }
         // Let go as Quick Look itself closes: in a tab that isn't shown (a link opened over it) no onChange runs.
         .quickLookPreview(Binding { preview } set: { url in
             preview = url
-            if url == nil { show(nil) }
+            if url == nil { copies.page(level).closed() }
         })
-        .onDisappear { TemporaryCopies.brokeOff(nil) }
+        .onDisappear {
+            reading?.cancel()
+            TemporaryCopies.brokeOff(nil)
+        }
         .task { await start() }
     }
 
@@ -682,13 +717,13 @@ struct LinkBrowserView: View {
                 .bareRow(top: Alpine.Space.s8)
             }
             Section {
-                RevealingSecureField(placeholder: "Password", text: $password, content: nil) { Task { await open() } }.alpineRow()
+                RevealingSecureField(placeholder: "Password", text: $password, content: nil) { Task { await unlock() } }.alpineRow()
             } footer: {
                 if wrongPassword { Text("That password didn’t work. Check it and try again.").foregroundStyle(Alpine.danger) }
             }
             BareSection {
-                Button { Task { await open() } } label: { Text("Open").frame(maxWidth: .infinity) }
-                    .buttonStyle(PrimaryCapsuleStyle()).disabled(password.isEmpty)
+                Button { Task { await unlock() } } label: { Text("Open").frame(maxWidth: .infinity) }
+                    .buttonStyle(PrimaryCapsuleStyle()).disabled(password.isEmpty || unlocking)
             }
         }
     }
@@ -744,20 +779,24 @@ struct LinkBrowserView: View {
         .frame(minHeight: Theme.row).contentShape(Rectangle())
     }
 
-    private func fileRow(_ item: Opened) -> some View {
-        Button { Task { await openFile(item) } } label: { linkRow(item) }
+    private func fileRow(_ item: Opened, of vault: LinkVault) -> some View {
+        Button {
+            // This page's own, taken as it is tapped: one left by then has none to show it with.
+            let page = copies.page(level)
+            Task { await openFile(item, of: vault, on: page) }
+        } label: { linkRow(item) }
             .buttonStyle(.plain)
             .contextMenu {
                 Group {
                     Button("Send a copy", systemImage: "square.and.arrow.up") {
                         let session = store.beginSession()
                         Task {
-                            guard let copy = await linkFile(item), let session, store.stands(session) else { return }
+                            guard let copy = await linkFile(item, of: vault), let session, store.stands(session) else { return }
                             HandedCopy.present(copy)
                         }
                     }
                     Button("Save a copy to My files", systemImage: "plus.square.on.square") {
-                        if let linkVault { Task { await store.saveCopy(item, from: linkVault) } }
+                        Task { await store.saveCopy(item, from: vault) }
                     }
                 }.menuItems()
             }
@@ -765,8 +804,8 @@ struct LinkBrowserView: View {
     }
 
     private func save() {
-        guard let current, let linkVault else { return }
-        Task { await store.saveCopy(current, from: linkVault) }
+        guard let shown else { return }
+        Task { await store.saveCopy(shown.item, from: shown.vault) }
     }
 
     private func classify(_ error: Error) -> Problem {
@@ -777,79 +816,96 @@ struct LinkBrowserView: View {
         return .failed
     }
 
-    private func start() async {
-        if let vault, let folder {
-            linkVault = vault
-            root = folder
-            await list(folder)
-            return
-        }
-        let made: LinkVault
-        do { made = try LinkVault(origin: model.origin, url: address) } catch {
-            // The URL itself didn't parse: usually the key after the # was cut off.
-            problem = .incomplete
-            return
-        }
-        linkVault = made
-        do {
-            if try await made.needsPassword() { needsPassword = true } else { await open() }
-        } catch where !ErrorWords.isCancellation(error) {
-            problem = classify(error)
-        } catch {
-        }
+    private func start() async { await next { await read() } }
+
+    /* With the password as it is now, once at a time. */
+    private func unlock() async {
+        guard !unlocking else { return }
+        unlocking = true
+        let typed = password
+        await next { await unlock(with: typed) }
+        unlocking = false
     }
 
-    private func open() async {
-        guard let linkVault else { return }
+    private func next(_ read: @escaping @MainActor () async -> Void) async {
+        reading?.cancel()
+        let now = Task { await read() }
+        reading = now
+        await now.value
+    }
+
+    /*
+     * The link as it is now, also whether it wants a password: as it is opened, for a folder inside it, and back on this page from
+     * one or from another tab. What was typed of a password stays. Not reached, what is here stays as it was.
+     */
+    private func read() async {
         do {
-            let opened = try await linkVault.open(password: needsPassword ? password : nil)
-            root = opened
-            needsPassword = false
-            wrongPassword = false
-            if opened.isFolder { await list(opened) } else { loaded = true }
-        } catch where !ErrorWords.isCancellation(error) {
-            if needsPassword, !(error is LinkItemUnreadable) {
-                wrongPassword = true
-                password = ""
+            let vault: LinkVault, root: Opened?
+            if let old = asking ?? shown?.vault ?? self.vault {
+                (vault, root) = try await old.anew()
             } else {
-                problem = classify(error)
+                // The URL itself didn't parse: usually the key after the # was cut off.
+                guard let made = try? LinkVault(origin: model.origin, url: address) else {
+                    problem = .incomplete
+                    return
+                }
+                (vault, root) = (made, try await made.needsPassword() ? nil : try await made.open(password: nil))
             }
-        } catch {}
+            if let root { return try await show(folder ?? root, of: vault) }
+            if !Task.isCancelled { (asking, shown, problem) = (vault, nil, nil) }
+        } catch DriveAPIError.transport where asking != nil || shown != nil {} catch { fail(error) }
     }
 
-    private func list(_ folder: Opened) async {
-        guard let linkVault else { return }
+    private func unlock(with typed: String) async {
+        guard let old = asking else { return }
+        // Checked against the link as it is now, which may have another password than when it was asked for, or none.
+        let vault: LinkVault, root: Opened
         do {
-            let contents = try await linkVault.contents(of: folder.id)
-            (children, unreadable) = (contents.items, contents.unreadable)
-        } catch where !ErrorWords.isCancellation(error) { problem = classify(error) } catch { return }
-        loaded = true
+            let now = try await old.anew()
+            if let root = now.root { return try await show(folder ?? root, of: now.vault) }
+            vault = now.vault
+        } catch { return fail(error) }
+        do { root = try await vault.open(password: typed) } catch is LinkItemUnreadable {
+            if !Task.isCancelled { (asking, problem) = (nil, .damaged) }
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            wrongPassword = true
+            if password == typed { password = "" }
+            return
+        }
+        do { try await show(folder ?? root, of: vault) } catch { fail(error) }
     }
 
-    private func openFile(_ item: Opened) async {
+    /* `item` of that vault, put on screen whole: never a row of one opening beside the keys of another. */
+    private func show(_ item: Opened, of vault: LinkVault) async throws {
+        let contents = item.isFolder ? try await vault.contents(of: item.id) : FolderContents(), now = await vault.item(item.id) ?? item
+        guard !Task.isCancelled else { return }
+        shown = Shown(vault: vault, item: now, contents: contents)
+        (asking, problem, wrongPassword, password) = (nil, nil, false, "")
+    }
+
+    private func fail(_ error: Error) {
+        if !Task.isCancelled, !ErrorWords.isCancellation(error) { (asking, shown, problem) = (nil, nil, classify(error)) }
+    }
+
+    private func openFile(_ item: Opened, of vault: LinkVault, on page: PageCopy) async {
         let tap = store.tapped.tap(item.ref)
         defer { store.tapped.ended(item.ref, tap) }
-        // Another was tapped since, which is shown; or the app locked.
-        guard let copy = await linkFile(item), copy.stands, store.tapped.isLast(tap) else { return }
-        show(copy)
-        preview = copy.file
-    }
-
-    private func show(_ copy: CopyUse?) {
-        shown?.letGo()
-        shown = copy
+        // Another was tapped since, which is shown; or the app locked; or this page was left.
+        guard let file = await linkFile(item, of: vault), file.stands, store.tapped.isLast(tap), page.show(file) else { return }
+        preview = file.file
     }
 
     /* The plain file behind a link's row, fetched once per version. */
-    private func linkFile(_ item: Opened) async -> CopyUse? {
-        guard let linkVault else { return nil }
+    private func linkFile(_ item: Opened, of vault: LinkVault) async -> CopyUse? {
         // Per version: a replaced file is fetched anew, and a resumed partial never mixes two versions.
         let copy = TemporaryCopies.use(TemporaryCopies.linkFolder(itemId: item.id, version: item.node.currentVersion?.id ?? "none"), item.name,
                                        gate: TemporaryCopies.copyGate(familyWorkspace: nil))
         downloading = item.id
         defer { if downloading == item.id { downloading = nil } }
         do {
-            try await copy.whole { copy in try await linkVault.download(item, to: copy.file, gate: copy.gate) }
+            try await copy.whole { copy in try await vault.download(item, to: copy.file, gate: copy.gate) }
             TemporaryCopies.brokeOff(nil)
             return copy
         } catch {
@@ -861,9 +917,26 @@ struct LinkBrowserView: View {
     }
 }
 
+/* A link opened over Shared. Opened again, it is another page. */
+struct OpenLink: Hashable {
+    let url: String
+    let copies = PageCopies()
+
+    init(_ url: String) { self.url = url }
+    static func == (one: OpenLink, other: OpenLink) -> Bool { one.copies === other.copies }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(copies)) }
+}
+
+/* A folder inside a link, `level` folders in, and what it opens with. */
 struct LinkTarget: Hashable {
     let url: String
-    let folder: Opened?
+    let folder: Opened
+    let level: Int
+    let copies: PageCopies
+    let vault: LinkVault
+
+    static func == (one: LinkTarget, other: LinkTarget) -> Bool { one.folder == other.folder && one.level == other.level && one.vault === other.vault }
+    func hash(into hasher: inout Hasher) { hasher.combine(folder); hasher.combine(ObjectIdentifier(vault)) }
 }
 
 /* MARK: Report */
