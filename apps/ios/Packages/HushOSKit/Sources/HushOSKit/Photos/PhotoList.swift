@@ -198,6 +198,8 @@ struct PhotoList {
     func ask(_ asked: UnheardBegin) throws { try mirror.putPhotosAsk(asked.id, String(decoding: JSONEncoder().encode(asked), as: UTF8.self), gate: gate) }
     /* The answer named everything it began. Until that is on the list too (`answeredListed`), it may be needed all the same. */
     func answered(_ id: String) throws { try mirror.photosAskAnswered(id, gate: gate) }
+    /* As a run begins: what was answered by now and isn't over is to be asked about, whatever this run lists. */
+    func answeredUnlisted() throws { try mirror.photosAsksUnlisted(gate: gate) }
     func answeredListed() throws { try mirror.photosAsksListed(gate: gate) }
     func settled(_ id: String) throws { try mirror.photosAskOver(id, gate: gate) }
 

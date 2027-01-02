@@ -312,6 +312,10 @@ final class Mirror: AccountDatabase {
     func photosAskAnswered(_ id: String, gate: FamilyCopyGate) throws {
         try keepingPhotos(gate) { run("UPDATE photos_state SET name = 'answered ' || ?1 WHERE name = 'asked ' || ?1", bind: [id]) }
     }
+    /* Those an earlier run had an answer to and didn't list: the next answer that is listed says nothing of them. */
+    func photosAsksUnlisted(gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { exec("UPDATE OR REPLACE photos_state SET name = 'asked ' || substr(name, 10) WHERE name LIKE 'answered %'") }
+    }
     func photosAsksListed(gate: FamilyCopyGate) throws { try keepingPhotos(gate) { exec("DELETE FROM photos_state WHERE name LIKE 'answered %'") } }
     func photosAskOver(_ id: String, gate: FamilyCopyGate) throws {
         try keepingPhotos(gate) { run("DELETE FROM photos_state WHERE name IN ('asked ' || ?1, 'answered ' || ?1)", bind: [id]) }

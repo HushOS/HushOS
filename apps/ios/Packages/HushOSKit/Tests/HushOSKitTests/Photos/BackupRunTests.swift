@@ -3675,8 +3675,11 @@ extension OnFakeDrive {
         #expect(whole && kinds.isSuperset(of: ["abort", "settings", "backup", "begin-batch", "complete-batch", "check", "url"]), "\(kinds)")
     }
 
-    /* Each video of two Live Photos is refused as they are begun, and the app is stopped as the first picture is let go of. Fails if the other holds room that nobody knows of. */
-    @Test func whatWasBegunForNothingIsWrittenDown() async throws {
+    /*
+     * Each video of two Live Photos is refused as they are begun, and the app is stopped as the first picture is let go of, before
+     * that is answered or right after. Fails if the other holds room that nobody knows of.
+     */
+    @Test(arguments: [false, true]) func whatWasBegunForNothingIsWrittenDown(answered: Bool) async throws {
         let here = try await Here(), begun = Mutex(0), aborts = Mutex(0), run = Mutex<Task<BackupRan, any Error>?>(nil)
         defer { here.done() }
         for day in 1 ... 2 {
@@ -3684,15 +3687,21 @@ extension OnFakeDrive {
             here.gallery.videos["\(day)"] = try Self.video("\(day)")
         }
         here.routes.refuses = { _ in begun.withLock { $0 += 1; return $0 } % 2 == 0 ? "too-large" : nil }
+        // Either there is no answer at all, or the stop waits until it is through.
         here.routes.instead = { step, _ in
-            if step == "abort", aborts.withLock({ $0 += 1; return $0 }) == 1 { run.withLock { $0?.cancel() } }
-            return nil
+            guard step == "abort" else { return nil }
+            aborts.withLock { $0 += 1 }
+            if answered { return nil }
+            run.withLock { $0?.cancel() }
+            return (503, ["message": "Down."])
         }
-        run.withLock { $0 = Task { try await here.run() } }
+        let turn = BackupTurn { if answered, aborts.withLock({ $0 }) == 1 { run.withLock { $0?.cancel() }; throw CancellationError() } }
+        run.withLock { $0 = Task { try await here.made().run({ here.gallery.listed() }, turn: turn) } }
         _ = await run.withLock { $0 }!.result
         #expect(aborts.withLock { $0 } == 1)
-        #expect(try here.rows().map(\.left) == [true, true])
-        here.routes.refuses = { _ in nil }
+        let rows = try here.rows()
+        #expect(rows.allSatisfy { $0.left == true } && Set(rows.map(\.upload.id)) == Set(here.routes.held.keys) && rows.count == (answered ? 1 : 2))
+        (here.routes.refuses, here.routes.instead) = ({ _ in nil }, { _, _ in nil })
         #expect(try await here.run().standing(.inHushOS).count == 2 && here.routes.held.isEmpty)
     }
 
@@ -4720,6 +4729,29 @@ extension OnFakeDrive {
         let count = here.routes.count("begin-batch")
         _ = try await here.desk.pass()
         #expect(here.routes.count("begin-batch") == count, "nothing is left to ask about")
+    }
+
+    /*
+     * The app was ended after the server had begun a photo and before it was on the list, and the next run's question about it
+     * gets no answer. Fails if the photos that run begins are taken for the answer, and nobody lets go of the first any more.
+     */
+    @Test func whatIsListedSaysNothingOfAnEarlierRun() async throws {
+        let here = try await Here(), list = try await PhotoList.open(for: here.vault, key: here.key), down = Mutex(true)
+        defer { here.done() }
+        here.gallery.take("1", "photo 1", 1)
+        let file = AppGroup.temporary.appendingPathComponent("never listed \(UUID().uuidString)")
+        try Data("never listed".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        _ = try await here.vault.beginBackup(in: here.place, audience: [], [BackupFile(source: .file(file), name: "0.HEIC", mime: "image/heic")],
+                                             notes: BackupNotes(asked: { try list.ask($0) }, answered: { try list.answered($0) }), asking: {})
+        let held = Set(here.routes.held.keys)
+        #expect(try held.count == 1 && list.asks().count == 1 && here.rows().isEmpty)
+        here.routes.instead = { step, _ in step == "begin-batch" && down.withLock { $0 } ? (503, ["message": "Down."]) : nil }
+        here.gallery.whileRead = { down.withLock { $0 = false } }
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        #expect(Set(here.routes.held.keys) == held)
+        _ = try await here.run()
+        #expect(here.routes.held.isEmpty)
     }
 
     /* The store can't say whether it let go of what it began. Fails if no other pass comes by itself, or if the next doesn't ask again; `off`: backup is turned off by then. */

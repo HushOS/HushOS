@@ -1102,6 +1102,7 @@ public actor BackupRun {
     /* What an earlier run asked the server to begin and never heard of, or never wrote down. As in `letGo`, nobody is asked for the others once one question went unanswered. */
     private func unheard() async throws {
         let list = try await list()
+        try list.answeredUnlisted()
         for one in try list.asks() where !silent {
             let over = try await vault.dropAsked(one, but: Set(list.waiting().map(\.upload.id)))
             if over == true { try list.settled(one.id) }
