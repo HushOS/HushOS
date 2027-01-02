@@ -309,6 +309,9 @@ private struct PlacePicker: View {
 enum WaitingLoss: Equatable {
     case known(Int), failed
 
+    /* The whole of My files' Trash, as `words` names its links. */
+    static let trashLinks = "links to what’s in the Trash"
+
     /* Beside what else the question says. `through`: "its link". */
     func words(_ through: String) -> String? {
         switch self {
