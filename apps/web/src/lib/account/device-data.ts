@@ -71,6 +71,9 @@ export const ACCOUNT_DATA = {
             // What a file's record is still owed of a new version (lib/drive/owed-photos.ts): random ids, a
             // time, and the `photo` value sealed under that version's key. In the clear while locked.
             'hushos.photo-owed:',
+            // Uploads cancelled while nobody answered (lib/drive/transfers/late-cancels.ts): random ids. In
+            // the clear while locked.
+            'hushos.upload-cancels:',
             // How many invited friends, and how much space from them, Invite friends last showed here
             // (lib/billing/invite.ts), so a new one arrives once. Counts, in the clear while locked.
             'hushos.invites-seen:',
@@ -232,6 +235,7 @@ export const STORAGE_OWNERS: Record<
     'apps/web/src/lib/drive/kept-items.ts': { local: ['hushos.kept-checked:'] },
     'apps/web/src/lib/drive/restored.ts': { local: ['hushos.restored:'] },
     'apps/web/src/lib/drive/owed-photos.ts': { local: ['hushos.photo-owed:'] },
+    'apps/web/src/lib/drive/transfers/late-cancels.ts': { local: ['hushos.upload-cancels:'] },
     'apps/web/src/lib/billing/invite.ts': { local: ['hushos.invites-seen:'] },
     'apps/web/src/lib/auth/mailed-token.ts': {
         // The page that opens the link says which of the two is its own.

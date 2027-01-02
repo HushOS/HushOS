@@ -422,7 +422,7 @@ export function signedNodeOf(node: SignedRow, versions: VersionView[]): DriveSig
         versions: versions.map(signedVersionOf),
     };
 }
-function signedVersionOf(version: ListedVersion): DriveSignedVersion {
+export function signedVersionOf(version: ListedVersion): DriveSignedVersion {
     return {
         id: version.id,
         objectId: version.objectId,
@@ -1322,6 +1322,8 @@ const OPERATIONS: { [K in DriveOperation]: KindOf<K> } = {
     driveUploadPrepare: 'upload',
     driveUploadReopen: 'upload',
     driveUploadRewrap: 'upload',
+    driveUploadSign: 'upload',
+    driveUploadLanded: 'upload',
     driveAddLinkChange: 'own',
     driveAddLinkChangeByList: 'own',
     driveAddLinkMake: 'own',

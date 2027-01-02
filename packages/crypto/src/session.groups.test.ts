@@ -6408,7 +6408,7 @@ describe('copying in a family folder (1c step 7)', () => {
             metadataSigner: BOB,
             metadataSignature: node.metadataSignature,
             signer: BOB,
-            signature: prepared.versionSignature,
+            signature: prepared.versionSignature!,
             // Not a copy's field: what a walk of the file re-keys under.
             fileKeyEnvelope: node.keyEnvelope,
         };

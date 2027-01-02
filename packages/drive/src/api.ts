@@ -1761,6 +1761,17 @@ export interface DriveApi {
         count?: number,
     ): Promise<PartUrls>;
     /*
+     * In suite 4: the addresses of up to MAX_PART_URLS_PER_REQUEST parts, by their hashes. The one that brings the last
+     * hash the upload lacks brings its signature too, which is over the hash of every part. Sent again as it was, it is
+     * answered again.
+     */
+    uploadParts(
+        workspaceId: string,
+        uploadId: string,
+        input: { parts: HashedPart[]; versionSignature?: string },
+        halves?: SignatureHalves,
+    ): Promise<PartUrls & { signed: boolean }>;
+    /*
      * `published`: this request put the file there. False when it was there already (a completion sent
      * again after its answer was lost): the node is then as it is by now, maybe changed since by
      * someone else. Absent from a server older than it.

@@ -563,7 +563,7 @@ So a wrong hash in the middle can't get in, and it doesn't rest on anyone checki
 | Hash of the sealed bytes (new)    | 4 ms  |
 
 - **The web gets faster.** Today it hashes the plain bytes so that a resumed upload can tell whether the file changed. The sealed chunk's hash does that too: the same bytes seal to the same chunk. So the 69 ms go and 41 come.
-- **Requests:** a file up to 32 MiB is sealed first and begins with its hashes, so it needs no request more than today. A larger one asks for addresses a few parts at a time, one chunk ahead, instead of 64 at once: 32 GiB takes about 1,000 requests, not 64. The phones seal first and still ask for 64.
+- **Requests:** on the web a file of one part (up to 8 MiB) is sealed first and begins with its hash and its signature, so it needs no request more than today. A larger one asks for the address of each part once that is sealed, and those that wait meanwhile go in one request: about one for each part, where today one brings 64. 200 MB took as long as before, within what two tries differ, also with 100 ms more for every request. The phones seal first and still ask for 64.
 - **The bucket has to allow one more header.** Our Garage script allows all. R2's rule on hushos.com must be looked at, by the owner, before the start. Self-hosters with their own store get a line in the guide, and the server tries it at start and says so.
 
 **This holds at every size,** since a part is always one chunk (section 6). A file that changes on disk while it is read is stored as it was read, as today.

@@ -72,12 +72,13 @@ export function markUnsent<E>(error: E) {
 
 /*
  * Writes the gate brings no news in for before they resolve: none changes an item (an upload begun
- * changes nothing until it completes; documents, a rotation started, an earlier version discarded, a
+ * and its parts change nothing until it completes; documents, a rotation started, an earlier version discarded, a
  * share or link ended, a link for adding files made, changed, shut or stopped, what waits deleted, a report), or the caller does it once its own work settles (a rotation's batch
  * its keys, a new share or link its ledger entry: DriveClient `fileOwn`).
  */
 const UNFILED: ReadonlySet<string> = new Set<keyof DriveApi>([
     'beginUpload',
+    'uploadParts',
     'putDocument',
     'startRotation',
     'rotateNodes',
@@ -276,7 +277,11 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
                 : []),
         ],
     },
-    // Ends an upload whose begin went through the gate: exempt when this session began it.
+    // Both for an upload whose begin went through the gate: exempt when this session began it.
+    uploadParts: {
+        kind: 'write',
+        touches: (workspaceId, upload): readonly Touch[] => [[workspaceId, { upload }]],
+    },
     completeUpload: {
         kind: 'write',
         touches: (workspaceId, upload): readonly Touch[] => [[workspaceId, { upload }]],

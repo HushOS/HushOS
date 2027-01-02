@@ -259,8 +259,15 @@ import {
 import { isKeyChange, namedVersion } from './drive/record-signature';
 import { recordOfRow, type SignedRecord, type TrustedWriter } from './drive/signed-records';
 import { READ_HEARTBEAT_MS, readRange, slots } from './drive/store-read';
-import type { CheckedHashes } from './drive/content-root';
-import { ChangedChunkError } from './drive/content-v4';
+import { chunkHash as partHash, type CheckedHashes } from './drive/content-root';
+import { ChangedChunkError, encryptSignedThumbnail } from './drive/content-v4';
+import {
+    createSignedUpload,
+    isOwnRow,
+    PART_HEADERS,
+    type PartHeaders,
+    type SignedUpload,
+} from './drive/signed-upload';
 import {
     chunksOf,
     createHashMaker,
@@ -268,6 +275,8 @@ import {
     hashesOf,
     openChunk,
     openThumbnail,
+    openVersionRecord,
+    sealVersionRecord,
     type HashMaker,
     type StoredContent,
 } from './drive/stored-content';
@@ -917,6 +926,18 @@ type BaseRequests = {
         hash?: boolean;
         /* The version statement to sign (see DriveNodeInput): a saved copy signs `saved` or `resealed`. */
         signAs?: SignatureForm;
+        /* 4 where its stored parts are to be signed too: then it is, if these keys can (version 3). Else it is suite 3. */
+        contentSuite?: number;
+    };
+    /* The version's signature in suite 4, over every part: once all of them were sealed, here or before (reopen). */
+    driveUploadSign: { workspaceId: string; objectId: string; signAs?: SignatureForm };
+    /* A version in suite 4 this account just published, by its row in the answer (isOwnRow). */
+    driveUploadLanded: {
+        workspaceId: string;
+        nodeId: string;
+        keyEpoch: number;
+        version: DriveSignedVersion;
+        plaintextSize: number;
     };
     /*
      * One chunk of a new file, read and hashed before anything is sealed for it: its record is made
@@ -967,6 +988,8 @@ type BaseRequests = {
         plaintextSize: number;
         /* The sealed trailer the journal kept from prepare; must match what the envelope promises. */
         thumbnail: Uint8Array | null;
+        /* In suite 4: what each part sealed before came out as (`digest` of driveUploadEncrypt), null for the others. */
+        hashes?: (string | null)[];
     };
     /*
      * Rewrap wraps a prepared or reopened upload's content key under another node
@@ -1068,8 +1091,11 @@ type BaseRequests = {
     } & (FileAddress | { url: Uint8Array });
     /* The sizes sealed in versions of one open node, for a versions list. */
     driveOpenVersions: { workspaceId: string; nodeId: string; versions: DriveVersionEnvelope[] };
-    /* Encrypts one chunk and keeps the ciphertext here until it is sent or dropped. */
-    driveUploadEncrypt: { objectId: string; file: UploadBytes; index: number };
+    /*
+     * Encrypts one chunk and keeps the ciphertext here until it is sent or dropped. In suite 4 only where it came out as
+     * the one before did, if there was one. `md5`: the store checks parts by theirs.
+     */
+    driveUploadEncrypt: { objectId: string; file: UploadBytes; index: number; md5?: boolean };
     /*
      * An in-memory upload's bytes (a saved copy), moved here once rather than
      * read from a Blob: they stay in this worker under `sourceId` until
@@ -1085,10 +1111,11 @@ type BaseRequests = {
     driveSourceAppend: { sourceId: string; bytes: Uint8Array };
     driveSourceTrim: { sourceId: string; before: number };
     driveSourceRelease: { sourceId: string };
-    /* PUTs a chunk encrypted earlier; progress is posted as it goes. */
-    driveUploadSend: { objectId: string; index: number; url: string };
+    /* PUTs a chunk encrypted earlier; progress is posted as it goes. `headers`: in suite 4, as its address came with. */
+    driveUploadSend: { objectId: string; index: number; url: string; headers?: PartHeaders };
     driveUploadCancel: { objectId: string; index?: number };
-    driveUploadForget: { objectId: string };
+    /* `sealedOnly`: it is prepared again at once, and what was read of its file for its record stays. */
+    driveUploadForget: { objectId: string; sealedOnly?: boolean };
     /*
      * Downloads. Open unwraps a version's content key under the file's node key
      * (opened by listing its folder); each chunk is fetched by range from the
@@ -1549,10 +1576,11 @@ type BaseResults = {
     driveUploadPrepare: {
         contentNonce: string;
         contentKeyEnvelope: string;
-        /* The version statement signed by this account: send as `versionSignature`. */
-        versionSignature: string;
+        /* The version statement signed by this account: send as `versionSignature`. Null in suite 4 (driveUploadSign). */
+        versionSignature: string | null;
         /* The name of the file's key it is sealed under, which goes with it. */
         keyId: string;
+        contentSuite: number;
         chunkCount: number;
         /* The whole object, trailer included: what begin declares and the store must confirm. */
         ciphertextSize: number;
@@ -1564,6 +1592,9 @@ type BaseResults = {
          */
         checks: string[] | null;
     };
+    driveUploadSign: { versionSignature: string };
+    /* `well` null where it can't be told: the file's keys have changed since, or aren't here, or this account's have. */
+    driveUploadLanded: { well: boolean | null };
     driveUploadHash: { hashed: boolean };
     /* `hashed`: the value names the file's hash. */
     driveUploadPhoto: { photo: string; hashed: boolean };
@@ -1588,7 +1619,11 @@ type BaseResults = {
     driveSentCheck: { is: 'same' | 'other' | 'shut' | 'unknown' };
     driveUploadDigest: { digest: string };
     /* `check`: of the file's own bytes in the chunk (see driveUploadPrepare); null where it is all padding. */
-    driveUploadEncrypt: { digest: string; bytes: number; check: string | null };
+    /*
+     * `digest`: what the chunk has to come out as again, should it be sent again. Of its own bytes, keyed; in suite 4 the
+     * SHA-256 of the part as the store gets it, which goes with the request for its address, as does `md5`.
+     */
+    driveUploadEncrypt: { digest: string; bytes: number; check: string | null; md5?: string };
     driveSourceAttach: { size: number };
     /* The bytes it holds now: from `base` (let go of below it) to `end`. */
     driveSourceAppend: { base: number; end: number };
@@ -2384,6 +2419,14 @@ export function createCryptoSession() {
         encrypted: Map<number, Uint8Array<ArrayBuffer>>;
         /* The file's hash as it is encrypted; null where it was read before, or opened again part-way. */
         sent: SentHash | null;
+        /* In suite 4: its parts as its version is signed for them, and the record that is signed. */
+        signed: SignedFile | null;
+    };
+    type SignedFile = {
+        parts: SignedUpload;
+        nodeId: string;
+        versionId: string;
+        envelope: Uint8Array;
     };
     const uploads = new Map<string, Upload>();
     /*
@@ -2399,24 +2442,30 @@ export function createCryptoSession() {
             plaintextSize: number;
             thumbnail?: Uint8Array | null;
         },
-    ): Promise<Upload> {
+        suite: number = CONTENT_SUITE,
+    ): Promise<Upload & { thumbnailHash: Uint8Array | null }> {
         const { workspaceId, objectId, plaintextSize } = input;
         const contentNonce = generateContentNonce();
         const webp =
             input.thumbnail?.byteLength && input.thumbnail.byteLength <= THUMBNAIL_MAX_BYTES
                 ? new Uint8Array(input.thumbnail)
                 : null;
-        const thumbnail = webp
-            ? ((await encryptThumbnail(webp, contentKey, contentNonce, {
-                  workspaceId,
-                  objectId,
-                  suite: CONTENT_SUITE,
-                  plaintextSize,
-              })) as Uint8Array<ArrayBuffer>)
-            : null;
+        const at = { workspaceId, objectId, plaintextSize };
+        const made =
+            webp && suite === SIGNED_CONTENT_SUITE
+                ? await encryptSignedThumbnail(webp, contentKey, contentNonce, at)
+                : null;
+        const thumbnail =
+            made?.sealed ??
+            (webp
+                ? ((await encryptThumbnail(webp, contentKey, contentNonce, {
+                      ...at,
+                      suite,
+                  })) as Uint8Array<ArrayBuffer>)
+                : null);
         const thumbnailBytes = webp?.byteLength ?? 0;
         webp?.fill(0);
-        const length = contentLength(CONTENT_SUITE, plaintextSize, thumbnailBytes);
+        const length = contentLength(suite, plaintextSize, thumbnailBytes);
         return {
             workspaceId,
             contentKey,
@@ -2426,10 +2475,24 @@ export function createCryptoSession() {
             chunkCount: chunkCount(length),
             thumbnailBytes,
             thumbnail,
+            thumbnailHash: made?.hash ?? null,
             requests: new Map(),
             encrypted: new Map(),
             sent: null,
+            signed: null,
         };
+    }
+    /* Signed for every part of it. */
+    async function signUpload(
+        { workspaceId, signed }: Upload,
+        objectId: string,
+        form: SignatureForm = 'ordinary',
+    ) {
+        if (!signed) throw new CryptoError('This upload is no longer prepared. Start it again.');
+        const { parts, nodeId, versionId, envelope } = signed;
+        const contentSuite = SIGNED_CONTENT_SUITE;
+        const statement = { workspaceId, nodeId, versionId, objectId, contentSuite };
+        return signVersion(statement, envelope, await parts.root(), form);
     }
     /* New files read before begin (driveUploadHash), by object: kept over every begin of an attempt. */
     const hashes = new Map<string, FileHash>();
@@ -2495,6 +2558,11 @@ export function createCryptoSession() {
         const upload = uploads.get(objectId);
         if (!upload) return { cancelled: 0 };
         let cancelled = 0;
+        // One part, sealed and never sent: it goes. The browser has the bytes of one on its way.
+        if (index !== undefined && !upload.requests.has(index)) {
+            upload.encrypted.get(index)?.fill(0);
+            upload.encrypted.delete(index);
+        }
         for (const [part, request] of upload.requests) {
             if (index !== undefined && part !== index) continue;
             request.abort();
@@ -2513,7 +2581,10 @@ export function createCryptoSession() {
         input: CryptoRequests['driveUploadSend'],
         hooks: SessionHooks,
     ): Promise<UploadPartResult> {
-        const { objectId, index, url } = input;
+        const { objectId, index, url, headers = [] } = input;
+        // One it doesn't know may ask for what the store then does with the file.
+        if (headers.some(({ name }) => !PART_HEADERS.has(name)))
+            throw new CryptoError('HushOS answered with something this app can’t read.');
         const upload = uploads.get(objectId);
         if (!upload) throw new CryptoError('This upload is no longer prepared. Start it again.');
         const ciphertext = upload.encrypted.get(index);
@@ -2614,6 +2685,7 @@ export function createCryptoSession() {
             try {
                 request.open('PUT', url, true);
                 request.setRequestHeader('Content-Type', 'application/octet-stream');
+                for (const { name, value } of headers) request.setRequestHeader(name, value);
                 request.send(ciphertext);
                 moved();
             } catch (error) {
@@ -2789,6 +2861,7 @@ export function createCryptoSession() {
         upload.sent?.end();
         upload.thumbnail?.fill(0);
         upload.contentKey.fill(0);
+        upload.signed?.parts.end();
         uploads.delete(objectId);
         return true;
     }
@@ -5191,17 +5264,33 @@ export function createCryptoSession() {
                 if (!node) throw new CryptoError('Open the containing folder first.');
                 if (node.epoch !== message.input.keyEpoch) throw new CryptoError(ITEM_CHANGED);
                 if (!identityKey) throw new CryptoError('Open your identity first.');
+                const suite =
+                    message.input.contentSuite === SIGNED_CONTENT_SUITE &&
+                    identityKey.identityVersion === 3
+                        ? SIGNED_CONTENT_SUITE
+                        : CONTENT_SUITE;
                 forgetUpload(objectId, arrival);
                 // The key its `photo` value was sealed under, or a fresh one where it has none.
                 const contentKey = staged.get(objectId) ?? generateKey();
                 staged.delete(objectId);
-                const upload = await newUpload(contentKey, message.input);
-                const { thumbnailBytes } = upload;
-                const envelope = await sealVersion(
-                    { contentKey, plaintextSize, thumbnailBytes },
-                    node.key,
-                    { workspaceId, nodeId, versionId, objectId, suite: CONTENT_SUITE },
-                );
+                const upload = await newUpload(contentKey, message.input, suite);
+                const { thumbnailBytes, thumbnailHash, contentNonce } = upload;
+                const at = { workspaceId, nodeId, versionId, objectId };
+                const record = { suite, contentKey, plaintextSize, thumbnailBytes, thumbnailHash };
+                const envelope = await sealVersionRecord(record, node.key, at);
+                if (suite === SIGNED_CONTENT_SUITE) {
+                    // By the record as it opens, which is all that anybody else will have of the file.
+                    const opened = await openVersionRecord(envelope, node.key, { ...at, suite });
+                    const of = { suite, workspaceId, objectId, plaintextSize };
+                    const file = { ...opened, ...of, contentNonce };
+                    upload.signed = {
+                        parts: createSignedUpload(file),
+                        nodeId,
+                        versionId,
+                        envelope,
+                    };
+                    opened.contentKey.fill(0);
+                }
                 const hash = hashes.get(objectId);
                 if (hash && hash.size !== plaintextSize)
                     throw new CryptoError('The file changed since the upload started.');
@@ -5210,20 +5299,60 @@ export function createCryptoSession() {
                     upload.sent = await createSentHash(plaintextSize);
                 uploads.set(objectId, upload);
                 return {
-                    contentNonce: encode(upload.contentNonce),
+                    contentNonce: encode(contentNonce),
                     contentKeyEnvelope: encode(envelope),
-                    versionSignature: await signVersion(
-                        { workspaceId, nodeId, versionId, objectId, contentSuite: CONTENT_SUITE },
-                        envelope,
-                        null,
-                        message.input.signAs ?? 'ordinary',
-                    ),
+                    versionSignature: upload.signed
+                        ? null
+                        : await signVersion(
+                              { ...at, contentSuite: suite },
+                              envelope,
+                              null,
+                              message.input.signAs ?? 'ordinary',
+                          ),
                     keyId: encode(await historyKeyId(node.key)),
+                    contentSuite: suite,
                     chunkCount: upload.chunkCount,
-                    ciphertextSize: ciphertextSize(CONTENT_SUITE, plaintextSize, thumbnailBytes),
+                    ciphertextSize: ciphertextSize(suite, plaintextSize, thumbnailBytes),
                     thumbnail: upload.thumbnail?.slice() ?? null,
                     checks: checks ?? null,
                 };
+            }
+            case 'driveUploadSign': {
+                const { workspaceId, objectId, signAs } = message.input;
+                requireWritable(workspaceId);
+                const upload = uploads.get(objectId);
+                if (upload?.workspaceId !== workspaceId)
+                    throw new CryptoError('This upload is no longer prepared. Start it again.');
+                return { versionSignature: await signUpload(upload, objectId, signAs) };
+            }
+            case 'driveUploadLanded': {
+                const { workspaceId, nodeId, keyEpoch, version, plaintextSize } = message.input;
+                const node = nodeKey(workspaceId, nodeId);
+                if (node?.epoch !== keyEpoch || !identityKey?.mlDsa) return { well: null };
+                const { userId, keyVersion, signingPublicKey } = identityKey;
+                const { signer, signature, contentRoot, objectId, contentSuite } = version;
+                if (version.rekey) return { well: null };
+                if (!signer || !signature || !contentRoot) return { well: false };
+                const row = {
+                    statement: {
+                        workspaceId,
+                        nodeId,
+                        versionId: version.id,
+                        objectId,
+                        contentSuite,
+                    },
+                    envelope: version.contentKeyEnvelope,
+                    contentRoot,
+                    signer,
+                    signature,
+                    plaintextSize,
+                };
+                const well = await isOwnRow(row, node.key, {
+                    writer: { kind: 'account', userId, keyVersion },
+                    signingPublicKey: decode(signingPublicKey, 32),
+                    mlDsaPublicKey: identityMlDsaPublicKey(),
+                });
+                return { well };
             }
             case 'driveUploadHash': {
                 const { objectId, file, size, index, bytes } = message.input;
@@ -5333,21 +5462,27 @@ export function createCryptoSession() {
                 if (!node) throw new CryptoError('Open the destination folder first.');
                 if (node.epoch !== message.input.keyEpoch) throw new CryptoError(ITEM_CHANGED);
                 if (!identityKey) throw new CryptoError('Open your identity first.');
-                const envelope = await sealVersion(
-                    {
-                        contentKey: upload.contentKey,
-                        plaintextSize: upload.plaintextSize,
-                        thumbnailBytes: upload.thumbnailBytes,
-                    },
+                const { contentKey, plaintextSize, thumbnailBytes, signed } = upload;
+                const suite = signed ? SIGNED_CONTENT_SUITE : CONTENT_SUITE;
+                const at = { workspaceId, nodeId, versionId, objectId };
+                const record = {
+                    suite,
+                    contentKey,
+                    plaintextSize,
+                    thumbnailBytes,
+                    thumbnailHash: null,
+                };
+                const envelope = await sealVersionRecord(
+                    signed?.parts.record() ?? record,
                     node.key,
-                    { workspaceId, nodeId, versionId, objectId, suite: CONTENT_SUITE },
+                    at,
                 );
                 return {
                     contentKeyEnvelope: encode(envelope),
                     versionSignature: await signVersion(
-                        { workspaceId, nodeId, versionId, objectId, contentSuite: CONTENT_SUITE },
+                        { ...at, contentSuite: suite },
                         envelope,
-                        null,
+                        signed && (await signed.parts.root()),
                         message.input.signAs ?? 'ordinary',
                     ),
                     keyId: encode(await historyKeyId(node.key)),
@@ -5580,7 +5715,8 @@ export function createCryptoSession() {
                 // through driveUploadRewrap or driveCreateNodes, which ask the key's root.
                 const node = nodeKey(workspaceId, nodeId);
                 if (!node) throw new CryptoError('Open the containing folder first.');
-                if (message.input.contentSuite !== CONTENT_SUITE)
+                const suite = message.input.contentSuite;
+                if (suite !== CONTENT_SUITE && suite !== SIGNED_CONTENT_SUITE)
                     throw new CryptoError(
                         'This upload was started by an older version of HushOS. Start it again.',
                     );
@@ -5589,7 +5725,7 @@ export function createCryptoSession() {
                     id: versionId,
                     objectId,
                     contentKeyEnvelope: message.input.contentKeyEnvelope,
-                    contentSuite: CONTENT_SUITE,
+                    contentSuite: suite,
                     plaintextSize: null,
                 });
                 // The journal must agree with the envelope on the size and hold the very
@@ -5599,7 +5735,11 @@ export function createCryptoSession() {
                     : null;
                 if (
                     opened.plaintextSize !== plaintextSize ||
-                    (thumbnail?.byteLength ?? 0) !== trailerLength(opened.thumbnailBytes)
+                    (thumbnail?.byteLength ?? 0) !== trailerLength(opened.thumbnailBytes) ||
+                    // Readers hold it to the hash in the record, and none would show another.
+                    (thumbnail &&
+                        opened.thumbnailHash &&
+                        !sameBytes(await partHash(thumbnail), opened.thumbnailHash))
                 ) {
                     opened.contentKey.fill(0);
                     throw new CryptoError('This upload cannot be resumed on this device.');
@@ -5608,7 +5748,18 @@ export function createCryptoSession() {
                     message.input.contentNonce,
                     16,
                 ) as Uint8Array<ArrayBuffer>;
-                const length = contentLength(CONTENT_SUITE, plaintextSize, opened.thumbnailBytes);
+                const length = contentLength(suite, plaintextSize, opened.thumbnailBytes);
+                let signed: SignedFile | null = null;
+                if (suite === SIGNED_CONTENT_SUITE) {
+                    const of = { suite, workspaceId, objectId, plaintextSize };
+                    const file = { ...opened, ...of, contentNonce };
+                    signed = {
+                        parts: createSignedUpload(file, message.input.hashes),
+                        nodeId,
+                        versionId,
+                        envelope: decode(message.input.contentKeyEnvelope),
+                    };
+                }
                 uploads.set(objectId, {
                     workspaceId,
                     contentKey: opened.contentKey,
@@ -5622,14 +5773,11 @@ export function createCryptoSession() {
                     encrypted: new Map(),
                     // The chunks sent before aren't read again, so the file's hash is not known.
                     sent: null,
+                    signed,
                 });
                 return {
                     chunkCount: chunkCount(length),
-                    ciphertextSize: ciphertextSize(
-                        CONTENT_SUITE,
-                        plaintextSize,
-                        opened.thumbnailBytes,
-                    ),
+                    ciphertextSize: ciphertextSize(suite, plaintextSize, opened.thumbnailBytes),
                 };
             }
             case 'driveUploadDigest': {
@@ -5637,6 +5785,15 @@ export function createCryptoSession() {
                 if (!upload)
                     throw new CryptoError('This upload is no longer prepared. Start it again.');
                 const plaintext = await readChunk(upload, message.input.file, message.input.index);
+                if (upload.signed) {
+                    const { index } = message.input;
+                    const trailer = upload.thumbnail;
+                    const sealed = await upload.signed.parts
+                        .seal(index, plaintext, { trailer })
+                        .finally(() => plaintext.fill(0));
+                    if (sealed.same) sealed.part.fill(0);
+                    return { digest: sealed.hash };
+                }
                 const digest = await chunkDigest(plaintext, upload.contentKey);
                 plaintext.fill(0);
                 return { digest: encode(digest) };
@@ -5650,6 +5807,27 @@ export function createCryptoSession() {
                 // The file's own bytes, without the padding: what driveUploadHash read of it.
                 const own = plaintext.subarray(0, upload.plaintextSize - index * CHUNK_SIZE);
                 const padding = index > 0 && upload.plaintextSize <= index * CHUNK_SIZE;
+                const checked = async () =>
+                    padding ? null : chunkCheck(await chunkHash(own), upload.contentKey);
+                if (upload.signed) {
+                    const { md5 } = message.input;
+                    const trailer = upload.thumbnail;
+                    const [sealed, check] = await Promise.all([
+                        upload.signed.parts.seal(index, plaintext, { trailer, md5 }),
+                        checked(),
+                    ]).catch((error: unknown) => {
+                        plaintext.fill(0);
+                        throw error;
+                    });
+                    if (check !== null) upload.sent?.add(own, index, check);
+                    plaintext.fill(0);
+                    upload.encrypted.get(index)?.fill(0);
+                    upload.encrypted.delete(index);
+                    if (!sealed.same) return { digest: sealed.hash, bytes: 0, check };
+                    upload.encrypted.set(index, sealed.part);
+                    const { hash, part, same: _, ...sums } = sealed;
+                    return { digest: hash, bytes: part.byteLength, check, ...sums };
+                }
                 const [chunk, digest, check] = await Promise.all([
                     encryptChunk(plaintext, upload.contentKey, upload.contentNonce, {
                         workspaceId: upload.workspaceId,
@@ -5661,9 +5839,7 @@ export function createCryptoSession() {
                         thumbnailBytes: upload.thumbnailBytes,
                     }),
                     chunkDigest(plaintext, upload.contentKey),
-                    padding
-                        ? null
-                        : chunkHash(own).then((hash) => chunkCheck(hash, upload.contentKey)),
+                    checked(),
                 ]);
                 if (check !== null) upload.sent?.add(own, index, check);
                 plaintext.fill(0);
@@ -5686,8 +5862,10 @@ export function createCryptoSession() {
                 // Handled out of band (handle), never on the queue behind the PUT it stops.
                 return cancelUpload(message.input, arrival);
             case 'driveUploadForget':
-                hashes.delete(message.input.objectId);
-                forgetStaged(message.input.objectId);
+                if (!message.input.sealedOnly) {
+                    hashes.delete(message.input.objectId);
+                    forgetStaged(message.input.objectId);
+                }
                 return { forgotten: forgetUpload(message.input.objectId, arrival) };
             case 'driveDownloadOpen': {
                 const { reader, workspaceId, nodeId, version } = message.input;

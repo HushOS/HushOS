@@ -182,7 +182,7 @@ async function file(parent: NodeView, name: string) {
         objectId: object.id,
         objectIdSeed: object.seed,
         contentKeyEnvelope: prepared.contentKeyEnvelope,
-        versionSignature: prepared.versionSignature,
+        versionSignature: prepared.versionSignature!,
         contentNonce: prepared.contentNonce,
         contentSuite: 3,
         chunkCount: prepared.chunkCount,

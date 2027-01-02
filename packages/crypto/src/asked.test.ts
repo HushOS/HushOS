@@ -59,11 +59,13 @@ import {
 } from './drive/history';
 import { halfId, packRecordSignature, type RecordSignature } from './drive/record-signature';
 import { lineOn } from './drive/ring';
+import { createSignedUpload, isOwnRow } from './drive/signed-upload';
 import { leavesOpen, versionTwoIntegrity } from './drive/row-verdict';
 import {
     keptIntegrity,
     mixedIntegrity,
     recordIntegrity,
+    recordOfRow,
     recordStatement,
     wholeIntegrity,
     type TrustedWriter,
@@ -398,6 +400,27 @@ async function aSignedFile() {
 }
 
 const TABLE: Record<string, Record<string, Asked>> = {
+    'drive/signed-upload': {
+        isOwnRow: async () => {
+            const { envelope, root, nodeKey } = await aSignedFile();
+            const { current } = byMaker();
+            const statement = { ...fileAt, contentSuite: 4 };
+            const said = recordStatement(
+                recordOfRow('version', statement, decode(envelope), root),
+                { form: 'written', writer: current.writer },
+            );
+            const signature = await signStatement(await said, signers[1]!.signer.signingKey);
+            const row = {
+                statement,
+                envelope,
+                contentRoot: root,
+                signer: current.writer.userId,
+                signature: encode(packed(signature, current.writer)),
+                plaintextSize: 900,
+            };
+            await ask(isOwnRow, [row, nodeKey, current]);
+        },
+    },
     'drive/stored-content': {
         openVersionRecord: async () => {
             const { envelope, nodeKey } = await aSignedFile();
@@ -1349,6 +1372,16 @@ function answeringLater() {
         api.close();
     }
 }
+it('an upload seals the part and the thumbnail it was handed', async () => {
+    const { content } = await aSignedFile();
+    const its = { ...content, plaintextSize: 900, thumbnailBytes: 300 };
+    const part = random(contentLength(4, 900, 300));
+    await ask(
+        (plain: Uint8Array, trailer: Uint8Array) =>
+            createSignedUpload(its).seal(0, plain, { trailer }),
+        [part, random(316)],
+    );
+});
 it('is asked of every async function the package has', () => {
     const known: string[] = [];
     for (const [module, functions] of Object.entries(TABLE))

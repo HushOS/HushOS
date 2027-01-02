@@ -18,6 +18,8 @@ function webLocks() {
     let free = false;
     const queue = new Set<() => void>();
     vi.stubGlobal('navigator', {
+        platform: '',
+        userAgent: '',
         locks: {
             request: (
                 _name: string,

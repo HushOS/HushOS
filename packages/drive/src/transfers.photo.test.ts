@@ -549,12 +549,20 @@ describe('the record sent with a completion', () => {
     /* What the device keeps for later, and a save by the image editor of a photo whose record names a place. */
     function owing() {
         const kept: OwedPhoto[] = [];
+        const gone = (versionId: string) => {
+            const own = kept.findIndex((each) => each.versionId === versionId);
+            if (own >= 0) kept.splice(own, 1);
+        };
         const owedPhotos: OwedPhotos = {
             add(owed) {
-                const before = kept.findIndex((each) => each.nodeId === owed.nodeId);
-                kept.splice(before < 0 ? kept.length : before, 1, owed);
+                const own = kept.findIndex((each) => each.versionId === owed.versionId);
+                kept.splice(own < 0 ? kept.length : own, 1, owed);
             },
-            drop: (owed) => void kept.splice(kept.indexOf(owed), 1),
+            lasts(versionId, landsBy) {
+                for (const each of kept) if (each.versionId === versionId) each.landsBy = landsBy;
+            },
+            drop: gone,
+            paid: ({ versionId }) => gone(versionId),
             has: (nodeId) => kept.some((owed) => owed.nodeId === nodeId),
         };
         const takesOut = async (_node: DriveNode, said: { place: { state: string } }) =>
@@ -610,7 +618,8 @@ describe('the record sent with a completion', () => {
         const full = () => {
             throw new Error('Storage is full.');
         };
-        const owedPhotos = { add: full, drop: () => {}, has: () => false };
+        const none = () => {};
+        const owedPhotos = { add: full, lasts: none, drop: none, paid: none, has: () => false };
         const h = harness({ readPhoto, sealPhotoRecord, takesOut, owedPhotos });
         const id = save(h, 2);
         await settle(5_000);
@@ -646,6 +655,152 @@ describe('the record sent with a completion', () => {
             // Nothing landed, so nothing is owed; what did land is.
             expect(kept).toHaveLength(attached);
         }
+    });
+
+    test('in the signed format it is noted, or refused, before its last piece goes', async () => {
+        const { kept, owedPhotos, takesOut, save } = owing();
+        const noted: number[] = [];
+        const send = async (_: string, index: number) => {
+            noted.push(kept.length);
+            return { ok: true as const, etag: `etag-${index}`, bytes: CHUNK + 16 };
+        };
+        const { sealPhotoRecord } = sealer();
+        const of = { signsParts: true, send, readPhoto, takesOut, owedPhotos };
+        const lands = harness({ ...of, sealPhotoRecord });
+        const id = save(lands, 2);
+        await settle(5_000);
+        expect(lands.item(id).status).toBe('done');
+        expect(noted.at(-1)).toBe(1);
+
+        noted.length = kept.length = 0;
+        let asked = 0;
+        const refused = harness({
+            ...of,
+            sealPhotoRecord: (...its: Parameters<typeof sealPhotoRecord>) =>
+                asked++ ? unsure() : sealPhotoRecord(...its),
+        });
+        const other = save(refused, 2);
+        await settle(5_000);
+        expect(refused.item(other).status).toBe('failed');
+        expect(noted.length).toBeLessThan(2);
+        expect(kept).toEqual([]);
+    });
+
+    test('and by the try that sends that piece, where the one before was cut off', async () => {
+        const { kept, owedPhotos, takesOut } = owing();
+        const { sealPhotoRecord: seals } = sealer();
+        const stash = fakeStash();
+        stash.bytes.set('a', memory(1, 2 * CHUNK).parts[0]!);
+        let cutOff!: () => void;
+        const held = new Promise<void>((done) => (cutOff = done));
+        let sealed = 0;
+        let gone = false;
+        const atLast: number[] = [];
+        const h = harness({
+            signsParts: true,
+            readPhoto,
+            takesOut,
+            owedPhotos,
+            openNodes: async () => ({ parent: node('root', null), replaces: replaced() }),
+            stash,
+            // The first is still at its record when the first piece has to go again, whose bytes are gone by then.
+            sealPhotoRecord: async (...its) => {
+                if (!sealed++) await held;
+                return seals(...its);
+            },
+            encryptHold: async (index) => {
+                if (index !== 0 || !sealed || gone) return;
+                gone = true;
+                throw new Error('This file is no longer on this device.');
+            },
+            send: async (_, index) => {
+                if (index === 0 && !gone)
+                    return { ok: false, status: 503, retryable: true, message: 'Busy.' };
+                if (index === 1) atLast.push(kept.length);
+                return { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 };
+            },
+        });
+        const [id] = h.manager.enqueue([
+            {
+                file: memory(1, 2 * CHUNK),
+                parent: node('root', null),
+                replaces: replaced(),
+                origin: 'copy',
+                stash: 'a',
+            },
+        ]);
+        await settle(20_000);
+        expect(gone).toBe(true);
+        cutOff();
+        await settle(20_000);
+        expect(h.item(id!)).toMatchObject({ status: 'done', error: null });
+        expect(atLast).toEqual([1]);
+    });
+
+    test('the note says until when it may land, also once an address was renewed', async () => {
+        const { kept, owedPhotos, takesOut } = owing();
+        const { sealPhotoRecord } = sealer();
+        let hours = 24;
+        const ends: (string | null | undefined)[] = [];
+        const began = Date.now();
+        const endsAt = () => new Date(began + hours * 3600_000).toISOString();
+        const h = harness({
+            signsParts: true,
+            readPhoto,
+            takesOut,
+            owedPhotos,
+            sealPhotoRecord,
+            // No retry before it is paused.
+            random: () => 1,
+            endsAt,
+            completeAsked: () => void ends.push(kept[0]?.landsBy),
+            send: async (_, index) => {
+                if (index === 1 && hours === 24) {
+                    ends.push(kept[0]?.landsBy);
+                    return { ok: false, status: 503, retryable: true, message: 'Busy.' };
+                }
+                return { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 };
+            },
+        });
+        const parent = node('root', null);
+        const [id] = h.manager.enqueue([
+            { file: memory(1, 2 * CHUNK), parent, replaces: replaced() },
+        ]);
+        await settle(100);
+        void h.manager.pause(id!);
+        await settle(2 * 3600_000);
+        hours = 26;
+        void h.manager.resume(id!);
+        await settle(20_000);
+        expect(h.item(id!).status).toBe('done');
+        expect(ends).toEqual(
+            [24, 26].map((after) => new Date(began + after * 3600_000).toISOString()),
+        );
+    });
+
+    test('the note of an upload goes with it, where it begins anew or is cancelled', async () => {
+        const { kept, owedPhotos, takesOut } = owing();
+        const { sealPhotoRecord } = sealer();
+        const notes: string[][] = [];
+        const h = harness({
+            signsParts: true,
+            readPhoto,
+            takesOut,
+            owedPhotos,
+            sealPhotoRecord,
+            completeAsked: async () => {
+                notes.push(kept.map(({ versionId }) => versionId));
+                if (notes.length > 1) return new Promise(() => {});
+                throw new DriveApiError('No.', 'start-over', 409);
+            },
+        });
+        const parent = node('root', null);
+        const [id] = h.manager.enqueue([{ file: memory(1), parent, replaces: replaced() }]);
+        await settle(5_000);
+        expect(notes).toEqual(h.server.begins.map(({ versionId }) => [versionId]));
+        expect(notes).toHaveLength(2);
+        await h.manager.cancel(id!);
+        expect(kept).toEqual([]);
     });
 
     test('any other save lands without it, and is owed the value sealed for its own version', async () => {

@@ -1,13 +1,22 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { CONTENT_SUITE, SIGNED_CONTENT_SUITE } from '@hushos/crypto/drive';
 import { publicIdentityOf } from '@hushos/crypto/identity-v3';
 import { newId } from '@hushos/crypto/ids';
 import { UNKNOWN_PHOTO } from '@hushos/crypto/photo-details';
 import type { driveRepository } from '@hushos/db';
 import { openAddPage } from '@hushos/drive/add-links-client';
 import type { DriveApi } from '@hushos/drive/api';
-import { createDriveClient, type DriveNode, type Rpc } from '@hushos/drive/client';
+import {
+    createDriveClient,
+    versionEnvelopeOf,
+    type DriveNode,
+    type Rpc,
+} from '@hushos/drive/client';
+import { createMemoryJournal } from '@hushos/drive/journal';
 import { createMemoryMirror } from '@hushos/drive/mirror';
+import { createReach } from '@hushos/drive/reach';
+import { createTransferManager } from '@hushos/drive/transfers';
 import { createWorkspaceGrant } from '../../../../../packages/crypto/src/drive/workspace';
 import type * as dbHelpers from '../../../../../packages/db/test/helpers';
 import type * as webApi from '@/lib/drive/drive-api';
@@ -20,33 +29,59 @@ import { loadEdge, type Edge } from '@/test/auth-edge.server';
  * on another of their devices, which checks both halves.
  */
 const STORE = 'https://store.test/part';
+/* Whether it takes files whose every part is signed for, and from accounts that can no others. */
+const serves = vi.hoisted(() => ({ identity: false, files: true }));
+vi.mock('@hushos/env/identity-v3', () => ({ identityV3: serves }));
+vi.mock('../../../../../packages/drive/src/part-check-watch', () => ({
+    partCheck: () => ({ now: async () => 'sha256-checksum', known: () => 'sha256-checksum' }),
+}));
 vi.mock('../../../../../packages/drive/src/storage', async (original) => ({
     ...(await original<object>()),
     primaryStore: () => ({
         createMultipart: async () => `mp-${randomUUID()}`,
         abortMultipart: async () => {},
-        presignPart: async () => STORE,
+        presignPart: async (key: string, _upload: string, part: number) => `${at(key)}/${part}`,
         presignGet: async () => STORE,
-        completeMultipart: async () => ({ size: SIZE.now }),
+        listParts: async (key: string) => partsOf(key),
+        completeMultipart: async (key: string) => ({
+            size: partsOf(key).reduce((sum, { size }) => sum + size, 0) || SIZE.now,
+        }),
     }),
 }));
 /* The parts that were put there, by address. */
 const store = new Map<string, Uint8Array<ArrayBuffer>>();
+const at = (key: string) => `${STORE}/${key.split('/').at(-1)}`;
+const partsOf = (key: string) =>
+    [...store].flatMap(([address, { length: size }]) =>
+        address.startsWith(`${at(key)}/`)
+            ? [{ partNumber: Number(address.split('/').at(-1)), size, etag: 'one' }]
+            : [],
+    );
+/* What becomes of a part's bytes on their way there. */
+let onTheWay: (url: string, body: Uint8Array<ArrayBuffer>) => void;
 /* The request the worker sends a part with, as far as it uses it. */
 class PutPart {
     status = 0;
     upload = {} as XMLHttpRequestUpload;
     onload: (() => void) | null = null;
     #url = '';
+    #headers = new Headers();
     open(_method: string, url: string) {
         this.#url = url;
     }
-    setRequestHeader() {}
+    setRequestHeader(name: string, value: string) {
+        this.#headers.set(name, value);
+    }
     getResponseHeader = (name: string) => (name.toLowerCase() === 'etag' ? '"one"' : null);
     abort() {}
     send(body: Uint8Array<ArrayBuffer>) {
-        store.set(this.#url, body.slice());
-        this.status = 200;
+        const came = body.slice();
+        onTheWay(this.#url, came);
+        // As a store that checks them answers.
+        const due = this.#headers.get('x-amz-checksum-sha256');
+        const well = !due || createHash('sha256').update(came).digest('base64') === due;
+        if (well) store.set(this.#url, came);
+        this.status = well ? 200 : 400;
         queueMicrotask(() => this.onload?.());
     }
 }
@@ -72,6 +107,8 @@ beforeEach(async () => {
     await edge.resetDatabase();
     sent = [];
     store.clear();
+    onTheWay = () => {};
+    serves.files = true;
     vi.stubGlobal('XMLHttpRequest', PutPart);
     // Each request as the browser sends it, answered by the routes.
     vi.stubGlobal('fetch', async (url: string | URL, init: RequestInit = {}) => {
@@ -125,13 +162,16 @@ async function someone() {
     /* A tab of theirs with the drive open, whose requests are the ones sent from now on. */
     const tab = async () => {
         const { call } = await keys.device();
-        web.signWith({
-            asNow: (signatures) => call('driveSignatures', { signatures }),
-            ofKeyChange: async (signatures) =>
-                (await call('driveRotateHalves', { signatures })).halves,
-            keep: (signatures) => call('driveSignaturesKeep', { signatures }),
-            renew: () => call('identityOpen', { userId, ...keys.now, refresh: true }),
-        });
+        /* It is the one that sends. */
+        const signs = () =>
+            web.signWith({
+                asNow: (signatures) => call('driveSignatures', { signatures }),
+                ofKeyChange: async (signatures) =>
+                    (await call('driveRotateHalves', { signatures })).halves,
+                keep: (signatures) => call('driveSignaturesKeep', { signatures }),
+                renew: () => call('identityOpen', { userId, ...keys.now, refresh: true }),
+            });
+        signs();
         const client = createDriveClient(call as unknown as Rpc, web.driveApi, {
             signers: async () => [],
             openIdentity: async () => {},
@@ -139,7 +179,7 @@ async function someone() {
             mirror: createMemoryMirror(),
         } as never);
         const { root } = await client.open(userId);
-        return { call, client, root: (await client.openRows([root]))[0]! };
+        return { call, client, signs, root: (await client.openRows([root]))[0]! };
     };
     return { userId, workspaceId, upgrade, tab };
 }
@@ -165,8 +205,17 @@ const sizes = async (
         )
     ).rows.map((row: { size: number }) => row.size);
 
-/* An upload begun as the web's queue begins one (transfers.ts), of a new file or of a new version of one. */
-async function begin({ call }: Tab, folder: DriveNode, name: string, over?: DriveNode) {
+/*
+ * An upload begun as the web's queue begins one (transfers.ts), of a new file or of a new version of one, and its one
+ * part sent. In suite 4 where the account can, as the queue does, or `suite` 3.
+ */
+async function begin(
+    { call }: Tab,
+    folder: DriveNode,
+    name: string,
+    over?: DriveNode,
+    suite: number = SIGNED_CONTENT_SUITE,
+) {
     const ws = folder.workspaceId;
     const [node, version, object] = await Promise.all([
         over ? { id: over.id, seed: '' } : newId('node', ws),
@@ -203,20 +252,29 @@ async function begin({ call }: Tab, folder: DriveNode, name: string, over?: Driv
         objectId: object.id,
         keyEpoch,
         plaintextSize: 5,
+        contentSuite: suite,
     });
     SIZE.now = prepared.ciphertextSize;
-    const { upload } = await web.driveApi.beginUpload(ws, {
+    const signed = prepared.contentSuite === SIGNED_CONTENT_SUITE;
+    const its = { objectId: object.id, index: 0 };
+    const { digest } = await call('driveUploadEncrypt', { ...its, file: new Blob(['hello']) });
+    const { upload, parts } = await web.driveApi.beginUpload(ws, {
         node: input,
         versionId: version.id,
         versionIdSeed: version.seed,
         objectId: object.id,
         objectIdSeed: object.seed,
-        contentSuite: 3,
         ...prepared,
         ciphertextSize: String(prepared.ciphertextSize),
+        ...(signed && {
+            ...(await call('driveUploadSign', { workspaceId: ws, objectId: object.id })),
+            parts: [{ partNumber: 1, sha256: digest }],
+        }),
     } as never);
+    await call('driveUploadSend', { ...its, url: parts[0]!.url, headers: parts[0]!.headers });
     return {
         ws,
+        sent: signed ? undefined : PARTS,
         uploadId: upload.id,
         nodeId: node.id,
         versionId: version.id,
@@ -225,9 +283,10 @@ async function begin({ call }: Tab, folder: DriveNode, name: string, over?: Driv
     };
 }
 const PARTS = [{ partNumber: 1, etag: 'one' }];
-const land = async (tab: Tab, folder: DriveNode, name: string, over?: DriveNode) => {
-    const { ws, uploadId } = await begin(tab, folder, name, over);
-    const { node } = await web.driveApi.completeUpload(ws, uploadId, PARTS);
+const land = async (...of: Parameters<typeof begin>) => {
+    const [tab] = of;
+    const { ws, uploadId, sent } = await begin(...of);
+    const { node } = await web.driveApi.completeUpload(ws, uploadId, sent);
     return (await tab.client.openRows([node!]))[0]!;
 };
 
@@ -239,8 +298,10 @@ test('every write of an account on version 3 keys is taken, and reads as its own
     const [projects] = await client.createFolderPath(root, ['Projects', 'One', 'Two']);
     await client.rename(projects!, 'Work');
 
-    // A new file, whose name goes in once more with its last byte.
-    const first = await begin(tab, root, 'begun.txt');
+    // A new file of before its parts were signed for, whose name goes in once more with its last byte.
+    serves.files = false;
+    const first = await begin(tab, root, 'begun.txt', undefined, CONTENT_SUITE);
+    serves.files = true;
     const { metadataEnvelope, metadataSignature } = await call('driveSealMetadata', {
         workspaceId: first.ws,
         nodeId: first.nodeId,
@@ -249,7 +310,7 @@ test('every write of an account on version 3 keys is taken, and reads as its own
         metadataVersion: 2,
         metadata: { name: 'ended.txt', mime: null, size: 5, modified: null },
     });
-    const ended = await web.driveApi.completeUpload(first.ws, first.uploadId, PARTS, {
+    const ended = await web.driveApi.completeUpload(first.ws, first.uploadId, first.sent, {
         metadataVersion: 1,
         keyEpoch: first.keyEpoch,
         metadataEnvelope,
@@ -270,7 +331,9 @@ test('every write of an account on version 3 keys is taken, and reads as its own
     await edge.db.$client.query('update drive_nodes set key_epoch = key_epoch + 1 where id = $1', [
         root.id,
     ]);
-    await expect(web.driveApi.completeUpload(late.ws, late.uploadId, PARTS)).rejects.toMatchObject({
+    await expect(
+        web.driveApi.completeUpload(late.ws, late.uploadId, late.sent),
+    ).rejects.toMatchObject({
         status: 409,
     });
     await edge.db.$client.query('update drive_nodes set key_epoch = key_epoch - 1 where id = $1', [
@@ -311,6 +374,7 @@ test('every write of an account on version 3 keys is taken, and reads as its own
 });
 
 test('a key change of one’s own drive keeps what was written before the upgrade and after it', async () => {
+    serves.files = false;
     const who = await someone();
     const tab = await who.tab();
     await tab.client.createFolderPath(tab.root, ['Work']);
@@ -413,6 +477,177 @@ test('files taken in from a link go in one batch, each with both of its records'
     );
 });
 
+/* `bytes` put into the top folder by the queue as the app has it (transfers.ts), until it says it is done or failed. */
+function queue({ client, call }: Tab, journal = createMemoryJournal()) {
+    const over = new Map<string, (how: string | null) => void>();
+    const transfers = createTransferManager({
+        rpc: call as unknown as Rpc,
+        api: web.driveApi,
+        dispatch: web.writeGate.dispatch,
+        reach: createReach({ ask: async () => true }),
+        signsParts: async () => ({ md5: false }),
+        random: () => 0,
+        journal,
+        // As the app looks them up (lib/drive/transfers/transfers.ts).
+        openNodes: async (row) => {
+            const { folder, children } = await client.listFolder(row.parentId);
+            const begun = 'uploadId' in row ? row : null;
+            const replacesId = 'uploadId' in row ? null : row.replacesId;
+            if (begun?.node) await client.openNode({ ...begun, ...begun.node, id: begun.nodeId });
+            return { parent: folder, replaces: children.find(({ id }) => id === replacesId) };
+        },
+        onEvent: ({ type, item }) => {
+            if (type === 'done' || type === 'failed') over.get(item.id)?.(item.error);
+        },
+    });
+    const put = (parent: DriveNode, name: string, bytes: Uint8Array<ArrayBuffer>) => {
+        const file = new File([bytes], name, { lastModified: 1_000 });
+        const [id] = transfers.enqueue([{ parent, file }]);
+        return new Promise<string | null>((done) => over.set(id!, done));
+    };
+    /* Retry, for the one file there is. */
+    const again = () =>
+        new Promise<string | null>((done) => {
+            const { id } = transfers.getState().uploads[0]!;
+            over.set(id, done);
+            void transfers.retry(id);
+        });
+    /* Another file chosen for the one there is, after a reload. */
+    const choose = async (name: string, bytes: Uint8Array<ArrayBuffer>) => {
+        const { id } = transfers.getState().uploads[0]!;
+        const ended = new Promise<string | null>((done) => over.set(id, done));
+        await transfers.attachFile(id, new File([bytes], name, { lastModified: 2_000 }));
+        return ended;
+    };
+    return { put, again, choose, restore: transfers.restore };
+}
+describe('a file of three parts, each signed for', () => {
+    const MB = 1024 * 1024;
+    const bytes = new Uint8Array(20 * MB).map((_, at) => (at * 7) & 0xff);
+    /* The file as another device of theirs has it, once it checked all there is to check. */
+    async function read(who: Someone) {
+        const { client, root } = await who.tab();
+        const { children } = await client.listFolder(root.id);
+        expect(children).toHaveLength(1);
+        const [file] = children;
+        const version = file!.currentVersion!;
+        const sent = [...store].filter(([url]) => url.includes(version.objectId));
+        const parts = sent.sort(([a], [b]) => a.localeCompare(b)).map(([, part]) => part);
+        const { rows } = await edge.db.$client.query(
+            'select hashes, chunk_count as parts from drive_object_hashes join drive_objects on id = object_id',
+        );
+        const sha256 = (of: Uint8Array) => createHash('sha256').update(of).digest();
+        expect(rows).toEqual([{ parts: 3, hashes: Buffer.concat(parts.map(sha256)) }]);
+        return { version, checks: (await client.checkNow(children)).get(file!.id) };
+    }
+
+    test('lands whole where one arrived damaged, and the first answers to begin and for its addresses were lost', async () => {
+        const who = await someone();
+        await who.upgrade();
+        const tab = await who.tab();
+        const puts: string[] = [];
+        onTheWay = (url, body) => {
+            const part = url.split('/').at(-1)!;
+            if (part === '2' && !puts.includes(part)) body[1234]! ^= 1;
+            puts.push(part);
+        };
+        const { fetch } = globalThis;
+        const heard = new Set<string>();
+        vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+            const answer = await fetch(url, init);
+            if (!/uploads(\/[\da-f-]{36}\/parts)?$/.test(url) || heard.has(url)) return answer;
+            heard.add(url);
+            throw new TypeError('Failed to fetch');
+        });
+        expect(await queue(tab).put(tab.root, 'coast.bin', bytes)).toBeNull();
+        expect(puts.sort()).toEqual(['1', '2', '2', '3']);
+        expect(heard.size).toBe(2);
+        const { version, checks } = await read(who);
+        expect(version.contentSuite).toBe(4);
+        expect(checks).toEqual(OWN);
+    });
+
+    test('lands under the folder’s new key, which came once it was signed for, and is sent once', async () => {
+        const who = await someone();
+        await who.upgrade();
+        const tab = await who.tab();
+        const puts: string[] = [];
+        onTheWay = (url) => void puts.push(url);
+        const { fetch } = globalThis;
+        let changed = false;
+        vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+            if (url.endsWith('/complete') && !changed) {
+                changed = true;
+                const other = await who.tab();
+                await other.client.rotate(other.root);
+                tab.signs();
+            }
+            return fetch(url, init);
+        });
+        expect(await queue(tab).put(tab.root, 'coast.bin', bytes)).toBeNull();
+        expect(changed).toBe(true);
+        expect(puts).toHaveLength(3);
+        const { version, checks } = await read(who);
+        expect(version.contentSuite).toBe(4);
+        expect(checks).toMatchObject(OWN);
+    });
+});
+
+test('another file chosen for an upload that had finished unheard is what the file holds afterwards', async () => {
+    const who = await someone();
+    await who.upgrade();
+    const tab = await who.tab();
+    const { root } = tab;
+    const journal = createMemoryJournal();
+    const { fetch } = globalThis;
+    let landed!: () => void;
+    const first = new Promise<void>((done) => (landed = done));
+    let away = false;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+        // Only its end is lost, and nobody can say so for a while.
+        if (away) return Response.json({ code: 'unavailable', message: 'No.' }, { status: 500 });
+        const answer = await fetch(url, init);
+        if (!String(url).endsWith('/complete')) return answer;
+        landed();
+        return new Promise(() => {});
+    });
+    const text = (of: string) => new TextEncoder().encode(of);
+    void queue(tab, journal).put(root, 'plan.txt', text('the first plan'));
+    await first;
+    // The page is opened again.
+    const later = queue(tab, journal);
+    away = true;
+    await later.restore(root.workspaceId);
+    await new Promise((done) => setTimeout(done, 200));
+    vi.stubGlobal('fetch', fetch);
+    expect(await later.choose('plan.txt', text('the plan as it is now'))).toBeNull();
+
+    const { client, call } = await who.tab();
+    const { children } = await client.listFolder(root.id);
+    expect(children.map(({ name }) => name)).toEqual(['plan.txt']);
+    const { id: nodeId, workspaceId, currentVersion } = children[0]!;
+    expect(await client.versions(children[0]!)).toHaveLength(2);
+    const { contentNonce, objectId } = currentVersion!;
+    const [url, part] = [...store].find(([address]) => address.includes(objectId))!;
+    const reader = randomUUID();
+    await call('driveDownloadOpen', {
+        reader,
+        workspaceId,
+        nodeId,
+        version: versionEnvelopeOf(currentVersion!),
+        contentNonce,
+        hashes: createHash('sha256').update(part).digest('base64url'),
+    });
+    const read = await call('driveDownloadChunk', {
+        reader,
+        index: 0,
+        url,
+    });
+    expect(new TextDecoder().decode(read.ok ? read.plaintext : undefined)).toBe(
+        'the plan as it is now',
+    );
+});
+
 describe('a tab that signed before the account was upgraded elsewhere', () => {
     test('sends each request once more, and nobody sees it', async () => {
         const who = await someone();
@@ -431,6 +666,19 @@ describe('a tab that signed before the account was upgraded elsewhere', () => {
             New: OWN_FOLDER,
             'plans.txt': OWN,
         });
+    });
+
+    test('has an upload in the earlier form refused, and it goes in the newer one once it is tried again', async () => {
+        const who = await someone();
+        const tab = await who.tab();
+        await who.upgrade();
+        const uploads = queue(tab);
+        const bytes = new TextEncoder().encode('hello');
+        expect(await uploads.put(tab.root, 'plan.txt', bytes)).toBe('Update HushOS to upload.');
+        expect(await uploads.again()).toBeNull();
+        expect(await readBack(who)).toEqual({ 'plan.txt': OWN });
+        const { rows } = await edge.db.$client.query('select content_suite from drive_objects');
+        expect(rows).toEqual([{ content_suite: 4 }]);
     });
 
     test('has a version it restores refused as one of several, and sends that one again', async () => {
