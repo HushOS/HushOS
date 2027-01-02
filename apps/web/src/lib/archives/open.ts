@@ -57,7 +57,7 @@ export async function archiveReader(node: DriveNode, signal?: AbortSignal): Prom
         // padding after the file, once its last chunk was asked for, is still fetched to the end as
         // ciphertext only (the store never sees reading stop where the file ends). So a close while
         // the padding is fetched, offline included, never keeps the decrypted file waiting on it.
-        const reader = downloads.openReader(node, 1, { tool: true, uncapped: true });
+        const reader = downloads.openReader(node, 1, { tool: true, uncapped: true, asked: true });
         const stop = () => void reader.close();
         signal?.addEventListener('abort', stop, { once: true });
         try {
@@ -92,7 +92,7 @@ export async function archiveReader(node: DriveNode, signal?: AbortSignal): Prom
          */
         fork: (counting) => {
             if (counting) return toolReader(node, 2, counting);
-            const viewer = downloads.openReader(node);
+            const viewer = downloads.openReader(node, undefined, { asked: true });
             return {
                 size: viewer.size,
                 fresh: true,
@@ -112,6 +112,7 @@ function toolReader(
     const reader = downloads.openReader(node, cacheChunks, {
         tool: true,
         uncapped: true,
+        asked: true,
         onFetch: charge,
     });
     return {

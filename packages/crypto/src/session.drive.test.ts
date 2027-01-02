@@ -827,7 +827,12 @@ describe('the thumbnail trailer', () => {
             version: envelope,
             contentNonce: prepared.contentNonce,
         });
-        expect(download).toEqual({ chunkCount: 2, plaintextSize: size, thumbnailBytes: 1234 });
+        expect(download).toEqual({
+            chunkCount: 2,
+            plaintextSize: size,
+            thumbnailBytes: 1234,
+            listed: true,
+        });
         const versions = (await call('driveOpenVersions', {
             workspaceId: WS,
             nodeId: B,

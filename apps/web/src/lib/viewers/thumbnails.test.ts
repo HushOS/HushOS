@@ -7,18 +7,31 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
  * left to drop it.
  */
 
-const worker = vi.hoisted(() => ({ fetch: (): Promise<unknown> => Promise.resolve() }));
-vi.mock('@/lib/auth/auth-client', () => ({ authClient: { rpc: () => worker.fetch() } }));
+const worker = vi.hoisted(() => ({
+    fetch: (_input?: unknown): Promise<unknown> => Promise.resolve(),
+}));
+vi.mock('@/lib/auth/auth-client', () => ({
+    authClient: { rpc: (_operation: string, input: unknown) => worker.fetch(input) },
+}));
 vi.mock('@/lib/drive/drive-api', () => ({
     driveApi: {
         thumbnailUrls: async (_workspace: string, ids: string[]) => ({
-            urls: ids.map((versionId) => ({ versionId, url: `https://store.test/${versionId}` })),
+            urls: ids.map((versionId) =>
+                versionId.startsWith('cut')
+                    ? {
+                          versionId,
+                          pieces: [
+                              { url: `https://store.test/${versionId}`, from: '0', bytes: '9' },
+                          ],
+                      }
+                    : { versionId, url: `https://store.test/${versionId}` },
+            ),
         }),
     },
 }));
 // Only what a file's own preview is, for rendering one before an upload: it brings the whole Drive client.
 vi.mock('@/lib/viewers/previews', () => ({ previewKind: () => 'image' }));
-const { forgetThumbnails, requestThumbnail } = await import('./thumbnails');
+const { forgetThumbnails, requestThumbnail, thumbnailBytes } = await import('./thumbnails');
 
 const photo = (version: string, workspaceId = 'ws', contentKeyEnvelope = 'sealed') =>
     ({
@@ -163,4 +176,22 @@ test('a picture that was on its way at a lock is asked for afresh, and held once
     expect(pictures.size).toBe(2);
     forgetThumbnails();
     expect(pictures.size).toBe(0);
+});
+
+test('a file’s picture is read where the server says the file is, in pieces or not', async () => {
+    const asked: unknown[] = [];
+    worker.fetch = async (input) => {
+        asked.push(input);
+        return { plaintext: new Uint8Array([4]) };
+    };
+    const pieces = [{ url: 'https://store.test/cut-1', from: '0', bytes: '9' }];
+    requestThumbnail(photo('cut-1'));
+    await vi.waitFor(() => expect(pictures.size).toBe(1));
+    expect(await thumbnailBytes(photo('cut-1'))).toEqual(new Uint8Array([4]));
+    expect(await thumbnailBytes(photo('whole-1'))).toEqual(new Uint8Array([4]));
+    expect(asked).toEqual([
+        expect.objectContaining({ pieces }),
+        expect.objectContaining({ pieces }),
+        expect.objectContaining({ url: 'https://store.test/whole-1' }),
+    ]);
 });

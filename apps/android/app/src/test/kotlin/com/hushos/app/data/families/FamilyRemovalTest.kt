@@ -2,10 +2,14 @@ package com.hushos.app.data.families
 
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.drive.ADD_LINKS_KIND
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.trust.lookup
 import com.hushos.app.data.trust.theyMatch
 import com.hushos.app.data.vault.ownIdentities
+import com.hushos.core.AddLinksAt
+import com.hushos.core.AddLinksRow
+import com.hushos.core.AddLinksState
 import com.hushos.core.GroupRole
 import com.hushos.core.MemberStatus
 import com.hushos.core.MembersRole
@@ -246,6 +250,46 @@ class FamilyRemovalTest {
         assertEquals(2, rotation(second).getJSONArray("documents").getJSONObject(0).getInt("version"))
         assertEquals(first.getJSONObject("roster").toString(), second.getJSONObject("roster").toString())
         assertEquals(3, family.documents.getValue("tags").first)
+    }
+
+    /* The folder's list of its links for adding files goes with its new keys, also in a call built again. */
+    @Test
+    fun theFoldersLinksGoWithItsNewKeys() {
+        val phone = phone()
+        family.documents[ADD_LINKS_KIND] = 3 to linksSealed(3)
+        family.rotatingAnswers.add { _, _ -> refuse("epoch-stale") }
+        assertEquals(RemovalEnd.Removed, remove(phone))
+        assertEquals(2, bodies("remove").size)
+        assertEquals(4uL to AddLinksState.LATER, linksNow(phone))
+    }
+
+    /* A list a later app wrote: read as that, it can be told from the empty one a key change puts in another's place. */
+    private fun linksSealed(version: Int) = family.sealedDocument(ADD_LINKS_KIND, version, """{"format":2}""")
+
+    /* The list as the server has it now, read with the folder's newest key. */
+    private fun linksNow(phone: FamilyFixture.Phone): Pair<ULong, AddLinksState> {
+        view(phone)
+        val (version, envelope) = family.documents.getValue(ADD_LINKS_KIND)
+        return version.toULong() to phone.vault.areaLedger.addLinksRead(AddLinksAt(family.workspaceId, AddLinksRow(version.toULong(), 2uL, envelope), 0uL)).state
+    }
+
+    /*
+     * A list of links read for a key change counts as read, though the change didn't land and the app was closed since: only
+     * that one or a newer one is carried on. Nobody is told of the other, as the links come back by themselves.
+     */
+    @Test
+    fun anOlderListOfLinksIsNotCarriedOnAfterARelaunch() {
+        val first = phone()
+        family.documents[ADD_LINKS_KIND] = 3 to linksSealed(3)
+        repeat(3) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
+        assertTrue(remove(first) is RemovalEnd.Pending)
+        assertEquals(3uL, first.vault.linksSeen.read(family.member.id, family.workspaceId))
+        family.documents[ADD_LINKS_KIND] = 2 to linksSealed(2)
+        family.rotatingAnswers.add { _, _ -> refuse("epoch-stale") }
+        val next = phone(first.folder)
+        assertEquals(listOf(CallEnd.Landed), next.sync.resumeOutbox(summary).values.toList())
+        assertEquals(3uL to AddLinksState.HERE, linksNow(next))
+        assertTrue(next.sync.takeCleared(family.groupId).isEmpty())
     }
 
     /*
@@ -2571,6 +2615,36 @@ class FamilyRemovalTest {
     }
 
     /*
+     * A folder's deletion gets no answer, and is sent again after a relaunch; more files came in to it by then. Fails if it doesn't
+     * carry what was said as it was asked, each time, if the refused one is kept or said to have gone, or if the folder isn't there
+     * again, open, as the server has it.
+     */
+    @Test
+    fun aKeptDeletionCarriesWhatWasSaidAndRefusedLeavesTheFolder() {
+        val first = phone()
+        val told = listOf(com.hushos.core.WaitingTold("5f0c0b1e-0000-4000-8000-000000000001", 3u, "2026-12-30T10:11:12.123456Z"))
+        repeat(6) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
+        assertTrue(first.sync.deleteFolder(summary, family.workspaceId, told) is FolderEnd.Pending)
+        val before = bodies("delete").size
+        family.rotatingAnswers.clear()
+        family.rotatingAnswers.add { _, _ -> refuse("files-waiting", JSONObject().put("waiting", JSONArray().put(JSONObject().put("linkId", told[0].linkId).put("files", 5).put("until", "2026-12-30T10:11:12.123457Z")))) }
+        val next = phone(first.folder)
+        val words = ArrayList<String?>()
+        next.sync.resumeOutbox(summary, told = { route, end -> words += KeptEnd.of("", route, end)?.notice(summary.name) { null } })
+        assertEquals(listOf("A family folder wasn’t deleted: more files came in."), words)
+        assertEquals(before + 1, bodies("delete").size)
+        for (body in bodies("delete")) {
+            val sent = body.getJSONArray("waiting")
+            assertEquals(1, sent.length())
+            assertEquals(Triple(told[0].linkId, 3, told[0].until), sent.getJSONObject(0).let { Triple(it.getString("linkId"), it.getInt("files"), it.getString("until")) })
+        }
+        assertTrue(kept(next).isEmpty())
+        assertTrue(view(next).areas.single { it.workspaceId.equals(family.workspaceId, ignoreCase = true) }.openable)
+        // Deleted by hand then, with nothing kept in its way.
+        assertEquals(FolderEnd.Landed, next.sync.deleteFolder(summary, family.workspaceId, emptyList()))
+    }
+
+    /*
      * Codex #281 1: a removal kept unanswered, then the next open's due work (a folder owed new keys) while the server still
      * doesn't answer: the kept removal goes first and, still unanswered, nothing new is staged (DueDone.deferred). Answered, it
      * lands, and its rotation was what was due. Fails if a due roster overtakes a kept removal, leaving the person in.
@@ -2622,8 +2696,8 @@ class FamilyRemovalTest {
         val first = phone()
         family.documents["tags"] = 1 to com.hushos.core.base64urlEncode(ByteArray(80) { 7 })
         // The list of shares is seen first and settled before the folder is gathered; then every kind is read in order
-        // (family-shares, none here, then tags): the read after the tags fails.
-        family.documentsFailFrom = 5
+        // (add-links and family-shares, none here, then tags): the read after the tags fails.
+        family.documentsFailFrom = 6
         // No answer is pending, the removal kept for the next open as well as its entry.
         assertTrue(remove(first) is RemovalEnd.Pending)
         assertEquals(1, kept(first).size)
@@ -2632,8 +2706,8 @@ class FamilyRemovalTest {
         val reads = family.documentReads.get()
         val next = phone(first.folder)
         assertEquals(listOf(CallEnd.Landed), next.sync.resumeOutbox(summary).values.toList())
-        // The folder gathered again with every kind it carries, its list of shares settled first: the list (still none) and the tags.
-        assertEquals("read again before it was sent", reads + 3, family.documentReads.get())
+        // The folder gathered again with every kind it carries, its list of shares settled first: that list and the one of links (still none) and the tags.
+        assertEquals("read again before it was sent", reads + 4, family.documentReads.get())
         assertEquals(listOf(clearedWords("tags")), next.sync.takeCleared(family.groupId))
         assertFalse(view(next).members.any { it.userId.equals(graceId, ignoreCase = true) })
     }

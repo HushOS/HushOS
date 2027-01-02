@@ -90,6 +90,9 @@ export async function fromRowNow<T>(
             if (
                 !now ||
                 now.currentVersion?.id !== row.currentVersion?.id ||
+                // The same stored bytes too: what is being read was held to this root.
+                (now.currentVersion?.contentRoot ?? null) !==
+                    (row.currentVersion?.contentRoot ?? null) ||
                 envelopes(now) === envelopes(row)
             )
                 throw error;

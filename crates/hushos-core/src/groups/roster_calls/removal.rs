@@ -85,6 +85,11 @@ pub struct AreaRotation {
     pub documents: Vec<ServedDocument>,
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub family_shares: Option<FamilySharesRotation>,
+    /// The highest version of the folder's list of its links that this device kept
+    /// ([`AreaLedger::links_read_here`]), 0 before the first. Taken before the folder is read: a list another
+    /// call read meanwhile is newer than the one in `documents`, which is no older one for that.
+    #[cfg_attr(feature = "uniffi", uniffi(default = 0))]
+    pub links_seen: u64,
 }
 
 /// What carries a rotated root's shares and links (the worker's
@@ -329,7 +334,9 @@ pub(super) fn rotation_wire(
                 (_, None) => unreachable!("a list that did not open is unreadable"),
             }
         } else {
-            open_or_replace(document, from_key, workspace_id, &links_seen)?
+            open_or_replace(document, from_key, workspace_id, |read| {
+                links_seen(read.max(rotation.links_seen))
+            })?
         };
         if empty {
             replaced
@@ -776,7 +783,7 @@ impl AreaLedger {
     /// };
     /// let rotation = AreaRotation {
     ///     workspace_id: "f0f0f0f0-0000-4000-8000-00000000000f".into(), target_epoch: 2, root, change_seq: 1, documents: vec![],
-    ///     family_shares: None,
+    ///     family_shares: None, links_seen: 0,
     /// };
     /// let refused = ledger
     ///     .area_rotation_body(me, identity, "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), 5, rotation, 1, HashMap::new())

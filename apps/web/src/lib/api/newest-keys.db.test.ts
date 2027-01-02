@@ -143,6 +143,13 @@ async function changeMasterKey(
         ...put(update),
     });
 }
+/* Signed in again after a change of its master key. */
+async function signedInAfterChange(email: string) {
+    expect((await changeMasterKey(await signIn(email))).status).toBe(200);
+    return signIn(email);
+}
+const putSettingsKey = ({ cookie }: Device, body: object) =>
+    edge.call('PUT', '/settings-key', body, { cookie });
 async function replaceKeys(device: Device, identity: AnyIdentityEnvelope) {
     const { userId } = device;
     return send(
@@ -241,6 +248,56 @@ describe.each([
         const after = await opened(await signIn(sam.email));
         expect(after).toMatchObject({ version: 2, earlier: 1 });
         expect(after.identity.keyVersion).toBe(sam.old.keyVersion + 1);
+    });
+
+    /* Once its master key was changed: the account key is at version 2, as the worker that signed in again says. */
+    test.each([
+        ['version 2', onVersion2],
+        ['version 3', onVersion3],
+    ])('new keys of %s name the account key they are sealed under', async (_, account) => {
+        const { email } = await account();
+        const device = await signedInAfterChange(email);
+        const { identity } = await opened(device);
+        const { userId } = device;
+        const made = await device.own('identitySucceed', { userId, identity });
+        expect(made.accountKeyVersion).toBe(2);
+        for (const accountKeyVersion of [1, 3])
+            expect(
+                await send(device, '/identity/succession', { ...made, accountKeyVersion }),
+            ).toMatchObject({ status: 409, body: { message: CHANGED } });
+        expect(await identityOf(device)).toEqual(identity);
+        expect((await send(device, '/identity/succession', made)).status).toBe(200);
+        expect((await opened(device)).identity).toEqual(made.identity);
+    });
+
+    test('a request that names no account key is taken as before', async () => {
+        const sam = await onVersion2();
+        await opened(sam);
+        const { userId, old: identity } = sam;
+        const { accountKeyVersion: _, ...made } = await sam.own('identitySucceed', {
+            userId,
+            identity,
+        });
+        expect((await send(sam, '/identity/succession', made)).status).toBe(200);
+        const { settingsKey } = await sam.own('settingsKeyCreate', { userId });
+        expect((await putSettingsKey(sam, settingsKey)).status).toBe(200);
+    });
+
+    test('a settings key names the account key it is wrapped under', async () => {
+        const { email } = await onVersion2();
+        const device = await signedInAfterChange(email);
+        const { userId } = device;
+        const made = await device.own('settingsKeyCreate', { userId });
+        expect(made.accountKeyVersion).toBe(2);
+        for (const accountKeyVersion of [1, 3])
+            expect(
+                await putSettingsKey(device, { ...made.settingsKey, accountKeyVersion }),
+            ).toMatchObject({ status: 409, body: { message: CHANGED } });
+        const { settingsKey, accountKeyVersion } = made;
+        expect((await putSettingsKey(device, { ...settingsKey, accountKeyVersion })).status).toBe(
+            200,
+        );
+        expect((await read(device, '/settings')).settingsKey).toEqual(settingsKey);
     });
 
     test('version 3 keys sent as a replacement for version 2 ones are still told to update', async () => {

@@ -772,7 +772,7 @@ export function TextEditor({
                 return;
             }
             try {
-                reader = openReader(file, true);
+                reader = openReader(file, true, true);
                 // One byte past the limit is enough to know it's too large.
                 const { bytes } = await readAll(
                     reader,
