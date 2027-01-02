@@ -14,8 +14,8 @@ struct PhotosView: View {
     @State private var among: (photos: PhotoPages, at: Int)?
     /* The photo tapped last: one tapped before it opens nothing any more. */
     @State private var tapped: String?
-    /* Those this page is opening: each once, however often it is tapped. */
-    @State private var opening: Set<String> = []
+    /* Those this page is opening, and which file each is once that is read: each once, however often it is tapped. */
+    @State private var opening: [String: NodeRef?] = [:]
     @State private var showingPhotos = false
     @State private var showingImporter = false
 
@@ -91,13 +91,19 @@ struct PhotosView: View {
     private func open(_ at: Int, _ now: PhotosNow) {
         guard viewing == nil, let photo = now.timeline.photos(first: UInt32(at), count: 1).first else { return }
         tapped = photo.id
-        guard opening.insert(photo.id).inserted else { return }
+        // Tapped again while it comes: its answer is the last one's again.
+        if let coming = opening[photo.id] {
+            if let coming { store.tapped.again(coming) }
+            return
+        }
+        opening.updateValue(nil, forKey: photo.id)
         Task {
-            defer { opening.remove(photo.id) }
+            defer { opening.removeValue(forKey: photo.id) }
             guard let session = store.beginSession(),
                   let row = try? await store.inSession(session, { await $0.photo(photo.id, version: photo.versionId) }) else { return }
             switch row {
             case .there(var item):
+                opening[photo.id] = item.ref
                 // Another page fetches it, or keeps it on this phone: it opens once it is here, as it stands by then.
                 while store.opening[item.ref] != nil {
                     try? await Task.sleep(for: .milliseconds(100))
@@ -108,8 +114,7 @@ struct PhotosView: View {
                 }
                 guard tapped == photo.id, store.current(session) else { return }
                 // An older copy opened offline is shown the newest here, long after this ended.
-                await Opener.open(item, store: store) { shown in
-                    guard tapped == photo.id, viewing == nil else { return }
+                await Opener.open(item, store: store, wanted: { tapped == photo.id && viewing == nil }) { shown in
                     among = (PhotoPages(now), at)
                     viewing = shown
                 }?.value

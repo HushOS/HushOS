@@ -131,7 +131,8 @@ object Resumable {
             // Whatever came after the last whole chunk may be cut short: drop it and fetch that chunk again.
             if (kept < count) disk { file.setLength(kept.toLong() * chunkBytes); file.seek(file.length()) }
             for (index in kept until count) {
-                val chunk = run(online, sleep, onExpired) { fetch(index) }
+                // Asked after each wait as before a write: one that may write no more doesn't go on trying either.
+                val chunk = run(online, { sleep(it); disk {} }, onExpired) { fetch(index) }
                 disk { file.write(chunk) }
                 progress(fraction(index + 1uL, count, chunkBytes, fileSize))
             }

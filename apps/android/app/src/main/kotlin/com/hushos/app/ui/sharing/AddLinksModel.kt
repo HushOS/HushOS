@@ -245,8 +245,17 @@ class AddLinksModel(private val model: DriveViewModel) {
     /*
      * The one way out of HushOS for a file: `go` hands these to another app once the person said yes to those that ask. They are
      * the files as they go, so a row fetched as something else than was tapped, or a kept copy, is asked about as what it is.
+     * `go` says whether another app was started: only then is a copy given away. It holds them from this call on, not from when the
+     * launch runs: whoever asked lets go right after. Nothing goes that the app lock took meanwhile, or while it is up.
      */
-    fun handOver(files: List<Leaving>, way: RunAsk.Way, go: () -> Unit) { model.viewModelScope.launch { if (mayLeave(files, way)) go() } }
+    fun handOver(files: List<Pair<android.net.Uri, Leaving>>, way: RunAsk.Way, go: () -> Boolean) {
+        val copies = files.mapNotNull { model.useCopy(it.first) }
+        model.viewModelScope.launch {
+            if (!mayLeave(files.map { it.second }, way) || com.hushos.app.data.account.AppLock.isLocked(model.getApplication())) return@launch
+            if (!copies.all { it.stands }) return@launch model.notify("Couldn’t open “${files[0].second.name}”. Try again.")
+            if (go()) for (copy in copies) copy.given()
+        }.invokeOnCompletion { for (copy in copies) copy.close() }
+    }
 
     /* Once for a name and version of a file; false: nothing goes on. By itself only ahead of a fetch, to save it: `handOver` asks as they go. */
     suspend fun mayLeave(files: List<Leaving>, way: RunAsk.Way): Boolean {
