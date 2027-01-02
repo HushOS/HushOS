@@ -51,8 +51,7 @@ export function VersionTimeSetting({ workspaceId }: { workspaceId: string }) {
     const words = keptWords(time);
     if (!time || (!words && !mayChoose)) return null;
 
-    const asked = versionTimeQueryOptions(workspaceId);
-    const { queryKey } = asked;
+    const { queryKey } = versionTimeQueryOptions(workspaceId);
     function sayFailed(error: unknown) {
         cue('error');
         toast.add({
@@ -90,15 +89,21 @@ export function VersionTimeSetting({ workspaceId }: { workspaceId: string }) {
         setPicked(keep);
         let time: VersionTimeView;
         try {
-            // Asked from here on, and offline it fails now rather than going on later.
-            await queryClient.cancelQueries({ queryKey });
-            time = await queryClient.fetchQuery({ ...asked, staleTime: 0, networkMode: 'always' });
+            // A read for this pick alone: the cache may answer with what it had, or go on later.
+            time = await driveApi.versionTime(workspaceId);
         } catch (error) {
             setPicked(null);
-            if (stands()) sayFailed(error);
-            return;
+            if (!stands()) return;
+            sayFailed(error);
+            return void queryClient.invalidateQueries({ queryKey });
         }
-        if (!stands() || !time.mayChoose || keep === time.chosen) return setPicked(null);
+        if (!stands()) return setPicked(null);
+        // The page reads it by itself, so that no answer to a pick takes the place of a later one.
+        const read = queryClient.invalidateQueries({ queryKey });
+        if (!time.mayChoose || keep === time.chosen) {
+            await read;
+            return setPicked(null);
+        }
         const shown = time.chosen;
         if (!losesVersions(time, keep)) return save(keep, shown);
         const late = new Promise<null>((done) => setTimeout(done, COUNTED_BY_MS, null));
