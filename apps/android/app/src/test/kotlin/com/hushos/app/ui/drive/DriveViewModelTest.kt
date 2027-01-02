@@ -3515,6 +3515,44 @@ class DriveViewModelTest {
     }
 
     /*
+     * Moves within a folder Grace shared, by Move to, back by Undo, and by Cut and Paste, while this phone holds own items by the same ids.
+     * Fails if one of them is asked of this person's own drive.
+     */
+    @Test
+    fun aMoveInASharedFolderTakesNothingOfTheOwnDrive() {
+        server.pinGrace()
+        val shared = server.folder(server.graceRoot, "Shared")
+        val (from, into) = listOf("From", "Into").map { server.folder(shared, it) }
+        val photo = server.file(from, "Photo.jpg", "photo".toByteArray())
+        server.shareWithMe(shared)
+        val asked = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
+        val before = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "POST" && segments.lastOrNull() == "parent") asked.add(body.getString("workspaceId") to body.getString("parentId"))
+            before?.invoke(method, segments, query, body)
+        }
+        model.refreshShares()
+        eventually("the share is mounted") { model.state.value.shares?.isNotEmpty() == true }
+        for (folder in listOf(shared, from, into)) { model.refresh(folder); eventually("listed") { model.state.value.folders[folder] != null } }
+        val nodes = model.currentVault!!.nodes
+        val hers = listOf(photo, from, into).map { nodes.row(server.graceWorkspace, it)!! }
+        fun moves(what: String, to: String, go: () -> Unit) {
+            for (row in hers) nodes.put(row.copy(node = row.node.copy(workspaceId = server.workspace)), nodes.key(row)!!)
+            assertEquals("$what: an id alone finds the own one", server.workspace, model.item(photo)!!.node.workspaceId)
+            asked.clear()
+            go()
+            eventually("$what: asked") { asked.isNotEmpty() }
+            settle()
+            assertEquals(what, listOf(server.graceWorkspace to to), asked.toList())
+            assertEquals(what, to, server.node(photo).parentId)
+        }
+        moves("Move to", into) { model.moveAll(listOf(hers[0]), into, "Into") }
+        eventually("it can be undone") { model.state.value.notice?.undo != null }
+        moves("Undo", from) { model.state.value.notice!!.undo!!() }
+        moves("Paste", into) { model.cut(listOf(nodes.row(server.graceWorkspace, photo)!!)); model.paste(into) }
+    }
+
+    /*
      * Somebody else's drive is full, for a copy within it and for one from this person's own files. Fails if the person is sent to make
      * room in their own, if emptying their Trash sends it, or if Retry doesn't, or sends it twice.
      */

@@ -4984,8 +4984,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun isShareTop(item: Opened): Boolean = state.value.shares.orEmpty().any {
         it.root?.id == item.id && it.root?.node?.workspaceId.equals(item.node.workspaceId, ignoreCase = true)
     }
+    /* Within the item's own drive, whose rows alone are taken, whatever another drive has by the same ids. */
     fun move(item: Opened, folder: String) = viewModelScope.launch {
-        if (write(item.node.parentId, refused = "Couldn’t move it. Try again.") { it.move(item.id, folder) }) refresh(folder)
+        if (write(item.node.parentId, refused = "Couldn’t move it. Try again.") { movedWithin(it, item, folder) }) refresh(folder)
+    }
+
+    private fun movedWithin(vault: Vault, item: Opened, folder: String) {
+        val drive = item.node.workspaceId
+        vault.findAgain(item, folder, drive)
+        vault.move(item.id, folder, drive)
     }
     fun copy(items: List<Opened>) = _state.update { it.copy(clipboard = items to false) }
     fun cut(items: List<Opened>) = _state.update { it.copy(clipboard = items to true) }
@@ -6477,8 +6484,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val back = ArrayList<Pair<Opened, String>>()
         var failed = 0
         for (item in moving) {
-            if (item.node.workspaceId == targetWorkspace) {
-                if (write(item.node.parentId, refused = "Couldn’t move it. Try again.") { it.move(item.id, folder) }) item.node.parentId?.let { back.add(item to it) } else failed++
+            if (item.node.workspaceId.equals(targetWorkspace, ignoreCase = true)) {
+                if (write(item.node.parentId, refused = "Couldn’t move it. Try again.") { movedWithin(it, item, folder) }) item.node.parentId?.let { back.add(item to it) } else failed++
                 continue
             }
             if (io({}) { it.mayMove(item.id, folder, item.node.workspaceId) } == false) { notify(com.hushos.app.data.vault.SHARE_MOVE_REFUSED); failed++; continue }
@@ -6489,7 +6496,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (moved == 0) return@launch
         val text = if (moving.size == 1) "Moved “${moving[0].name}” to “$folderName”" else "Moved $moved items to “$folderName”"
         // Only a move inside one drive can be taken back exactly; a copy across drives has a new identity.
-        if (back.size == moved) notify(text) { viewModelScope.launch { for ((item, parent) in back) write(folder, refused = "Couldn’t move it back. Try again.") { it.move(item.id, parent) }; refresh(folder) } }
+        if (back.size == moved) notify(text) { viewModelScope.launch { for ((item, parent) in back) write(folder, refused = "Couldn’t move it back. Try again.") { movedWithin(it, item, parent) }; refresh(folder) } }
         else notify(text)
     }
 
