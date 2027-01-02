@@ -26,7 +26,7 @@ export type FolderPlace =
 
 export type FolderCapabilities = {
     versions: boolean;
-    /* Copy within the same place; only Move crosses between My files and a family folder. */
+    /* Copy within the same place. Out of a family folder a copy is offered only by a move that is refused. */
     copy: boolean;
     /* Rename, move, colour, delete. */
     change: boolean;

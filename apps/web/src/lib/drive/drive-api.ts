@@ -480,6 +480,8 @@ const serverApi: DriveApi = {
         unwrapDrive(api().workspaces({ id: workspaceId }).kept.get({ query })),
     checkCopies: (workspaceId, input) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).copies.check.post(input)),
+    checkMoveOut: (workspaceId, nodeIds) =>
+        unwrapDrive(api().workspaces({ id: workspaceId })['move-out'].check.post({ nodeIds })),
     confirmKept: (workspaceId, items) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).kept.confirm.post({ items })),
     replaced: (workspaceId, ask) => {

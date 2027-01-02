@@ -106,6 +106,7 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     changes: ['w', 0],
     kept: ['w', {}],
     checkCopies: ['w', { items: [] }],
+    checkMoveOut: ['w', []],
     confirmKept: ['w', []],
     replaced: ['w', { items: ['n'] }],
     confirmReplaced: ['w', []],
@@ -144,6 +145,7 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
 /* Reads sent by POST for the length of their lists: they store nothing. */
 const READS_BY_POST = new Set<keyof DriveApi>([
     'checkCopies',
+    'checkMoveOut',
     'downloadUrls',
     'lookAt',
     'replaced',
