@@ -936,7 +936,7 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
 - `account_key_version` is the account key's (as for `open_family_area`).
     - Each rotation's self-grant names it.
     - Never the identity's key version. A master-key rotation or a succession moves the two apart, and the server refuses it (`self-grant-key-version`).
-- `StagedCall.replaced` names documents carried on empty.
+- `StagedCall.replaced` names documents carried on empty, and `links_read` the folders' lists of links that opened, each at its version: the app keeps those whatever comes of the call. What the app kept goes in as `AreaRotation.links_seen`.
 - `waiting` (`WaitingTold`: link, files, until) is what the person was told waits in the folder, sent through links. The web adds it in `stageChange`.
     - It is outside what is signed. The kept entry holds it, so a resend says the same.
     - `until` stays the server's text.
@@ -961,7 +961,7 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
 - Document text (`document_plaintext`):
     - Only the padding spaces are trimmed.
     - It is judged by `serde::de::IgnoredAny`, iteratively. That takes what JSON.parse takes and a `serde_json::Value` refuses: lone surrogate escapes, numbers past an f64, any depth.
-    - A `tags` document JSON.parse refuses goes on empty. Any other kind is refused.
+    - A `tags` or `add-links` document that doesn't open or JSON.parse refuses goes on empty, and so does an `add-links` older than the version read here or kept by the app. Any other kind is refused.
 - The self-grant is sealed under the account root at the account key version passed in.
 - The entry keeps `rotationKeys` (each folder's area and root key) for a rebuild.
 

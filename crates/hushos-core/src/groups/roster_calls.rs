@@ -194,6 +194,9 @@ pub struct StagedCall {
     /// What each rotated folder's root did with its shares and links (docs/family-sharing-design.md 3).
     #[cfg_attr(feature = "uniffi", uniffi(default = []))]
     pub carries: Vec<FamilyCarryReport>,
+    /// The folders' lists of their links that were opened for this.
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    pub links_read: Vec<LinksRead>,
 }
 
 /// What a roster call builder answers: the signed call, or what this device
@@ -1323,6 +1326,7 @@ impl AreaLedger {
         }
         // Core 5b: each new key to every member active on the staged roster, and the rotations.
         let mut replaced = vec![];
+        let mut links_read = vec![];
         let mut carries = vec![];
         if !fresh.is_empty() {
             let account = self.served_account().ok_or_else(|| input(NO_ACCOUNT))?;
@@ -1409,6 +1413,7 @@ impl AreaLedger {
                     self_grant,
                     &keys.signing_seed,
                     &mut replaced,
+                    &mut links_read,
                     |read| self.links_seen(workspace_id, read),
                     RootCarry {
                         chain: &staged,
@@ -1536,7 +1541,9 @@ impl AreaLedger {
         }
         let plaintext = Zeroizing::new(entry.to_string().into_bytes());
         let entry = seal_bytes(&store_key, &user_id, &chain.group_id, OUTBOX, &plaintext)?;
-        Ok(RosterCall::Staged { call: StagedCall { outbox_id, route, body, entry, replaced, carries } })
+        Ok(RosterCall::Staged {
+            call: StagedCall { outbox_id, route, body, entry, replaced, carries, links_read },
+        })
     }
 }
 

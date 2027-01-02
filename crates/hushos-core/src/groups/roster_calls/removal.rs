@@ -85,6 +85,20 @@ pub struct AreaRotation {
     pub documents: Vec<ServedDocument>,
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub family_shares: Option<FamilySharesRotation>,
+    /// The highest version of the folder's list of its links that this device kept (`AddLinksAt::seen`), 0
+    /// before the first. Taken before the folder is read: a list another call read meanwhile is newer than
+    /// the one in `documents`, which is no older one for that.
+    #[cfg_attr(feature = "uniffi", uniffi(default = 0))]
+    pub links_seen: u64,
+}
+
+/// A folder's list of its links that opened in a key change, at this version: for this device to keep,
+/// whatever comes of the change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct LinksRead {
+    pub workspace_id: String,
+    pub version: u64,
 }
 
 /// What carries a rotated root's shares and links (the worker's
@@ -240,6 +254,7 @@ pub(super) fn rotation_wire(
     self_grant: Value,
     signing_seed: &[u8],
     replaced: &mut Vec<ReplacedDocument>,
+    links_read: &mut Vec<LinksRead>,
     links_seen: impl Fn(u64) -> u64,
     carry: RootCarry,
 ) -> CoreResult<Value> {
@@ -329,11 +344,16 @@ pub(super) fn rotation_wire(
                 (_, None) => unreachable!("a list that did not open is unreadable"),
             }
         } else {
-            open_or_replace(document, from_key, workspace_id, &links_seen)?
+            open_or_replace(document, from_key, workspace_id, |read| {
+                links_seen(read.max(rotation.links_seen))
+            })?
         };
         if empty {
             replaced
                 .push(ReplacedDocument { workspace_id: workspace_id.into(), kind: document.kind.clone() });
+        } else if document.kind == ADD_LINKS_DOCUMENT {
+            // What opened, and nothing the server only said.
+            links_read.push(LinksRead { workspace_id: workspace_id.into(), version: document.version });
         }
         let ctx = DocumentContext {
             workspace_id: workspace_id.into(),
@@ -776,7 +796,7 @@ impl AreaLedger {
     /// };
     /// let rotation = AreaRotation {
     ///     workspace_id: "f0f0f0f0-0000-4000-8000-00000000000f".into(), target_epoch: 2, root, change_seq: 1, documents: vec![],
-    ///     family_shares: None,
+    ///     family_shares: None, links_seen: 0,
     /// };
     /// let refused = ledger
     ///     .area_rotation_body(me, identity, "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), 5, rotation, 1, HashMap::new())
@@ -1032,6 +1052,7 @@ impl AreaLedger {
             }
         }
         let mut replaced = vec![];
+        let mut links_read = vec![];
         let mut carries = vec![];
         for rotation in &rotations {
             let workspace_id = rotation.workspace_id.as_str();
@@ -1066,6 +1087,7 @@ impl AreaLedger {
                 self_grant,
                 &keys.signing_seed,
                 &mut replaced,
+                &mut links_read,
                 |read| self.links_seen(workspace_id, read),
                 RootCarry {
                     chain: &staged,
@@ -1084,6 +1106,6 @@ impl AreaLedger {
         };
         let plaintext = Zeroizing::new(value.to_string().into_bytes());
         let entry = seal_bytes(&store_key, &user_id, &chain.group_id, OUTBOX, &plaintext)?;
-        Ok(StagedCall { outbox_id, route, body, entry, replaced, carries })
+        Ok(StagedCall { outbox_id, route, body, entry, replaced, carries, links_read })
     }
 }
