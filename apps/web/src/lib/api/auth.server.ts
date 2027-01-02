@@ -793,6 +793,7 @@ export const authApi = new Elysia()
             body: t.Object({
                 identity: identityV3Schema,
                 signature: bytesSchema(SIZES.identity[3].upgrade),
+                accountKeyVersion: accountKeyVersionSchema,
             }),
             response: { 200: identityResponse },
         },

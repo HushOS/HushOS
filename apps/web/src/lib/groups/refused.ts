@@ -1,3 +1,4 @@
+import { LATER_KIND } from '@hushos/crypto/protocol';
 import { saysNothing } from '@/lib/platform/no-answer';
 import { isNotMember } from './api';
 
@@ -16,6 +17,10 @@ export class FamilyRefusedError extends Error {
         super(cause instanceof Error ? cause.message : String(cause), { cause });
     }
 }
+
+/* Refused because this page is older than what signed it: only an update opens the family again. */
+export const needsUpdate = (error: unknown) =>
+    error instanceof FamilyRefusedError && error.message === LATER_KIND;
 
 /* A refusal, a guard of another history included. */
 export const isFamilyRefused = (error: unknown) =>

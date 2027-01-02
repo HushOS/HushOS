@@ -184,7 +184,7 @@ extension Vault {
     func catchUpBeforeWriting(again: Bool = false) async throws {
         _ = try await loadWorkspace()
         // Only the server's answer: a copy kept here (out of reach) may hold a grant the server has replaced.
-        guard workspace != nil else { throw CatchingUp() }
+        guard workspace != nil else { throw notCaughtUp() }
         var read = !again
         if again || rowsAheadOfServer, mirror != nil, let workspaceId = workspace?.workspaceId,
            let (report, error, feed) = try await withdrawingIfEnded(of: workspaceId, { try await runFeed(workspaceId, mark: catalogueMarks.makeSignpostID()) }) {
@@ -210,7 +210,13 @@ extension Vault {
             }
         }
         // Out of reach, or the pull broke off: nothing was sent, and the write may be tried again (`Resumable.retryable`).
-        if rowsAheadOfServer || !read { throw CatchingUp() }
+        if rowsAheadOfServer || !read { throw notCaughtUp() }
+    }
+
+    /* What refuses a write that waits for the server's word: what it had to go by may also be gone with the session, and is then said as that. */
+    func notCaughtUp() -> any Error {
+        do { try refuseEndedSession() } catch { return error }
+        return CatchingUp()
     }
 
     /* A folder of the own drive on screen: the feed opens it, the folders above it and what it holds before the rest. */
@@ -312,6 +318,9 @@ extension Vault {
      * adopted, a sign-out), and the read is given up as cancelled, whatever is also recorded of its session: said as a 401 it
      * would end whatever session is stored now (the one being adopted), which nothing refused. Out only by a recorded
      * verdict, it is the session's end. The first refusal withdraws what was drawn.
+     *
+     * Also for a catch that turns any error into a refusal with words (the guards', the marks', `CatchingUp`): first, so the
+     * end is said as the end, for which no screen shows a word.
      */
     func refuseEndedSession() throws {
         try standing()

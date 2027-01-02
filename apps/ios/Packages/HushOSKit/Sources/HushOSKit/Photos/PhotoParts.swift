@@ -10,18 +10,19 @@ enum PhotoParts {
     static let bytes: UInt64 = 8 << 20
 
     /*
-     * `parts`: none past the end of its `size` bytes. `each` gets less than a part where the library has less of it by now; with
-     * more of it, the photo is another (SourceChanged). What `each` throws is thrown on.
+     * `parts`: in their order, none past the end of its `size` bytes. `each` gets less than a part where the library has less of it
+     * by now; with more of it, the photo is another (SourceChanged). What `each` throws is thrown on. `asking`: before each part is
+     * read, and each piece the library hands over (`BackupMay`), and not only before one is sealed: what comes before it may take a
+     * while.
      */
-    static func read(_ photo: PhotoRef, of library: any PhotoLibrary, _ parts: Range<Int>, size: UInt64, _ each: @escaping @Sendable (Int, Data) throws -> Void) async throws {
+    static func read(_ photo: PhotoRef, of library: any PhotoLibrary, _ parts: some Collection<Int>, size: UInt64, asking: @escaping @Sendable () throws -> Void, _ each: @escaping @Sendable (Int, Data) throws -> Void) async throws {
         if parts.isEmpty { return }
         if let file = try await library.file(of: photo), let handle = try? FileHandle(forReadingFrom: file.url) {
             defer { try? handle.close() }
             try withExtendedLifetime(file) {
                 for part in parts {
                     try Task.checkCancellation()
-                    // Before it is read, not only before it is sealed: the one before may have taken a while.
-                    try BackupTurn.current?.mayWork()
+                    try asking()
                     // In its own pool: FileHandle hands back autoreleased data, which would pile up to the whole wave.
                     try autoreleasepool {
                         let from = UInt64(part) * bytes, count = min(bytes, size - from)
@@ -35,8 +36,11 @@ enum PhotoParts {
             }
             return
         }
-        let cut = Cut(parts, size, each)
-        do { try await library.read(photo) { try cut.take($0) } } catch { if cut.ended == nil { throw error } }
+        let cut = Cut(Array(parts), size, each)
+        do { try await library.read(photo) {
+            try asking()
+            try cut.take($0)
+        } } catch { if cut.ended == nil { throw error } }
         switch cut.ended {
         case nil: try cut.end()
         case is Cut.Through: return
@@ -49,18 +53,19 @@ enum PhotoParts {
         /* Every part was handed over: what comes after them isn't read. */
         struct Through: Error {}
         private let lock = NSLock()
-        private let parts: Range<Int>
+        private let parts: [Int]
         private let size: UInt64
         private let each: @Sendable (Int, Data) throws -> Void
         private var at: UInt64 = 0
-        private var next: Int
+        /* How many were handed over. */
+        private var next = 0
         private var part = Data()
         /* What it stopped the library with. */
         private var over: (any Error)?
         var ended: (any Error)? { lock.withLock { over } }
 
-        init(_ parts: Range<Int>, _ size: UInt64, _ each: @escaping @Sendable (Int, Data) throws -> Void) {
-            (self.parts, self.size, self.each, next) = (parts, size, each, parts.lowerBound)
+        init(_ parts: [Int], _ size: UInt64, _ each: @escaping @Sendable (Int, Data) throws -> Void) {
+            (self.parts, self.size, self.each) = (parts, size, each)
         }
 
         func take(_ piece: Data) throws {
@@ -78,7 +83,7 @@ enum PhotoParts {
             var left = piece[...]
             while !left.isEmpty {
                 if at == size { throw SourceChanged() }
-                let from = UInt64(next) * bytes, to = min(from + bytes, size)
+                let from = UInt64(parts[next]) * bytes, to = min(from + bytes, size)
                 let some = left.prefix(Int(min((at < from ? from : to) - at, UInt64(left.count))))
                 if at >= from { part.append(some) }
                 at += UInt64(some.count)
@@ -86,15 +91,15 @@ enum PhotoParts {
                 // The last one waits for the library's end.
                 if at < to || to == size { continue }
                 try hand()
-                if next == parts.upperBound { throw Through() }
+                if next == parts.count { throw Through() }
             }
         }
 
         /* The library has no more: of the last part, or of one that is shorter by now. */
-        func end() throws { try lock.withLock { if next < parts.upperBound { try hand() } } }
+        func end() throws { try lock.withLock { if next < parts.count { try hand() } } }
 
         private func hand() throws {
-            try each(next, part)
+            try each(parts[next], part)
             (next, part) = (next + 1, Data())
         }
     }

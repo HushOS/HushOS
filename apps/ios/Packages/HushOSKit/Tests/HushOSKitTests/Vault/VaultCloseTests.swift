@@ -112,6 +112,7 @@ extension OnFakeDrive {
             ("the trash", { _ = try await vault.trash() }), ("a sync", { _ = try await vault.sync() }),
             ("a version", { _ = try await vault.openVersion(f) }), ("a rename", { _ = try await vault.rename(f.ref, to: "later.txt") }),
             ("a new folder", { _ = try await vault.createFolder(in: b.id, name: "later") }),
+            ("the key to sign with", { _ = try await vault.signingIdentity() }), ("the marks' key", { _ = try await vault.marksKey(kept: nil, create: true) }),
         ]
         for (what, ask) in asks { await #expect(throws: SessionOver.self, "\(what)") { try await ask() } }
         #expect(asked.count == 0, "nothing is sent under it")

@@ -959,7 +959,7 @@ export async function upgradeIdentity(
  */
 export async function upgradeIdentityToV3(
     sessionToken: string | null,
-    input: { identity: IdentityEnvelopeV3; signature: string },
+    input: { identity: IdentityEnvelopeV3; signature: string; accountKeyVersion: number },
 ) {
     const { user, token } = await requireSession(sessionToken, 'Sign in to upgrade your keys.');
     const decoded = await decodeIdentity(input.identity, input.identity.keyVersion, user.id, {
@@ -971,6 +971,7 @@ export async function upgradeIdentityToV3(
         sessionTokenHash: hash(token),
         identity: decoded as authRepository.IdentityV3,
         signature: decodeField(input.signature, SIZES.identity[3].upgrade),
+        accountKeyVersion: input.accountKeyVersion,
     });
     switch (result.status) {
         case 'ok':
@@ -2184,6 +2185,8 @@ async function decodeIdentity(
                 ? 'Update HushOS to save changes.'
                 : 'Unsupported identity version.',
             input.version === 1 ? 409 : 400,
+            // What a new account with version 3 keys goes by, to begin with version 2 ones.
+            input.version === 3 && !identityV3.identity ? { code: 'identity-version' } : undefined,
         );
     const common = {
         version: input.version,

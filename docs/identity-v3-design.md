@@ -81,6 +81,8 @@ seed(name, length) = HKDF-SHA-256(
 - **What the new keys rest on:** all four old seeds. They stay secret as long as one of the four was never learned. X25519 alone wouldn't do, since a quantum computer gets its private key from the public one. From a broken Ed25519, ML-KEM-768 or ML-DSA-65 it gets a key that works, but not the seed, which key generation hashes first.
 - **It is not a cure for a stolen identity.** Whoever copied the four old seeds can make the new ones too. Somebody who fears that uses "Replace your keys", which goes on using fresh random ones. The old seeds stay in the account's history as after any replacement, so there is no new place to steal them from.
 - **Every account has all four.** The database refuses a version 2 identity without them, and every app opens each seed and compares it with its public key. **An account still on version 1** has no ML-DSA key, and the oldest have no ML-KEM key either. It goes to version 2 first, as today, but from this release the missing seeds are made from the ones it has, in the same way with `hushos/identity/missing-seeds` in place of `hushos/identity/upgrade-seeds` and the names `"ml-kem-768"` and `"ml-dsa-65"`, and no longer at random. Otherwise two devices would again end up with different keys. Nobody has such an account as Verified, since pins from that time don't count.
+- **An app does it by itself,** once an unlock, as it opens its identity and where the server says it takes such keys. Later in a session it only opens what another device stored, so that keys don't change in the middle of work. Whatever the server answers, or if its answer is lost, the app reads its identity again and opens what is stored. If nothing was, it goes on with the keys it has, which do all it needs.
+- **The server takes it only under the account key there is.** The request names the version of the account key the new seeds are sealed under, and any other is refused.
 - **Nothing stored on a device changes.** Every app opens the seeds from the account's own record, and recovery and a master key change wrap the same bytes again.
 
 The key version isn't in there. It is the one input the seeds don't fix, and two accounts never share seeds.
@@ -138,7 +140,7 @@ What a pin gains by it is three fields, which every app since 1.12 keeps when it
 
 Contacts may be so full that a followed upgrade can't be saved. Then it is used and not saved, and the link is checked again each time. Saving is tried again once the settings have changed.
 
-And one that needs care: **the words themselves change**, since they stand for all the keys. Two people comparing in the middle of it must first both follow, or the words differ and look like an attack. The compare screen follows the link before it shows words, on both ends, and says "Maya's app has to finish updating" when only one side has.
+And one that needs care: **the words themselves change**, since they stand for all the keys. Two people comparing in the middle of it must first both follow, or the words differ and look like an attack. The compare screen follows the link before it shows words, on both ends. Where somebody says they don't match, it looks the other person up once more, and if their words are others by now it shows those to compare again.
 
 The prototype made random keys. The real build adds two devices that upgrade at once, and a new device shown the old identity: same keys, one link.
 

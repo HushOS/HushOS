@@ -192,6 +192,8 @@ public actor Vault {
     var backupPause: @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     /* Each family folder route 25 named this session, lowercased, to its family. */
     var familyAreaGroup: [String: String] = [:]
+    /* The turns to edit each family folder's list of shares (Vault.editList), by workspace id. */
+    var familyListTurns: [String: Turns] = [:]
     /*
      * Folders an accepted member list named, held for the write barrier only (holdAsFamilyWorkspaces):
      * never how a node opens or writes, which only folders proven a family's decide (familyWorkspaces).
@@ -1092,12 +1094,14 @@ public actor Vault {
         try IdentityMarks.check(try await marks.read(userId: session.userId, keys: marksKeys()), keyVersion: keys.keyVersion, identityVersion: keys.identityVersion)
         // Kept before the identity is: one whose mark could not be kept is not taken. A settings mark an
         // earlier version kept under this identity's key becomes the account's in the same write.
-        let kept = try await marks.raise(
-            userId: session.userId,
-            to: RollbackMarks(settings: 0, settingsDocument: false, identity: keys.keyVersion, identityVersion: UInt64(keys.identityVersion)),
-            encryptionPublicKeys: [keys.encryptionPublicKey],
-            keys: marksKeys()
-        )
+        let kept = try await keepingMarks {
+            try await $0.raise(
+                userId: session.userId,
+                to: RollbackMarks(settings: 0, settingsDocument: false, identity: keys.keyVersion, identityVersion: UInt64(keys.identityVersion)),
+                encryptionPublicKeys: [keys.encryptionPublicKey],
+                keys: marksKeys()
+            )
+        }
         // And against what the write found, for a mark raised between that read and this write.
         try IdentityMarks.check(kept, keyVersion: keys.keyVersion, identityVersion: keys.identityVersion)
         // Replaced while this opened: the caller opens again rather than cache what this read.

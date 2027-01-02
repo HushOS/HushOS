@@ -174,7 +174,7 @@ extension OnFakeDrive {
         defer { reader.close() }
         let sealing = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            try await vault.sealPart(content, of: (1, 8 << 20), index: 0, from: reader, thumbnail: nil, into: part)
+            try await vault.sealPart(content, of: (1, 8 << 20), index: 0, from: reader, thumbnail: nil, into: part, asking: {})
         }
         await #expect(throws: CancellationError.self) { try await sealing.value }
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["a.raw"])

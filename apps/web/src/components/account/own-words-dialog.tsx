@@ -4,7 +4,9 @@ import { FingerprintWords } from '@/components/shared/fingerprint-words';
 import { Spinner } from '@/components/shared/motion';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useAuthView } from '@/lib/auth/auth-view';
-import { ownFingerprintQueryOptions } from '@/lib/trust/contacts';
+import { ownFingerprintQueryOptions, renewIdentity } from '@/lib/trust/contacts';
+
+const LOOK_EVERY_MS = 5_000;
 
 /*
  * What others compare when they check it's this person: their twelve words,
@@ -29,12 +31,30 @@ export function OwnWordsDialog({
     useEffect(() => {
         if (open && !unlocked) onOpenChange(false);
     }, [open, unlocked, onOpenChange]);
+    // Another device may replace the keys while the words are read out: opening the new ones has the
+    // words read again. Without an answer they stay, as the words of the keys that are open.
+    useQuery({
+        queryKey: ['contacts', 'own-renewed', userId],
+        queryFn: () => renewIdentity(userId),
+        enabled: open && unlocked,
+        // The first look is the one below.
+        initialData: false,
+        staleTime: Infinity,
+        refetchInterval: LOOK_EVERY_MS,
+        retry: false,
+        // None waits for a connection, to go out once the dialog is closed.
+        networkMode: 'always',
+    });
     const own = useQuery({
         ...ownFingerprintQueryOptions(userId),
         enabled: open && unlocked,
         // Stale at once, so every opening reads them again: the dialog stays mounted between
         // openings, and a mount-time refetch alone would answer from the first reading.
         staleTime: 0,
+        // Offline it fails and says so, where a read that waits would leave the last opening's words.
+        networkMode: 'always',
+        // Words that are there stay: the look above tells whether they still hold.
+        refetchOnReconnect: (query) => query.state.status === 'error',
     });
     return (
         <Dialog open={open && unlocked} onOpenChange={onOpenChange}>

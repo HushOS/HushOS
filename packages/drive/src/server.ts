@@ -111,6 +111,8 @@ import {
     PERSONAL_DOCUMENT_KINDS,
     MAX_COPIES_CHECK,
     COPIES_CHECKS_PER_MINUTE,
+    MAX_MOVE_OUT_CHECK,
+    MOVE_OUT_CHECKS_PER_MINUTE,
     MAX_WRITER_RECORDS,
     WRITERS_PER_MINUTE,
     FORMER_WRITERS_PER_MINUTE,
@@ -815,6 +817,18 @@ const moveBusy = () =>
         'This file is still uploading, so it wasn’t moved. Try again soon.',
         409,
         { move: 'busy' },
+    );
+/*
+ * The mover may not delete the file for good (packages/db/src/deletes.ts), which is what a move does to it.
+ * `stale` with a word in `data.move`, as `busy` has: released apps then show this sentence, don't try again and
+ * keep the folder it is in. They take no copy out of a family folder, but one made in it is theirs to move.
+ */
+const moveNotTheirs = () =>
+    new DriveError(
+        'stale',
+        'Only a family manager can move this out. Copy it, then move the copy.',
+        409,
+        { move: 'manager' },
     );
 export const stale = (data?: unknown) =>
     new DriveError('stale', 'This item changed. Refresh and try again.', 409, data);
@@ -2489,7 +2503,8 @@ async function checkFor(before: UploadRow | undefined, found: () => Promise<Part
     if (check) return check;
     throw new DriveError('unavailable', 'This didn’t go through. Try again in a moment.', 503);
 }
-const updateToUpload = () => new DriveError('unsupported', 'Update HushOS to upload.', 409);
+const updateToUpload = (data?: unknown) =>
+    new DriveError('unsupported', 'Update HushOS to upload.', 409, data);
 
 /* What one begin asks of the repository, once everything that needs no database has been checked. */
 function uploadToBegin(workspaceId: string, input: UploadBeginInput, check?: PartCheck) {
@@ -2733,12 +2748,16 @@ async function reserveUpload(input: driveRepository.UploadBegin) {
                 throw movePolicy();
             case 'move-stale':
                 throw moveStale();
+            case 'move-not-theirs':
+                throw moveNotTheirs();
             case 'moving':
                 throw new DriveError('conflict', 'This file is already being moved.', 409);
             case 'expired':
                 throw uploadExpired();
             case 'unsupported':
-                throw updateToUpload();
+                // The form before version 3 keys, from an account that has them: an app that was open before
+                // it got them reads the identity again, as for `upgraded`.
+                throw updateToUpload({ identity: 'upgraded' });
             default:
                 throw partsRefused(result);
         }
@@ -3130,6 +3149,8 @@ async function settleUpload(
             );
         case 'move-stale':
             throw moveStale();
+        case 'move-not-theirs':
+            throw moveNotTheirs();
         case 'move-busy':
             throw moveBusy();
         case 'frozen':
@@ -3272,6 +3293,8 @@ async function attachOne(
             throw stale();
         case 'move-stale':
             throw moveStale();
+        case 'move-not-theirs':
+            throw moveNotTheirs();
         case 'move-busy':
             throw moveBusy();
         case 'bad-signature':
@@ -5499,6 +5522,24 @@ export async function checkCopies(
     // As requireMember says it.
     if (!results) throw noWorkspace();
     return { results };
+}
+
+/*
+ * Which of these files the person asking may not move out of this drive (driveRepository.staysOnMove),
+ * asked before any is read. A hint: begin and completion ask for themselves.
+ */
+export async function checkMoveOut(userId: string, workspaceId: string, nodeIds: string[]) {
+    if (nodeIds.length < 1 || nodeIds.length > MAX_MOVE_OUT_CHECK)
+        throw new DriveError(
+            'invalid',
+            `Send between 1 and ${MAX_MOVE_OUT_CHECK} files at a time.`,
+        );
+    const key = hashToken(`drive:move-out-check:user:${userId}`);
+    if (!(await authRepository.consumeRateLimit(key, MOVE_OUT_CHECKS_PER_MINUTE, 60_000)))
+        throw new DriveError('conflict', 'Too many requests. Please try again shortly.', 429);
+    const stays = await driveRepository.staysOnMove({ workspaceId, userId, nodeIds });
+    if (!stays) throw noWorkspace();
+    return { stays };
 }
 
 /* The owner's device checked these items and nothing is lost: what was kept for them goes. */

@@ -292,6 +292,8 @@ public enum TemporaryCopies {
     static func dropCached(in temporary: URL = AppGroup.temporary) {
         let stopped = forgetLock.withLock { cachedFolders.map { ReadableCopy.drop(temporary.appendingPathComponent($0, isDirectory: true)) } }
         for stop in stopped { stop() }
+        let under = (try? FileManager.default.contentsOfDirectory(atPath: temporary.path)) ?? []
+        for name in under where name.hasPrefix("copy-") { try? FileManager.default.removeItem(at: temporary.appendingPathComponent(name, isDirectory: true)) }
     }
 
     public static func sweep(in temporary: URL = AppGroup.temporary, launched: Bool = false, now: Date = Date()) {
@@ -588,9 +590,11 @@ public final class CopyEpoch: @unchecked Sendable {
     /* Read and moved only under TemporaryCopies.forgetLock. */
     var value: UInt64 = 0
     /* Moved with it, but not by the app lock, which signs nobody out. */
-    var signIn: UInt64 = 0 { didSet { endsLeft = [:] } }
+    var signIn: UInt64 = 0 { didSet { (endsLeft, listsEnded) = ([:], [:]) } }
     /* The families' ends that aren't finished and whose note the phone wouldn't write, by that note's file, for as long as the session lasts (`FamilyRecords.noteEnd`). Under the same lock. */
     var endsLeft: [String: FamilyRecords.EndLeft] = [:]
+    /* The folders of families that ended, with their family, until it is accepted again: nothing is owed their lists (`FamilySharesPending.end`). Under the same lock. */
+    var listsEnded: [String: String] = [:]
     /* The families that ended, for the screens: over a lock, which ends no session. */
     let familyEnds = FamilyEnds()
     /* The session this epoch serves now, as an extension last admitted it (`TemporaryCopies.follow`); under the same lock. */

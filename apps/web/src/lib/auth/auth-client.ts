@@ -10,6 +10,7 @@ import { afterSignOut } from '@/lib/auth/sign-in-gate';
 import { describeBrowser } from '@/lib/account/device-name';
 import { pastGuard } from '@/lib/trust/guard-turn';
 import { passkeys } from '@/lib/auth/passkeys';
+import { largerKeys } from '@/lib/trust/larger-keys';
 
 /*
  * Workers that check signatures beside the one that holds the keys (docs/fast-open-design.md,
@@ -37,6 +38,7 @@ const client = afterSignOut(
             // import keeps sign-out.ts out of this module.
             onRemoved: () => import('@/lib/auth/sign-out').then(({ clearDevice }) => clearDevice()),
             passkeys,
+            largerKeys,
         },
     ),
 );

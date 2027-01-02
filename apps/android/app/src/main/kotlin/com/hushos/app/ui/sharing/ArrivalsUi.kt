@@ -62,7 +62,6 @@ import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.Mark
 import com.hushos.app.ui.drive.SheetRow
-import com.hushos.app.ui.drive.capabilitiesOf
 import com.hushos.app.ui.drive.formatBytes
 import com.hushos.app.ui.drive.needsLoad
 import com.hushos.app.ui.drive.placeOf
@@ -231,35 +230,6 @@ private fun PlacePicker(model: DriveViewModel, state: DriveState, title: String,
             HorizontalDivider(color = alpine.divider)
             Button(enabled = !here && listed != null && takes, onClick = { pick(at) }, modifier = Modifier.fillMaxWidth().padding(AlpineSpace.S6).height(56.dp)) { Text(if (here) "Already here" else "Add here") }
         }
-    }
-}
-
-// What a deletion takes with it.
-
-/* What a deletion would take of what came through links: null until known. Asked once, and again on `again`. */
-class AskedLoss internal constructor() {
-    var loss by mutableStateOf<WaitingLoss?>(null); internal set
-    internal var tries by mutableStateOf(0)
-    /* The deletion may be pressed: what it takes is known. */
-    val known: Boolean get() = loss is WaitingLoss.Known
-    fun again() { loss = null; tries++ }
-}
-
-@Composable
-fun rememberLoss(asked: Any?, read: suspend () -> WaitingLoss): AskedLoss {
-    val held = remember(asked) { AskedLoss() }
-    LaunchedEffect(held, held.tries) { held.loss = read() }
-    return held
-}
-
-/* In a question that stays open: said once known, with another try. */
-@Composable
-fun LossLine(asked: AskedLoss, through: String, modifier: Modifier = Modifier) {
-    val loss = asked.loss ?: return
-    val words = loss.words(through) ?: return
-    Column(modifier) {
-        Text(words, color = if (loss == WaitingLoss.Failed) Alpine.colors.danger else androidx.compose.ui.graphics.Color.Unspecified)
-        if (loss == WaitingLoss.Failed) TextButton(onClick = asked::again) { Text("Try again") }
     }
 }
 

@@ -242,15 +242,13 @@ extension Vault {
         let workspaceId = item.node.workspaceId
         try await requireFamilySharing(workspaceId)
         // All that can fail comes before the link is made: after it, only the list is left, and that is said as unlisted.
-        let (link, record, url, grantee) = try await writing { () async throws -> (LinkView, SignedShareRecord, URL, String) in
+        let (link, url, toList) = try await writing { () async throws -> (LinkView, URL, FamilyToList) in
             guard try await familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
             let made = try mint(.link, in: workspaceId)
             let record = try areaLedger.familyShareRecord(workspaceId: workspaceId, nodeId: item.id, grantee: .link(linkId: made.id), role: .viewer, granter: try await listedKeys(workspaceId))
             let nodeKey = try await writableKey(of: item)
             let ctx = LinkContext(workspaceId: workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, linkId: made.id)
             let created = try linkCreate(ctx: ctx, nodeKey: nodeKey, password: password)
-            var body = Self.linkBody(ctx, seed: made.seed, created: created, expiresAt: expiresAt)
-            body["record"] = Self.wire(record)
             let grantee = try linkGrantee(linkId: made.id)
             guard let url = URL(string: try linkUrl(origin: session.origin, token: created.token, secret: created.secret)) else {
                 throw DriveAPIError.server(500, "Bad link URL")
@@ -259,15 +257,18 @@ extension Vault {
             // The last moment a stop can still mean nothing was granted, as in My files.
             try Task.checkCancellation()
             let kept = DriveAPI.Dispatch()
-            let link: LinkView
             do {
-                link = try await sendLink(of: item, versionId: expectedVersionId, body: body, kept: kept)
+                let (link, toList) = try await grantInFamily(record, in: workspaceId, nodeId: item.id, grantee: grantee, kept: kept) {
+                    var body = Self.linkBody(ctx, seed: made.seed, created: created, expiresAt: expiresAt)
+                    body["record"] = Self.wire(record)
+                    return try await sendLink(of: item, versionId: expectedVersionId, body: body, kept: kept)
+                }
+                return (link, url, toList)
             } catch {
                 throw Self.unmade(error, kept, heldTo: expectedVersionId)
             }
-            return (link, record, url, grantee)
         }
-        try await listMade(record, in: workspaceId, nodeId: item.id, grantee: grantee)
+        try await listMade(toList)
         return (link, url)
     }
 
@@ -337,8 +338,14 @@ public actor LinkVault {
     /* The one that opened it last, in memory for as long as somebody looks at the link: one for every opening of it (`anew`). */
     private let typed: Typed
     private actor Typed {
-        private(set) var password: String?
-        func opened(with password: String?) { self.password = password }
+        private var password: String?
+        /* The sealing it did not open, so it isn't tried there again: each try takes its time. */
+        private var refused: String?
+        var last: (password: String?, refused: String?) { (password, refused) }
+        /* Not what was typed on a page that was left before it opened anything. */
+        func opened(with password: String?) { if !Task.isCancelled { (self.password, refused) = (password, nil) } }
+        /* Another may have opened the link meanwhile. */
+        func refused(_ password: String?, by envelope: String) { if self.password == password { refused = envelope } }
     }
     private var nodeKeys: [String: Data] = [:]
     private var opened: [String: Opened] = [:]
@@ -365,9 +372,12 @@ public actor LinkVault {
         if let link, link.node.id == fetched.node.id, link.link.linkEnvelope == fetched.link.linkEnvelope, let key = nodeKeys[fetched.node.id] {
             return (vault, try await vault.open(fetched.node, key: key))
         }
-        let password = await typed.password
-        if locked, password == nil { return (vault, nil) }
-        do { return (vault, try await vault.open(password: locked ? password : nil)) } catch where locked && !(error is LinkItemUnreadable) { return (vault, nil) }
+        let (password, refused) = await typed.last
+        if locked, password == nil || refused == fetched.link.linkEnvelope { return (vault, nil) }
+        do { return (vault, try await vault.open(password: locked ? password : nil)) } catch where locked && !(error is LinkItemUnreadable) {
+            await typed.refused(password, by: fetched.link.linkEnvelope)
+            return (vault, nil)
+        }
     }
 
     public func item(_ id: String) -> Opened? { opened[id] }

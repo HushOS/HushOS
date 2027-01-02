@@ -239,7 +239,7 @@ fun batchAnswers(status: Int, text: String): List<BatchAnswer> {
             status == 409 && code == "conflict" -> throw BatchRefused(BatchRefused.Kind.BUSY)
             status == 429 -> throw BatchRefused(BatchRefused.Kind.TOO_MANY)
             status == 413 -> throw BatchRefused(BatchRefused.Kind.TOO_LARGE)
-            else -> throw ApiError(status, message ?: "Request failed", code)
+            else -> throw ApiError(status, message ?: "Request failed", code, body?.optJSONObject("data"))
         }
     }
     // An answer that can't be read says nothing about what moved: unconfirmed, as no answer would be.

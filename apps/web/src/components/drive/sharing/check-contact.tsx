@@ -65,9 +65,39 @@ export function CheckContactStep({
     const [stage, setStage] = useState<'words' | 'mismatch' | 'remove'>('words');
     const mismatch = stage !== 'words';
     const [saving, setSaving] = useState(false);
+    /* Their words are asked for once more, one look at a time. */
+    const [looking, setLooking] = useState(false);
+    const busy = saving || looking;
+    /* Their newer words, where they changed while these were compared: of this comparison alone. */
+    const [newer, setNewer] = useState<Lookup>();
     const [error, setError] = useState('');
-    const name = firstName(found.data?.contact.name ?? person.name);
+    const lookup = newer ?? found.data;
+    const name = firstName(lookup?.contact.name ?? person.name);
 
+    /* The words as they are now. Where they can't be read, the newest known stay. */
+    async function lookAgain() {
+        setLooking(true);
+        if ((await found.refetch()).isSuccess) setNewer(undefined);
+        setLooking(false);
+    }
+    /*
+     * Not the same words: theirs may have changed since these were shown, by an update of their
+     * account while the two compare. Then the new ones are shown, to be compared again; words that
+     * stand, or can't be asked for now, don't match.
+     */
+    async function theyDont(shown: Lookup) {
+        setLooking(true);
+        const now = await lookupContact(queryClient, userId, person.email).catch(() => null);
+        setLooking(false);
+        // Another account at that address by now has no say in whose words these are.
+        const same = now?.contact.userId === shown.contact.userId;
+        if (same && now.fingerprint && now.fingerprint !== shown.fingerprint) {
+            setNewer(now);
+            return;
+        }
+        cue('error');
+        setStage('mismatch');
+    }
     async function theyMatch(lookup: Lookup) {
         setSaving(true);
         setError('');
@@ -88,7 +118,7 @@ export function CheckContactStep({
             cue('error');
             setError(cause instanceof Error ? cause.message : 'That wasn’t saved. Try again.');
             // Another device moved them meanwhile: the words are worked out again.
-            if (cause instanceof TrustMovedError) void found.refetch();
+            if (cause instanceof TrustMovedError) void lookAgain();
         } finally {
             setSaving(false);
         }
@@ -112,7 +142,6 @@ export function CheckContactStep({
         }
     }
 
-    const lookup = found.data;
     const replacedAt = lookup?.pinned ? keysChangedAt(lookup.pinned) : null;
     const vouched = lookup?.pinned ? vouchLine(lookup.pinned) : null;
 
@@ -142,7 +171,7 @@ export function CheckContactStep({
                     </Button>
                     <Button
                         variant="destructive"
-                        disabled={saving}
+                        disabled={busy}
                         onClick={() => {
                             if (lookup) void remove(lookup.contact.userId);
                         }}
@@ -174,7 +203,7 @@ export function CheckContactStep({
                     <p role="alert" className="text-sm text-destructive">
                         {driveError(found.error)}
                     </p>
-                    <Button variant="outline" onClick={() => void found.refetch()}>
+                    <Button variant="outline" disabled={busy} onClick={() => void lookAgain()}>
                         <RotateCcwIcon />
                         Try again
                     </Button>
@@ -195,6 +224,11 @@ export function CheckContactStep({
                     {replacedAt && (
                         <p data-followed className="text-[13px] text-muted-foreground">
                             {name} updated their account on {formatDay(replacedAt)}.
+                        </p>
+                    )}
+                    {newer && (
+                        <p role="alert" className="text-[13px] text-foreground">
+                            {name}’s words just changed. Compare them again.
                         </p>
                     )}
                     <FingerprintWords fingerprint={lookup.fingerprint} pairs />
@@ -231,7 +265,7 @@ export function CheckContactStep({
                     {lookup.pinned && (
                         <Button
                             variant="outline"
-                            disabled={saving}
+                            disabled={busy}
                             onClick={() => setStage('remove')}
                         >
                             Remove {name} from contacts
@@ -249,15 +283,12 @@ export function CheckContactStep({
                         <>
                             <Button
                                 variant="outline"
-                                disabled={saving}
-                                onClick={() => {
-                                    cue('error');
-                                    setStage('mismatch');
-                                }}
+                                disabled={busy}
+                                onClick={() => void theyDont(lookup)}
                             >
                                 They don’t match
                             </Button>
-                            <Button disabled={saving} onClick={() => void theyMatch(lookup)}>
+                            <Button disabled={busy} onClick={() => void theyMatch(lookup)}>
                                 {saving ? 'Saving…' : 'They match'}
                             </Button>
                         </>

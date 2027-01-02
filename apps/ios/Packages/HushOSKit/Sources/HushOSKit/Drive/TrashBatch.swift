@@ -268,9 +268,6 @@ public enum TrashBatch {
     /* A server without the batch routes (an older self-hosted one): one request an item instead. */
     public struct Unsupported: Error {}
 
-    /* Files sent through a link wait in what was to go for good (409 `files-waiting`): nothing of the request went. */
-    public struct FilesWaiting: Error {}
-
     /* A whole batch request refused before anything moved, in the web's words. */
     public enum RequestRefusal: Error, WordedError, Sendable {
         case busy, tooMany, tooLarge
@@ -311,6 +308,7 @@ public enum TrashBatch {
         guard (200 ..< 300).contains(status) else {
             let message = body?["message"] as? String
             let code = body?["code"] as? String
+            if let waits = FilesWaiting(status: status, body: body) { throw waits }
             if status == 501 || (status == 404 && code != "not-found") { throw Unsupported() }
             if status == 404 { throw DriveAPIError.notFound(message ?? "This item no longer exists.") }
             // A family manager paused changes: nothing ended (DriveAPI's `held`, as the single routes say it).

@@ -168,7 +168,7 @@ internal class BackupModel @JvmOverloads constructor(application: Application, p
     }
     private fun words(error: Throwable) = if (error is PhotosClosed) "HushOS can’t open this folder. Choose it again." else Problems.of(error).alone
     private fun words(saved: BackupSaved): String? = when (saved) {
-        BackupSaved.Saved -> null
+        BackupSaved.Saved, BackupSaved.Off -> null
         // Who can open it changed meanwhile: the page shows who it is now, and is asked again.
         BackupSaved.AskAgain -> "Who can see this folder has just changed. Check it and try again."
         BackupSaved.Full -> "Too many devices back up already. Turn it off on one of them first."
@@ -182,10 +182,9 @@ internal class BackupModel @JvmOverloads constructor(application: Application, p
         // Chosen again: in the place of the one that can't be read, and the others stay.
         val lost = if (mending) view?.closed?.firstOrNull() else null
         mending = false
-        fun with(all: List<Uri>) = if (tree in all) all else if (lost in all) all.map { if (it == lost) tree else it } else all + tree
         attempt { context.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION) }.onFailure { problem = words(PhotosClosed()); return }
-        if (view != null) { change { it.copy(folders = with(it.folders)) }; return }
-        draft = draft.copy(choice = choice.copy(folders = (choice.folders + tree).distinct()))
+        if (view != null) { change { it.with(tree, inPlaceOf = lost) }; return }
+        draft = draft.copy(choice = choice.with(tree))
         if (pages.lastOrNull() == At.INTRO) go(At.CHOICES)
         measure()
         if (goal == null && suggesting?.isActive != true) suggesting = viewModelScope.launch {
@@ -197,8 +196,8 @@ internal class BackupModel @JvmOverloads constructor(application: Application, p
     /* The next folder picked is one that can't be read, chosen again. */
     var mending = false
     fun without(folder: Uri) {
-        if (view != null) { change { it.copy(folders = it.folders - folder) }; return }
-        draft = draft.copy(choice = choice.copy(folders = choice.folders - folder))
+        if (view != null) { change { it.without(folder) }; return }
+        draft = draft.copy(choice = choice.without(folder))
         measure()
         val left = choice.folders
         viewModelScope.launch { withContext(Dispatchers.IO) { attempt { desk.picked(left) } } }
@@ -210,15 +209,17 @@ internal class BackupModel @JvmOverloads constructor(application: Application, p
         if (goal == null && !fromToday) return
         val (asked, today) = choice to fromToday
         measuring = viewModelScope.launch {
-            attempt { withContext(Dispatchers.IO) { if (today) BackupTakes(0, 0) else desk.takes(asked.folders, asked.videos, goal?.place) } }.fold({ takes = it }) { problem = words(it) }
+            attempt { withContext(Dispatchers.IO) { if (today) BackupTakes(0, 0) else desk.takes(asked, goal?.place) } }.fold({ takes = it }) { problem = words(it) }
         }
     }
     fun start(today: Boolean) { draft = draft.copy(fromToday = today); measure() }
 
-    /* `anew`: the person said yes to a new record. */
-    fun turnOn(today: Boolean, anew: Boolean = false) {
-        var to = goal ?: return
-        act({ if (!this.anew) pages = listOf(At.STATUS) }) {
+    /* `anew`: the person said yes to a new record. `drawn`: the folder, with who can open it, as the page had it. */
+    fun turnOn(drawn: BackupGoal?, today: Boolean, anew: Boolean = false) {
+        var to = drawn ?: return
+        if (to != goal) return changed()
+        var off = false
+        act({ if (!this.anew && !off) pages = listOf(At.STATUS) }) {
             if (anew) {
                 words(desk.startAgain())?.let { return@act it }
                 // The yes is to the new record, and to who was named.
@@ -228,7 +229,7 @@ internal class BackupModel @JvmOverloads constructor(application: Application, p
             val now = if (to.unknown && to.place != null) desk.goal(to.place!!, to.group, to.name) else if (to.unknown) desk.suggested() else to
             if (now.unknown) return@act "Couldn’t check who can open ${to.name}. Try again in a moment."
             if (now != to) { viewModelScope.launch { draft = draft.copy(goal = now) }; if (now.question != null) return@act words(BackupSaved.AskAgain) }
-            val saved = desk.choose(choice, now.place ?: desk.photosFolder(), now.group, now.question, today)
+            val saved = desk.choose(choice, now.place ?: desk.photosFolder(), now.group, now.question, today).also { off = it == BackupSaved.Off }
             if (saved == BackupSaved.AskAgain && now.place != null) desk.goal(now.place, now.group, now.name).let { viewModelScope.launch { draft = draft.copy(goal = it) } }
             if (saved.wantsNewRecord && !anew) { this.anew = true; null } else words(saved)
         }
@@ -236,23 +237,32 @@ internal class BackupModel @JvmOverloads constructor(application: Application, p
 
     // While it is on.
 
+    /*
+     * A press answers what was on the page it was pressed on: each hands on what it was drawn with. The page is looked at anew
+     * every few seconds, and may be about another question or folder by then: that one is shown, and nothing is saved.
+     */
+    private fun changed() { problem = words(BackupSaved.AskAgain) }
+
     fun turnOff() = act({ pages = listOf(At.INTRO) }) { desk.turnOff(); null }
     fun change(to: (BackupChoice) -> BackupChoice) {
         if (view == null) { draft = draft.copy(choice = to(choice)); measure() } else act { desk.change(to); null }
     }
-    fun answer() {
-        val asks = view?.asks as? BackupAsks.Question ?: return
-        act { words(desk.answer(asks.question, view?.group)) }
+    fun answer(drawn: BackupView) {
+        val asks = drawn.asks as? BackupAsks.Question ?: return
+        if (asks != view?.asks || drawn.place != view?.place) return changed()
+        act { words(desk.answer(asks.question, drawn.group)) }
     }
     fun again() = act { words(desk.startAgain()) }
-    fun anyway() {
-        val now = view ?: return
-        act { desk.anyway(now.place ?: return@act null, now.found?.asked.orEmpty()); null }
+    /* Just the photos it was said of, each as it was then. */
+    fun anyway(drawn: BackupView) {
+        val place = drawn.place ?: return
+        if (place != view?.place) return changed()
+        act { desk.anyway(place, drawn.found?.asked.orEmpty()); null }
     }
-    fun older(all: Boolean) {
-        val now = view ?: return
+    fun older(all: Boolean, drawn: BackupView) {
+        if (drawn.place != view?.place) return changed()
         putAway = true
-        act { desk.older(now, all); null }
+        act { desk.older(drawn, all); null }
     }
     fun once() = act { PhotoBackup.once(context, asked = true); null }
     /* `elsewhere`: it lies in a folder that is in the Trash itself. */
@@ -343,7 +353,8 @@ internal class BackupModel @JvmOverloads constructor(application: Application, p
     fun move(to: BackupGoal) {
         val now = view?.choice ?: return
         putAway = false
-        act({ pages = listOf(At.STATUS) }) { words(desk.choose(now, to.place ?: return@act null, to.group, to.question, fromToday = false)) }
+        var off = false
+        act({ if (!off) pages = listOf(At.STATUS) }) { words(desk.choose(now, to.place ?: return@act null, to.group, to.question, fromToday = false).also { off = it == BackupSaved.Off }) }
     }
 
     companion object {
@@ -382,7 +393,9 @@ internal fun BackupPages(drive: DriveViewModel, state: DriveState, onPlan: () ->
     val view = model.view
     val family = { group: String? -> drive.families.list?.firstOrNull { it.id == group }?.name }
     val rows = rows(model, family)
-    val today = { model.fromToday || !size(model, state).fits }
+    // As they are drawn, for the press on Turn on.
+    val goal = model.goal
+    val today = model.fromToday || !size(model, state).fits
     val press = BackupPresses(
         onBackup = { if (!it) model.turnOff() }, onWhat = { model.go(BackupModel.At.WHAT) }, onFolder = { model.openPicker() }, onStart = { model.start(!model.fromToday) },
         onWho = { model.go(BackupModel.At.WHO) }, onVideos = { on -> model.change { it.copy(videos = on) } }, onMobileData = { on -> model.change { it.copy(mobileData = on) } },
@@ -390,11 +403,11 @@ internal fun BackupPages(drive: DriveViewModel, state: DriveState, onPlan: () ->
     when (model.pages.lastOrNull()) {
         null -> AccountPage("Photos", back) {}
         BackupModel.At.INTRO -> BackupIntroScreen(camera, back)
-        BackupModel.At.CHOICES -> BackupChoicesScreen(rows, size(model, state), press, { model.turnOn(today()) }, onPlan, back)
+        BackupModel.At.CHOICES -> BackupChoicesScreen(rows, size(model, state), press, { model.turnOn(goal, today) }, onPlan, back)
         BackupModel.At.STATUS -> if (view != null) {
             val status = BackupModel.status(view, family(view.group))
-            BackupStatusScreen(BackupWords.card(status), rows, press, actions(model, view, status, camera, onPlan, onTrash), onAnyway = { model.anyway() }, onBack = back)
-            if (status is BackupStatus.Older && !model.putAway) BackupOlderSheet(status.photos, { model.older(all = true) }, { model.older(all = false) }) { model.putAway = true }
+            BackupStatusScreen(BackupWords.card(status), rows, press, actions(model, view, status, camera, onPlan, onTrash), onAnyway = { model.anyway(view) }, onBack = back)
+            if (status is BackupStatus.Older && !model.putAway) BackupOlderSheet(status.photos, { model.older(all = true, view) }, { model.older(all = false, view) }) { model.putAway = true }
         }
         BackupModel.At.WHAT -> BackupWhatScreen(view?.choice?.folders ?: model.choice.folders, model::without, camera, back)
         BackupModel.At.FOLDER -> BackupFolderScreen(model.folders ?: BackupFolders(model.trail.lastOrNull()?.name, emptyList(), usable = false, reading = true, makes = false), model::open, { making = "" }, { model.use { model.asked = it } }, back)
@@ -411,7 +424,7 @@ internal fun BackupPages(drive: DriveViewModel, state: DriveState, onPlan: () ->
     if (model.anew) AlertDialog(
         onDismissRequest = { model.anew = false }, title = { Text("Set up photo backup again?") },
         text = { Text("HushOS can’t use what your devices chose before. Your other devices will ask you again.") },
-        confirmButton = { TextButton(onClick = { model.anew = false; model.turnOn(today(), anew = true) }) { Text("Set up again") } }, dismissButton = { TextButton(onClick = { model.anew = false }) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = { model.anew = false; model.turnOn(goal, today, anew = true) }) { Text("Set up again") } }, dismissButton = { TextButton(onClick = { model.anew = false }) { Text("Cancel") } },
     )
     making?.let { draft ->
         AlertDialog(
@@ -451,13 +464,13 @@ private fun size(model: BackupModel, state: DriveState): BackupSize {
 private fun actions(model: BackupModel, view: BackupView, status: BackupStatus, camera: () -> Unit, onPlan: () -> Unit, onTrash: () -> Unit): List<BackupAction> {
     val another = BackupAction("Choose another folder", { model.openPicker() })
     return when (status) {
-        is BackupStatus.Older -> listOf(BackupAction("Back up all", { model.older(all = true) }), BackupAction("Only new ones", { model.older(all = false) }))
+        is BackupStatus.Older -> listOf(BackupAction("Back up all", { model.older(all = true, view) }), BackupAction("Only new ones", { model.older(all = false, view) }))
         is BackupStatus.Full -> listOf(BackupAction("Storage and plan", onPlan))
         is BackupStatus.Held -> if (status.hold == BackupHold.BATTERY) listOf(BackupAction("Back up now", { model.once() }, quiet = true)) else emptyList()
         BackupStatus.Unseen -> listOf(BackupAction("Choose the folder again", { model.mending = true; camera() }))
         is BackupStatus.Folder -> when (status.matter) {
-            is BackupMatter.MorePeople -> listOf(BackupAction("Keep backing up here", { model.answer() }), another)
-            is BackupMatter.NewPhone -> listOf(BackupAction("Keep backing up", { model.answer() }))
+            is BackupMatter.MorePeople -> listOf(BackupAction("Keep backing up here", { model.answer(view) }), another)
+            is BackupMatter.NewPhone -> listOf(BackupAction("Keep backing up", { model.answer(view) }))
             BackupMatter.InTrash -> listOf(BackupAction("Put it back", { model.putBack(onTrash) }), another)
             BackupMatter.Gone, BackupMatter.CannotAdd, BackupMatter.CannotOpen -> listOf(another)
             BackupMatter.Unchecked -> if (view.asks == BackupAsks.Again) listOf(BackupAction("Choose again", { model.again() })) else emptyList()

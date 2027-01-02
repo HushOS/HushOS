@@ -23,23 +23,43 @@ private actor ListServer: FamilySharesLedger {
     var alwaysStale = false
     /* The marks kept, in order: the mark each signed version named. */
     var keptMarks: [String] = []
-    /* Removals owed from earlier ends. */
-    var owed: [FamilyGrant] = []
+    /* What this device owes the list, and whether its storage takes no more. */
+    var owes = FamilyOwed()
+    var owed: [FamilyEnd] { owes.ends }
+    var full = false
+    /* The records it serves as live; nil answers nothing whole. What each look asked for; and what happens as it is answered. */
+    var live: Set<String>? = []
+    var asked: [[String]] = []
+    var whileAsked: (@Sendable (inout FamilyOwed) -> Void)?
+    func serves(_ digests: Set<String>?) { live = digests }
+    func shares(_ at: FamilyListEntry) { live?.insert(at.digest) }
+    func whenAsked(_ change: @escaping @Sendable (inout FamilyOwed) -> Void) { whileAsked = change }
+    func served(_ entries: [FamilyListEntry], in workspaceId: String) async -> Set<String>? {
+        asked.append(entries.map(\.digest))
+        whileAsked?(&owes)
+        whileAsked = nil
+        return live.map { live in Set(entries.map(\.digest)).intersection(live) }
+    }
+    func holds(_ listed: [FamilyListEntry]) { (entries, version) = (listed, 1) }
 
     func otherDeviceWrites(_ change: @escaping @Sendable (inout [FamilyListEntry]) -> Void) { others.append(change) }
     func stale() { alwaysStale = true }
     var pairs: [String] { entries.map { "\($0.nodeId)/\($0.grantee)/\($0.digest)" } }
 
     func readList(_ workspaceId: String) async throws -> FamilySharesRead {
-        FamilySharesRead(version: version, json: version == 0 ? nil : "listed")
+        let asked = owed
+        earlier = owes.looks
+        whileRead?(&owes.ends)
+        whileRead = nil
+        return FamilySharesRead(version: version, json: version == 0 ? nil : "listed", owed: asked)
     }
 
-    func checkList(_ workspaceId: String, read: FamilySharesRead) async throws -> [FamilyListEntry] {
+    func openList(_ workspaceId: String, read: FamilySharesRead) async throws -> FamilyListChecked {
         if let refusal = refusals.first {
             refusals.removeFirst()
             throw CoreError.Input(message: refusal)
         }
-        return read.json == nil ? [] : entries
+        return read.json == nil ? FamilyListChecked() : FamilyListChecked(version: UInt64(version), entries: entries)
     }
 
     /* Refusals the next checks throw, oldest first; and what each repair asked answers (none left: false). */
@@ -65,43 +85,113 @@ private actor ListServer: FamilySharesLedger {
     func tellEnding(_ workspaceId: String, _ leftOff: [FamilyLeftOff]) async { told += leftOff.map(\.nodeId) }
 
     func signList(_ workspaceId: String, current: FamilySharesRead, entries next: [FamilyListEntry]) async throws -> FamilySharesSigned {
+        guard next.count <= 4096 else { throw CoreError.Input(message: "Invalid family share list.") }
         signed += 1
-        pendingWrite = next
+        // As the core: an entry as it was read keeps its version, any other is new.
+        pendingWrite = next.map { at in
+            guard at.addedAt == 0 || !entries.contains(at) else { return at }
+            return FamilyListEntry(digest: at.digest, nodeId: at.nodeId, grantee: at.grantee, addedAt: UInt64(version + 1))
+        }
         return FamilySharesSigned(document: "signed-\(signed)",
-                                  mark: FamilySharesMark(seen: [SeenList(rosterVersion: 1, listVersion: UInt64(signed), digest: "signed-\(signed)", records: next.map(\.digest))]))
+                                  mark: FamilySharesMark(seen: [SeenList(rosterVersion: 1, listVersion: UInt64(version + 1), digest: "signed-\(signed)", records: next.map(\.digest))]))
     }
     private var pendingWrite: [FamilyListEntry] = []
 
+    /* The looks owed as the list was read, which what looked at it then pays as the next write is sent; and those owed after that. */
+    var earlier: [FamilyLook] = []
+    private var paysEarlier = false
+    func payEarlier() { paysEarlier = true }
+    var looksAsSent: [FamilyLook] = []
+
     func writeList(_ workspaceId: String, base: Int, json: String) async throws {
+        if paysEarlier { owes.looks.removeAll(where: earlier.contains) }
+        looksAsSent = owes.looks
         if !others.isEmpty {
             let change = others.removeFirst()
-            change(&entries)
             version += 1
+            change(&entries)
+            // Listed by that device just now, unless it says otherwise.
+            entries = entries.map { $0.addedAt > 0 ? $0 : FamilyListEntry(digest: $0.digest, nodeId: $0.nodeId, grantee: $0.grantee, addedAt: UInt64(version)) }
         }
         guard !alwaysStale, base == version else { throw FamilySharesStale() }
+        if keepsBack {
+            (keepsBack, keptBack) = (false, pendingWrite)
+            throw DriveAPIError.transport("lost")
+        }
         entries = pendingWrite
         version += 1
         writes += 1
+        if losesAnswer {
+            losesAnswer = false
+            throw DriveAPIError.transport("lost")
+        }
     }
+    /* The next write gets no answer, and lands once `landsTheWrite` is called. */
+    private var keepsBack = false
+    private var keptBack: [FamilyListEntry] = []
+    func keepsNextWriteBack() { keepsBack = true }
+    func landsTheWrite() { (entries, version) = (keptBack, version + 1) }
+    /* The next write lands and its answer doesn't. */
+    private var losesAnswer = false
+    func losesNextAnswer() { losesAnswer = true }
 
     func keepMark(_ workspaceId: String, _ mark: FamilySharesMark) async throws { keptMarks += mark.seen.map(\.digest) }
-    func owe(_ grant: FamilyGrant) { owed.append(grant) }
-    func pendingRemovals(_ workspaceId: String) async -> [FamilyGrant] { owed }
-    func settleRemovals(_ workspaceId: String, _ grants: [FamilyGrant]) async { owed.removeAll { grants.contains($0) } }
+    func owe(_ end: FamilyEnd) { owes.ends.append(end) }
+    func owesLook(_ look: FamilyLook) { owes.looks.append(look) }
+    func fill(_ now: Bool = true) { full = now }
+    func owed(_ workspaceId: String) async -> FamilyOwed { owes }
+    /* What becomes of what is owed while the list is read: elsewhere on this phone. */
+    var whileRead: (@Sendable (inout [FamilyEnd]) -> Void)?
+    func meanwhile(_ change: @escaping @Sendable (inout [FamilyEnd]) -> Void) { whileRead = change }
+    @discardableResult
+    func pend(_ workspaceId: String, _ change: @Sendable (inout FamilyOwed) -> Void) async -> FamilyPended {
+        let before = owes
+        var after = owes
+        change(&after)
+        after.merge()
+        let stored = !full || after.isEmpty || after == before
+        if stored { owes = after }
+        return (before, owes, stored)
+    }
+    func inTurn<T: Sendable>(_ workspaceId: String, _ body: @Sendable () async throws -> T) async throws -> T { try await body() }
+    /* Another device lists `entry` in a version of its own, and writes are taken again. */
+    func listsElsewhere(_ at: FamilyListEntry) {
+        alwaysStale = false
+        version += 1
+        entries.append(FamilyListEntry(digest: at.digest, nodeId: at.nodeId, grantee: at.grantee, addedAt: UInt64(version)))
+    }
     var keyChanges = 0
     func keyChanged(_ workspaceId: String) async { keyChanges += 1 }
+}
+
+extension FamilySharesPending {
+    func owe(_ ends: [FamilyEnd], in workspaceId: String) { pend(workspaceId) { $0.ends += ends } }
 }
 
 private func entry(_ node: String, _ grantee: String, _ digest: String) -> FamilyListEntry { FamilyListEntry(digest: digest, nodeId: node, grantee: grantee) }
 
 @Suite struct FamilySharesListTests {
     private static let folder = "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e0e"
+    private static let sam = FamilyGrant(nodeId: "n", grantee: "sam")
+
+    /* Shared at the server, then listed; and an edit with these ends alone. */
+    private static func share(_ add: FamilyListEntry, on server: ListServer) async throws {
+        await server.shares(add)
+        try await list(add, on: server, before: UInt64(server.version))
+    }
+    /* One the server made, with nothing said of whether it serves it. */
+    private static func list(_ add: FamilyListEntry, on server: ListServer, before: UInt64 = 0) async throws {
+        try await FamilySharesList.update(folder, on: server, change: await FamilySharesList.made(add, before: before, in: folder, on: server))
+    }
+    private static func end(_ ends: [FamilyEnd] = [], on server: ListServer) async throws {
+        try await FamilySharesList.update(folder, on: server, change: FamilyListChange(ends: ends))
+    }
 
     /* A grant joins the list beside the others, written once over the version read. Fails if it replaces the list. */
     @Test func aGrantJoinsTheListBesideTheOthers() async throws {
         let server = ListServer()
-        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "a")))
-        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "ana", "b")))
+        try await Self.share(entry("n", "sam", "a"), on: server)
+        try await Self.share(entry("n", "ana", "b"), on: server)
         #expect(await server.pairs == ["n/sam/a", "n/ana/b"])
         #expect(await server.writes == 2)
     }
@@ -112,8 +202,8 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
      */
     @Test func aRoleChangeReplacesThePairsEntry() async throws {
         let server = ListServer()
-        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "viewer")))
-        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "editor")))
+        try await Self.share(entry("n", "sam", "viewer"), on: server)
+        try await Self.share(entry("n", "sam", "editor"), on: server)
         #expect(await server.pairs == ["n/sam/editor"])
         #expect(await server.writes == 2)
     }
@@ -124,9 +214,9 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
      */
     @Test func aWriteAnotherDeviceBeatIsMadeAgainOverTheirs() async throws {
         let server = ListServer()
-        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "a")))
+        try await Self.share(entry("n", "sam", "a"), on: server)
         await server.otherDeviceWrites { $0.append(entry("m", "ana", "theirs")) }
-        #expect(try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "bo", "mine"))))
+        try await Self.share(entry("n", "bo", "mine"), on: server)
         #expect(await server.pairs == ["n/sam/a", "m/ana/theirs", "n/bo/mine"])
         #expect(await server.signed == 3)
     }
@@ -137,23 +227,32 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
      */
     @Test func endingAGrantTakesEveryEntryOfItsPairOffAndNothingElse() async throws {
         let server = ListServer()
-        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "a")))
-        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "ana", "b")))
+        try await Self.share(entry("n", "sam", "a"), on: server)
+        try await Self.share(entry("n", "ana", "b"), on: server)
         // Another device's old client left a second entry for the same pair.
         await server.otherDeviceWrites { $0.append(entry("n", "sam", "older")) }
-        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("m", "sam", "c")))
-        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.ending(FamilyGrant(nodeId: "n", grantee: "sam")))
+        try await Self.share(entry("m", "sam", "c"), on: server)
+        try await Self.end([FamilyEnd(FamilyGrant(nodeId: "n", grantee: "sam"))], on: server)
         #expect(await server.pairs == ["n/ana/b", "m/sam/c"])
     }
 
-    /* Granting what's there, or ending a pair the list doesn't hold, writes nothing (and signs nothing). Fails on a needless new version. */
+    /*
+     * Ending a pair the list doesn't hold writes nothing (and signs nothing); sharing what is listed again lists it anew, at the
+     * version written, so an end from before it takes nothing. Fails on a needless new version, or on a share that goes with
+     * the end it follows.
+     */
     @Test func aChangeThatChangesNothingWritesNothing() async throws {
         let server = ListServer()
-        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "a")))
+        try await Self.share(entry("n", "sam", "a"), on: server)
         let before = (await server.writes, await server.signed)
-        #expect(try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "a"))) == false)
-        #expect(try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.ending(FamilyGrant(nodeId: "z", grantee: "x"))) == false)
+        try await Self.end([FamilyEnd(FamilyGrant(nodeId: "z", grantee: "x"))], on: server)
         #expect((await server.writes, await server.signed) == before)
+        try await Self.share(entry("n", "sam", "a"), on: server)
+        #expect(await server.entries.map(\.addedAt) == [2])
+        await server.owe(FamilyEnd(Self.sam, digest: "a", addedAt: 1))
+        try await Self.end(on: server)
+        #expect(await server.pairs == ["n/sam/a"])
+        #expect(await server.owed.isEmpty)
     }
 
     /* A list that keeps changing under it gives up after a few tries rather than spin. Fails if it never returns. */
@@ -161,7 +260,7 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
         let server = ListServer()
         await server.stale()
         await #expect(throws: FamilySharesStale.self) {
-            try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "a")))
+            try await Self.share(entry("n", "sam", "a"), on: server)
         }
         #expect(await server.signed == FamilySharesList.tries)
     }
@@ -173,11 +272,11 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
     @Test func theMarkIsKeptOnlyAfterTheWriteLands() async throws {
         let server = ListServer()
         await server.otherDeviceWrites { $0.append(entry("m", "ana", "theirs")) }
-        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "mine")))
+        try await Self.share(entry("n", "sam", "mine"), on: server)
         #expect(await server.keptMarks == ["signed-2"])
         let refused = ListServer()
         await refused.stale()
-        _ = try? await FamilySharesList.update(Self.folder, on: refused, change: FamilySharesList.granting(entry("n", "sam", "a")))
+        _ = try? await Self.share(entry("n", "sam", "a"), on: refused)
         #expect(await refused.keptMarks.isEmpty)
     }
 
@@ -188,26 +287,242 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
     @Test func anOwedRemovalRidesTheNextWriteAndSettlesOnlyWhenItLands() async throws {
         let server = ListServer()
         for (grantee, digest) in [("sam", "a"), ("ana", "b")] {
-            try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", grantee, digest)))
+            try await Self.share(entry("n", grantee, digest), on: server)
         }
-        await server.owe(FamilyGrant(nodeId: "n", grantee: "sam"))
+        await server.owe(FamilyEnd(Self.sam))
         await server.stale()
-        _ = try? await FamilySharesList.update(Self.folder, on: server, change: { $0 })
-        #expect(await server.owed == [FamilyGrant(nodeId: "n", grantee: "sam")], "settled by a write that never landed")
+        _ = try? await Self.end(on: server)
+        // Closed at the version read for it: what is listed later stays.
+        #expect(await server.owed == [FamilyEnd(Self.sam, addedAt: 2)], "settled by a write that never landed")
 
         let fresh = ListServer()
         for (grantee, digest) in [("sam", "a"), ("ana", "b")] {
-            try await FamilySharesList.update(Self.folder, on: fresh, change: FamilySharesList.granting(entry("n", grantee, digest)))
+            try await Self.share(entry("n", grantee, digest), on: fresh)
         }
-        await fresh.owe(FamilyGrant(nodeId: "n", grantee: "sam"))
-        try await FamilySharesList.update(Self.folder, on: fresh, change: FamilySharesList.granting(entry("m", "bo", "c")))
+        await fresh.owe(FamilyEnd(Self.sam))
+        try await Self.share(entry("m", "bo", "c"), on: fresh)
         #expect(await fresh.pairs == ["n/ana/b", "m/bo/c"])
         #expect(await fresh.owed.isEmpty)
 
         let gone = ListServer()
-        await gone.owe(FamilyGrant(nodeId: "n", grantee: "sam"))
-        #expect(try await FamilySharesList.update(Self.folder, on: gone, change: { $0 }) == false)
+        await gone.owe(FamilyEnd(Self.sam))
+        try await Self.end(on: gone)
         #expect(await gone.owed.isEmpty)
+        #expect(await gone.writes == 0)
+    }
+
+    /*
+     * An end tried again takes off what it ended and nothing listed since, whoever listed it, with its write refused, beaten or
+     * landed without an answer. Fails if a later share for the pair goes with it, or the ended one stays.
+     */
+    @Test(arguments: ["refused", "beaten", "unanswered"])
+    func anEndTriedAgainTakesNothingListedSince(first: String) async throws {
+        let server = ListServer()
+        try await Self.share(entry("n", "sam", "a"), on: server)
+        await server.owe(FamilyEnd(Self.sam))
+        switch first {
+        case "refused": await server.stale()
+        case "beaten": await server.otherDeviceWrites { $0.append(entry("n", "sam", "since")) }
+        default: await server.losesNextAnswer()
+        }
+        _ = try? await Self.end(on: server)
+        if first != "beaten" { await server.listsElsewhere(entry("n", "sam", "since")) }
+        try await Self.end(on: server)
+        #expect(await server.pairs == ["n/sam/since"])
+        #expect(await server.owed.isEmpty)
+    }
+
+    /*
+     * A share ended elsewhere while this phone lists it: its look finds that the server doesn't serve it any more, and it comes off
+     * again, and so does one listed since that this phone's end never read. A live one stays, and so does one shared here again
+     * while the look was answered. Fails if an ended share stays listed, or a live one goes.
+     */
+    @Test func whatTheServerDoesntServeComesOffAfterTheEdit() async throws {
+        let server = ListServer()
+        try await Self.list(entry("n", "sam", "a"), on: server)
+        #expect(await server.pairs.isEmpty)
+        await server.holds([entry("n", "sam", "late"), entry("n", "sam", "live")].map { FamilyListEntry(digest: $0.digest, nodeId: "n", grantee: "sam", addedAt: 1) })
+        await server.serves(["live"])
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: [FamilyLook(grant: Self.sam)]))
+        #expect(await server.pairs == ["n/sam/live"])
+        #expect(await server.owes.isEmpty)
+        await server.serves([])
+        await server.whenAsked { $0.looks.append(FamilyLook(grant: Self.sam, except: "live")) }
+        _ = try? await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: [FamilyLook(grant: Self.sam)]))
+        #expect(await server.pairs == ["n/sam/live"])
+        #expect(await server.owed.isEmpty)
+        // One owed since before says nothing of it.
+        #expect(await server.owes.looks.contains { $0.except == "live" })
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: [FamilyLook(grant: Self.sam)]))
+        #expect(await server.pairs.isEmpty)
+    }
+
+    /* A look tried again by two at once, with no answer for either, stays one. Fails if each leaves another, and they double every time. */
+    @Test func aLookTriedAgainStaysOne() async throws {
+        let server = ListServer()
+        await server.holds([FamilyListEntry(digest: "a", nodeId: "n", grantee: "sam", addedAt: 1)])
+        await server.serves(nil)
+        let look = FamilyLook(grant: Self.sam)
+        await server.owesLook(look)
+        for _ in 0 ..< 2 { _ = try? await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: [look])) }
+        #expect(await server.owes.looks == [look])
+        await server.refuse(["unreadable", "unreadable"], repairs: [])
+        for _ in 0 ..< 2 { _ = try? await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: [look])) }
+        #expect(await server.owes.looks == [look])
+    }
+
+    /*
+     * A look read before it was owed for a later list leaves that one as it is, one of it, with no answer and with a whole one.
+     * Fails if it is owed as it was read again, for an earlier list to pay, or settles the later one.
+     */
+    @Test func aLookNeverGoesBackToAnEarlierList() async throws {
+        for live in [nil, ["a"]] as [Set<String>?] {
+            let server = ListServer()
+            await server.holds([FamilyListEntry(digest: "a", nodeId: "n", grantee: "sam", addedAt: 1)])
+            await server.serves(live)
+            let read = FamilyLook(grant: Self.sam)
+            let later = FamilyLook(grant: read.grant, name: read.name, from: 7)
+            await server.whenAsked { $0.looks = [later] }
+            _ = try? await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: [read]))
+            #expect(await server.owes.looks == [later])
+        }
+    }
+
+    /* On disk too each look is kept once, for the latest list, and two ends of one pair stay two. Fails if either is written as it came. */
+    @Test func whatIsOwedIsKeptOnce() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pending-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let pending = FamilySharesPending(folder: folder, userId: "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e03")
+        let look = FamilyLook(grant: Self.sam, from: 7)
+        let ends = [FamilyEnd(Self.sam, addedAt: 3), FamilyEnd(Self.sam, digest: "d")]
+        for from in [7, nil, 3] {
+            pending.pend(Self.folder) { owed in
+                owed.looks.append(FamilyLook(grant: look.grant, name: look.name, from: from))
+                owed.ends += ends
+            }
+        }
+        #expect(pending.of(Self.folder) == FamilyOwed(ends: ends, looks: [look]))
+    }
+
+    /*
+     * A share's look is owed as its list is sent, and one owed before that doesn't stand for it. Fails if nothing is left to
+     * look again.
+     */
+    @Test func aShareOwesItsLookAsItsListIsSent() async throws {
+        let server = ListServer()
+        await server.shares(entry("n", "sam", "a"))
+        await server.payEarlier()
+        try await Self.list(entry("n", "sam", "a"), on: server)
+        #expect(await server.earlier.map(\.except) == ["a"])
+        #expect(await server.looksAsSent.map(\.except) == ["a"])
+        #expect(await server.owes.isEmpty)
+    }
+
+    /* A look owed for a list is paid by that list or a later one, never by one before it. Fails if the list as it was pays it. */
+    @Test func aLookWaitsForTheListItIsOwedFor() async throws {
+        let server = ListServer()
+        await server.keepsNextWriteBack()
+        await #expect(throws: DriveAPIError.self) { try await Self.list(entry("n", "sam", "a"), on: server) }
+        for _ in 0 ..< 2 { _ = try? await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: server.owes.looks)) }
+        #expect(await server.owes.looks.count == 1)
+        #expect(await !server.owes.isDue)
+        await server.landsTheWrite()
+        #expect(await server.pairs == ["n/sam/a"])
+        try await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: server.owes.looks))
+        #expect(await server.pairs.isEmpty)
+        #expect(await server.owes.isEmpty)
+    }
+
+    /*
+     * With no whole answer nothing more comes off, the look stays owed, a share is listed all the same, and an end isn't finished.
+     * Fails if no answer is taken for none live (a live share goes), or an end is said done that nobody could check.
+     */
+    @Test func withoutAWholeAnswerNothingMoreComesOff() async throws {
+        let server = ListServer()
+        await server.serves(nil)
+        try await Self.list(entry("n", "sam", "a"), on: server)
+        #expect(await server.pairs == ["n/sam/a"])
+        #expect(await server.owes.looks.count == 1)
+        await #expect(throws: FamilySharesStale.self) {
+            try await FamilySharesList.update(Self.folder, on: server, change: FamilyListChange(looks: server.owes.looks))
+        }
+        #expect(await server.pairs == ["n/sam/a"])
+        #expect(await server.owes.looks.count == 1)
+    }
+
+    /* An edit asks about its own pair alone. Fails if a share waits for the looks other items are owed, or settles them unasked. */
+    @Test func anEditPaysItsOwnLookAlone() async throws {
+        let server = ListServer()
+        await server.holds([FamilyListEntry(digest: "x", nodeId: "m", grantee: "ana", addedAt: 1)])
+        let other = FamilyLook(grant: FamilyGrant(nodeId: "m", grantee: "ana"))
+        await server.owesLook(other)
+        try await Self.share(entry("n", "sam", "a"), on: server)
+        #expect(await server.asked == [["a"]])
+        #expect(await server.owes.looks == [other])
+    }
+
+    /* A new role on a list with no room for both: the old one is looked at first. Fails if the write is refused as too long. */
+    @Test func aNewRoleFitsOnAFullList() async throws {
+        let server = ListServer()
+        let others = (1 ..< 4096).map { FamilyListEntry(digest: "d\($0)", nodeId: "n\($0)", grantee: "ana", addedAt: 1) }
+        await server.holds([FamilyListEntry(digest: "viewer", nodeId: "n", grantee: "sam", addedAt: 1)] + others)
+        await server.shares(entry("n", "sam", "editor"))
+        try await Self.list(entry("n", "sam", "editor"), on: server)
+        #expect(await server.entries.count == 4096)
+        #expect(await server.pairs.last == "n/sam/editor")
+        // Shared here again while it is asked: not taken off, so the new one finds no room.
+        await server.whenAsked { $0.looks.append(FamilyLook(grant: Self.sam, except: "editor")) }
+        await server.serves(["viewer"])
+        _ = try? await Self.list(entry("n", "sam", "viewer"), on: server)
+        #expect(await server.pairs.contains("n/sam/editor"))
+    }
+
+    /*
+     * Only what was owed before the list was read, and still stands, is applied and settled by the edit. Fails if one that came to
+     * be owed meanwhile is settled unwritten or judged by this list, or one given another shape since is applied as it was.
+     */
+    @Test func whatIsOwedMeanwhileIsLeftToTheNextEdit() async throws {
+        let server = ListServer()
+        try await Self.share(entry("n", "sam", "a"), on: server)
+        await server.meanwhile { $0.append(FamilyEnd(Self.sam)) }
+        try await Self.end(on: server)
+        #expect(await server.owed == [FamilyEnd(Self.sam)])
+        // Its record shared again while the list was read: live, and not taken off by what is owed.
+        await server.meanwhile { $0 = [FamilyEnd(Self.sam, except: "a")] }
+        try await Self.end(on: server)
+        #expect(await server.pairs == ["n/sam/a"])
+    }
+
+    /*
+     * With no room to keep how far an owed end goes, nothing is sent, and it stays owed until there is. Fails if the list is
+     * written all the same: with its answer lost, the end, still open, would take off a share listed after it.
+     */
+    @Test func nothingIsSentUntilHowFarAnEndGoesIsKept() async throws {
+        let server = ListServer()
+        try await Self.share(entry("n", "sam", "a"), on: server)
+        await server.owe(FamilyEnd(Self.sam))
+        await server.fill()
+        await #expect(throws: GuardError.unsaved) { try await Self.end(on: server) }
+        #expect(await server.writes == 1)
+        #expect(await server.owed == [FamilyEnd(Self.sam)])
+        await server.fill(false)
+        try await Self.end(on: server)
+        #expect(await server.pairs.isEmpty)
+        #expect(await server.owed.isEmpty)
+    }
+
+    /*
+     * What is owed reads back as it was kept, and one an earlier release kept has all its pair. One that doesn't read is none, never
+     * one that takes more off. Fails if a version, record or exception is lost on the way, or a damaged one names less.
+     */
+    @Test func whatIsOwedReadsBackAsItWasKept() {
+        let ends = [FamilyEnd(Self.sam), FamilyEnd(Self.sam, digest: "d"), FamilyEnd(Self.sam, addedAt: 3), FamilyEnd(Self.sam, addedAt: 3, except: "x"),
+                    FamilyEnd(FamilyGrant(nodeId: "n", grantee: "link:l"), digest: "d", addedAt: 7, except: "x")]
+        for end in ends { #expect(FamilyEnd(kept: end.kept) == end, "\(end.kept)") }
+        #expect(FamilyEnd(Self.sam).kept == "n|sam")
+        for look in [FamilyLook(grant: Self.sam), FamilyLook(grant: Self.sam, except: "x"), FamilyLook(grant: Self.sam, from: 7)] { #expect(FamilyLook(kept: look.kept) == look) }
+        for damaged in ["n|sam||", "n|sam||one|0", "n|sam||one|x"] { #expect(FamilyLook(kept: damaged) == nil, "\(damaged)") }
+        for damaged in ["n|sam|0||", "n|sam|-1||", "n|sam|x||", "n|sam|3", "n|sam|3|d", "|sam", "n", ""] { #expect(FamilyEnd(kept: damaged) == nil, "\(damaged)") }
     }
 
     /* The device's mark keeps the records the core named, so a removed person's shares are judged later. Fails if `records` is dropped. */
@@ -387,10 +702,10 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
         defer { try? FileManager.default.removeItem(at: base) }
         let root = base.appendingPathComponent("group", isDirectory: true)
         let user = "0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e02"
-        let grant = FamilyGrant(nodeId: "n", grantee: "link:l")
-        try FamilySharesPending(folder: root.appendingPathComponent("local/groups", isDirectory: true), userId: user).owe(grant, in: Self.folder)
+        let end = FamilyEnd(FamilyGrant(nodeId: "n", grantee: "link:l"), addedAt: 4)
+        FamilySharesPending(folder: root.appendingPathComponent("local/groups", isDirectory: true), userId: user).owe([end], in: Self.folder)
         // A relaunch: a new store over the same files still owes it.
-        #expect(FamilySharesPending(folder: root.appendingPathComponent("local/groups", isDirectory: true), userId: user).of(Self.folder) == [grant])
+        #expect(FamilySharesPending(folder: root.appendingPathComponent("local/groups", isDirectory: true), userId: user).of(Self.folder).ends == [end])
         let store = AccountStore(root: root, temporary: base.appendingPathComponent("tmp", isDirectory: true)) {}
         try store.claim(AccountOwner(userId: user, origin: "https://hushos.com"))
         store.wipe()
@@ -401,8 +716,8 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
         let ended = TemporaryCopies.session(account)
         let folder = root.appendingPathComponent("local/groups", isDirectory: true)
         TemporaryCopies.endAccount(account)
-        #expect(throws: GuardError.self) { try FamilySharesPending(folder: folder, userId: user, session: ended).owe(grant, in: Self.folder) }
-        #expect(throws: GuardError.self) { try FamilySharesMarks(folder: folder, userId: user, session: ended).write(Self.folder, FamilySharesMark(seen: [])) }
+        FamilySharesPending(folder: folder, userId: user, session: ended).owe([end], in: Self.folder)
+        #expect(throws: SessionOver.self) { try FamilySharesMarks(folder: folder, userId: user, session: ended).write(Self.folder, FamilySharesMark(seen: [])) }
         #expect((try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty ?? true)
     }
 
@@ -513,23 +828,23 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
         let older = "The server sent an older list of this folder’s shares than this device has seen."
         let server = ListServer()
         await server.refuse([unlinked, gap], repairs: [true, true])
-        #expect(try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("a", "u1", "d1"))))
+        try await Self.share(entry("a", "u1", "d1"), on: server)
         #expect(await server.repairsAsked == 2)
         #expect(await server.pairs == ["a/u1/d1"])
 
         let member = ListServer()
         await member.refuse([unlinked], repairs: [false])
-        await #expect(throws: CoreError.self) { try await FamilySharesList.update(Self.folder, on: member, change: FamilySharesList.granting(entry("a", "u1", "d1"))) }
+        await #expect(throws: CoreError.self) { try await Self.share(entry("a", "u1", "d1"), on: member) }
         #expect(await member.writes == 0)
 
         let replayed = ListServer()
         await replayed.refuse([older], repairs: [true])
-        await #expect(throws: CoreError.self) { try await FamilySharesList.update(Self.folder, on: replayed, change: FamilySharesList.granting(entry("a", "u1", "d1"))) }
+        await #expect(throws: CoreError.self) { try await Self.share(entry("a", "u1", "d1"), on: replayed) }
         #expect(await replayed.repairsAsked == 0)
 
         let losing = ListServer()
         await losing.refuse(Array(repeating: unlinked, count: 5), repairs: Array(repeating: true, count: 5))
-        await #expect(throws: CoreError.self) { try await FamilySharesList.update(Self.folder, on: losing, change: FamilySharesList.granting(entry("a", "u1", "d1"))) }
+        await #expect(throws: CoreError.self) { try await Self.share(entry("a", "u1", "d1"), on: losing) }
         #expect(await losing.repairsAsked == FamilySharesList.repairs)
     }
 
@@ -544,14 +859,14 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
         let server = ListServer()
         await server.refuse([unlinked], repairs: [true])
         await server.leaves(left)
-        try await FamilySharesList.update(Self.folder, on: server, change: FamilySharesList.granting(entry("n", "sam", "mine")))
+        try await Self.share(entry("n", "sam", "mine"), on: server)
         #expect(await server.told == ["m", "o"])
         let losing = ListServer()
         await losing.stale()
         await losing.refuse([unlinked], repairs: [true])
         await losing.leaves(left)
         await #expect(throws: (any Error).self) {
-            try await FamilySharesList.update(Self.folder, on: losing, change: FamilySharesList.granting(entry("n", "sam", "mine")))
+            try await Self.share(entry("n", "sam", "mine"), on: losing)
         }
         #expect(await losing.told == ["n", "m", "o"])
     }
@@ -901,10 +1216,24 @@ extension OnFakeDrive {
             #expect(m.server.lock.withLock { m.server.manage.ended }.count == 1)
             #expect(try await Self.listed(m) == [digest])
             let pending = FamilySharesPending.shared(for: m.me)
-            #expect(pending.of(m.family.workspaceId) == [FamilyGrant(nodeId: file.id, grantee: try linkGrantee(linkId: link.id))])
+            #expect(pending.of(m.family.workspaceId).ends == [FamilyEnd(FamilyGrant(nodeId: file.id, grantee: try linkGrantee(linkId: link.id)), addedAt: 1)])
             #expect(try await m.phone.vault.retryPendingRemovals(try await Self.view(m)) == false)
             #expect(try await Self.listed(m).isEmpty)
             #expect(pending.of(m.family.workspaceId).isEmpty)
+        }
+
+        /* The session ends while the list is written after an end. Fails if that is said as an end that is only half done. */
+        @Test func anEndTheSessionEndsUnderSaysThat() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, link, _, _) = try await Self.sharedFile(m), vault = m.phone.vault
+            let row = FamilyShareRow(id: link.id, workspaceId: m.family.workspaceId, nodeId: file.id, createdAt: link.createdAt, sharedBy: nil, hasPassword: false)
+            m.server.keptRoute = { [weak vault] method, rest, _, _ in
+                if method == "PUT", rest.contains("documents") { vault?.close() }
+                return nil
+            }
+            await #expect(throws: SessionOver.self) { try await vault.endFamilyShare(row) }
+            #expect(m.server.lock.withLock { m.server.manage.ended }.count == 1)
         }
 
         /*
@@ -965,7 +1294,7 @@ extension OnFakeDrive {
             let (file, link, _, _) = try await Self.sharedFile(m)
             let grant = FamilyGrant(nodeId: file.id, grantee: try linkGrantee(linkId: link.id))
             // Another device ended it first and took its entry off.
-            try await FamilySharesList.update(m.family.workspaceId, on: m.phone.vault, change: FamilySharesList.ending(grant))
+            try await FamilySharesList.update(m.family.workspaceId, on: m.phone.vault, change: FamilyListChange(ends: [FamilyEnd(grant)]))
             #expect(try await Self.listed(m).isEmpty)
             let writes = m.server.lock.withLock { m.server.manage.putKeyVersions.count }
             let row = FamilyShareRow(id: link.id, workspaceId: m.family.workspaceId, nodeId: file.id, createdAt: link.createdAt, sharedBy: nil, hasPassword: false)
@@ -1539,13 +1868,13 @@ extension OnFakeDrive {
             let m = try await FamilyManageTests.managed()
             defer { m.phone.done() }
             let (file, link, _, _) = try await Self.sharedFile(m)
-            final class Seen: @unchecked Sendable { var owed: [FamilyGrant]? }
+            final class Seen: @unchecked Sendable { var owed: [FamilyEnd]? }
             let seen = Seen()
             let (user, workspace) = (m.me, m.family.workspaceId)
-            m.server.beforeDocumentPut = { seen.owed = FamilySharesPending.shared(for: user).of(workspace) }
+            m.server.beforeDocumentPut = { seen.owed = FamilySharesPending.shared(for: user).of(workspace).ends }
             let row = FamilyShareRow(id: link.id, workspaceId: workspace, nodeId: file.id, createdAt: link.createdAt, sharedBy: nil, hasPassword: false)
             try await m.phone.vault.endFamilyShare(row)
-            #expect(seen.owed == [FamilyGrant(nodeId: file.id, grantee: try linkGrantee(linkId: link.id))])
+            #expect(seen.owed == [FamilyEnd(FamilyGrant(nodeId: file.id, grantee: try linkGrantee(linkId: link.id)), addedAt: 1)])
             // This one did return: nothing is owed any more.
             #expect(FamilySharesPending.shared(for: user).of(workspace).isEmpty)
         }
@@ -1582,6 +1911,9 @@ extension OnFakeDrive {
             try await end()
             #expect(try await Self.listed(m).isEmpty)
             #expect(m.server.lock.withLock { m.server.manage.rotationStarts } == [file.id])
+            // The first press's look is the next family check's to pay.
+            #expect(FamilySharesPending.shared(for: m.me).of(m.family.workspaceId).ends.isEmpty)
+            #expect(try await m.phone.vault.retryPendingRemovals(try await Self.view(m)) == false)
             #expect(FamilySharesPending.shared(for: m.me).of(m.family.workspaceId).isEmpty)
         }
 
@@ -1597,6 +1929,73 @@ extension OnFakeDrive {
             await #expect(throws: DriveAPIError.self) { try await m.phone.vault.endFamilyShare(row) }
             #expect(try await m.phone.vault.retryPendingRemovals(try await Self.view(m)) == false)
             #expect(try await Self.listed(m).isEmpty)
+        }
+
+        /* A timeout, and a page of something in between, say nothing of the End: what it takes off is owed. Fails if either is taken for a refusal. */
+        @Test(arguments: [(408, ["code": "limited", "message": "No."]), (400, [:]), (400, ["message": "Bad request"]), (403, [:]), (404, [:])] as [(Int, [String: String])])
+        func anEndWithNoWordOfTheServersIsOwed(status: Int, body: [String: String]) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, _, row) = try await Self.sharedWithGrace(m)
+            m.server.lock.withLock { m.server.manage.endRefusal = (status, body) }
+            await #expect(throws: DriveAPIError.self) { try await m.phone.vault.endFamilyShare(row) }
+            #expect(!FamilySharesPending.shared(for: m.me).of(m.family.workspaceId).ends.isEmpty)
+        }
+
+        /*
+         * A family that ended is owed nothing more, by what answers late neither, and what refuses an older list of its folders
+         * stays. One accepted here again is owed as any other. Fails if what was owed outlives the family, for a later list to
+         * lose live shares by, or if nothing can be owed after a return.
+         */
+        @Test func aFamilyThatEndedIsOwedNothing() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (shared, share, _) = try await Self.sharedWithGrace(m)
+            let (pending, folder) = (m.phone.vault.sharesPending, m.family.workspaceId)
+            func owe() {
+                pending.pend(folder) { owed in
+                    let grant = FamilyGrant(nodeId: shared.id, grantee: share.grantee.id)
+                    owed = FamilyOwed(ends: [FamilyEnd(grant)], looks: [FamilyLook(grant: grant)])
+                }
+                pending.start(shared.id, in: folder)
+                pending.tell([shared.id], in: folder)
+            }
+            owe()
+            #expect(pending.all().count == 4)
+            m.server.lock.withLock { m.server.notMember = true }
+            // What can't be let go of yet is the next check's, which finds the family's record still here.
+            let file = pending.folder.appendingPathComponent("\(m.me.lowercased()).family-shares-pending.json").path
+            try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: file)
+            let stopped = await m.phone.sync.sync(m.summary)
+            try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file)
+            #expect(stopped != .wiped)
+            #expect(await m.phone.sync.sync(m.summary) == .wiped)
+            #expect(pending.all().isEmpty)
+            owe()
+            #expect(pending.all().isEmpty)
+            #expect(try FamilySharesMarks.shared(for: m.me).read(folder) != nil)
+            m.server.lock.withLock { m.server.notMember = false }
+            _ = try await Self.view(m)
+            owe()
+            #expect(pending.all().count == 4)
+        }
+
+        /* An End that never went out ended nothing. Fails if what stopped it here is taken for no answer of the server's. */
+        @Test func anEndThatNeverWentOutOwesNothing() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, _, row) = try await Self.sharedWithGrace(m)
+            let vault = m.phone.vault
+            let sent = m.server.bodies.count
+            await #expect(throws: (any Error).self) {
+                try await Task {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return try await vault.endFamilyShare(row)
+                }.value
+            }
+            #expect(!m.server.bodies.dropFirst(sent).contains { $0.method == "DELETE" })
+            #expect(FamilySharesPending.shared(for: m.me).of(m.family.workspaceId).isEmpty)
+            #expect(try await Self.listed(m).count == 1)
         }
 
         /*
@@ -2269,7 +2668,7 @@ extension OnFakeDrive {
             let (file, link, _, _) = try await Self.sharedFile(m)
             let read = try await m.phone.vault.readList(m.family.workspaceId)
             let seen = try await m.phone.vault.checkList(m.family.workspaceId, read: read)
-            try m.phone.vault.sharesPending.owe(FamilyGrant(nodeId: file.id, grantee: try linkGrantee(linkId: link.id)), in: m.family.workspaceId)
+            m.phone.vault.sharesPending.owe([FamilyEnd(FamilyGrant(nodeId: file.id, grantee: try linkGrantee(linkId: link.id)))], in: m.family.workspaceId)
             let rival = try await Self.elsewhere(m, after: nil, seen + [try Self.phantom(m)], version: read.version + 1)
             m.server.storeDocument(m.family.workspaceId, "family-shares", version: read.version + 1, envelope: rival.envelope)
             let target = try Self.fileRunWithLink(m, link)
@@ -2277,6 +2676,248 @@ extension OnFakeDrive {
             #expect(try await m.phone.vault.resumeItemRotation(target) == FamilyCarryTotals(ended: 1))
             #expect(try await Self.listed(m).isEmpty)
             #expect(Self.ending(m).isEmpty)
+            #expect(m.phone.vault.sharesPending.of(m.family.workspaceId).isEmpty, "still owed once stored without it")
+        }
+
+        /*
+         * The repair is stored and its answer lost: what is owed goes by the record it took off, so one listed for the same pair
+         * later, elsewhere, stays at the next check. Fails if it is still owed open, and takes the later one off.
+         */
+        @Test func whatIsOwedGoesByItsRecordWhereTheAnswerToARepairWasLost() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, link, _, _) = try await Self.sharedFile(m)
+            let grant = FamilyGrant(nodeId: file.id, grantee: try linkGrantee(linkId: link.id))
+            let (read, _) = try await Self.atARival(m, link)
+            let vault = m.phone.vault
+            vault.sharesPending.owe([FamilyEnd(grant)], in: m.family.workspaceId)
+            m.server.lock.withLock { m.server.manage.losePutAnswers = 1 }
+            _ = try? await FamilySharesList.update(m.family.workspaceId, on: vault, change: FamilyListChange())
+            #expect(m.server.document(m.family.workspaceId, "family-shares")?.version == read.version + 2, "not stored")
+            #expect(try await Self.listed(m).isEmpty)
+            // Listed for the same pair by another device since.
+            let now = try await vault.readList(m.family.workspaceId)
+            let phantom = try Self.phantom(m)
+            let since = FamilyListEntry(digest: phantom.digest, nodeId: grant.nodeId, grantee: grant.grantee)
+            let next = try await Self.elsewhere(m, after: now.json, [since], version: now.version + 1)
+            m.server.storeDocument(m.family.workspaceId, "family-shares", version: now.version + 1, envelope: next.envelope)
+            #expect(try await vault.retryPendingRemovals(try await Self.view(m)) == false)
+            #expect(try await Self.listed(m) == [since.digest])
+        }
+
+        /*
+         * A repair is sent only once what it takes off is kept by its record: with no room for that none is, until there is.
+         * Fails if the list is written all the same.
+         */
+        @Test func aRepairWaitsUntilWhatItTakesOffIsKept() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, link, _, _) = try await Self.sharedFile(m)
+            _ = try await Self.atARival(m, link)
+            let (vault, workspace) = (m.phone.vault, m.family.workspaceId)
+            let pending = vault.sharesPending
+            pending.owe([FamilyEnd(FamilyGrant(nodeId: file.id, grantee: try linkGrantee(linkId: link.id)))], in: workspace)
+            let read = try await vault.readList(workspace)
+            let kept = pending.folder.appendingPathComponent("\(pending.userId.lowercased()).family-shares-pending.json").path
+            try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: kept)
+            defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: kept) }
+            #expect(try await vault.repairList(workspace, read: read) == nil)
+            #expect(m.server.document(workspace, "family-shares")?.version == read.version)
+            try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: kept)
+            #expect(try await vault.repairList(workspace, read: read) == [])
+            #expect(try await Self.listed(m).isEmpty)
+        }
+
+        /*
+         * An end that meets a list written out of turn, whose repair another manager's beats with the ended entry kept on it and
+         * one of their own listed for the pair: the ended entry comes off in that same end, theirs stays. Fails if the edit goes
+         * by what was owed before its repair, and says done with the entry still listed, or takes theirs for what was ended.
+         */
+        @Test func anEndWhoseRepairWasBeatenStillTakesItsEntryOff() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, link, digest, _) = try await Self.sharedFile(m)
+            let first = try await m.phone.vault.readList(m.family.workspaceId)
+            let (read, _) = try await Self.atARival(m, link)
+            let entry = FamilyListEntry(digest: digest, nodeId: file.id, grantee: try linkGrantee(linkId: link.id))
+            m.phone.vault.sharesPending.owe([FamilyEnd(FamilyGrant(entry))], in: m.family.workspaceId)
+            // Theirs follows the list this phone saw, at the version its own repair would have.
+            let since = FamilyListEntry(digest: try Self.phantom(m).digest, nodeId: entry.nodeId, grantee: entry.grantee)
+            let theirs = try await Self.elsewhere(m, after: first.json, [entry, since], version: read.version + 2)
+            let (server, workspace) = (m.server, m.family.workspaceId)
+            m.server.beforeDocumentPut = { server.storeDocument(workspace, "family-shares", version: read.version + 2, envelope: theirs.envelope) }
+            try await FamilySharesList.update(m.family.workspaceId, on: m.phone.vault, change: FamilyListChange())
+            #expect(try await Self.listed(m) == [since.digest])
+            #expect(m.phone.vault.sharesPending.of(m.family.workspaceId).isEmpty)
+        }
+
+        /*
+         * The same pair comes to be owed again while a repair is on its way: another end, for a later list. Fails if the repair
+         * settles it, or loses it.
+         */
+        @Test func whatComesToBeOwedDuringARepairIsLeftAlone() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, link, _, _) = try await Self.sharedFile(m)
+            let end = FamilyEnd(FamilyGrant(nodeId: file.id, grantee: try linkGrantee(linkId: link.id)))
+            _ = try await Self.atARival(m, link)
+            let (pending, workspace) = (m.phone.vault.sharesPending, m.family.workspaceId)
+            pending.owe([end], in: workspace)
+            let read = try await m.phone.vault.readList(workspace)
+            m.server.beforeDocumentPut = { pending.owe([end], in: workspace) }
+            #expect(try await m.phone.vault.repairList(workspace, read: read) == [])
+            #expect(try await Self.listed(m).isEmpty)
+            #expect(pending.of(workspace).ends == [end])
+        }
+
+        /*
+         * An end that comes to be owed while a list written out of turn is read is not its repair's: it stays owed as it is, for a
+         * later list. Fails if the repair goes by all that is owed when it is written, or once the list was read.
+         */
+        @Test func anEndOwedSinceTheListWasReadIsNotTheRepairs() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, link, digest, _) = try await Self.sharedFile(m)
+            let end = FamilyEnd(FamilyGrant(nodeId: file.id, grantee: try linkGrantee(linkId: link.id)))
+            _ = try await Self.atARival(m, link)
+            let (pending, workspace) = (m.phone.vault.sharesPending, m.family.workspaceId)
+            m.server.lock.withLock { m.server.manage.beforeDocumentGet = { _, _ in pending.owe([end], in: workspace) } }
+            let read = try await m.phone.vault.readList(workspace)
+            m.server.lock.withLock { m.server.manage.beforeDocumentGet = nil }
+            #expect(pending.of(workspace).ends == [end])
+            #expect(try await m.phone.vault.repairList(workspace, read: read) == [])
+            #expect(try await Self.listed(m) == [digest])
+            #expect(pending.of(workspace).ends == [end])
+        }
+
+        /*
+         * What a share replaces goes by the list as this phone had seen it when the share was sent, and is owed as soon as it is
+         * made, its list not asked yet; so is its look. A link replaces nothing. Fails if a list seen while the share was on its
+         * way counts, or if an app closed before the list's turn leaves nothing to go by.
+         */
+        @Test func whatAShareReplacesIsOwedAsItIsMade() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, share, _) = try await Self.sharedWithGrace(m)
+            let record = try #require(share.record).signed
+            let (vault, workspace) = (m.phone.vault, m.family.workspaceId)
+            let sent = try #require(try vault.sharesMarks.read(workspace))
+            for grantee in [share.grantee.id, "link:l"] {
+                _ = try await vault.grantInFamily(record, in: workspace, nodeId: file.id, grantee: grantee, kept: DriveAPI.Dispatch()) {
+                    var at = try #require(try vault.sharesMarks.read(workspace))
+                    at.seen = at.seen.map { SeenList(rosterVersion: $0.rosterVersion, listVersion: $0.listVersion + 1, digest: "since", records: $0.records) }
+                    try vault.sharesMarks.write(workspace, at)
+                }
+            }
+            #expect(try #require(try vault.sharesMarks.read(workspace)?.seen.last).listVersion > sent.seen.last!.listVersion)
+            let (grant, owed) = (FamilyGrant(nodeId: file.id, grantee: share.grantee.id), vault.sharesPending.of(workspace))
+            #expect(owed.ends == [FamilyEnd(grant, addedAt: sent.seen.last!.listVersion, except: try shareRecordDigest(record: record))])
+            #expect(owed.looks.first.map { [$0.grant.grantee, $0.except] } == [grant.grantee, try shareRecordDigest(record: record)])
+        }
+
+        /*
+         * The folder's list hangs as somebody ends a share: the end goes out all the same, and what this phone had seen of the list
+         * is owed. Fails if the end waits for the list, or owes nothing.
+         */
+        @Test func anEndIsNeverHeldUpByTheList() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, share, shown) = try await Self.sharedWithGrace(m)
+            var row = shown
+            row.record = try #require(share.record)
+            let grant = FamilyGrant(nodeId: row.nodeId, grantee: try #require(row.grantee?.id))
+            let ends = await m.phone.vault.endsOf(grant, row, within: .zero)
+            #expect(ends.ends == [FamilyEnd(grant, addedAt: 1)])
+            #expect(ends.looks.map(\.grant) == [grant])
+            #expect(await listWithin(.milliseconds(20)) { try await Task.sleep(for: .seconds(600)); return true } == nil)
+        }
+
+        /*
+         * What the server says of a listed link's item: a link served without its record stands for what is listed; one gone takes
+         * its entry off; and an answer with anything missing takes nothing off and leaves the look owed. Fails if a part answer is
+         * taken for a whole one, and a live link leaves the list.
+         */
+        @Test(arguments: ["served", "no record", "gone", "no list", "no id", "empty record", "refused"])
+        func aLookGoesByAWholeAnswerOnly(_ answer: String) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, link, digest, _) = try await Self.sharedFile(m)
+            m.server.lock.withLock {
+                var row = m.server.manage.nodeLinks[file.id]![0]
+                switch answer {
+                case "no record": row["record"] = NSNull()
+                case "no id": row["id"] = nil
+                case "empty record": row["record"] = ["statement": "", "signature": "", "granterMlDsaPublicKey": ""]
+                default: break
+                }
+                m.server.manage.nodeLinks[file.id] = answer == "gone" ? [] : [row]
+                if answer == "no list" { m.server.manage.linksAnswer = (200, [String: Any]()) }
+                if answer == "refused" { m.server.manage.linksAnswer = (503, [String: Any]()) }
+            }
+            let pending = m.phone.vault.sharesPending
+            let look = FamilyLook(grant: FamilyGrant(nodeId: file.id, grantee: try linkGrantee(linkId: link.id)))
+            pending.pend(m.family.workspaceId) { $0.looks = [look] }
+            let whole = ["served", "no record", "gone"].contains(answer)
+            #expect(try await m.phone.vault.retryPendingRemovals(try await Self.view(m)) == !whole)
+            #expect(try await Self.listed(m) == (answer == "gone" ? [] : [digest]))
+            #expect(pending.of(m.family.workspaceId).looks.count == (whole ? 0 : 1))
+        }
+
+        /*
+         * A new role whose own answer never came may have replaced what is listed: looked at later. So does one that ran out of
+         * time, met a busy server, or a page of something in between; HushOS's own no owes nothing. Fails if nothing is owed for it.
+         */
+        @Test(arguments: [(503, ["code": "unavailable"], 1), (408, ["code": "limited"], 1), (429, ["code": "limited"], 1), (403, [:], 1), (400, [:], 1), (403, ["code": "forbidden"], 0), (403, ["code": "held"], 0)] as [(Int, [String: String], Int)])
+        func aShareWithNoAnswerOwesALook(status: Int, code: [String: String], looks: Int) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, _, _) = try await Self.sharedWithGrace(m)
+            let grace = try await Self.grace(m)
+            m.server.lock.withLock { m.server.manage.shareAnswer = (status, code.merging(["message": "No."]) { $1 }) }
+            await #expect(throws: (any Error).self) { try await m.phone.vault.share(file, with: grace, role: "editor") }
+            #expect(m.phone.vault.sharesPending.of(m.family.workspaceId).looks.count == looks)
+            #expect(m.phone.vault.sharesPending.of(m.family.workspaceId).ends.isEmpty)
+        }
+
+        /*
+         * What the list and the row know of the ended share is what is owed: the version read, the row's record where the list doesn't
+         * show it, and the pair alone with neither. Fails if one of them is left out (an ended share stays listed), or a pair is owed
+         * open where more is known (a later share goes with it).
+         */
+        @Test func anEndOwesWhatTheListAndTheRowKnow() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, share, row) = try await Self.sharedWithGrace(m)
+            let grant = FamilyGrant(nodeId: file.id, grantee: share.grantee.id)
+            let digest = try shareRecordDigest(record: try #require(share.record).signed)
+            var known = row
+            known.record = share.record
+            let vault = m.phone.vault
+            #expect(await vault.endsOf(grant, known, within: .seconds(30)).ends == [FamilyEnd(grant, addedAt: 1)])
+            // Off the list by now: the version it is off at, and the record, which may still be on its way there.
+            try await FamilySharesList.update(m.family.workspaceId, on: vault, change: FamilyListChange(ends: [FamilyEnd(grant)]))
+            #expect(await vault.endsOf(grant, known, within: .seconds(30)).ends == [FamilyEnd(grant, addedAt: 2), FamilyEnd(grant, digest: digest)])
+            // A phone that never read the list, and can't now.
+            try Self.forgetMarks(m)
+            m.server.lock.withLock { m.server.manage.documentAnswer = [String: Any]() }
+            #expect(await vault.endsOf(grant, known, within: .seconds(30)).ends == [FamilyEnd(grant, digest: digest)])
+            #expect(await vault.endsOf(grant, row, within: .seconds(30)).ends == [FamilyEnd(grant)])
+        }
+
+        /*
+         * What is owed, in a file that is there and doesn't read, stays there for the next look: an edit goes by its own ends alone and
+         * writes none over it. Fails if the file is replaced by the edit's few.
+         */
+        @Test func whatDoesNotReadIsNotWrittenOver() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, _, row) = try await Self.sharedWithGrace(m)
+            let pending = FamilySharesPending.shared(for: m.me)
+            let file = pending.folder.appendingPathComponent("\(m.me.lowercased()).family-shares-pending.json")
+            try Data("{".utf8).write(to: file)
+            try await m.phone.vault.endFamilyShare(row)
+            #expect(try await Self.listed(m).isEmpty)
+            #expect(try Data(contentsOf: file) == Data("{".utf8))
         }
 
         /*
@@ -3278,7 +3919,7 @@ extension OnFakeDrive {
             }
         }
 
-        /* The server's refusals of a family share say what happened, in the owner's words. */
+        /* The server's refusals of a family share say what happened, in the owner's words; which cap on links was met is the server's to say. */
         @Test func aShareToAMemberOrOverAnothersIsSaidInItsWords() async throws {
             let m = try await FamilyManageTests.managed()
             defer { m.phone.done() }
@@ -3286,8 +3927,9 @@ extension OnFakeDrive {
             for (code, words) in [("member", "They’re in your family, so they can already open this."),
                                   ("shared-by-other", "Someone in your family already shared this with them. Only they or a family manager can change it."),
                                   ("too-many-shares", "It’s shared with as many people as it can be. Stop sharing with someone first."),
-                                  ("too-many-links", "This has as many links as it can have. Turn one off first.")] {
-                m.server.lock.withLock { m.server.manage.shareAnswer = (409, ["code": code, "message": "Refused."]) }
+                                  ("too-many-links", "This family has 1,000 links that change files. Turn one off first.")] {
+                let sent = code == "too-many-links" ? words : "Refused."
+                m.server.lock.withLock { m.server.manage.shareAnswer = (409, ["code": code, "message": sent]) }
                 do {
                     _ = try await m.phone.vault.api.createShare(nodeId: m.family.fileId, body: ["workspaceId": elsewhere], kept: DriveAPI.Dispatch())
                     Issue.record("not refused")
