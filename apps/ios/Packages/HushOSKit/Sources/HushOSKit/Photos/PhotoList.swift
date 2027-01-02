@@ -276,8 +276,11 @@ struct PhotoList {
      */
     func follows(_ place: PhotoTarget, was: String?) throws -> Bool { try mirror.photosFollow(to: place, was: was, gate: gate) }
     func goesTo() throws -> String? { try mirror.photosGoTo() }
-    /* The person's choice, once the record has it. */
-    func choose(_ choice: BackupChoice, at place: PhotoTarget) throws { try mirror.photosChoose(String(decoding: JSONEncoder().encode(choice), as: UTF8.self), at: place, gate: gate) }
+    /* The person's choice, once the record has it. `offs`: what it was as she made the choice; false where backup was turned off since, and it stays off. */
+    @discardableResult func choose(_ choice: BackupChoice, at place: PhotoTarget, offs: Int? = nil) throws -> Bool {
+        try mirror.photosChoose(String(decoding: JSONEncoder().encode(choice), as: UTF8.self), at: place, offs: offs, gate: gate)
+    }
+    func offs() throws -> Int { try mirror.photosOffs() }
     /* Before the record is asked to take that choice: with no answer to that, a later pass finds what it was about (`follows`). */
     func keepOlder(_ photos: [PhotoRef], off: Bool, at place: PhotoTarget) throws { try mirror.putPhotosOlder(photos, off: off, at: place, gate: gate) }
     /* Those that are in HushOS, or were: nobody left them out. */
@@ -357,7 +360,10 @@ final class KeptChoice: @unchecked Sendable {
     func now() throws -> BackupChoice? { try lock.withLock { try list.chosen() } }
     func choice(of place: PhotoTarget) throws -> Int { try lock.withLock { try list.choice(of: place) } }
     /* From now on, and not from the first pass: another device may move the folder before one can begin. */
-    func choose(_ choice: BackupChoice, at place: PhotoTarget) throws { try lock.withLock { try list.choose(choice, at: place) } }
+    func choose(_ choice: BackupChoice, at place: PhotoTarget, offs: Int) throws { guard try lock.withLock({ try list.choose(choice, at: place, offs: offs) }) else { throw TurnedOff() } }
+    func stands(_ offs: Int) throws { guard try lock.withLock({ try list.offs() }) == offs else { throw TurnedOff() } }
+    /* Backup was turned off after the choice was made. */
+    struct TurnedOff: Error {}
     var notes: BackupNotes {
         BackupNotes(asked: { [self] one in try lock.withLock { try list.ask(one) } }, answered: { [self] id in try lock.withLock { try list.answered(id) } })
     }

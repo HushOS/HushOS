@@ -3120,6 +3120,40 @@ extension OnFakeDrive {
     }
 
     /*
+     * Backup is turned off while another folder waits for its answer: before the record was written, and as it is. Fails if the
+     * answer turns it on again, or if the record goes on naming this phone. Or the session ends then: nothing is on.
+     */
+    @Test(arguments: ["GET", "PUT"], [true, false]) func aLateAnswerTurnsNothingOn(at method: String, off: Bool) async throws {
+        let here = try await Here(chosen: false), other = BackupPlace(space: here.place.space, folder: here.server.b), desk = here.desk, vault = here.vault!
+        defer { here.done() }
+        nonisolated(unsafe) let list = try await PhotoList.open(for: vault, key: here.key)
+        here.gallery.take("1", "a photo", 1)
+        if off { #expect(try await desk.choose(BackupChoice(), at: here.place, answering: nil, fromToday: false) == .saved) }
+        let first = Mutex(true), turnedOff = Mutex<Task<Void, any Error>?>(nil), record = here.server.intercept
+        here.server.intercept = { how, path, body in
+            let answer = try record?(how, path, body)
+            guard how == method, path.suffix(2) == ["documents", "backup"], first.withLock({ defer { $0 = false }; return $0 }) else { return answer }
+            if !off { vault.close(); return answer }
+            turnedOff.withLock { $0 = Task { try await desk.turnOff {} } }
+            for _ in 0 ..< 500 where (try? list.chosen()) != nil { Thread.sleep(forTimeInterval: 0.01) }
+            return answer
+        }
+        if off { #expect(try await desk.choose(BackupChoice(), at: other, answering: nil, fromToday: false) == .off) } else {
+            await #expect(throws: (any Error).self) { try await desk.choose(BackupChoice(), at: other, answering: nil, fromToday: false) }
+            try await here.launch()
+        }
+        try await turnedOff.withLock { $0 }?.value
+        #expect(!first.withLock { $0 })
+        #expect(try await here.desk.look() == nil)
+        #expect(try await !here.desk.pass())
+        #expect(here.server.begins.isEmpty)
+        guard off else { return }
+        #expect(try await here.vault.backupPlaces().isEmpty)
+        #expect(try await here.desk.choose(BackupChoice(), at: other, answering: nil, fromToday: false) == .saved)
+        #expect(try await here.desk.look()?.place == other)
+    }
+
+    /*
      * A pass has read where photos go, and the person chooses another folder before it follows. Fails if the pass moves what she
      * said of the new one back to the old, or sends anything by what it read. One that is always too late leaves it to the next.
      */

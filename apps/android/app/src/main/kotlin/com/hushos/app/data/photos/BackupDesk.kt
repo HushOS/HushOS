@@ -192,10 +192,13 @@ class BackupDesk internal constructor(
      * Turned on, or another folder chosen: `fromToday` sends only what comes from now on. The older photos are asked about
      * where HushOS may have had them before, on another phone, before a reinstall or in another folder: they go only once the
      * person says so. `answering`: what `question` gave, as it was shown. One choice at a time: until its answer is in, the list
-     * of the older photos is its own.
+     * of the older photos is its own. Turned off meanwhile, it stays off: that was the person's last word.
      */
-    fun choose(choice: BackupChoice, place: BackupPlace, group: String?, answering: BackupQuestion?, fromToday: Boolean): BackupSaved = CHOICES.withLock { chooses(choice, place, group, answering, fromToday) }
-    private fun chooses(choice: BackupChoice, place: BackupPlace, group: String?, answering: BackupQuestion?, fromToday: Boolean): BackupSaved {
+    fun choose(choice: BackupChoice, place: BackupPlace, group: String?, answering: BackupQuestion?, fromToday: Boolean): BackupSaved {
+        val since = offs
+        return CHOICES.withLock { chooses(choice, place, group, answering, fromToday, since) }
+    }
+    private fun chooses(choice: BackupChoice, place: BackupPlace, group: String?, answering: BackupQuestion?, fromToday: Boolean, since: Int): BackupSaved {
         val vault = open(place, group)
         val user = vault.api.session.userId
         val list = list(vault)
@@ -212,11 +215,17 @@ class BackupDesk internal constructor(
         fun save() = vault.backup.choose(Auth.deviceName(context), answering, then = {
             // On before anybody else may write the record: a job that still tidies up after the last time finds it on (`leaveRecord`).
             // And its folder from now on, not from the first pass: another device may move it before one can begin.
-            write(user, choice)
-            list.chose(target(place))
-        }) { listOf(place) }
+            synchronized(OFFS) {
+                if (offs != since) throw TurnedOff()
+                // The same person may be signed in again by now: that session chose nothing.
+                vault.standing()
+                write(user, choice)
+                list.chose(target(place))
+            }
+        }) { if (offs != since) throw TurnedOff() else listOf(place) }
         // A record that looks broken is read once more before that is believed.
-        val saved = save().let { if (it == BackupSaved.Wait(BackupState.AGAIN)) save() else it }
+        // Off: the record hears of it from `turnOff`, whose write of it comes after this one.
+        val saved = try { save().let { if (it == BackupSaved.Wait(BackupState.AGAIN)) save() else it } } catch (_: TurnedOff) { return BackupSaved.Off }
         if (saved == BackupSaved.Saved) {
             // What there is to do is said from now on, also where the first run has to wait.
             for ((from, all) in photos) BackupWatch(list, target(place), from).listed(list.wanted(target(place), all, choice.videos))
@@ -230,13 +239,18 @@ class BackupDesk internal constructor(
     fun turnOff() {
         val own = own() ?: return
         val user = own.api.session.userId
-        // Noted first: whatever stops this, a job tells the record.
-        list(own).owes(true)
-        write(user, null)
+        // The record is owed first: whatever stops this, a job tells it. A choice still on its way is over (`choose`).
+        synchronized(OFFS) {
+            list(own).owes(true)
+            write(user, null)
+            offs++
+        }
         begin(null)
         BackupNotices.clear(context)
         try { PhotoBackup.leaveRecord(own, list(own)) { choice(user) == null } } catch (error: Exception) { error.rethrowIfCancelled() }
     }
+    /* Backup was turned off after the choice was made. */
+    private class TurnedOff : Exception()
 
     /* Mobile data, videos or the picked folders. */
     fun change(to: (BackupChoice) -> BackupChoice) {
@@ -297,5 +311,8 @@ class BackupDesk internal constructor(
     companion object {
         const val PHOTOS = "Photos"
         private val CHOICES = ReentrantLock()
+        /* Held while a choice is written down. How often backup was turned off since the app began: no choice outlives the app. */
+        private val OFFS = Any()
+        @Volatile private var offs = 0
     }
 }

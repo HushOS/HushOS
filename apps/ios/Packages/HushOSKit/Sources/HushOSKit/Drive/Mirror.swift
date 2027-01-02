@@ -339,8 +339,14 @@ final class Mirror: AccountDatabase {
 
     /* The next choice of this folder is another one (`photosChoice`). */
     private func chosenAnew(_ place: String) -> Bool {
-        run("INSERT INTO photos_state (name, value) VALUES (?, '1') ON CONFLICT (name) DO UPDATE SET value = CAST(value AS INTEGER) + 1", bind: ["left \(place)"])
+        counts("left \(place)")
     }
+    private func counts(_ name: String) -> Bool {
+        run("INSERT INTO photos_state (name, value) VALUES (?, '1') ON CONFLICT (name) DO UPDATE SET value = CAST(value AS INTEGER) + 1", bind: [name])
+    }
+    /* How often backup was turned off. */
+    func photosOffs() throws -> Int { try photoState(Self.offs).flatMap { Int($0) } ?? 0 }
+    private static let offs = "turned off"
 
     /* The photos held back at a place (`HeldPhoto`), by the library's id, as they were put. */
     func photosHeld(at place: PhotoTarget) throws -> [(photo: String, record: String)] {
@@ -392,12 +398,13 @@ final class Mirror: AccountDatabase {
     func photosChosen() throws -> String? { try photoState("chosen") }
     /* `more`: more is backed up than before (`photosAnew`). */
     func putPhotosChosen(_ value: String?, more: Bool = false, gate: FamilyCopyGate) throws {
-        // Off: nothing that waits is finished any more, whatever is chosen next. In one step, for the app may end right after it.
+        // Off: nothing that waits is finished any more, whatever is chosen next, a choice still on its way is over (`photosChoose`),
+        // and the record has to hear of it. In one step, for the app may end right after it.
         let place = try value == nil ? photoState("goes to") : nil
         try keepingPhotos(gate) {
             guard value == nil else { return says("chosen", value!) && (!more || looksAnew()) }
             // The list of a choice that is still on its way stays until the next one.
-            return run("DELETE FROM photos_state WHERE name = 'chosen'", bind: [])
+            return run("DELETE FROM photos_state WHERE name = 'chosen'", bind: []) && counts(Self.offs) && says("owes the record", "1")
                 && exec("UPDATE photos_waiting SET record = json_set(record, '$.left', json('true')) WHERE json_valid(record)") && (place.map(chosenAnew) ?? true)
         }
     }
@@ -471,12 +478,19 @@ final class Mirror: AccountDatabase {
         }
         return stands
     }
-    /* The person's choice, once the record has it: what it is, where it goes and that nothing is owed, in one step. */
-    func photosChoose(_ value: String, at place: PhotoTarget, gate: FamilyCopyGate) throws {
+    /*
+     * The person's choice, once the record has it: what it is, where it goes and that nothing is owed, in one step. `offs`: what
+     * `photosOffs` said as she made it. False, and nothing is changed, where backup was turned off since: that came after.
+     */
+    func photosChoose(_ value: String, at place: PhotoTarget, offs: Int? = nil, gate: FamilyCopyGate) throws -> Bool {
         let now = Self.named(place), last = try photoState("goes to"), next = try photoState(Self.next)
+        var stands = true
         try keepingPhotos(gate) {
-            (next == nil || next == now || next == last || forgetsOlder(next!)) && says("goes to", now) && says("chosen", value) && run("DELETE FROM photos_state WHERE name IN (?, 'owes the record')", bind: [Self.next])
+            guard let its = checkedQuery("SELECT CAST(value AS INTEGER) FROM photos_state WHERE name = ?", bind: [Self.offs], row: { Int(sqlite3_column_int64($0, 0)) }) else { return false }
+            stands = offs == nil || offs == its.first ?? 0
+            return !stands || (next == nil || next == now || next == last || forgetsOlder(next!)) && says("goes to", now) && says("chosen", value) && run("DELETE FROM photos_state WHERE name IN (?, 'owes the record')", bind: [Self.next])
         }
+        return stands
     }
     func photosNotOlder(_ some: [PhotoRef], at place: PhotoTarget, gate: FamilyCopyGate) throws {
         try keepingPhotos(gate) { some.allSatisfy { run("DELETE FROM photos_older WHERE \(Self.onePhoto)", bind: Self.one($0, place)) } }

@@ -135,7 +135,7 @@ final class BackupModel {
     static func words(_ error: any Error) -> String? { error is PhotosClosed ? "HushOS can’t see your photos. Allow it in Settings." : ErrorWords.say(error) }
     private static func words(_ saved: BackupSaved) -> String? {
         switch saved {
-        case .saved: nil
+        case .saved, .off: nil
         // Who can open it changed meanwhile: the page shows who it is now, and is asked again.
         case .askAgain: "Who can see this folder has just changed. Check it and try again."
         case .full: "Too many devices back up already. Turn it off on one of them first."

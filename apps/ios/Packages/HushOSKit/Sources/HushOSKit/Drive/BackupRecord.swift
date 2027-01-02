@@ -86,6 +86,8 @@ public enum BackupSaved: Equatable, Sendable {
     case wait(BackupState)
     /* It would pass the record's limit, so nothing was changed. */
     case full
+    /* A choice whose answer came after backup was turned off: it stays off (`BackupDesk.choose`). */
+    case off
 
     /* No later try helps: the record can't be used, and only a new one can (`Vault.startBackupAgain`). */
     public var wantsNewRecord: Bool { self == .wait(.broken) || self == .wait(.older) }

@@ -168,7 +168,7 @@ internal class BackupModel @JvmOverloads constructor(application: Application, p
     }
     private fun words(error: Throwable) = if (error is PhotosClosed) "HushOS can’t open this folder. Choose it again." else Problems.of(error).alone
     private fun words(saved: BackupSaved): String? = when (saved) {
-        BackupSaved.Saved -> null
+        BackupSaved.Saved, BackupSaved.Off -> null
         // Who can open it changed meanwhile: the page shows who it is now, and is asked again.
         BackupSaved.AskAgain -> "Who can see this folder has just changed. Check it and try again."
         BackupSaved.Full -> "Too many devices back up already. Turn it off on one of them first."
@@ -218,7 +218,8 @@ internal class BackupModel @JvmOverloads constructor(application: Application, p
     fun turnOn(drawn: BackupGoal?, today: Boolean, anew: Boolean = false) {
         var to = drawn ?: return
         if (to != goal) return changed()
-        act({ if (!this.anew) pages = listOf(At.STATUS) }) {
+        var off = false
+        act({ if (!this.anew && !off) pages = listOf(At.STATUS) }) {
             if (anew) {
                 words(desk.startAgain())?.let { return@act it }
                 // The yes is to the new record, and to who was named.
@@ -228,7 +229,7 @@ internal class BackupModel @JvmOverloads constructor(application: Application, p
             val now = if (to.unknown && to.place != null) desk.goal(to.place!!, to.group, to.name) else if (to.unknown) desk.suggested() else to
             if (now.unknown) return@act "Couldn’t check who can open ${to.name}. Try again in a moment."
             if (now != to) { viewModelScope.launch { draft = draft.copy(goal = now) }; if (now.question != null) return@act words(BackupSaved.AskAgain) }
-            val saved = desk.choose(choice, now.place ?: desk.photosFolder(), now.group, now.question, today)
+            val saved = desk.choose(choice, now.place ?: desk.photosFolder(), now.group, now.question, today).also { off = it == BackupSaved.Off }
             if (saved == BackupSaved.AskAgain && now.place != null) desk.goal(now.place, now.group, now.name).let { viewModelScope.launch { draft = draft.copy(goal = it) } }
             if (saved.wantsNewRecord && !anew) { this.anew = true; null } else words(saved)
         }
@@ -352,7 +353,8 @@ internal class BackupModel @JvmOverloads constructor(application: Application, p
     fun move(to: BackupGoal) {
         val now = view?.choice ?: return
         putAway = false
-        act({ pages = listOf(At.STATUS) }) { words(desk.choose(now, to.place ?: return@act null, to.group, to.question, fromToday = false)) }
+        var off = false
+        act({ if (!off) pages = listOf(At.STATUS) }) { words(desk.choose(now, to.place ?: return@act null, to.group, to.question, fromToday = false).also { off = it == BackupSaved.Off }) }
     }
 
     companion object {

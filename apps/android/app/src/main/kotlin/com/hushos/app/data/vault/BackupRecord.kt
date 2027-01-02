@@ -78,6 +78,8 @@ sealed interface BackupSaved {
     data class Wait(val state: BackupState) : BackupSaved
     /* It would pass the record's limit, so nothing was changed. */
     data object Full : BackupSaved
+    /* A choice whose answer came after backup was turned off: it stays off (`BackupDesk.choose`). */
+    data object Off : BackupSaved
 
     /* No later try helps: the record can't be used, and only a new one can (`Backup.startAgain`). */
     val wantsNewRecord get() = this is Wait && (state == BackupState.BROKEN || state == BackupState.OLDER)

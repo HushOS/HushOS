@@ -87,6 +87,7 @@ _Written on both phones 2026-12-26 and still closed: nothing in the apps leads t
 - "Only new ones" and Today are remembered as a list of the photos that were on the phone then, by their ids. If the phone loses the key of that list, it can't tell any more which those were, and they are treated as new.
 - **That list goes with the folder it was said for.** It is written with "this folder is next" before the server is asked, so it still holds where no answer came and the choice went through all the same. If another device moves the folder, the list goes along, once also that of a choice nobody heard the end of. A choice on its way keeps its own list until its answer is in, whatever else happens: nothing but the next choice takes it away. So a choice that was cut off, as the app ended, leaves both on the phone: the old folder with its list, by which photos go on, and the new one's. If the record turns out to name the new folder, its list holds from then on. "Leave it out" then wins over "ask me", and Photos in Settings goes on saying how many older photos aren't in HushOS. A pass that read the record before the person chose reads it again, twice at most, and then leaves it to the next one.
 - A phone turned off without a connection takes itself out of the record as soon as it has one.
+- **Off is the last word.** A folder that was chosen before, and whose answer comes only after backup was turned off or the session ended, turns nothing on again: the choice is dropped, and the phone takes itself out of the record.
 
 > **Back up photos**
 >

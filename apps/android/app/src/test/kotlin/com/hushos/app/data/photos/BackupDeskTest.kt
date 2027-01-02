@@ -8,6 +8,7 @@ import androidx.work.Configuration
 import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
+import com.hushos.app.data.account.AccountStore
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.drive.DriveApi
@@ -185,6 +186,40 @@ class BackupDeskTest {
         val vault = launched()
         assertEquals(listOf(other), vault.backup.lastPlaces())
         assertEquals(listOf(true), PhotoList(app, vault.mirror, server.userId).older(PhotoTarget(other.space, other.folder, open = false)).values.toList())
+    }
+
+    /*
+     * Backup is turned off while another folder waits for its answer: before the record was written, and as it is. Fails if the
+     * answer turns it on again, or if the record goes on naming this phone. And the same person signs out and in again
+     * meanwhile: nothing is on for that session, which chose nothing.
+     */
+    @Test
+    fun aLateAnswerTurnsNothingOn() {
+        take("one")
+        val other = BackupPlace(server.workspace, server.folder(server.root, "Other"))
+        fun meanwhile(method: String, what: () -> Unit) {
+            val first = java.util.concurrent.atomic.AtomicBoolean(true)
+            server.beforeAnswer = { how, path -> if (how == method && path.endsWith("documents/backup") && first.getAndSet(false)) what() }
+        }
+        for (method in listOf("GET", "PUT")) {
+            turnOn()
+            var off: Thread? = null
+            meanwhile(method) {
+                off = kotlin.concurrent.thread { desk.turnOff() }
+                for (wait in 0 until 500) if (Shared.photoBackup(app, server.userId) != null) Thread.sleep(10)
+            }
+            assertEquals(method, BackupSaved.Off, desk.choose(choice, other, null, null, fromToday = false))
+            off!!.join()
+            assertNull(method, desk.look())
+            pass()
+            assertEquals(method, emptyList<BackupPlace>() to emptySet<String>(), launched().backup.places() to there(other))
+        }
+        meanwhile("PUT") {
+            AccountStore.of(app).wipe()
+            FamilyFixture.signIn(server, "backup-desk-test")
+        }
+        assertThrows(Exception::class.java) { desk.choose(choice, other, null, null, fromToday = false) }
+        assertNull("signed in again", Shared.photoBackup(app, server.userId))
     }
 
     /*
