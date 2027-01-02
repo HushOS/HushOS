@@ -1548,6 +1548,12 @@ export interface LinkApi {
 export type StorageBreakdown = {
     trashBytes: string;
     trashItems: number;
+    /*
+     * What these figures were read at, null with nothing in the Trash: for the server only, and nothing to read
+     * from it here. Sent back as `upTo` when the Trash is emptied, it leaves alone what came in or changed after
+     * this answer. Left out by a server from before it, which empties all there is whatever `upTo` says.
+     */
+    trashUpTo?: string | null;
     /* Earlier versions, but for those of files in the Trash: `trashBytes` has them. */
     supersededBytes: string;
     supersededVersions: number;
@@ -1847,7 +1853,8 @@ export interface DriveApi {
     purgeFrozen(workspaceId: string, frozen: FrozenNode): Promise<{ results: PurgeBatchItem[] }>;
     trashListing(workspaceId: string, after?: string): Promise<TrashListing>;
     purge(workspaceId: string, nodeId: string): Promise<{ purged: boolean }>;
-    emptyTrash(workspaceId: string): Promise<{ purged: number; remaining: number }>;
+    /* `upTo`: only what was counted at that reading (StorageBreakdown's `trashUpTo`), `remaining` too. */
+    emptyTrash(workspaceId: string, upTo?: string): Promise<{ purged: number; remaining: number }>;
     storageBreakdown(workspaceId: string): Promise<StorageBreakdown>;
     /*
      * `remaining` leaves out those of files in the Trash: the released phone apps stop at 0, and show a size
@@ -2053,11 +2060,16 @@ export interface DriveApi {
         options?: { frozen?: boolean; repair?: boolean },
     ): Promise<{ rotation: RotationView }>;
     /* The lattice halves by these ids, up to MAX_HALVES_ASKED: one it hasn't got is left out. */
-    signatureHalves(workspaceId: string, ids: string[]): Promise<SignatureHalves>;
+    signatureHalves(
+        workspaceId: string,
+        ids: string[],
+        signal?: AbortSignal,
+    ): Promise<SignatureHalves>;
     /* Whom these records name, up to MAX_WRITER_RECORDS of both kinds together. */
     writers(
         workspaceId: string,
         records: { nodeIds: string[]; versionIds: string[] },
+        signal?: AbortSignal,
     ): Promise<RecordWriters>;
     /* A family folder's items whose share or link ended and that still need new keys. */
     rekeysDue(workspaceId: string): Promise<{ nodes: { nodeId: string }[] }>;

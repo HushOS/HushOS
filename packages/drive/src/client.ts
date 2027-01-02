@@ -99,8 +99,16 @@ import {
 } from './api';
 import { MAX_FOLDER_BATCH, MAX_KEPT_CONFIRM, ROOT_NAME, type VersionTime } from './protocol';
 import { createKeptPass } from './kept';
-import { moreWait, newWait, stillIn, type ActWait } from './act-wait';
-import { createEvidence, type Evidence } from './evidence';
+import {
+    LOOKED_FOR_MS,
+    moreWait,
+    newWait,
+    stillIn,
+    type ActWait,
+    type LookCheck,
+    type LookEvidence,
+} from './act-wait';
+import { createEvidence, hasAllOf, unanswered, type Evidence } from './evidence';
 import {
     namedInNodes,
     namedInReplaced,
@@ -142,6 +150,7 @@ import {
     type RecordIntegrity,
     type RekeyNote,
     type SignatureForm,
+    type Waits,
 } from './trust';
 
 export type { UnopenedItem } from './walk-pages';
@@ -359,8 +368,22 @@ export function replacedInput(page: ReplacedPage): CryptoRequests['driveJudgeRep
         })),
     };
 }
+/* Whether a version is on the list its past key was closed with, as far as it is under one. */
+const onItsList = (version: { listed?: Listed } | undefined) =>
+    (version?.listed ?? 'listed') === 'listed';
 /* A node's signed records as driveVerify takes them; `versions` are the ones to check. */
-export function signedNodeOf(node: NodeView, versions: VersionView[]): DriveSignedNode {
+export type SignedRow = Pick<
+    NodeView,
+    | 'id'
+    | 'kind'
+    | 'metadataVersion'
+    | 'metadataEnvelope'
+    | 'metadataSigner'
+    | 'metadataSignature'
+    | 'metadataRekey'
+    | 'keyEpoch'
+>;
+export function signedNodeOf(node: SignedRow, versions: VersionView[]): DriveSignedNode {
     return {
         id: node.id,
         kind: node.kind,
@@ -392,6 +415,7 @@ function rekeyNoteOf(
     view: RekeyView | null | undefined,
     by: VersionView['signer'],
     check: RekeyChecked | null | undefined,
+    waits: Waits | null,
 ): RekeyNote | null {
     // The verifier says whether it read the origin: a family folder's always does (its verdict
     // fails closed itself), and a personal workspace's does not yet (rekeyedFor), so a served
@@ -403,6 +427,7 @@ function rekeyNoteOf(
         integrity: check.rekeyer,
         via: check.via ?? null,
         bound: check.bound,
+        ...(check.waits && waits ? { waits } : {}),
     };
 }
 
@@ -525,18 +550,26 @@ export type VerifiedRecords = {
     id: string;
     metadata: RecordIntegrity;
     via: string | null;
+    /* `unchecked` for want of what the server keeps beside a record in version 2, and for that alone. */
+    waits?: true;
     /* A re-keyed record's re-keyer and binding; its own verdict above is its origin's. */
     metadataRekey?: RekeyChecked | null;
     versions: {
         id: string;
         integrity: RecordIntegrity;
         via: string | null;
+        waits?: true;
         rekey?: RekeyChecked | null;
         /* Of one under a past key: whether it is on the list that closed the key. */
         listed?: Listed;
     }[];
 }[];
-export type RekeyChecked = { rekeyer: RecordIntegrity; via: string | null; bound: boolean | null };
+export type RekeyChecked = {
+    rekeyer: RecordIntegrity;
+    via: string | null;
+    bound: boolean | null;
+    waits?: true;
+};
 /* The page of an "add files" link as an operator opened it: its title ('' for none), and what it came from. */
 export type ReportedPage = {
     linkId: string;
@@ -672,6 +705,8 @@ export type DriveClientOptions = {
      * returns takes that back, as the write goes on or is refused.
      */
     onWait?: (why: string) => () => void;
+    /* Moves on whenever others are trusted than before: every check says at which it began (NodeIntegrity.trust). */
+    trustAt?: () => number;
     /*
      * Called with each reply of the workspace's own feed: whether moves and renames left something
      * for this account's device to check (`settleKept`), and the drive's change number then.
@@ -1656,20 +1691,25 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * record out, for one signed again by what it says. `unchecked` is then
      * what the check itself found, and would find again. `wait`, `whole`: as checkRecords.
      */
+    const asOfTrust = () => (options.trustAt ? { trust: options.trustAt() } : {});
     async function verify(
         nodes: NodeView[],
         { sure = false, build = false, wait, whole, listing }: Omit<CheckOptions, 'of'> = {},
     ) {
         const out = new Map<string, NodeIntegrity>();
         if (!nodes.length) return out;
+        const at = asOfTrust();
+        const signed = nodes.map((node) =>
+            signedNodeOf(node, node.currentVersion ? [node.currentVersion] : []),
+        );
         try {
-            const verified = await checkRecords(
-                nodes[0]!.workspaceId,
-                nodes.map((node) =>
-                    signedNodeOf(node, node.currentVersion ? [node.currentVersion] : []),
-                ),
-                { sure, build, ...(wait ? { wait, whole, listing } : {}) },
-            );
+            const verified = await checkRecords(nodes[0]!.workspaceId, signed, {
+                sure,
+                build,
+                ...(wait ? { wait, whole, listing } : {}),
+            });
+            const look = wait?.look;
+            if (wait?.check) wait.check.made = true;
             for (const [index, node] of nodes.entries()) {
                 // Matched by id as well as place: a verifier that answers out of order checks nothing.
                 const result = verified[index]?.id === node.id ? verified[index] : undefined;
@@ -1678,23 +1718,43 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     : undefined;
                 if (sure && (!result || (node.currentVersion && !version)))
                     throw new Error(RECORD_UNSURE);
+                // Nobody asked; or, of an item somebody looks at, no answer came. What was left out is one.
+                const why = (
+                    record: 'metadata' | 'version',
+                    who: 'writer' | 'rekeyer',
+                ): Waits | null =>
+                    !look
+                        ? 'unasked'
+                        : unanswered(signed[index]!, look, { record, who })
+                          ? 'unanswered'
+                          : null;
+                const waits = {
+                    metadata: result?.waits ? why('metadata', 'writer') : null,
+                    version: version?.waits && onItsList(version) ? why('version', 'writer') : null,
+                };
                 const rekeyed = {
                     metadata: rekeyNoteOf(
                         node.metadataRekey,
                         node.metadataSigner ?? null,
                         result?.metadataRekey,
+                        why('metadata', 'rekeyer'),
                     ),
                     version: node.currentVersion
                         ? rekeyNoteOf(
                               node.currentVersion.rekey,
                               node.currentVersion.signer ?? null,
                               version?.rekey,
+                              why('version', 'rekeyer'),
                           )
                         : null,
                 };
                 out.set(node.id, {
                     metadata: result?.metadata ?? 'unchecked',
-                    version: node.currentVersion ? (version?.integrity ?? 'unchecked') : null,
+                    // As in versions(): one that isn't on the list its past key was closed with is nobody's for certain.
+                    version: node.currentVersion
+                        ? (onItsList(version) && version?.integrity) || 'unchecked'
+                        : null,
+                    ...(waits.metadata || waits.version ? { waits } : {}),
                     ...(options.verify
                         ? {
                               via: {
@@ -1704,6 +1764,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                           }
                         : {}),
                     ...(rekeyed.metadata || rekeyed.version ? { rekeyed } : {}),
+                    ...at,
                 });
             }
         } catch (error) {
@@ -1714,6 +1775,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 out.set(node.id, {
                     metadata: 'unchecked',
                     version: node.currentVersion ? 'unchecked' : null,
+                    ...at,
                 });
         }
         return out;
@@ -1861,7 +1923,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // Locked while they were asked for: it would go ahead of the next session's own.
             if (build && generation !== startedIn) throw new Error('Your account was locked.');
             const writers = currentUserId
-                ? gathered.known(workspaceId, nodes, currentUserId)
+                ? gathered.known(workspaceId, nodes, currentUserId, wait?.look)
                 : undefined;
             return rpc(
                 'driveVerify',
@@ -1881,11 +1943,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             id: node.id,
             metadata: node.metadata,
             via: null,
+            ...(node.waits ? { waits: true } : {}),
             metadataRekey: node.metadataRekey ? { ...node.metadataRekey, via: null } : null,
             versions: node.versions.map((version) => ({
                 id: version.id,
                 integrity: version.integrity,
                 via: null,
+                ...(version.waits ? { waits: true } : {}),
                 rekey: version.rekey ? { ...version.rekey, via: null } : null,
                 ...(version.listed ? { listed: version.listed } : {}),
             })),
@@ -4411,17 +4475,26 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * just now (whom this person trusts, or the family's member list, didn't load): signed as re-sealed
      * for that, it would keep the mark for good. One the check itself can't settle is signed so.
      * `wait`: of everything one act is about. Null where nothing may be waited for: a folder is held.
-     * `whole`: as checkRecords. What is written whatever this says goes without.
      */
     const checkToSign = async (
         node: NodeView,
         wait?: ActWait | null,
     ): Promise<NodeIntegrity | null> => (await checkAllToSign([node], wait)).get(node.id) ?? null;
-    const checkAllToSign = (nodes: NodeView[], wait: ActWait | null = newWait(), whole = true) =>
-        surely(() => verify(nodes, { sure: true, ...(wait ? { wait, whole } : {}) }));
-    /* The same of one that is signed as re-sealed where it can't be told, and never refused. */
-    const verdictNow = async (node: NodeView, wait: ActWait) =>
-        (await checkAllToSign([node], wait, false)).get(node.id)?.metadata;
+    const checkAllToSign = (nodes: NodeView[], wait: ActWait | null = newWait()) =>
+        surely(() => verify(nodes, { sure: true, ...(wait ? { wait, whole: true } : {}) }));
+    /*
+     * How a name that goes back in a key change, or in the pass after one, is signed: by what it checks as, and never
+     * refused as a person's own rename is (formToSignAgain), for no record may hold that up. Where anything to check it
+     * with is missing, of whoever changed its keys too, it is signed as re-sealed. `node`: without its version.
+     */
+    async function putBackForm(node: NodeView, wait: ActWait) {
+        try {
+            return signatureFormFor((await checkToSign(node, wait))?.metadata);
+        } catch (error) {
+            if (error instanceof RecordShort) return 'resealed';
+            throw error;
+        }
+    }
     async function surely<T>(check: () => Promise<T>) {
         try {
             return await check();
@@ -4434,6 +4507,50 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 (error instanceof Object && notReady.has(error));
             throw plain ? error : new Error(RECORD_UNSURE);
         }
+    }
+    /*
+     * A file, or a folder, that somebody looks at: what its records in version 2 are checked with is asked for of that
+     * one item, and kept with this (LookEvidence). `version`: this one of the file in place of the present one, as
+     * `versions` lists it.
+     *
+     * `ask` alone asks the server, for all of it, and nothing for an item in version 1. It never throws, and ends with
+     * `signal`: nobody looks any more. `judge` says what the item checks as by what came until then and by whom this
+     * person trusts now, and asks for nothing: a request made as they trust somebody else would tell the server whom. A
+     * verdict that still waits in it is `unanswered`: none came, late, refused or offline alike; with an answer that
+     * left something out it is `unchecked`. It throws once the session is over. `whole` beside it: that check could be made
+     * and had all it asked for, by its own word. What came while it ran isn't in it.
+     *
+     * `whole`: there is nothing left to ask. A check has to have been made once for that, as only one knows whom a family
+     * has to ask about; that a later one fails takes nothing away from what is here.
+     */
+    function lookAtItem(node: DriveNode, version?: ListedVersion & { keyEpoch: number }) {
+        const row = version
+            ? { ...node, keyEpoch: version.keyEpoch, currentVersion: version }
+            : node;
+        const look: LookEvidence = {
+            halves: new Map(),
+            leftOut: new Set(),
+            people: new Map(),
+        };
+        const signed = signedNodeOf(row, row.currentVersion ? [row.currentVersion] : []);
+        const begunIn = new Map<string, object>();
+        let everMade = false;
+        const check = async (longest: number, signal?: AbortSignal) => {
+            const how: LookCheck = { made: false, without: new Set() };
+            const wait: ActWait = { ...newWait(longest), begunIn, look, check: how, signal };
+            const found = await inAct(wait, node.workspaceId, () => verify([row], { wait }));
+            everMade ||= how.made;
+            return { checks: found.get(node.id)!, whole: how.made && !how.without.size };
+        };
+        return {
+            ask: (signal: AbortSignal) =>
+                check(LOOKED_FOR_MS, signal).then(
+                    () => {},
+                    () => {},
+                ),
+            judge: () => check(0),
+            whole: () => everMade && hasAllOf(signed, look),
+        };
     }
     /* The record as a rename sends it, or a new version's completion: checked, sealed and signed alike. */
     async function sealRecord(
@@ -4659,7 +4776,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             await admitQueued(ws);
             // Signed by what the record it comes from verifies as. Not refused as a person's rename is: nobody asked
             // for it, and the item has no name that opens until then.
-            const verdict = await verdictNow({ ...node, ...was, currentVersion: null }, keptWait);
+            const signAs = await putBackForm({ ...node, ...was, currentVersion: null }, keptWait);
             const { metadataEnvelope, metadataSignature } = await rpc('driveSealMetadata', {
                 workspaceId: ws,
                 nodeId: node.id,
@@ -4667,7 +4784,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 keyEpoch: node.keyEpoch,
                 metadataVersion: node.metadataVersion + 1,
                 metadata,
-                signAs: signatureFormFor(verdict),
+                signAs,
                 kept: true,
             });
             const result = await api.rename(ws, node.id, {
@@ -4866,13 +4983,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         throw trashed ? new DriveApiError('It’s in the Trash.', 'stale', 409) : changed();
     }
-    /*
-     * How a kept name that goes back is signed: by what it verifies as, as the rename that puts one back is. Never
-     * refused as a person's own rename is (formToSignAgain): this is within a key change, which no record may hold up.
-     */
-    async function putBackForm(item: LookPage['items'][number], version: number, wait: ActWait) {
+    /* The item with that one of its kept names. */
+    function withName(item: LookPage['items'][number], version: number) {
         const name = item.names.find((each) => each.metadataVersion === version)!;
-        const row = {
+        return {
             ...item.node,
             metadataVersion: name.metadataVersion,
             metadataEnvelope: name.metadataEnvelope,
@@ -4881,7 +4995,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             metadataRekey: name.metadataRekey,
             currentVersion: null,
         };
-        return signatureFormFor(await verdictNow(row, wait));
     }
     /*
      * Try again, for a frozen item: a look first, and new keys only if it opens now. `opened`, `shut`
@@ -5320,15 +5433,21 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     function judged(
         version: HistoryRow,
         checked: { its?: VerifiedRecords[number]['versions'][number] } | null,
-    ): { integrity: RecordIntegrity | null; rekeyed: RekeyNote | null; listed?: Listed } {
+    ): {
+        integrity: RecordIntegrity | null;
+        rekeyed: RekeyNote | null;
+        waits?: true;
+        listed?: Listed;
+    } {
         if (!checked) return { integrity: null, rekeyed: null };
         const { its } = checked;
         return {
             ...(its?.listed ? { listed: its.listed } : {}),
             // One under a past key is what its writer signed, and there when the key ended: with only
             // the first known, nobody can say that it is as old as it says.
-            integrity: its && (its.listed ?? 'listed') === 'listed' ? its.integrity : 'unchecked',
-            rekeyed: rekeyNoteOf(version.rekey, version.signer ?? null, its?.rekey),
+            integrity: (onItsList(its) && its?.integrity) || 'unchecked',
+            ...(its?.waits && onItsList(its) ? { waits: true } : {}),
+            rekeyed: rekeyNoteOf(version.rekey, version.signer ?? null, its?.rekey, 'unasked'),
         };
     }
     /*
@@ -5349,12 +5468,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!listed.length) return [];
         // Each version on its own: an earlier one may have been added by someone else.
         const checked = new Map<string, VerifiedRecords[number]['versions'][number]>();
+        const at = asOfTrust();
         if (!link) {
             // Under the key that opened them, which may be a later one than the row's: a record a key change sealed
             // again names the epoch it is under, and with another key a past one would pass for the present one.
-            const at = signedNodeOf({ ...node, keyEpoch }, listed);
+            const signed = signedNodeOf({ ...node, keyEpoch }, listed);
             const check = (whole = false) =>
-                checkRecords(node.workspaceId, [at], { sure, whole, ...act });
+                checkRecords(node.workspaceId, [signed], { sure, whole, ...act });
             const forSure = async () => {
                 try {
                     return await surely(() => check(true));
@@ -5376,7 +5496,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         return listed.map((version, index) => ({
             ...version,
+            // The file's, that opened them: a look at one of them goes by it (lookAtItem).
+            keyEpoch,
             ...judged(version, link ? null : { its: checked.get(version.id) }),
+            ...at,
             content: contentOf(opened[index]!),
         }));
     }
@@ -5400,34 +5523,34 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             versions: await Promise.all(
                 listed.map(async (version, index) => ({
                     ...version,
+                    keyEpoch,
                     content: contentOf(opened[index]!),
                     checkedOf: await checkedOf(keyEpoch, version),
                 })),
             ),
         };
     }
-    /* By each version's id. One that couldn't be checked says so. */
+    /* By each version's id. One that couldn't be checked says so. As any listing it asks for nothing (checkRecords). */
     async function checkVersions({
         node,
         keyEpoch,
         versions: listed,
     }: Pick<Awaited<ReturnType<typeof versionsPage>>, 'node' | 'keyEpoch' | 'versions'>) {
         const link = viaLink(node.workspaceId);
+        const at = asOfTrust();
         const [its] =
             link || !listed.length
                 ? []
-                : await checkRecords(
-                      node.workspaceId,
-                      [signedNodeOf({ ...node, keyEpoch }, listed)],
-                      { wait: newWait() },
-                  ).catch(() => []);
+                : await checkRecords(node.workspaceId, [
+                      signedNodeOf({ ...node, keyEpoch }, listed),
+                  ]).catch(() => []);
         const found = new Map(
             its?.id === node.id ? its.versions.map((version) => [version.id, version]) : [],
         );
         return new Map(
             listed.map((version) => [
                 version.id,
-                judged(version, link ? null : { its: found.get(version.id) }),
+                { ...judged(version, link ? null : { its: found.get(version.id) }), ...at },
             ]),
         );
     }
@@ -7275,7 +7398,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     moved = true;
                     if (!judged.cut.includes(verdict.id)) linksTried.add(looked);
                     if (typeof verdict.name === 'number')
-                        putBackAs.set(verdict.id, await putBackForm(item, verdict.name, wait));
+                        putBackAs.set(
+                            verdict.id,
+                            await putBackForm(withName(item, verdict.name), wait),
+                        );
                     if (verdict.again || kept)
                         again.set(verdict.id, {
                             before: verdict.again,
@@ -8820,10 +8946,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         );
     }
     /* One batch of the trash; returns how many roots are still waiting. */
-    /* `beforeSend`: the caller's checks, asked where the request leaves (`sendAdmitted`). */
-    async function emptyTrash(beforeSend?: () => void) {
+    /*
+     * `beforeSend`: the caller's checks, asked where the request leaves (`sendAdmitted`). `upTo`: only what was
+     * counted at that reading goes, and only that is counted as waiting (StorageBreakdown's `trashUpTo`).
+     */
+    async function emptyTrash(beforeSend?: () => void, upTo?: string) {
         const ws = ownDriveNow();
-        return sendAdmitted(ws, undefined, () => server.emptyTrash(ws), {
+        return sendAdmitted(ws, undefined, () => server.emptyTrash(ws, upTo), {
             check: beforeSend,
         });
     }
@@ -9054,6 +9183,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
          * checkToSign does; the editors then sign as re-sealed, and save what was typed all the same.
          */
         checkNow: checkAllToSign,
+        lookAt: lookAtItem,
         checkToSign,
         checkAhead,
         /* Rows the server answered a write with, opened and checked as a listing's are. */

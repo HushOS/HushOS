@@ -6,6 +6,7 @@ import { halfIdOf, isHalfOver, isPlace } from './half-id';
 import type { HeldHalves } from './held-halves';
 import { readRecordSignature, rowWriter } from './record-signature';
 import {
+    recordIntegrity,
     saysMore,
     wholeIntegrity,
     type SignedRecord,
@@ -25,8 +26,13 @@ export function longerSignature(signature: string | null) {
     return bytes && isLonger(bytes) ? bytes : null;
 }
 
-/* The lattice half that goes with the 64 bytes of an Ed25519 one; null where it isn't here. */
-export type ProofOf = (signature: Uint8Array) => BatchProof | null;
+/* The lattice half that goes with the 64 bytes of an Ed25519 one; null where it isn't here, `not asked` for `edAlone`. */
+export type ProofOf = (signature: Uint8Array) => BatchProof | null | 'not asked';
+/*
+ * For what the Ed25519 half says alone, which is never who wrote a record: only whether its lattice half is the one
+ * thing that is missing where it reads `unchecked`.
+ */
+export const edAlone: ProofOf = () => 'not asked';
 export { edHalf } from './half-id';
 export { isLonger } from '../primitives/signatures';
 
@@ -79,13 +85,14 @@ export async function versionTwoIntegrity(
         signerId: string | null;
         /* As the row has it (record-signature.ts). */
         signature: Uint8Array;
-        proof: BatchProof | null;
+        proof: ReturnType<ProofOf>;
     },
     known: { writer: TrustedWriter | null } | null,
     held?: HeldHalves,
 ): Promise<RowVerdict> {
     const { signed, signerId } = row;
-    const [signature, proof] = [copyOf(row.signature), row.proof && proofCopy(row.proof)];
+    const signature = copyOf(row.signature);
+    const proof = row.proof && row.proof !== 'not asked' ? proofCopy(row.proof) : row.proof;
     try {
         const by = readRecordSignature(signature);
         if (by.is === 'v1') throw new CryptoError('Invalid signature.');
@@ -100,15 +107,11 @@ export async function versionTwoIntegrity(
             ![trusted.current, ...trusted.retired].some((keys) => sameWriter(writer, keys.writer))
         )
             return 'unchecked';
+        const as = { form: by.form, writer };
         return told(
-            await wholeIntegrity(
-                signed,
-                { form: by.form, writer },
-                by.signature,
-                proof,
-                trusted,
-                held,
-            ),
+            proof === 'not asked'
+                ? await recordIntegrity(signed, as, by.signature, trusted)
+                : await wholeIntegrity(signed, as, by.signature, proof, trusted, held),
         );
     } catch (error) {
         if (!(error instanceof CryptoError)) return 'unchecked';

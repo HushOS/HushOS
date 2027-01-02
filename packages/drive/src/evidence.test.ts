@@ -1,9 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { DriveSignedNode } from '@hushos/crypto';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { newWait } from './act-wait';
+import { newWait, type LookEvidence } from './act-wait';
 import type { SignatureHalves } from './api';
-import { createEvidence, halfIdsIn } from './evidence';
+import { createEvidence, halfIdsIn, hasAllOf, unanswered } from './evidence';
+import { signatureFormFor, type RecordIntegrity } from './trust';
 
 /* What is asked of the server for records signed in version 2, how often, and what of its answers is handed on. */
 const WS = 'drive';
@@ -350,9 +352,112 @@ test('it is short where no answer came about somebody, and not where the server 
         answerFor(ids.filter((id) => id !== idOf(own))),
     );
     expect((await gather([kept])).short).toBeUndefined();
+    // Whether what was locked again is what was written may hang on the change, so nothing goes on without it either.
+    signatureHalves.mockImplementation(async () => answerFor([idOf(before)]));
+    expect((await gather([kept])).short).toBe(true);
     // Nor does the server have a half of what is no signature, or a later app's: its form says all of it.
     signatureHalves.mockImplementation(async () => answerFor([]));
     const later = Buffer.from(longer(), 'base64url').fill(3, 0, 1).toString('base64url');
     for (const signature of [randomBytes(70).toString('base64url'), later])
         expect((await gather([node('odd', signature)])).short).toBeUndefined();
 });
+
+test('of a record whose keys were changed, who wrote it and who changed them each wait for what is theirs alone', () => {
+    const [change, before] = [longer(), longer()];
+    const kept = node('kept', null, {
+        metadataSigner: 'Changed',
+        metadataRekey: { signature: change, origin: { signature: before, signerId: 'wrote' } },
+    });
+    const half = { count: 1, signature: '', index: 0, path: '' };
+    const wait = (missing: Record<string, 'left out' | 'no answer'>) => {
+        const lacks = (why: string) => Object.keys(missing).filter((id) => missing[id] === why);
+        const here = [change, before].map(idOf).filter((id) => !(id in missing));
+        const look: LookEvidence = {
+            halves: new Map(here.map((id) => [id, half])),
+            leftOut: new Set(lacks('left out')),
+            people: new Map(lacks('no answer').map((id) => [id, 'no answer'])),
+        };
+        return (['writer', 'rekeyer'] as const).map((who) =>
+            unanswered(kept, look, { record: 'metadata', who }),
+        );
+    };
+    expect(wait({ [idOf(before)]: 'no answer', [idOf(change)]: 'left out' })).toEqual([
+        true,
+        false,
+    ]);
+    expect(wait({ [idOf(before)]: 'left out', changed: 'no answer' })).toEqual([false, true]);
+    // What the server left out of theirs no other answer brings.
+    expect(wait({ [idOf(before)]: 'left out', wrote: 'no answer' })).toEqual([false, false]);
+    // With all of the writer's here, it is the change that would tell whether that is what was written.
+    expect(wait({ [idOf(change)]: 'no answer' })).toEqual([true, true]);
+});
+
+test('there is more to ask about an item while a half or an answer about somebody isn’t here', () => {
+    const [change, before] = [longer(), longer()];
+    const kept = node('kept', longer(), {
+        metadataRekey: { signature: change, origin: { signature: before, signerId: 'wrote' } },
+    });
+    const half = { count: 1, signature: '', index: 0, path: '' };
+    const lacks = (what?: string) =>
+        !hasAllOf(kept, {
+            halves: new Map(
+                [change, before].filter((one) => one !== what).map((one) => [idOf(one), half]),
+            ),
+            leftOut: new Set(),
+            people: new Map([['wrote', what === 'wrote' ? 'no answer' : 'nothing']]),
+        });
+    // Its own signature beside a key change's is for older apps, and that there are no keys of somebody is an answer.
+    expect(lacks()).toBe(false);
+    for (const what of [change, before, 'wrote']) expect(lacks(what)).toBe(true);
+});
+
+/*
+ * What a name that goes back in a key change is signed as (`putBackForm`, client.ts), as both languages are held to it
+ * (packages/crypto/scripts/version-two-family-cases.ts states every answer). A device that signed it stronger than
+ * another would vouch for a record nobody could check.
+ */
+const shared = JSON.parse(
+    readFileSync(
+        new URL(
+            '../../../crates/hushos-core/fixtures/version-two-family-cases.json',
+            import.meta.url,
+        ),
+        'utf8',
+    ),
+) as {
+    locked: Record<
+        string,
+        {
+            origin: { signature: string; signerId: string | null };
+            change: { signature: string };
+        }
+    >;
+    keptCases: {
+        name: string;
+        record: string;
+        without: ('writer' | 'change')[];
+        expected: [RecordIntegrity, string, boolean | null];
+        putBack?: string;
+    }[];
+};
+const putBack = shared.keptCases.filter((at) => at.putBack);
+test('the shared cases say what is put back with every half, and without either', () => {
+    expect(new Set(putBack.map(({ without }) => without.join()))).toEqual(
+        new Set(['', 'writer', 'change']),
+    );
+});
+test.each(putBack.map((at) => [at.name, at] as const))(
+    'a name put back in a key change is signed as the shared answer: %s',
+    async (_, { record, without, expected, putBack }) => {
+        const { origin, change } = shared.locked[record]!;
+        const whose = { writer: origin.signature, change: change.signature };
+        const out = without.map((who) => idOf(whose[who]));
+        signatureHalves.mockImplementation(async (_ws, ids) =>
+            answerFor(ids.filter((id) => !out.includes(id))),
+        );
+        const { short } = await gather([
+            node('name', null, { metadataRekey: { signature: change.signature, origin } }),
+        ]);
+        expect(short ? 'resealed' : signatureFormFor(expected[0])).toBe(putBack);
+    },
+);
