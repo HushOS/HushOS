@@ -123,8 +123,10 @@ test.each([
     'somebody who leaves others there is told that their links in this family go on',
     async (links, said) => {
         server.links = links;
+        // One for all, as in the app: what was heard of the links stays known.
+        const client = new QueryClient();
         const dialog = (alone: boolean, paused = false) => (
-            <QueryClientProvider client={new QueryClient()}>
+            <QueryClientProvider client={client}>
                 <LeaveDialog
                     userId="maya"
                     groupId="lees"
