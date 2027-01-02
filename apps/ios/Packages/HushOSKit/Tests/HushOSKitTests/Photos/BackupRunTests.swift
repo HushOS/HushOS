@@ -3169,8 +3169,8 @@ extension OnFakeDrive {
     }
 
     /*
-     * The folder is moved to one that was chosen here before. Fails if a photo that was switched off is only asked about there, for
-     * "Back up all" would take it; or if one that list doesn't name, and may have had a yes, is left out without a word.
+     * The folder is moved to one that was chosen here before. Fails if a photo that was switched off in either is only asked about
+     * there, for "Back up all" would take it; or if one that list doesn't name, and may have had a yes, is left out without a word.
      */
     @Test func whatIsSwitchedOffStaysOffWhereItIsMovedTo() async throws {
         let here = try await Here(), list = try await PhotoList.open(for: here.vault, key: here.key)
@@ -3185,6 +3185,13 @@ extension OnFakeDrive {
         #expect(try list.older(at: at("c")) == [one: true, two: false])
         try list.answerOlder(all: true, at: at("c"))
         #expect(try list.older(at: at("c")) == [one: true])
+        // And the other way round: asked about where it came from, off where it goes.
+        try list.keepOlder([one], off: true, at: at("d"))
+        try list.choose(BackupChoice(), at: at("d"))
+        try list.keepOlder([one], off: false, at: at("e"))
+        try list.choose(BackupChoice(), at: at("e"))
+        #expect(try list.follows(at("d"), was: list.goesTo()))
+        #expect(try list.older(at: at("d")) == [one: true])
     }
 
     /*

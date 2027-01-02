@@ -1171,8 +1171,8 @@ class BackupRunTest {
     }
 
     /*
-     * The folder is moved to one that was chosen here before. Fails if a photo that was switched off is only asked about there, for
-     * "Back up all" would take it; or if one that list doesn't name, and may have had a yes, is left out without a word.
+     * The folder is moved to one that was chosen here before. Fails if a photo that was switched off in either is only asked about
+     * there, for "Back up all" would take it; or if one that list doesn't name, and may have had a yes, is left out without a word.
      */
     @Test
     fun whatIsSwitchedOffStaysOffWhereItIsMovedTo() {
@@ -1185,6 +1185,13 @@ class BackupRunTest {
         list.chose(at("a"))
         assertTrue(list.follows(at("c"), list.goesTo()))
         assertEquals(mapOf(one to true, two to false), list.older(at("c")))
+        // And the other way round: asked about where it came from, off where it goes.
+        list.keepOlder(at("d"), listOf(one), off = true)
+        list.chose(at("d"))
+        list.keepOlder(at("e"), listOf(one), off = false)
+        list.chose(at("e"))
+        assertTrue(list.follows(at("d"), list.goesTo()))
+        assertEquals(mapOf(one to true), list.older(at("d")))
     }
 
     /*
