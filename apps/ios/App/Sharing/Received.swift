@@ -637,13 +637,13 @@ struct LinkBrowserView: View {
                             .buttonStyle(PrimaryCapsuleStyle())
                     }
                     .padding(.horizontal, Alpine.Space.s1)
-                    .bareRow(top: Alpine.Space.s1)
+                    .bareRow(top: Alpine.Space.s1, bottom: 0)
                 }
                 Section {
                     if !current.isFolder {
                         fileRow(current)
                     } else if children.isEmpty && unreadable.isEmpty {
-                        Text("This folder is empty").foregroundStyle(Alpine.inkMuted).alpineRow()
+                        EmptyStateView(title: "This folder is empty").bareRow(top: Alpine.Space.s12)
                     }
                     if current.isFolder {
                         ForEach(children) { child in
