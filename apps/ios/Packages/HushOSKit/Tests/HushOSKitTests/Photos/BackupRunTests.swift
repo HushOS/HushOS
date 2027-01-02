@@ -1474,7 +1474,7 @@ extension OnFakeDrive {
     @Test(arguments: ["chosen next", "chosen", "off", "begun"]) func whatIsDecidedIsReadAsItIsWritten(_ what: String) async throws {
         let here = try await Here(), one = PhotoRef(id: "1")
         defer { here.done() }
-        nonisolated(unsafe) let list = try await PhotoList.open(for: here.vault, key: here.key)
+        let list = try await PhotoList.open(for: here.vault, key: here.key)
         func at(_ folder: String) -> PhotoTarget { PhotoTarget(space: here.place.space, folder: folder, open: false) }
         try list.choose(BackupChoice(), at: at("a"))
         try list.keepOlder([one], off: true, at: at("b"))
@@ -1484,7 +1484,9 @@ extension OnFakeDrive {
         // However slow this machine is.
         _ = list.mirror.exec("PRAGMA busy_timeout = 60000")
         let (next, third) = (at("c"), at("b"))
-        let writes = Task.detached {
+        // The list is this test's alone, and nobody else touches it until that is over.
+        struct Late: @unchecked Sendable { let write: () throws -> Void }
+        let late = Late {
             switch what {
             case "chosen next": try list.keepOlder([], off: false, at: next)
             case "chosen": try list.choose(BackupChoice(), at: next)
@@ -1492,6 +1494,7 @@ extension OnFakeDrive {
             default: try list.mirror.photosBegin(key: "another", gate: list.gate)
             }
         }
+        let writes = Task.detached { try late.write() }
         try await Task.sleep(for: .milliseconds(500))
         #expect(other.exec("COMMIT"))
         try await writes.value
