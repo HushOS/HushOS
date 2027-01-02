@@ -94,7 +94,7 @@ public struct TrashRead: Sendable {
     private var kept: TrashList?
     /* Whether the server's list was ever read. */
     public private(set) var loaded = false
-    /* Emptied of what was shown and not read since: neither a list from before nor an empty Trash is shown. */
+    /* Emptied, of what was shown or a part of it, and not read since: neither a list from before nor an empty Trash is shown. */
     public private(set) var stale = false
     public init() {}
 
@@ -107,8 +107,10 @@ public struct TrashRead: Sendable {
     /* The server said that nothing is left of what was `shown`. Of everything: read, and empty. Up to a mark, something newer may be there, which only a read tells. */
     public mutating func emptied(of shown: TrashShown) {
         show(TrashList())
-        if shown.upTo != nil { (loaded, stale) = (false, true) }
+        if shown.upTo != nil { emptiedInPart() }
     }
+    /* Some of it went, or may have, and nobody can tell which: none of the rows from before may be picked or restored. */
+    public mutating func emptiedInPart() { (list, kept, loaded, stale) = (TrashList(), nil, false, true) }
 
     /* Of the rows asked for, those a run may take: never this phone's own copy, nor one under way already. */
     public func taking(_ asked: [TrashRow], working: Set<String>) -> [TrashRow] { loaded ? asked.filter { !working.contains($0.id) } : [] }
@@ -228,13 +230,28 @@ public enum TrashRuns {
         return run
     }
 
-    /* What was shown of My files' Trash deleted by the server, a batch at a time, until nothing is left or nothing moves: whether nothing is. */
-    @MainActor public static func drain(_ batch: () async throws -> EmptyTrashResult?) async rethrows -> Bool {
-        while let step = try await batch() {
-            if step.remaining == 0 { return true }
-            if step.purged == 0 { return false }
+    public struct Drained: Sendable {
+        /* The server said that nothing is left of it. */
+        public var empty = false
+        /* Something went, or may have: a batch was sent and not answered. */
+        public var touched = false
+        public var why: (any Error)?
+    }
+
+    /* What was shown of My files' Trash deleted by the server, a batch at a time, until nothing is left, nothing moves, or one fails. */
+    @MainActor public static func drain(_ batch: () async throws -> EmptyTrashResult?) async -> Drained {
+        var run = Drained()
+        do {
+            while let step = try await batch() {
+                if step.purged > 0 { run.touched = true }
+                run.empty = step.remaining == 0
+                if run.empty || step.purged == 0 { return run }
+            }
+        } catch {
+            run.touched = run.touched || EarlierVersions.mayHaveLanded(error)
+            run.why = error
         }
-        return false
+        return run
     }
 }
 

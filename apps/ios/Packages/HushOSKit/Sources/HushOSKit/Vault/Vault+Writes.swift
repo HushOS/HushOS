@@ -861,6 +861,9 @@ extension Vault {
         }
     }
 
+    /* The server's figures say that nothing is in this account's own Trash: what the catalogue lists there is asked of the server too, as after an emptying. */
+    public func trashFoundEmpty() { emptyings += 1 }
+
     /* What fills the space beside the files: the trash and earlier versions, as the server counts them. */
     public func storageBreakdown() async throws -> StorageBreakdown {
         try await api.storage(workspaceId: try workspaceId())

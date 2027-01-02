@@ -3816,6 +3816,11 @@ final class DriveStore {
         guard current(session) else { return nil }
         if asked.shown.nothing {
             notify(TrashShown.none)
+            // What is listed went elsewhere: off the screen now, whether or not the read after it gets an answer.
+            await vault.trashFoundEmpty()
+            guard current(session) else { return nil }
+            trashes[.mine, default: TrashState()].read.emptied(of: asked.shown)
+            closeTrashReads()
             await sync(session: session)
             await refreshTrash()
         }
@@ -3832,26 +3837,27 @@ final class DriveStore {
         guard !shown.nothing, trashes[place]?.emptying == nil, let run = beginTrash(place) else { return false }
         trashes[place, default: TrashState()].emptying = (0, 0)
         defer { trashes[place]?.emptying = nil }
-        var left = true
         let here: @Sendable () async -> Bool = { [weak self] in await self?.stands(run) ?? false }
-        do {
-            left = try await !TrashRuns.drain { try await inSession(run.session) { try await $0.emptyTrash(shown, allowed: here) } }
-        } catch {
-            report(error)
-        }
+        let drained = await TrashRuns.drain { try await inSession(run.session) { try await $0.emptyTrash(shown, allowed: here) } }
+        if let why = drained.why { report(why) }
         guard stands(run) else { return false }
-        // Said by the server, so it stands before anything is read again, and if that fails: no list asked for before now shows over it.
-        if !left {
+        // Before anything is read again, and if that fails: what went is off the screen, and no list asked for before now shows over it.
+        if drained.empty {
             restoredMarks.remove(Set(trash.map(\.item.ref)))
             trashes[place, default: TrashState()].read.emptied(of: shown)
-            for list in ["trash:\(place)", Self.keptTrash] { listingOrder.close(list) }
-        }
+        } else if drained.touched { trashes[place, default: TrashState()].read.emptiedInPart() }
+        if drained.touched || drained.empty { closeTrashReads() }
         await settleTrash(run)
-        let now = left ? nil : await trashFigures(run.session)
+        let now = drained.empty ? await trashFigures(run.session) : nil
         guard stands(run) else { return false }
         // Done, or what is left and why; offline, the offline line already says why.
-        if !left { notify(TrashWords.emptied(shown, now: now) + also) } else if !offline { notify("Some items are still in the Trash. Try again.") }
-        return !left
+        if drained.empty { notify(TrashWords.emptied(shown, now: now) + also) } else if !offline { notify("Some items are still in the Trash. Try again.") }
+        return drained.empty
+    }
+
+    /* No list of My files' Trash asked for before now shows. */
+    private func closeTrashReads() {
+        for list in ["trash:\(TrashPlace.mine)", Self.keptTrash] { listingOrder.close(list) }
     }
 
     /*

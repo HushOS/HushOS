@@ -151,12 +151,41 @@ import Testing
     @Test @MainActor func theTrashIsEmptyOnlyWhenTheServerSaysSo() async {
         func drained(_ answers: [EmptyTrashResult?]) async -> (Bool, Int) {
             var asked = 0
-            let empty = await TrashRuns.drain { defer { asked += 1 }; return answers[asked] }
-            return (empty, asked)
+            let run = await TrashRuns.drain { defer { asked += 1 }; return answers[asked] }
+            return (run.empty, asked)
         }
         #expect(await drained([EmptyTrashResult(purged: 100, remaining: 20), EmptyTrashResult(purged: 20, remaining: 0)]) == (true, 2))
         #expect(await drained([EmptyTrashResult(purged: 0, remaining: 20)]) == (false, 1))
         #expect(await drained([EmptyTrashResult(purged: 100, remaining: 20), nil]) == (false, 2))
+    }
+
+    /*
+     * A batch went and the next got no answer, or the first got none: which rows are gone nobody knows. Fails if that isn't told from a
+     * refusal or a request never sent, after which all are still there; or if a row from before can be picked or restored once it is.
+     */
+    @Test @MainActor func whatMayHaveGoneIsNotListed() async {
+        let lost = DriveAPIError.transport("No answer."), refused = DriveAPIError.server(409, "Not now.")
+        func touched(_ went: Int, then error: any Error) async -> Bool {
+            var left = went
+            let run = await TrashRuns.drain {
+                if left == 0 { throw error }
+                left -= 1
+                return EmptyTrashResult(purged: 100, remaining: 20)
+            }
+            #expect(!run.empty && run.why != nil)
+            return run.touched
+        }
+        #expect(await touched(1, then: lost))
+        #expect(await touched(0, then: lost))
+        #expect(await touched(1, then: refused))
+        #expect(await !touched(0, then: refused))
+        #expect(await !touched(0, then: CatchingUp()))
+
+        var trash = TrashRead()
+        trash.show(TrashList(rows: [loose, trips]))
+        trash.emptiedInPart()
+        trash.showKept(TrashList(rows: [loose]))
+        #expect(trash.rows.isEmpty && !trash.loaded && trash.stale && trash.taking([loose], working: []).isEmpty)
     }
 
     /* Rows in folders this phone can't change are never among what goes, and are said to stay. */

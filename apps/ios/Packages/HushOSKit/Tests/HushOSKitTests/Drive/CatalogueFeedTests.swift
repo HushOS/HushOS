@@ -1212,6 +1212,20 @@ extension OnFakeDrive {
         #expect(await vault.catalogueTrash()?.isEmpty == true)
     }
 
+    /* Another device emptied the Trash, which only the figures said so far. Fails if what went is listed again from the catalogue. */
+    @Test func aTrashFoundEmptyIsReadFromTheServer() async throws {
+        let feed = try FeedServer()
+        feed.trash(feed.drive.g, at: 7)
+        let vault = try await vault(feed, at: Self.newMirror())
+        #expect(await vault.buildCatalogue())
+        #expect(await vault.catalogueTrash()?.count == 1)
+        await vault.trashFoundEmpty()
+        #expect(await vault.catalogueTrash() == nil)
+        feed.bury(feed.drive.g, at: 8)
+        _ = try await vault.sync()
+        #expect(await vault.catalogueTrash()?.isEmpty == true)
+    }
+
     /*
      * The Trash as this device last had it is there to look at: its rows open ahead of the rest of the drive, and it answers
      * while the server is out of reach. Fails if it waits for the whole drive or for the server, or if what was trashed on
