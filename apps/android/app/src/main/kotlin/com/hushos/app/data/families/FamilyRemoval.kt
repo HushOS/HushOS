@@ -1265,7 +1265,7 @@ fun FamilySync.deleteFolder(summary: GroupSummary, workspaceId: String): FolderE
         }
         repeat(3) {
             when (val sent = rotatingCall(summary, { null }) { _, revision, identities ->
-                ledger.areaDeleteBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), summary.id, revision, ws, identities.kems())
+                ledger.areaDeleteBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), summary.id, revision, ws, null, identities.kems())
             }) {
                 is Rotated.Refused -> return@notMemberLetsGo FolderEnd.Refused(sent.words)
                 Rotated.Wiped -> return@notMemberLetsGo FolderEnd.Wiped
