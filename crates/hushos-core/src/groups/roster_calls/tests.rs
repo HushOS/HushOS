@@ -1,6 +1,7 @@
 use super::*;
 use crate::account::device_record::{FamilyGuard, ServedAcceptance, ServedChain};
 use crate::account::identity::{identity_create, identity_open};
+use crate::drive::add_links::LinksRead;
 use crate::drive::drive::{metadata_open, node_open, WorkspaceGrant};
 use crate::groups::group_trust::{
     accept_rosters, pin_after, roster_check_next, GroupAnchor, GroupPin, RosterChain, VerifiedPin,
@@ -2067,8 +2068,15 @@ fn a_removal_carries_the_folder_s_links_and_is_not_stopped_by_junk_in_their_plac
     let call = staged(f.remove(&ledger, 2, all)).unwrap();
     assert_eq!(call.replaced, vec![ReplacedDocument { workspace_id: third(), kind: "add-links".into() }]);
     // What opened counts as read here, whatever comes of the removal; junk says nothing of how new the list is.
-    assert_eq!((ledger.links_seen(AREA, 0), ledger.links_seen(&third(), 0)), (3, 0));
-    assert_eq!(call.links_read, vec![LinksRead { workspace_id: AREA.into(), version: 3 }]);
+    let read = vec![LinksRead { workspace_id: AREA.into(), version: 3 }];
+    assert_eq!(ledger.links_read_here(), read);
+    // Also where the call then can't be made.
+    let ledger = f.ledger(true, true);
+    let mut all = rotations();
+    all[0].documents = vec![document(AREA, "add-links", 3, &AREA_KEY, LINKS)];
+    all[1].documents = vec![ServedDocument { kind: "settings".into(), version: 8, envelope: vec![7; 300] }];
+    assert!(f.remove(&ledger, 2, all).is_err());
+    assert_eq!(ledger.links_read_here(), read);
     let body = body_of(&call);
     let grants = open_grants(&f, &after_body(&f, &body), &body["grants"]);
     for (area, version, text) in [(AREA.to_string(), 4, LINKS), (third(), 9, r#"{"format":1,"links":{}}"#)] {
@@ -2097,8 +2105,6 @@ fn a_removal_carries_no_list_of_links_older_than_the_one_read_here() {
         let call = staged(f.remove(&ledger, 2, all)).unwrap();
         let emptied = call.replaced.iter().any(|one| one.workspace_id == AREA);
         assert_eq!(emptied, goes_on != LINKS, "{seen}");
-        let read = vec![LinksRead { workspace_id: AREA.into(), version: 3 }];
-        assert_eq!(call.links_read, if emptied { vec![] } else { read }, "{seen}");
         let body = body_of(&call);
         let grants = open_grants(&f, &after_body(&f, &body), &body["grants"]);
         let key = &grants.iter().find(|(_, ws, _, _)| *ws == AREA).unwrap().3;
@@ -2118,7 +2124,7 @@ fn a_removal_given_no_list_of_links_names_none_and_makes_none_of_what_was_read_b
     let mut all = rotations();
     all[0].links_seen = 5;
     let call = staged(f.remove(&ledger, 2, all)).unwrap();
-    assert_eq!(call.links_read, vec![]);
+    assert_eq!(ledger.links_read_here(), vec![LinksRead { workspace_id: AREA.into(), version: 4 }]);
     assert!(call.replaced.iter().all(|one| one.kind == "tags"));
     for wire in body_of(&call)["rotations"].as_array().unwrap() {
         let kinds: Vec<_> = wire["documents"].as_array().unwrap().iter().map(|one| &one["kind"]).collect();

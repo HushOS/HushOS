@@ -1255,11 +1255,11 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
                 }
                 else -> Staged.Refused(FamilyWords.error(refused))
             }
+        } finally {
+            vault.linksSeen.raise(this.userId, ledger.linksReadHere())
         }
         when (call) {
             is RosterCall.Staged -> {
-                // Read, whatever comes of the call.
-                vault.linksSeen.raise(this.userId, call.call.linksRead)
                 val waited = owing?.let { keepsWaiting(it, call.call) }.orEmpty()
                 if (waited.isNotEmpty()) {
                     val asked = accountsChanged(groupId, owing!!, waited)

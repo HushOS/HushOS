@@ -101,10 +101,9 @@ extension FamilySync {
         for (workspaceId, named) in areas.sorted(by: { $0.key < $1.key }) {
             rotations.append(try await areaRotation(groupId, workspaceId: workspaceId, kinds: named.union(carried[workspaceId] ?? [])))
         }
-        let call = try ledger.outboxRebuild(me: try await vault.ownIdentities(), identity: try await vault.currentIdentityEnvelope(), groupId: groupId,
-                                            outboxId: outboxId, entry: entry, rotations: rotations)
-        vault.linksSeen.raise(call.linksRead)
-        return call
+        defer { vault.linksSeen.raise(ledger.linksReadHere()) }
+        return try ledger.outboxRebuild(me: try await vault.ownIdentities(), identity: try await vault.currentIdentityEnvelope(), groupId: groupId,
+                                        outboxId: outboxId, entry: entry, rotations: rotations)
     }
 
     /*

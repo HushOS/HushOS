@@ -22,6 +22,7 @@ import com.hushos.app.data.vault.prepareLedger
 import com.hushos.app.data.vault.writing
 import com.hushos.core.AlsoOnList
 import com.hushos.core.AreaRotation
+import com.hushos.core.StagedCall
 import com.hushos.core.ChainRoute
 import com.hushos.core.CoreException
 import com.hushos.core.IdentityEnvelope
@@ -152,6 +153,13 @@ internal fun FamilySync.rebuildKept(summary: GroupSummary, kept: FamilyOutbox.Ke
     return Rebuilt.Kept(rebuildWith(summary.id, kept, areas.mapValues { (ws, named) -> folderKinds(body, ws, named) }))
 }
 
+/* The kept call made again by the core with these rotations; what it read of the folders' links is kept, also where it fails. */
+private fun FamilySync.built(groupId: String, kept: FamilyOutbox.Kept, rotations: List<AreaRotation>): StagedCall = try {
+    ledger.outboxRebuild(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, kept.outboxId, kept.entry, rotations)
+} finally {
+    vault.linksSeen.raise(userId, ledger.linksReadHere())
+}
+
 /*
  * The kept call's rotations of `areas`' folders (with the kinds named, or all) made again by the core, kept over the old
  * entry under the same id. Documents that didn't open are read again once and the rotations of their folders made again
@@ -161,8 +169,7 @@ internal fun FamilySync.rebuildKept(summary: GroupSummary, kept: FamilyOutbox.Ke
  */
 private fun FamilySync.rebuildWith(groupId: String, kept: FamilyOutbox.Kept, areas: Map<String, FolderKinds>): FamilyOutbox.Kept {
     val rotations = areas.map { (ws, kinds) -> gather(groupId, ws, kinds) }
-    val first = ledger.outboxRebuild(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, kept.outboxId, kept.entry, rotations)
-    vault.linksSeen.raise(userId, first.linksRead)
+    val first = built(groupId, kept, rotations)
     val recheck = FamilyOutbox.Recheck(areas.keys.map { it.lowercase() }.toSet(), first.replaced)
     // The rebuilt entry and its marker, in one write: no crash leaves the marker describing the call it replaced.
     outbox.put(userId, groupId, first.outboxId, first.entry, recheck)
@@ -183,8 +190,7 @@ internal fun FamilySync.finishRecheck(groupId: String, kept: FamilyOutbox.Kept, 
         // Each folder gathered with every kind its rotation carries (folderKinds), not only the ones read again: a kind
         // dropped here would be refused `document-stale` at every send.
         val again = still.groupBy({ it.workspaceId.lowercase() }, { it.kind }).map { (ws, kinds) -> gather(groupId, ws, folderKinds(body, ws, kinds)) }
-        val call = ledger.outboxRebuild(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, kept.outboxId, kept.entry, again)
-        vault.linksSeen.raise(userId, call.linksRead)
+        val call = built(groupId, kept, again)
         still = call.replaced
         current = FamilyOutbox.Kept(call.outboxId, call.entry)
         holdCarries(call.outboxId, call.carries)

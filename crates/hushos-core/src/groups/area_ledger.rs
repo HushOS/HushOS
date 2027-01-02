@@ -3167,6 +3167,10 @@ impl AreaLedger {
         *seen
     }
 
+    pub(crate) fn all_links_seen(&self) -> HashMap<String, u64> {
+        self.lock().links_seen.clone()
+    }
+
     /* The unlocked account's user id, for keys that must be its open identity (check_seed). */
     pub(crate) fn signer_of(&self, keys: &IdentityKeys) -> CoreResult<String> {
         let state = self.lock();

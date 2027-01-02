@@ -214,7 +214,7 @@ The rules are `docs/family-sharing-design.md`'s ("A list written out of turn").
 `docs/editable-links-design.md` 19. Their list is the folder's `add-links` document.
 
 - Every key change of a folder reads it and carries it on, built again after a refusal included.
-- A device keeps the highest version of it that it read, per account and folder, until sign-out. Only a list that opened raises it (the core's `links_read`, whether or not the change lands), never a number the server said.
+- A device keeps the highest version of it that it read, per account and folder, until sign-out. Only a list that opened raises it, whether or not the change lands or can be made at all (the core's `links_read_here`), never a number the server said. Where the store can't be read at that moment it stays as it is.
 - A key change is given that version (`links_seen`), taken before the folder is read. An older list goes on empty, as one that doesn't open does. Nobody is told: its makers' devices put the links back.
 
 ### Shares in a walk

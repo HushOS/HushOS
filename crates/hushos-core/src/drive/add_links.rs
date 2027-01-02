@@ -16,14 +16,14 @@ use crate::drive::add_files::{
 use crate::drive::add_links_document::{
     add_link, prune_links, read_add_links, tidy_links, write_add_links, AddLinkEntry, AddLinks, ReadAddLinks,
 };
-use crate::drive::batch::BatchVersion;
 use crate::drive::drive::{
-    content_layout, metadata_open, node_open_checked, version_open, ContentKey, MetadataContext,
-    NodeKeyContext, VersionContext, CONTENT_SUITE, ENVELOPE_SUITE,
+    content_layout, metadata_open, node_open_checked, ContentKey, MetadataContext, NodeKeyContext,
+    CONTENT_SUITE, ENVELOPE_SUITE,
 };
 use crate::drive::links::{
     check_link_password, link_key, link_password_key, LINK_SALT_BYTES, LINK_SECRET_BYTES, LINK_TOKEN_BYTES,
 };
+use crate::drive::past::VersionToRead;
 use crate::primitives::bytes::{decode, encode, random, KEY_BYTES};
 use crate::primitives::error::{input, unknown_suite, CoreError, CoreResult};
 use crate::primitives::ids::NewId;
@@ -66,6 +66,14 @@ pub struct MadeAddLink {
     pub secret: String,
     /// The folder's list with the link in it, where one was given.
     pub links: Option<AddLinksWrite>,
+}
+
+/// A family folder's list of its links that opened here, at its version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct LinksRead {
+    pub workspace_id: String,
+    pub version: u64,
 }
 
 /// A family folder's list of its links, as the server has it.
@@ -181,7 +189,7 @@ pub struct TakenFile {
 }
 
 /// Its row as the server has it now, envelopes in base64url as served. `version` is the one the file was made
-/// with, its current one or not.
+/// with, its current one or an earlier one, which may be under a past key of the file.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TakenRow {
@@ -194,7 +202,7 @@ pub struct TakenRow {
     pub metadata_version: u64,
     pub metadata_envelope: String,
     pub metadata_unopened: bool,
-    pub version: Option<BatchVersion>,
+    pub version: Option<VersionToRead>,
 }
 
 /// What a file read back is, against what was sent.
@@ -418,6 +426,13 @@ impl AreaLedger {
         files_open(AddFilesContext { workspace_id: at.workspace_id, link_id }, &link.seed, files)
     }
 
+    /// The folders' lists of their links read since the unlock, each at the highest version that opened: for
+    /// the app to keep ([`AddLinksAt::seen`]) after every call that may have read one, one that failed too.
+    pub fn links_read_here(&self) -> Vec<LinksRead> {
+        let read = self.all_links_seen().into_iter().filter(|(_, version)| *version > 0);
+        read.map(|(workspace_id, version)| LinksRead { workspace_id, version }).collect()
+    }
+
     /// Holds a file as the server has it now against what was sent, as any member's device gets it: opened
     /// with its folder's key, never with a key held here for the file, and nothing of it is kept. Who signed
     /// the row isn't judged, so a form of signature this app doesn't know changes no answer.
@@ -488,16 +503,19 @@ impl AreaLedger {
 
     /* An error is a row that doesn't open though this device has what opens it. */
     fn read_back_as(&self, sent: &TakenFile, row: &TakenRow) -> CoreResult<ReadBack> {
-        let Some(version) =
-            row.version.as_ref().filter(|at| at.version_id == sent.version_id && row.node_id == sent.node_id)
-        else {
+        let TakenFile { workspace_id, node_id, version_id, object_id, content, name } = sent;
+        let asked = |read: &&VersionToRead| {
+            (&read.workspace_id, &read.node_id, &read.version.version_id)
+                == (workspace_id, node_id, version_id)
+        };
+        let Some(read) = row.version.as_ref().filter(asked).filter(|_| row.node_id == *node_id) else {
             return Ok(ReadBack::Unknown);
         };
+        let version = &read.version;
         // A later app's. What was sent is stored in `CONTENT_SUITE` as long as `sent_files_open` opens no other.
-        if row.envelope_suite != ENVELOPE_SUITE || version.suite > CONTENT_SUITE {
+        if row.envelope_suite != ENVELOPE_SUITE || version.content_suite > CONTENT_SUITE {
             return Ok(ReadBack::Unknown);
         }
-        let TakenFile { workspace_id, node_id, version_id, object_id, content, name } = sent;
         let Some(parent) = self.folder_key_at(workspace_id, &row.parent_id, row.parent_key_epoch) else {
             return Ok(ReadBack::Unknown);
         };
@@ -522,16 +540,15 @@ impl AreaLedger {
             metadata_version: row.metadata_version,
         };
         let metadata = metadata_open(named, key.to_vec(), decode("name", &row.metadata_envelope, None)?)?;
-        let at = VersionContext {
-            workspace_id: workspace_id.clone(),
-            node_id: node_id.clone(),
-            version_id: version_id.clone(),
-            object_id: object_id.clone(),
+        let opened = match read.open(&key) {
+            // Under a past key that whoever changed the file's keys didn't have: a device that does may put it there.
+            Err(_) if read.past_key.as_ref().is_some_and(|past| past.key_envelope.is_none()) => {
+                return Ok(ReadBack::Unknown);
+            }
+            opened => opened?,
         };
-        let sealed = decode("version", &version.envelope, None)?;
-        let opened = version_open(at, version.suite, key.to_vec(), sealed, version.row_size)?;
         let named_so = row.metadata_version != 1 || name.as_ref().is_none_or(|name| *name == metadata.name);
-        let same = version.suite == CONTENT_SUITE
+        let same = version.content_suite == CONTENT_SUITE
             && opened.key == content.key
             && opened.plaintext_size == content.plaintext_size
             && opened.thumbnail_bytes == content.thumbnail_bytes
@@ -948,10 +965,14 @@ mod tests {
         use super::*;
         use crate::drive::add_links_document::{ADD_LINKS_DOCUMENT, EMPTY_ADD_LINKS};
         use crate::drive::drive::{
-            document_seal, metadata_seal, version_seal, DocumentContext, NodeMetadata,
+            document_seal, metadata_seal, version_seal, DocumentContext, NodeMetadata, VersionContext,
         };
+        use crate::drive::history::{history_entry_seal, key_id_of, HistoryEntry};
+        use crate::drive::past::PastKey;
+        use crate::drive::ring::FileAt;
         use crate::groups::area_ledger::tests::{next_list, root_row, unlisted_at, writable_at};
         use crate::groups::groups::tests::{area_key_at, AREA};
+        use crate::groups::rotation_records::RotatingVersion;
 
         /* The folder's list as the server would have it: none, or what a write gave. */
         fn at(write: Option<&AddLinksWrite>) -> AddLinksAt {
@@ -1209,15 +1230,30 @@ mod tests {
                 metadata_version: 1,
                 metadata_envelope: named(&node, 1, name),
                 metadata_unopened: false,
-                version: Some(BatchVersion {
-                    version_id: OTHER.into(),
-                    object_id: FOLDER.into(),
-                    suite: CONTENT_SUITE,
-                    envelope: version_of(&node, &sent.content),
-                    row_size: None,
+                version: Some(VersionToRead {
+                    workspace_id: AREA.into(),
+                    node_id: LINK.into(),
+                    version: RotatingVersion {
+                        version_id: OTHER.into(),
+                        object_id: FOLDER.into(),
+                        content_suite: CONTENT_SUITE,
+                        envelope: version_of(&node, &sent.content),
+                        signer: None,
+                        signature: None,
+                        rekey: None,
+                        unopened: false,
+                    },
+                    plaintext_size: None,
+                    past_key: None,
+                    content_root: None,
                 }),
             };
             (sent, row)
+        }
+        fn changed(row: &TakenRow, change: impl FnOnce(&mut RotatingVersion)) -> TakenRow {
+            let mut row = row.clone();
+            change(&mut row.version.as_mut().unwrap().version);
+            row
         }
         fn named(node: &[u8], metadata_version: u64, name: &str) -> String {
             let ctx = MetadataContext { workspace_id: AREA.into(), node_id: LINK.into(), metadata_version };
@@ -1230,7 +1266,7 @@ mod tests {
             };
             encode(&metadata_seal(ctx, node.to_vec(), metadata).unwrap())
         }
-        fn version_of(node: &[u8], content: &ContentKey) -> String {
+        fn version_of(node: &[u8], content: &ContentKey) -> Vec<u8> {
             let ctx = VersionContext {
                 workspace_id: AREA.into(),
                 node_id: LINK.into(),
@@ -1239,7 +1275,7 @@ mod tests {
             };
             let (key, size, thumbnail) =
                 (content.key.to_vec(), content.plaintext_size, content.thumbnail_bytes);
-            encode(&version_seal(ctx, node.to_vec(), key, size, thumbnail).unwrap().envelope)
+            version_seal(ctx, node.to_vec(), key, size, thumbnail).unwrap().envelope
         }
 
         #[test]
@@ -1261,16 +1297,14 @@ mod tests {
                 let parent = ben.folder_key_at(AREA, &row.parent_id, 1).unwrap();
                 node_open_checked(&under, &parent, &decode("k", &row.key_envelope, None).unwrap()).unwrap()
             };
-            let with = |envelope: String| Some(BatchVersion { envelope, ..row.version.clone().unwrap() });
+            let with = |envelope: Vec<u8>| changed(&row, |version| version.envelope = envelope);
             let other = ContentKey { key: random(32).into(), ..sent.content.clone() };
             let longer = ContentKey { plaintext_size: 1001, ..sent.content.clone() };
             let bare = ContentKey { thumbnail_bytes: 0, ..sent.content.clone() };
             for content in [other, longer, bare] {
-                let row = TakenRow { version: with(version_of(&node, &content)), ..row.clone() };
-                assert_eq!(ben.read_back(sent.clone(), row), ReadBack::Other);
+                assert_eq!(ben.read_back(sent.clone(), with(version_of(&node, &content))), ReadBack::Other);
             }
-            let elsewhere = BatchVersion { object_id: USER.into(), ..row.version.clone().unwrap() };
-            let elsewhere = TakenRow { version: Some(elsewhere), ..row.clone() };
+            let elsewhere = changed(&row, |version| version.object_id = USER.into());
             assert_eq!(ben.read_back(sent.clone(), elsewhere), ReadBack::Other);
             // Another name than this device gave it, unless somebody renamed it since or another device took it in.
             let called = TakenRow { metadata_envelope: named(&node, 1, "b.pdf"), ..row.clone() };
@@ -1284,37 +1318,79 @@ mod tests {
             let held = TakenRow {
                 key_envelope: encode(&random(72)),
                 metadata_envelope: named(&own.key, 1, "tax.pdf"),
-                version: with(version_of(&own.key, &sent.content)),
-                ..row.clone()
+                ..with(version_of(&own.key, &sent.content))
             };
             for shut in [
                 held,
                 TakenRow { key_envelope: "no key".into(), ..row.clone() },
                 TakenRow { metadata_envelope: named(&random(32), 1, "tax.pdf"), ..row.clone() },
                 TakenRow { metadata_unopened: true, ..row.clone() },
-                TakenRow { version: with(version_of(&random(32), &sent.content)), ..row.clone() },
+                with(version_of(&random(32), &sent.content)),
             ] {
                 assert_eq!(ledger.read_back(sent.clone(), shut), ReadBack::Shut);
             }
+        }
+
+        /* Saved again and given new keys since: what was sent is then an earlier version, under the key of its time. */
+        #[test]
+        fn a_file_read_back_is_the_same_as_an_earlier_version_under_a_past_key() {
+            let ledger = writable_at(1);
+            let (sent, mut row) = taken(&ledger, "tax.pdf");
+            let past = Zeroizing::new(random(32));
+            row = changed(&row, |version| version.envelope = version_of(&past, &sent.content));
+            let under = NodeKeyContext {
+                workspace_id: AREA.into(),
+                node_id: LINK.into(),
+                parent_id: row.parent_id.clone(),
+                parent_key_epoch: 1,
+                key_epoch: 4,
+            };
+            let parent = ledger.folder_key_at(AREA, &row.parent_id, 1).unwrap();
+            let present =
+                node_open_checked(&under, &parent, &decode("k", &row.key_envelope, None).unwrap()).unwrap();
+            let key_id = key_id_of(&past).unwrap();
+            let entry = HistoryEntry { key: past.to_vec().into(), list: None, upgrade: None, reserved: None };
+            let at = FileAt { workspace_id: AREA, node_id: LINK };
+            let key = PastKey {
+                key_envelope: Some(
+                    history_entry_seal(at.entry(&key_id, 4), present.to_vec().into(), entry).unwrap(),
+                ),
+                key_id,
+                key_epoch: 4,
+                of_epoch: Some(3),
+                listed: vec![],
+                signer_id: USER.into(),
+                signer_key_version: 1,
+                signature: vec![],
+            };
+            let with = |past_key: PastKey| {
+                let mut row = row.clone();
+                row.version.as_mut().unwrap().past_key = Some(past_key);
+                row
+            };
+            assert_eq!(ledger.read_back(sent.clone(), with(key.clone())), ReadBack::Same);
+            // The key is served as one that nobody had at the change: this device can't tell.
+            let nobodys = with(PastKey { key_envelope: None, ..key.clone() });
+            assert_eq!(ledger.read_back(sent.clone(), nobodys), ReadBack::Unknown);
+            let damaged = with(PastKey { key_envelope: Some(random(72)), ..key });
+            assert_eq!(ledger.read_back(sent, damaged), ReadBack::Shut);
         }
 
         #[test]
         fn a_file_this_device_can_t_judge_is_called_neither_damaged_nor_the_same() {
             let ledger = writable_at(1);
             let (sent, row) = taken(&ledger, "tax.pdf");
-            let version = row.version.clone().unwrap();
-            let junk = BatchVersion { envelope: "a later form".into(), ..version.clone() };
             for unknown in [
                 // Stored or sealed as only a later app knows, whatever its envelopes look like here.
-                TakenRow { version: Some(BatchVersion { suite: 4, ..junk.clone() }), ..row.clone() },
-                TakenRow { version: Some(BatchVersion { suite: 5, ..version.clone() }), ..row.clone() },
+                changed(&row, |version| (version.content_suite, version.envelope) = (4, vec![7; 90])),
+                changed(&row, |version| version.content_suite = 5),
                 TakenRow { envelope_suite: 2, key_envelope: "a later form".into(), ..row.clone() },
                 // Under a key of the folder this device hasn't read, or in a folder it hasn't.
                 TakenRow { parent_key_epoch: 2, key_envelope: encode(&random(72)), ..row.clone() },
                 TakenRow { parent_id: USER.into(), ..row.clone() },
                 // Another version, or another item.
                 TakenRow { version: None, ..row.clone() },
-                TakenRow { version: Some(BatchVersion { version_id: USER.into(), ..junk }), ..row.clone() },
+                changed(&row, |version| version.version_id = USER.into()),
                 TakenRow { node_id: USER.into(), ..row.clone() },
             ] {
                 assert_eq!(ledger.read_back(sent.clone(), unknown), ReadBack::Unknown);

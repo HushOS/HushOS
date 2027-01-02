@@ -936,7 +936,8 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
 - `account_key_version` is the account key's (as for `open_family_area`).
     - Each rotation's self-grant names it.
     - Never the identity's key version. A master-key rotation or a succession moves the two apart, and the server refuses it (`self-grant-key-version`).
-- `StagedCall.replaced` names documents carried on empty, and `links_read` the folders' lists of links that opened, each at its version: the app keeps those whatever comes of the call. What the app kept goes in as `AreaRotation.links_seen`.
+- `StagedCall.replaced` names documents carried on empty.
+- `AreaLedger::links_read_here` gives the folders' lists of links that opened since the unlock, each at its highest version. The app keeps them after every staging and rebuild, one that failed too, and gives what it kept as `AreaRotation.links_seen`.
 - `waiting` (`WaitingTold`: link, files, until) is what the person was told waits in the folder, sent through links. The web adds it in `stageChange`.
     - It is outside what is signed. The kept entry holds it, so a resend says the same.
     - `until` stays the server's text.

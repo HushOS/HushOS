@@ -1074,6 +1074,7 @@ extension FamilySync {
             }
             let staged: RosterCall
             do {
+                defer { vault.linksSeen.raise(ledger.linksReadHere()) }
                 staged = try await build(view, revision, identities)
             } catch let refused as StageRefused {
                 return .refused(refused.words)
@@ -1093,8 +1094,6 @@ extension FamilySync {
             }
             switch staged {
             case .staged(let call):
-                // Read, whatever comes of the call.
-                vault.linksSeen.raise(call.linksRead)
                 if let owing {
                     let waited = Self.keepsWaiting(owing, call)
                     let asked = waited.isEmpty ? [] : accountsChanged(groupId, owing, of: waited)
