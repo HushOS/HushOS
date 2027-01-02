@@ -1,0 +1,33 @@
+crates/hushos-core/fixtures/version-two-my-files-cases.json
+  s_4677cab5ae2f49::t_9e8640b83d223a 12,29,46,63,80,97,118,131,143,155,157,159-160,169,179,181,183-184,193,203,205,207-208,217,227,229,231-232,241,251,253,255-256,265,270,272,274-275,279,289,291,293-294,298,308,310,312-313,322,332,334,336-337,341,350-406,408,410,412-413,422,424,432,434,436-437,446,456,458,460-461,470,480,482,484-485,494,504,506,508-509,518,529-544,994-1068
+crates/hushos-core/src/drive/signed_records.rs
+  s_4677cab5ae2f49::t_7169319424f355 655-666
+crates/hushos-core/src/groups/kept_records.rs
+  s_d3597202cd3a43::t_0a8de1fe56ded9 10-12,289,309-333
+packages/crypto/scripts/version-two-my-files-cases.ts
+  s_4677cab5ae2f49::t_0b13b41386b0e6 117-123,151,175-189,386-414
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4683efb69d8dbb3c0839c360f0cc04f957935c60",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_d3597202cd3a43": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d58c-4eb1-73b3-9d2c-70a5ee7b7303",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
