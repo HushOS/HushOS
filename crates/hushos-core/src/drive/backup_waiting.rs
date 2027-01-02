@@ -12,6 +12,7 @@
 //! that photo is sent again. It waits three days at most, a large video a week, so few ever are.
 
 use crate::drive::drive::{sealing_layout, Content, NodeMetadata};
+use crate::drive::upload_sealing::cannot_go_on;
 use crate::primitives::bytes::{encode, expect_len, KEY_BYTES, NONCE_BYTES, TAG_BYTES};
 use crate::primitives::canonical::{encode_statement, uuid};
 use crate::primitives::envelope::{open, seal};
@@ -71,6 +72,10 @@ impl WaitingKey {
     /* Of a large one's parts (`LargeBackup`). */
     pub(crate) fn parts(account_key: &[u8], at: &WaitingPlace) -> CoreResult<Self> {
         Self::of("hushos/waiting-parts", account_key, at, &[])
+    }
+    /* Of a name alone, beside an upload in content suite 4. */
+    fn name(account_key: &[u8], at: &WaitingPlace) -> CoreResult<Self> {
+        Self::of("hushos/waiting-name", account_key, at, &[])
     }
     /* Of an upload in content suite 4 (`UploadSealer::keep`). */
     pub(crate) fn upload(account_key: &[u8], at: &WaitingPlace) -> CoreResult<Self> {
@@ -180,12 +185,7 @@ pub fn waiting_photo_seal(
         })
         .map_err(|_| input("Invalid waiting photo."))?,
     );
-    let length = (KEY_BYTES + text.len()).next_multiple_of(PAD_STEP);
-    let mut plaintext = Zeroizing::new(Vec::with_capacity(length));
-    plaintext.extend_from_slice(&photo.content.key);
-    plaintext.extend_from_slice(&text);
-    plaintext.resize(length, b' ');
-    key.seal(&plaintext)
+    key.seal(&padded(&[&photo.content.key, &text]))
 }
 
 /// What [`waiting_photo_seal`] was given. An error is one that is another photo's or damaged, or from
@@ -214,6 +214,65 @@ pub fn waiting_photo_open(
     };
     check(&content).map_err(|_| refused())?;
     Ok(WaitingPhoto { content, metadata: text.metadata })
+}
+
+/// A file's name record for the phone's own list, beside what [`crate::UploadSealer::keep`] gives of its upload: together
+/// they make a file of the same bytes under other keys. Sealed as [`waiting_photo_seal`] does it, for the same place, and
+/// neither opens as the other.
+///
+/// ```
+/// use hushos_core::*;
+/// let at = WaitingPlace {
+///     user_id: "6b1a3f0e-2c4d-4e5f-8a9b-0c1d2e3f4a5b".into(),
+///     workspace_id: "11111111-1111-4111-8111-111111111111".into(),
+///     version_id: "44444444-4444-4444-8444-444444444444".into(),
+/// };
+/// let key = random_bytes(32)?;
+/// let name = NodeMetadata { name: "IMG_1.HEIC".into(), mime: None, size: Some(1000), modified: None, attributes: Default::default() };
+/// let sealed = waiting_name_seal(key.clone(), at.clone(), name.clone())?;
+/// assert!(waiting_name_open(key.clone(), at.clone(), sealed.clone())? == name);
+///
+/// // For no other photo, and not once the account key changed.
+/// let other = WaitingPlace { version_id: "55555555-5555-4555-8555-555555555555".into(), ..at.clone() };
+/// assert!(matches!(waiting_name_open(key.clone(), other, sealed.clone()), Err(CoreError::Sealed(_))));
+/// assert!(matches!(waiting_name_open(random_bytes(32)?, at.clone(), sealed.clone()), Err(CoreError::Sealed(_))));
+///
+/// // It says nothing of how long the name is.
+/// let longer = NodeMetadata { name: "The day we met, by the old harbour.HEIC".into(), ..name };
+/// assert_eq!(waiting_name_seal(key, at, longer)?.len(), sealed.len());
+/// # Ok::<(), CoreError>(())
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn waiting_name_seal(
+    account_key: Vec<u8>,
+    at: WaitingPlace,
+    metadata: NodeMetadata,
+) -> CoreResult<Vec<u8>> {
+    let key = WaitingKey::name(&Zeroizing::new(account_key), &at)?;
+    let text = serde_json::to_vec(&metadata).map_err(|_| input("Invalid name record."))?;
+    key.seal(&padded(&[&Zeroizing::new(text)]))
+}
+
+/// What [`waiting_name_seal`] was given. [`CoreError::Sealed`] as [`crate::UploadSealer::resume`] has it: the file begins
+/// anew.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn waiting_name_open(
+    account_key: Vec<u8>,
+    at: WaitingPlace,
+    sealed: Vec<u8>,
+) -> CoreResult<NodeMetadata> {
+    let key = WaitingKey::name(&Zeroizing::new(account_key), &at)?;
+    let text = key.open(&sealed).ok_or_else(cannot_go_on)?;
+    serde_json::from_slice(&text).map_err(|_| cannot_go_on())
+}
+
+/* All of it, with spaces behind: its length says nothing of a name's. */
+fn padded(parts: &[&[u8]]) -> Zeroizing<Vec<u8>> {
+    let length = parts.iter().map(|part| part.len()).sum::<usize>().next_multiple_of(PAD_STEP);
+    let mut plaintext = Zeroizing::new(Vec::with_capacity(length));
+    parts.iter().for_each(|part| plaintext.extend_from_slice(part));
+    plaintext.resize(length, b' ');
+    plaintext
 }
 
 /* A content a file can be made of: refused on the way in as on the way out. */
@@ -245,6 +304,8 @@ mod tests {
         let account_key = [9; 32];
         let upload = context(WaitingKey::upload(&account_key, &at).unwrap());
         assert_eq!(upload, format!(r#"["hushos/waiting-upload",1{place}]"#));
+        let name = context(WaitingKey::name(&account_key, &at).unwrap());
+        assert_eq!(name, format!(r#"["hushos/waiting-name",1{place}]"#));
         let hashes = context(WaitingKey::upload_hashes(&account_key, &at, &[255; 16], 12).unwrap());
         assert_eq!(hashes, format!(r#"["hushos/waiting-hashes",1{place},"_____________________w",12]"#));
     }
