@@ -76,10 +76,12 @@ extension Vault {
         let titles = await titled(rows.map { ($0.link, $0.node.workspaceId) })
         // Not opened yet since the app started: in its drive, under the folders above it, which are asked for only where they aren't open either.
         for node in rows.map(\.node) where item(node.ref) == nil && (try? open(node)) == nil {
-            // This account's own drive, which its top folder opens under.
-            _ = try? await workspaceId()
-            if let parent = node.parentId { try? await openFolderChain(parent, in: node.workspaceId) }
-            _ = try? open(node)
+            // This account's own drive, which its top folder opens under. Not loaded, nothing is asked for the other rows either: the list waits once.
+            guard (try? await loadWorkspace()) != nil else { break }
+            do {
+                if let parent = node.parentId { try await openFolderChain(parent, in: node.workspaceId) }
+                try open(node)
+            } catch where Offline.isUnreachable(error) { break } catch {}
         }
         return zip(rows, titles).map { row, titled in MyAddLinkEntry(titled: titled, node: row.node, folder: item(row.node.ref)) }
     }
