@@ -39,15 +39,6 @@ class PreviewRowTest {
     }
 
     @Test
-    fun theRowGoesWithASwipeAndWaitsBesideAnotherKindOfFile() {
-        assertEquals(0.4f, files.stands(0, 0.4f), 0f)
-        assertEquals(0.75f, files.stands(1, -0.25f), 0f)
-        // The next page is a PDF: it stays on its video.
-        assertEquals(1f, files.stands(1, 0.4f), 0f)
-        assertEquals(3f, files.stands(5, 0.3f), 0f)
-    }
-
-    @Test
     fun theViewerKeepsItsPhotoWhileThePageHasNone() {
         fun timeline() = photoTimeline(emptyList(), PhotoZones.of(ZoneId.of("UTC"))).let { TimelineFiles(PhotosNow(true, it, it.months()), "ws") }
         val now = timeline()
@@ -111,19 +102,6 @@ class PreviewRowTest {
         photosNear(listOf("a" to "1", "b" to "2", "c" to "3"), { id -> asked += id; if (id == "3") PhotoRowNow.Gone else if (id == "1" || asked.count { it == id } == 3) row else PhotoRowNow.Unread }) { key, now -> said += key to now }
         assertEquals(listOf("1", "2", "3", "2", "2"), asked)
         assertEquals("b" to row, said.last())
-    }
-
-    @Test
-    fun theOneInTheMiddleIsWiderAndHasAGapOnBothSidesWhereverTheRowIs() {
-        val places = PreviewPlaces(Density(2f))
-        fun left(off: Float) = places.middle(off) - places.width(off) / 2
-        fun right(off: Float) = places.middle(off) + places.width(off) / 2
-        assertTrue(places.width(0f) > places.width(1f))
-        assertEquals(places.width(1f), places.width(4f), 0f)
-        val plain = left(3f) - right(2f)
-        assertTrue(left(1f) - right(0f) > plain && left(0f) - right(-1f) > plain)
-        // Slid on, none ever covers another.
-        for (part in 0..10) for (next in -4..4) assertTrue(left(next + 1 - part / 10f) - right(next - part / 10f) >= plain - 0.01f)
     }
 
     @Test

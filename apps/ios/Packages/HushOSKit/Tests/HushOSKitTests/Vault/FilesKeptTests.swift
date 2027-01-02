@@ -512,14 +512,19 @@ extension OnFakeDrive {
             }
             world.server.lock.withLock { world.server.holds = { $0.url?.path.hasSuffix(url) == true } }
             let (api, workspace) = (world.phone.vault.api, world.workspace)
-            let other = Task {
+            let no = Task {
                 #expect(await world.server.arrived())
                 await #expect(throws: DriveAPIError.self) { try await api.children(of: UUID().uuidString, workspaceId: workspace, after: nil) }
+            }
+            // The address is answered once the copy is open, or after eight seconds for a clock that stopped.
+            let answer = Task {
+                await no.value
                 try? await Task.sleep(for: .seconds(8))
                 world.server.heldRelease.signal()
             }
             #expect(try await world.opens(patience: .seconds(2)))
-            await other.value
+            answer.cancel()
+            await answer.value
         }
     }
 
@@ -556,7 +561,8 @@ extension OnFakeDrive {
             world.server.heldRelease.signal()
             #expect(await world.server.arrived())
             if late { refused.append(opening()) }
-            try await Task.sleep(for: .seconds(3))
+            // Longer than any of them waits.
+            try await Task.sleep(for: .milliseconds(1500))
             world.server.heldRelease.signal()
             for one in refused { #expect(await one.value) }
             #expect(world.plain.isEmpty)

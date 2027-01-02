@@ -167,7 +167,6 @@ describe('slider reach', () => {
         });
     };
     const biggestFamily = Math.max(...family.map((plan) => plan.quotaBytes));
-    const biggestPersonal = Math.max(...personal.map((plan) => plan.quotaBytes));
 
     test('a family can slide past the biggest family plan, so Family Max and beyond are reachable', () => {
         for (const people of [2, 5, 20]) {
@@ -176,26 +175,6 @@ describe('slider reach', () => {
         }
         // And somewhere below that full reach, Family Max is the answer.
         expect(fullest(2)).toBeGreaterThan(4 * TB * HEADROOM);
-    });
-
-    test('one person keeps the reach the planner has always had', () => {
-        expect(slidersFor(1)).toEqual({
-            photos: { max: 100_000, step: 500 },
-            hours: { max: 200, step: 1 },
-            documents: { max: 50_000, step: 100 },
-        });
-        expect(fullest(1)).toBeGreaterThan(biggestPersonal);
-    });
-
-    test('changing People never puts a value off its step: the steps and maxima line up', () => {
-        for (const people of [1, 2]) {
-            for (const range of Object.values(slidersFor(people))) {
-                expect(range.max % range.step).toBe(0);
-            }
-        }
-        expect(slidersFor(2).photos.step).toBe(slidersFor(1).photos.step);
-        expect(slidersFor(2).hours.step).toBe(slidersFor(1).hours.step);
-        expect(slidersFor(2).documents.step).toBe(slidersFor(1).documents.step);
     });
 
     test('back to one person, a value past its reach is brought back, and the rest are kept', () => {

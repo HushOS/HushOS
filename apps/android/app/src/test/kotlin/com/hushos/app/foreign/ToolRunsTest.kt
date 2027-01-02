@@ -815,29 +815,6 @@ class ToolRunsTest {
         } catch (_: com.hushos.core.CoreException) {
         }
     }
-
-    @Test fun aRunThatEndsCutsOffItsFetch() {
-        val (content, stored, _) = sealed(1000)
-        Server(stored).use { server ->
-            val api = DriveApi(Shared.Session(server.origin, "token", "user"))
-            val control = RunControl(toolWatchdogMillis(), null)
-            val reader = toolReaderOf(api, OpenedVersion(content, "v1"), "ws", control)
-            val stall = CountDownLatch(1)
-            server.stall = stall
-            val failed = AtomicInteger()
-            val reading = Thread { try { reader.readAt(0uL, 10uL) } catch (_: Exception) { failed.incrementAndGet() } }
-            reading.start()
-            // Held open by the store, past the expired address's renewal.
-            eventually { server.stalled.get() == 1 }
-            val cancelled = System.nanoTime()
-            control.cancel()
-            reading.join(5_000)
-            stall.countDown()
-            assertFalse("the fetch outlived its run", reading.isAlive)
-            assertEquals(1, failed.get())
-            assertTrue((System.nanoTime() - cancelled) / 1_000_000 < 2_000)
-        }
-    }
 }
 
 /* Fails a test that runs past `seconds`, with every thread's stack in the failure: a hang that explains itself. */

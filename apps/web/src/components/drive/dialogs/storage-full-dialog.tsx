@@ -9,7 +9,18 @@ import {
     Trash2Icon,
     type LucideIcon,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { RemoveVersionsQuestion, type AskedVersions } from '@/components/account/remove-versions';
+import {
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
@@ -23,9 +34,14 @@ import { toast } from '@/components/ui/toast';
 import { lapsedPlan, livePlan, planStanding } from '@hushos/billing/protocol';
 import { billingQueryOptions, catalogueQueryOptions } from '@/lib/billing/billing';
 import { driveClient, driveError, formatBytes, invalidateFolders } from '@/lib/drive/drive';
-import { sessionNow } from '@/lib/account/device-session';
-import { drainEarlierVersions, removableVersions } from '@/lib/billing/storage';
-import { drainTrash } from '@/lib/drive/trash-place';
+import { useSessionQuestion } from '@/lib/account/session-question';
+import { BREAKDOWN, emptyTrashText, removableVersions, removeWords } from '@/lib/billing/storage';
+import {
+    activeFamily,
+    familiesQueryOptions,
+    useGroupsEnabled,
+} from '@/lib/families/families-shell';
+import { drainTrash, EVERYTHING_GOES, myTrashWords } from '@/lib/drive/trash-place';
 import { useWaitingLoss, waitingInMyTrash } from '@/lib/drive/waiting-loss';
 import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { formatQuota, storageQueryOptions, useBillingEnabled } from '@/lib/billing/queries';
@@ -35,8 +51,8 @@ import { onTransferEvent, transfers, useTransfers } from '@/lib/drive/transfers/
 /*
  * When an upload is refused for lack of room, this offers the ways out in one
  * place: a bigger plan where one is on sale, emptying the trash, and dropping
- * files' earlier versions where they don't make room by themselves, each with the bytes it would free. Freeing space
- * retries the refused uploads; nothing is deleted without a click here.
+ * files' earlier versions where they don't make room by themselves, each with the bytes it would free. Both ask
+ * first, and freeing space retries the refused uploads.
  */
 
 const OVER_QUOTA = 'over-quota';
@@ -47,10 +63,26 @@ export function openStorageFull() {
     for (const open of openers) open();
 }
 
-export function StorageFullDialog() {
+export function StorageFullDialog({ userId }: { userId: string }) {
     const [open, setOpen] = useState(false);
-    const [working, setWorking] = useState<'trash' | 'versions' | null>(null);
+    const [asking, setAsking] = useState<'trash' | 'versions' | null>(null);
+    // What the Trash's question says, and whether it still reads what is in there now. The server empties all of it,
+    // so its count is only ever from a reading of its own.
+    const [askedTrash, setAskedTrash] = useState({ reading: false, says: EVERYTHING_GOES });
+    const trashAsked = useRef(0);
+    // As it was on screen at the press; kept as the question closes.
+    const [askedVersions, setAskedVersions] = useState<AskedVersions | null>(null);
+    const [emptying, setEmptying] = useState(false);
     const queryClient = useQueryClient();
+    const stopAsking = () => {
+        // What it still reads is of no use to anything any more.
+        trashAsked.current++;
+        setAsking(null);
+    };
+    const stands = useSessionQuestion(open, () => {
+        stopAsking();
+        setOpen(false);
+    });
     const state = useTransfers();
     // A tool's results are its run's to report (lib/drive/runs/save-runs.ts): in someone else's share this
     // dialog would show the person's own figures, and a run cancels what it refused, so there is
@@ -90,12 +122,19 @@ export function StorageFullDialog() {
 
     const storage = useQuery({ ...storageQueryOptions, enabled: open });
     const breakdown = useQuery({
-        queryKey: ['drive', 'storage', 'breakdown'],
+        queryKey: BREAKDOWN,
         queryFn: () => driveClient.storageBreakdown(),
         enabled: open,
         staleTime: 0,
     });
-    const { loss: lost, refused: moreCame } = useWaitingLoss(open, undefined, waitingInMyTrash);
+    const { loss: lost, refused: moreCame } = useWaitingLoss(
+        asking === 'trash',
+        undefined,
+        waitingInMyTrash,
+    );
+    const groups = useGroupsEnabled();
+    const families = useQuery({ ...familiesQueryOptions(userId), enabled: open && groups });
+    const inFamily = groups && activeFamily(families.data) !== undefined;
     const billing = useBillingEnabled();
     const catalogue = useQuery({ ...catalogueQueryOptions, enabled: open && billing });
     const summary = useQuery({ ...billingQueryOptions, enabled: open && billing });
@@ -116,8 +155,14 @@ export function StorageFullDialog() {
     const canUpgrade = Boolean(bigger);
     const navigate = useNavigate();
     const again =
-        refused.length === 1 ? `Uploading “${refused[0]!.name}” again.` : 'Uploading them again.';
+        refused.length === 0
+            ? undefined
+            : refused.length === 1
+              ? `Uploading “${refused[0]!.name}” again.`
+              : 'Uploading them again.';
     const removable = removableVersions(breakdown.data);
+    // Known to free nothing: they are all of files that were restored from them.
+    const versionsFree = removable.any && (removable.bytes > 0n || !removable.all);
     // Then they made room already: what the Trash gives back is without its own.
     const makeRoom = storage.data?.versionsMakeRoom === true;
     const trashBytes =
@@ -126,17 +171,37 @@ export function StorageFullDialog() {
 
     async function retryRefused() {
         await queryClient.invalidateQueries({ queryKey: storageQueryOptions.queryKey });
-        for (const item of refused) await transfers.retry(item.id);
+        for (const item of refused) {
+            if (!stands()) return;
+            await transfers.retry(item.id);
+        }
+    }
+
+    async function askTrash() {
+        const turn = ++trashAsked.current;
+        setAskedTrash({ reading: true, says: EVERYTHING_GOES });
+        setAsking('trash');
+        const now = await driveClient.storageBreakdown().catch(() => null);
+        // Closed meanwhile, or opened again, which has its own reading. Signed out: these are nobody's here.
+        if (turn !== trashAsked.current || !stands()) return;
+        if (now) queryClient.setQueryData(BREAKDOWN, now);
+        // Emptied elsewhere meanwhile: the dialog says so.
+        if (now?.trashItems === 0) stopAsking();
+        setAskedTrash({ reading: false, says: now ? emptyTrashText(now) : EVERYTHING_GOES });
     }
 
     async function emptyTrash() {
         if (lost.state !== 'known') return;
         const { told } = lost;
-        setWorking('trash');
+        setEmptying(true);
+        let gone = 0;
         try {
             const step = (check: () => void) => driveClient.emptyTrash(check, told);
             // Signed out or locked meanwhile: nothing more is deleted, and nothing is said.
-            if ((await drainTrash(step, sessionNow())) === null) return;
+            const purged = await drainTrash(step, stands, (sofar) => {
+                gone = sofar;
+            });
+            if (purged === null) return;
             cue('close');
             toast.add({
                 type: 'success',
@@ -144,10 +209,22 @@ export function StorageFullDialog() {
                 description: again,
             });
             await invalidateFolders(queryClient);
+            if (!stands()) return;
+            stopAsking();
             setOpen(false);
             await retryRefused();
         } catch (error) {
-            if (moreCame(error)) return;
+            if (!stands()) return;
+            if (await moreCame(error, gone)) {
+                // Asked again, of what is in there by now.
+                if (stands()) await askTrash();
+                return;
+            }
+            if (!stands()) return;
+            stopAsking();
+            // Part of it may be gone.
+            void queryClient.invalidateQueries({ queryKey: storageQueryOptions.queryKey });
+            void breakdown.refetch();
             cue('error');
             toast.add({
                 type: 'error',
@@ -155,44 +232,15 @@ export function StorageFullDialog() {
                 description: driveError(error),
             });
         } finally {
-            setWorking(null);
-        }
-    }
-
-    async function discardVersions() {
-        const stands = sessionNow();
-        setWorking('versions');
-        try {
-            const purged = await drainEarlierVersions(stands, breakdown.data?.removableUpTo);
-            if (purged === null) return;
-            cue('close');
-            toast.add({
-                type: 'success',
-                title: purged === 1 ? 'Earlier version removed' : 'Earlier versions removed',
-                description: again,
-            });
-            await invalidateFolders(queryClient);
-            if (!stands()) return;
-            setOpen(false);
-            await retryRefused();
-        } catch (error) {
-            if (!stands()) return;
-            cue('error');
-            toast.add({
-                type: 'error',
-                title: 'Couldn’t remove the earlier versions',
-                description: driveError(error),
-            });
-        } finally {
-            setWorking(null);
+            setEmptying(false);
         }
     }
 
     const available = storage.data ? BigInt(storage.data.availableBytes) : null;
-    const nothingToFree = breakdown.data && trashBytes === 0n && (makeRoom || !removable.any);
+    const nothingToFree = breakdown.data && trashBytes === 0n && (makeRoom || !versionsFree);
 
     return (
-        <Dialog open={open} onOpenChange={(value) => !working && setOpen(value)}>
+        <Dialog open={open} onOpenChange={(value) => !asking && setOpen(value)}>
             <DialogContent className="sm:max-w-[500px]">
                 <DialogHeader>
                     <DialogTitle>Not enough room</DialogTitle>
@@ -211,7 +259,6 @@ export function StorageFullDialog() {
                             label="Open your plan"
                             detail={planStanding(lapsed) === 'paused' ? 'Paused' : 'Payment failed'}
                             primary
-                            disabled={working !== null}
                             onClick={() => {
                                 setOpen(false);
                                 void navigate({ to: '/app/settings/storage' });
@@ -224,7 +271,6 @@ export function StorageFullDialog() {
                             label="Get more room"
                             detail={`${planTierName({ name: bigger.name })} is ${formatQuota(bigger.quotaBytes)}`}
                             primary
-                            disabled={working !== null}
                             onClick={() => {
                                 setOpen(false);
                                 void navigate({ to: '/app/settings/storage' });
@@ -235,40 +281,34 @@ export function StorageFullDialog() {
                         icon={Trash2Icon}
                         label="Empty trash"
                         detail={
-                            working === 'trash'
-                                ? 'Emptying…'
-                                : breakdown.isPending
-                                  ? ''
-                                  : trashBytes === 0n
-                                    ? 'Nothing in it'
-                                    : `Frees ${formatBytes(trashBytes)}`
+                            !breakdown.data
+                                ? ''
+                                : trashBytes === 0n
+                                  ? 'Nothing in it'
+                                  : `Frees ${formatBytes(trashBytes)}`
                         }
-                        disabled={
-                            working !== null ||
-                            breakdown.isPending ||
-                            trashBytes === 0n ||
-                            lost.state !== 'known'
-                        }
-                        onClick={() => void emptyTrash()}
+                        disabled={!breakdown.data || trashBytes === 0n}
+                        onClick={() => void askTrash()}
                     />
-                    {trashBytes > 0n && <WaitingLossLine loss={lost} />}
-                    {storage.data && !makeRoom && (
+                    {storage.data && !makeRoom && breakdown.data && versionsFree && (
                         <Way
                             icon={HistoryIcon}
                             label="Remove earlier versions"
                             detail={
-                                working === 'versions'
-                                    ? 'Removing…'
-                                    : breakdown.isPending
-                                      ? ''
-                                      : !removable.any
-                                        ? 'None'
-                                        : removable.bytes === 0n
-                                          ? ''
-                                          : `Frees ${removable.all ? '' : 'at least '}${formatBytes(removable.bytes)}`
+                                removable.bytes === 0n
+                                    ? ''
+                                    : `Frees ${removable.all ? '' : 'at least '}${formatBytes(removable.bytes)}`
                             }
-                            disabled={working !== null || breakdown.isPending || !removable.any}
-                            onClick={() => void discardVersions()}
+                            onClick={() => {
+                                const { removableUpTo, supersededBytes } = breakdown.data;
+                                setAskedVersions({
+                                    drives: [{ upTo: removableUpTo }],
+                                    words: removeWords(removable, {
+                                        shown: Number(supersededBytes),
+                                    }),
+                                });
+                                setAsking('versions');
+                            }}
                         />
                     )}
                     {nothingToFree && !canUpgrade && (
@@ -278,14 +318,45 @@ export function StorageFullDialog() {
                     )}
                 </div>
                 <DialogFooter>
-                    <Button
-                        variant="outline"
-                        disabled={working !== null}
-                        onClick={() => setOpen(false)}
-                    >
+                    <Button variant="outline" onClick={() => setOpen(false)}>
                         Not now
                     </Button>
                 </DialogFooter>
+                <AlertDialog
+                    open={asking === 'trash'}
+                    onOpenChange={(value) => !value && !emptying && stopAsking()}
+                >
+                    <AlertDialogContent>
+                        <AlertDialogHeader>
+                            <AlertDialogTitle>{myTrashWords(inFamily).emptyTitle}</AlertDialogTitle>
+                            <AlertDialogDescription>{askedTrash.says}</AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <WaitingLossLine loss={lost} />
+                        <AlertDialogFooter>
+                            <AlertDialogCancel disabled={emptying}>Cancel</AlertDialogCancel>
+                            <AlertDialogAction
+                                variant="destructive"
+                                disabled={emptying || askedTrash.reading || lost.state !== 'known'}
+                                onClick={() => void emptyTrash()}
+                            >
+                                {emptying ? 'Emptying…' : 'Empty Trash'}
+                            </AlertDialogAction>
+                        </AlertDialogFooter>
+                    </AlertDialogContent>
+                </AlertDialog>
+                <RemoveVersionsQuestion
+                    userId={userId}
+                    asked={askedVersions}
+                    open={asking === 'versions'}
+                    onOpenChange={(value) => !value && stopAsking()}
+                    next={{
+                        says: again,
+                        go: () => {
+                            setOpen(false);
+                            void retryRefused();
+                        },
+                    }}
+                />
             </DialogContent>
         </Dialog>
     );

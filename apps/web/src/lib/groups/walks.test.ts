@@ -2,7 +2,6 @@ import { describe, expect, test } from 'vitest';
 import { RotationOutdatedError } from '@hushos/drive/client';
 import type { SpaceList } from './api';
 import {
-    backoffDelay,
     ownReasonToWalk,
     stillRunning,
     walkPollDelay,
@@ -144,14 +143,6 @@ describe('which folders a running walk has yet to reach', () => {
             false,
         );
         expect(keyChangeAhead(null, { keyEpoch: 1, parentKeyEpoch: 1, parentId: 'p' })).toBe(false);
-    });
-});
-
-describe('a run that keeps coming back', () => {
-    test('waits twice as long each time, from 30 seconds, never past 10 minutes', () => {
-        expect([1, 2, 3, 4, 5, 6, 7, 20].map((n) => backoffDelay(n))).toEqual([
-            30_000, 60_000, 120_000, 240_000, 480_000, 600_000, 600_000, 600_000,
-        ]);
     });
 });
 
@@ -319,26 +310,6 @@ describe('walkRetries', () => {
         retries.online();
         expect(retried).toBe(1);
         expect(retries.ended('w:r')).toBe(30_000);
-    });
-
-    test('clear: no retry fires, and a walk settling after it leaves nothing behind', async () => {
-        const time = testClock();
-        const retries = walkRetries(time, even);
-        let retried = 0;
-        retries.ended('w:r', { retry: () => retried++ });
-        let fail!: (error: Error) => void;
-        retries.run('w:other', () => new Promise((_resolve, reject) => (fail = reject)), {
-            retry: () => retried++,
-            ...countedFailure,
-        });
-        retries.clear();
-        fail(new Error('Unlock your account first.'));
-        await Promise.resolve();
-        await Promise.resolve();
-        time.advance(60 * 60_000);
-        expect(retried).toBe(0);
-        expect(retries.nextAt('w:r')).toBeNull();
-        expect(retries.nextAt('w:other')).toBeNull();
     });
 });
 

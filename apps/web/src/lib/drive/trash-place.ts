@@ -493,14 +493,20 @@ export type TrashWords = {
     deleteText: (items: TrashItem[]) => string;
 };
 
+/* What emptying My files' Trash deletes: all of it, which is `size` where that is known. */
+export const wholeTrashText = (items: number, size?: string) =>
+    `${allOf(items)}${size ? ` (${size})` : ''} ${items === 1 ? 'is' : 'are'} deleted. This can’t be undone.`;
+
+/* The same where nothing was read for the question itself: an older count could be too small. */
+export const EVERYTHING_GOES = 'Everything in the Trash is deleted for good. This can’t be undone.';
+
 /* My files' Trash; `tabs` when the family's is beside it, so Empty Trash says which it empties. */
 export const myTrashWords = (tabs: boolean): TrashWords => ({
     label: 'Trash',
     description: `Items are deleted for good after ${TRASH_RETENTION_DAYS} days.`,
     empty: `Items stay here for ${TRASH_RETENTION_DAYS} days.`,
     emptyTitle: tabs ? 'Empty My files’ Trash?' : 'Empty the Trash?',
-    emptyText: ({ going }) =>
-        `${allOf(going.length)} ${going.length === 1 ? 'is' : 'are'} deleted. This can’t be undone.`,
+    emptyText: ({ going }) => wholeTrashText(going.length),
     deleteText: (items) =>
         items.some((item) => item.node.kind === 'folder')
             ? 'Everything inside goes too. This can’t be undone.'

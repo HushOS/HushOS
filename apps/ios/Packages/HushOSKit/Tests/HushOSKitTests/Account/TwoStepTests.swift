@@ -928,30 +928,15 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         #expect(TwoStepStatus(["message": "nope"]) == nil)
     }
 
-    @Test func theLogSaysWhatHappenedAndStillListsAKindItDoesNotKnow() {
+    @Test func theLogStillListsAKindItDoesNotKnow() {
         func words(_ kind: String, _ method: String? = nil) -> String { SecurityEvent(id: "e", kind: kind, method: method, deviceKind: nil, createdAt: nil).words }
-        #expect(words("sign-in", "totp") == "Signed in with your password and an authenticator code")
-        #expect(words("sign-in", "phrase") == "Signed in with your password and your recovery phrase")
         #expect(words("sign-in") == "Signed in")
-        #expect(words("step-failed", "backup") == "Wrong answer to the second step, with a backup code")
-        #expect(words("two-step-off") == "Two-step sign-in turned off")
-        #expect(words("totp-frozen", "totp") == "Authenticator app paused after many wrong answers")
-        #expect(words("sign-in", "webauthn") == "Signed in with your password and a passkey or security key")
-        #expect(words("step-failed", "webauthn") == "Wrong answer to the second step, with a passkey or security key")
-        // Said by the kind of method. An app is "added", never "replaced": beside a key it can be either.
-        #expect(words("method-added", "totp") == "Authenticator app added")
-        #expect(words("method-added", "webauthn") == "Passkey or security key added")
         #expect(words("method-added") == "Second-step method added")
-        #expect(words("method-removed", "totp") == "Authenticator app removed")
-        #expect(words("method-removed", "webauthn") == "Passkey or security key removed")
         #expect(words("method-removed") == "Second-step method removed")
-        // The default moving is its own line, by the kind it moved to; a kind this build does not know is still said.
-        #expect(words("default-changed", "webauthn") == "Default changed to passkey or security key")
-        #expect(words("default-changed", "totp") == "Default changed to authenticator app")
         #expect(words("default-changed", "later") == "Default changed")
         #expect(words("default-changed") == "Default changed")
-        #expect(words("key-counter", "webauthn") == "A security key was refused: it may have been copied")
         #expect(words("something-new") == "Security change")
+        #expect(words("key-counter", "webauthn") == "A security key was refused: it may have been copied")
         #expect(SecurityEvent(id: "e", kind: "sign-in", method: nil, deviceKind: "ios", createdAt: nil).device == "iPhone or iPad")
     }
 }

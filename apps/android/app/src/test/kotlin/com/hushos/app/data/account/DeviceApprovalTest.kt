@@ -28,9 +28,7 @@ import com.hushos.core.deviceTurnOnVerify
 import com.hushos.core.randomBytes
 import com.hushos.core.stepTokenDigest
 import com.hushos.core.turnOnCodeDigest
-import com.sun.net.httpserver.HttpServer
 import java.io.File
-import java.net.InetSocketAddress
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Collections
@@ -360,7 +358,7 @@ class DeviceApprovalTest {
         val proof = StepProof.Device("7c9e6679-7425-40de-944b-e07fc1f90ae7")
         fun refusal(message: String, code: String? = null) = JSONObject().put("message", message).apply { code?.let { put("code", it) } }.toString()
         fun thrown(status: Int, body: String): Throwable {
-            val session = serving { _, _, _ -> status to body }
+            val session = serving(status, body)
             return assertThrows(Exception::class.java) { Auth.answerStepAt(session.origin, token, proof) }
         }
         // A server error and a gateway's page are nobody's answer; the address's limit looked at nothing.
@@ -373,14 +371,14 @@ class DeviceApprovalTest {
         assertEquals(StepRefusal.BUSY, (limited as StepRefused).refusal)
         assertTrue(StepOutcome.keepsApproval(limited))
         // Each of them went out as the request another device approved, by its id.
-        assertEquals("device", asked.single().third.getJSONObject("proof").getString("kind"))
-        assertEquals("7c9e6679-7425-40de-944b-e07fc1f90ae7", asked.single().third.getJSONObject("proof").getString("requestId"))
+        assertEquals("device", asked.single().body.getJSONObject("proof").getString("kind"))
+        assertEquals("7c9e6679-7425-40de-944b-e07fc1f90ae7", asked.single().body.getJSONObject("proof").getString("requestId"))
         // The step's own answers end it: a request that is over or was never this token's, an ended step, a method the server cannot check.
         for ((status, code) in listOf(401 to "step-wrong", 401 to "step-expired", 503 to "step-unavailable", 404 to "approval-over"))
             assertFalse(code, StepOutcome.keepsApproval(thrown(status, refusal("The server’s words.", code))))
         // Nothing came back at all.
-        val session = serving { _, _, _ -> 200 to "{}" }
-        server?.stop(0)
+        val session = serving(200, "{}")
+        answering.close()
         val offline = assertThrows(AuthUnreachable::class.java) { Auth.answerStepAt(session.origin, token, proof) }
         assertTrue(StepOutcome.keepsApproval(offline))
     }
@@ -1031,32 +1029,18 @@ class DeviceApprovalTest {
 
     // What the phone names, and what the settings say.
 
-    private val asked: MutableList<Triple<String, String, JSONObject>> = Collections.synchronizedList(mutableListOf())
-    private var server: HttpServer? = null
+    private val answering = AnsweringServer()
+    private val asked get() = answering.asked
 
-    /* A server over HTTP for the routes that go out under a session; what it was asked as (method, path?query, body). */
-    private fun serving(answers: (method: String, path: String, body: JSONObject) -> Pair<Int, String>): Shared.Session {
+    /* A server over HTTP for the routes that go out under a session, and what it was asked since. */
+    private fun serving(status: Int, body: String): Shared.Session {
+        answering.answers = { status to body }
         asked.clear()
-        server?.stop(0)
-        val made = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        made.createContext("/") { exchange ->
-            val sent = exchange.requestBody.readBytes().toString(Charsets.UTF_8)
-            val body = runCatching { JSONObject(sent) }.getOrDefault(JSONObject())
-            val path = exchange.requestURI.path + (exchange.requestURI.query?.let { "?$it" } ?: "")
-            asked += Triple(exchange.requestMethod, path, body.put("x-step-token", exchange.requestHeaders.getFirst("x-step-token") ?: JSONObject.NULL).put("cookie", exchange.requestHeaders.getFirst("Cookie") ?: JSONObject.NULL))
-            val (code, text) = answers(exchange.requestMethod, exchange.requestURI.path, body)
-            val bytes = text.toByteArray()
-            exchange.sendResponseHeaders(code, if (bytes.isEmpty()) -1 else bytes.size.toLong())
-            if (bytes.isNotEmpty()) exchange.responseBody.use { it.write(bytes) }
-            exchange.close()
-        }
-        made.start()
-        server = made
-        return Shared.Session("http://127.0.0.1:${made.address.port}", "session-token", account)
+        return answering.session(account)
     }
 
     @org.junit.After
-    fun stop() { server?.stop(0) }
+    fun stop() = answering.close()
 
     @Test
     fun aSignInAlwaysNamesAnotherDeviceAndAChangeOnlyWithAKeyToAskItWith() {
@@ -1070,13 +1054,13 @@ class DeviceApprovalTest {
         assertEquals(1, sent.single().get("twoStep"))
         // At a change: only a phone that holds this account's device key names it, and is offered it.
         val step = """{"token":"$token","methods":["device","totp","backup"],"expiresAt":"2026-11-14T10:05:00.000Z"}"""
-        var session = serving { _, _, _ -> 200 to step }
+        var session = serving(200, step)
         val keyed = TwoStep.challenge(session, StepPurpose.PASSWORD, StepAdverts.Memory(), passkeys = false, device = true)!!
-        assertEquals("""["device"]""", asked.single().third.getJSONArray("twoStepMethods").toString())
+        assertEquals("""["device"]""", asked.single().body.getJSONArray("twoStepMethods").toString())
         assertEquals(StepMethod.DEVICE, keyed.methods.first())
-        session = serving { _, _, _ -> 200 to step }
+        session = serving(200, step)
         val keyless = TwoStep.challenge(session, StepPurpose.PASSWORD, StepAdverts.Memory(), passkeys = false, device = false)!!
-        assertEquals("[]", asked.single().third.getJSONArray("twoStepMethods").toString())
+        assertEquals("[]", asked.single().body.getJSONArray("twoStepMethods").toString())
         // Even from a server that listed it all the same: there is no key to ask it with.
         assertEquals(listOf(StepMethod.TOTP, StepMethod.BACKUP), keyless.methods)
         assertTrue(keyless.defaultUnavailable)
@@ -1084,19 +1068,19 @@ class DeviceApprovalTest {
 
     @Test
     fun aSignInsRequestsCarryNoSessionAndAChangesCarryItsOwn() {
-        var session = serving { _, _, _ -> 200 to """{"state":"waiting"}""" }
+        var session = serving(200, """{"state":"waiting"}""")
         // A sign-in has no session: the token is the bearer, as a header on a look and in the body otherwise.
         ApprovalWire.signIn(session.origin).send("GET", "/api/auth/approvals/r", null, token)
-        assertEquals(token, asked.single().third.getString("x-step-token"))
-        assertTrue(asked.single().third.isNull("cookie"))
-        session = serving { _, _, _ -> 200 to """{"approvals":[]}""" }
+        assertEquals(token, asked.single().stepToken)
+        assertNull(asked.single().cookie)
+        session = serving(200, """{"approvals":[]}""")
         ApprovalWire.signedIn(session).send("POST", "/api/auth/approvals/r/open", """{"ephemeralKey":"k"}""", null)
-        assertEquals("hushos-session=session-token", asked.single().third.getString("cookie"))
-        assertTrue(asked.single().third.isNull("x-step-token"))
-        assertEquals("k", asked.single().third.getString("ephemeralKey"))
-        assertEquals("POST", asked.single().first)
+        assertEquals("hushos-session=session-token", asked.single().cookie)
+        assertNull(asked.single().stepToken)
+        assertEquals("k", asked.single().body.getString("ephemeralKey"))
+        assertEquals("POST", asked.single().method)
         // Nothing came back at all: unreachable, as every other account call says it.
-        server?.stop(0)
+        answering.close()
         assertThrows(AuthUnreachable::class.java) { ApprovalWire.signedIn(session).send("GET", "/api/auth/approvals", null, null) }
     }
 
@@ -1118,9 +1102,10 @@ class DeviceApprovalTest {
     @Test
     fun theSettingsAskForAnotherDeviceAndTheRowSaysOnOffOrThatItNeedsAnotherDevice() {
         // The settings name `device` among the kinds this build lists, on every server.
-        val session = serving { _, _, _ -> 200 to """{"on":false,"methods":[],"backupCodesLeft":0,"totpFrozen":false,"otherDevice":true}""" }
+        val session = serving(200, """{"on":false,"methods":[],"backupCodesLeft":0,"totpFrozen":false,"otherDevice":true}""")
         val read = TwoStep.status(session)!!
-        assertEquals("/api/auth/two-step?methods=webauthn,device", asked.single().second)
+        assertEquals("/api/auth/two-step", asked.single().path)
+        assertEquals("methods=webauthn,device", asked.single().query)
         assertEquals(true, read.otherDevice)
         // A server from before the method says nothing of it: no row at all.
         val older = status("", on = false)
@@ -1165,11 +1150,11 @@ class DeviceApprovalTest {
         assertTrue(three.canAskFirst(TwoStepStatus.WEBAUTHN) && three.canAskFirst(TwoStepStatus.TOTP))
         assertEquals("Another device is now asked first", TwoStepStatus.firstSaid(TwoStepStatus.DEVICE))
         // The default is changed with the kind's own name, and no password.
-        val session = serving { _, _, _ -> 200 to """{"defaultKind":"device"}""" }
+        val session = serving(200, """{"defaultKind":"device"}""")
         assertEquals("device", TwoStep.makeDefault(session, TwoStepStatus.DEVICE))
-        assertEquals("PUT", asked.single().first)
-        assertEquals("/api/auth/two-step/default", asked.single().second)
-        assertEquals("device", asked.single().third.getString("kind"))
+        assertEquals("PUT", asked.single().method)
+        assertEquals("/api/auth/two-step/default", asked.single().path)
+        assertEquals("device", asked.single().body.getString("kind"))
     }
 
     @Test
@@ -1191,16 +1176,16 @@ class DeviceApprovalTest {
         val started = DeviceEnrolment("7c9e6679-7425-40de-944b-e07fc1f90ae7", token)
         val request = "40206e32-e631-4237-8b49-066d096eb7ed"
         fun confirming(status: Int, body: String): Result<TwoStep.DeviceConfirmed> {
-            val session = serving { _, _, _ -> status to body }
+            val session = serving(status, body)
             return runCatching { TwoStep.confirmDevice(session, started, request.uppercase(), "07 river") }
         }
         // The codes: it turned the step on. What went out names the pending method, its token, the approved request, and the code typed here.
         val turnedOn = confirming(200, """{"backupCodes":["7KQ2M-9XD4P","AAAAA-BBBBB"]}""").getOrThrow()
         assertEquals(TwoStep.DeviceConfirmed.TurnedOn(listOf("7KQ2M-9XD4P", "AAAAA-BBBBB")), turnedOn)
-        assertEquals("/api/auth/two-step/device/${started.id}/confirm", asked.single().second)
-        assertEquals(token, asked.single().third.getString("token"))
-        assertEquals(request, asked.single().third.getString("requestId"))
-        assertEquals("07 river", asked.single().third.getString("code"))
+        assertEquals("/api/auth/two-step/device/${started.id}/confirm", asked.single().path)
+        assertEquals(token, asked.single().body.getString("token"))
+        assertEquals(request, asked.single().body.getString("requestId"))
+        assertEquals("07 river", asked.single().body.getString("code"))
         // A code that was not the approving device's: refused by its own code, in the server's words. That request
         // is over; the pending method, its token and the chosen device stand, and nothing is read again.
         val wrong = confirming(409, """{"message":"That code didn’t match, so nothing was turned on.","code":"device-code"}""").exceptionOrNull() as StepRefused
@@ -1527,18 +1512,18 @@ class DeviceApprovalTest {
 
     @Test
     fun removingTheOtherDevicesKeepsTheOneThatApproves() {
-        val session = serving { _, _, _ -> 200 to """{"removed":2}""" }
+        val session = serving(200, """{"removed":2}""")
         // The password's proof needs the real server; what is held here is what goes with it.
         val proof = { _: Shared.Session, _: String -> JSONObject().put("attemptToken", "attempt").put("finishLoginRequest", "ke3") }
         assertEquals(2, Auth.removeOtherDevicesAt(session, "password here", keep = "7C9E6679-7425-40DE-944B-E07FC1F90AE7", proof = proof))
-        val (method, path, body) = asked.single()
-        assertEquals("DELETE", method)
-        assertEquals("/api/auth/devices/others", path)
-        assertEquals("7c9e6679-7425-40de-944b-e07fc1f90ae7", body.getString("keep"))
-        assertEquals("attempt", body.getString("attemptToken"))
-        assertEquals("ke3", body.getString("finishLoginRequest"))
+        val sent = asked.single()
+        assertEquals("DELETE", sent.method)
+        assertEquals("/api/auth/devices/others", sent.path)
+        assertEquals("7c9e6679-7425-40de-944b-e07fc1f90ae7", sent.body.getString("keep"))
+        assertEquals("attempt", sent.body.getString("attemptToken"))
+        assertEquals("ke3", sent.body.getString("finishLoginRequest"))
         // Removing them by any other road (the authenticator app's turn-on, Devices' own button) keeps none.
         Auth.removeOtherDevicesAt(session, "password here", proof = proof)
-        assertFalse(asked.last().third.has("keep"))
+        assertFalse(asked.last().body.has("keep"))
     }
 }

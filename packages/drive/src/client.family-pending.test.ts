@@ -16,6 +16,7 @@ import {
     type FamilySharing,
     type Rpc,
 } from './client';
+import { createMemoryMirror } from './mirror';
 
 /*
  * What a family folder's client does when its list of shares can't be written
@@ -91,9 +92,10 @@ function harness(start: Entry[]) {
     let mark: FamilySharesMark | null = null;
     let read: 'served' | 'fails' | 'hangs' = 'served';
     const seen: string[] = [];
-    let loseWrite = false;
-    let beaten: (() => void) | null = null;
+    let loseWrite: 'dropped' | 'open' | null = null;
+    let beaten: (() => unknown) | null = null;
     let reading: (() => void) | null = null;
+    let held: Promise<void> | null = null;
     // What happens elsewhere as this device asks for the member lists, the live shares or an end.
     const during: { rosters?: () => void; live?: () => void; end?: () => void } = {};
     const meanwhile = (when: keyof typeof during) => {
@@ -120,14 +122,18 @@ function harness(start: Entry[]) {
     let serve: Rec['record'] | null = null;
     // The live shares other devices listed, whoever made them; `gone` ends one.
     const others = new Map(start.map((at) => [at.digest, at]));
-    // The next share or End lands, but its answer never comes; or the server refuses the End.
-    let loseAnswer = false;
+    // The next share or End lands, but this comes in place of its answer; or the server refuses it.
+    let loseAnswer: Error | null = null;
     let refuse: DriveApiError | null = null;
+    // The account's identity, which every write waits for, can't be read.
+    let unreachable = false;
     const versions: string[] = [];
+    // The folder’s news, asked for once its catalogue is built.
+    let news = Promise.resolve();
     const answered = () => {
-        if (!loseAnswer) return;
-        loseAnswer = false;
-        throw new TypeError('Failed to fetch');
+        const instead = loseAnswer;
+        loseAnswer = null;
+        if (instead) throw instead;
     };
     const rpc = (async (operation: string, input: Record<string, unknown>) => {
         switch (operation) {
@@ -196,21 +202,21 @@ function harness(start: Entry[]) {
             seen.push('list');
             if (read === 'fails') throw new TypeError('Failed to fetch');
             if (read === 'hangs') return new Promise<never>(() => {});
-            const what = reading;
-            reading = null;
+            const [what, late] = [reading, held];
+            [reading, held] = [null, null];
             what?.();
-            return {
-                document: {
-                    kind,
-                    version: stored.version,
-                    envelope: JSON.stringify({
-                        listVersion: stored.listVersion,
-                        entries: stored.entries,
-                    }),
-                    envelopeSuite: 1,
-                    updatedAt: '',
-                },
+            const document = {
+                kind,
+                version: stored.version,
+                envelope: JSON.stringify({
+                    listVersion: stored.listVersion,
+                    entries: stored.entries,
+                }),
+                envelopeSuite: 1,
+                updatedAt: '',
             };
+            if (late) await late;
+            return { document };
         },
         putDocument: async (
             _ws: string,
@@ -218,8 +224,9 @@ function harness(start: Entry[]) {
             body: { version: number; envelope: string },
         ) => {
             seen.push(`write, ${(pending.get(WS) ?? []).filter((at) => !at.look).length} owed`);
-            beaten?.();
+            const first = beaten;
             beaten = null;
+            await first?.();
             if (failWrites > 0) {
                 failWrites--;
                 throw new Error('Network error');
@@ -229,10 +236,10 @@ function harness(start: Entry[]) {
                 version: stored.version + 1,
                 ...(JSON.parse(body.envelope) as { listVersion: number; entries: Entry[] }),
             };
-            if (loseWrite) {
-                loseWrite = false;
-                throw new TypeError('Failed to fetch');
-            }
+            const lost = loseWrite;
+            loseWrite = null;
+            if (lost === 'dropped') throw new TypeError('Failed to fetch');
+            if (lost) return new Promise<never>(() => {});
             return { document: { version: stored.version } };
         },
         revokeLink: async () => {
@@ -243,8 +250,21 @@ function harness(start: Entry[]) {
         startRotation: async () => {
             throw new DriveApiError('busy', 'conflict', 409);
         },
+        changes: async () => {
+            seen.push('news');
+            await news;
+            return {
+                changes: [],
+                nextCursor: 1,
+                hasMore: false,
+                resync: false,
+                head: 1,
+                droppedThrough: 0,
+            };
+        },
         // A live share to the same person is replaced: same row, the new record.
         share: async (_ws: string, _node: string, body: { record: Rec['record'] }) => {
+            if (refuse) throw refuse;
             row = { id: 's1', record: body.record };
             answered();
             return { share: { id: 's1' } };
@@ -311,12 +331,16 @@ function harness(start: Entry[]) {
     };
     const client = createDriveClient(rpc, api, {
         familyShares,
+        mirror: createMemoryMirror(),
         view: async () =>
             ({
                 workspaceId: WS,
                 root: { id: 'root' },
                 changeSeq: 0,
             }) as never,
+        openIdentity: async () => {
+            if (unreachable) throw new TypeError('Failed to fetch');
+        },
     });
     return {
         client,
@@ -345,11 +369,25 @@ function harness(start: Entry[]) {
         mark: (to: FamilySharesMark | null) => void (mark = to),
         /* What was asked, in order. */
         asked: seen,
-        loseNextWriteAnswer: () => void (loseWrite = true),
-        /* Another device writes just before this one's next write lands. */
-        beatNextWrite: (write: () => void) => void (beaten = write),
+        loseNextWriteAnswer: () => void (loseWrite = 'dropped'),
+        /* The next write lands and is never answered. */
+        leaveNextWriteOpen: () => void (loseWrite = 'open'),
+        /* The folder's news doesn't come until what this gives back is called. */
+        holdNews: () => {
+            let come = () => {};
+            news = new Promise((resolve) => (come = resolve));
+            return come;
+        },
+        /* Something else is done just before this device's next write lands. */
+        beatNextWrite: (what: () => unknown) => void (beaten = what),
         /* Something else happens on this device while its next read is on its way. */
         duringNextRead: (what: () => void) => void (reading = what),
+        /* The next read's answer, the list as it is then, doesn't come until what this gives back is called. */
+        holdNextRead: () => {
+            let come = () => {};
+            held = new Promise((resolve) => (come = resolve));
+            return come;
+        },
         /* Something happens elsewhere while the next one of those is on its way. */
         during: (when: keyof typeof during, what: () => void) => void (during[when] = what),
         /* What becomes of the server's answer to which shares of an item are live. */
@@ -358,15 +396,17 @@ function harness(start: Entry[]) {
         /* What is owed off the list, and the looks owed at it. */
         pending: () => (pending.get(WS) ?? []).filter((at) => at.look === undefined),
         looks: () => (pending.get(WS) ?? []).filter((at) => at.look !== undefined),
-        fillStorage: () => void (full = true),
+        fillStorage: (to = true) => void (full = to),
         failNextWrites: (n: number) => void (failWrites = n),
         sealNext: (rec: Rec) => void (next = rec),
         serve: (record: Rec['record']) => void (serve = record),
         /* The version each share was bound to, and the record the server holds. */
         versions,
         served: () => row?.record ?? null,
-        loseNextAnswer: () => void (loseAnswer = true),
+        loseNextAnswer: (instead: Error = new TypeError('Failed to fetch')) =>
+            void (loseAnswer = instead),
         refuse: (error: DriveApiError) => void (refuse = error),
+        noIdentity: () => void (unreachable = true),
         /* End pressed on the share's row, as the page last showed it. */
         end: () =>
             client.revokeShare(node, {
@@ -609,12 +649,14 @@ describe('a share listed after the end it follows', () => {
         await h.share(a);
         h.failNextWrites(1);
         expect(await h.share(a)).toMatchObject({ listed: false });
-        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        await h.client.retryFamilyRemovals(WS);
+        expect(h.pending()).toEqual([]);
         expect(h.stored()).toEqual([a.digest]);
         h.failNextWrites(2);
         await h.end();
         expect(await h.share(a)).toMatchObject({ listed: false });
-        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        await h.client.retryFamilyRemovals(WS);
+        expect(h.pending()).toEqual([]);
         expect(h.stored()).toEqual([a.digest]);
     });
 
@@ -673,6 +715,23 @@ describe('what an end takes off the list', () => {
         // The list is looked at, the share ended, and the list read again and written.
         expect(h.asked).toEqual(['list', 'end', 'list', 'write, 1 owed']);
         expect(h.pending()).toEqual([]);
+    });
+
+    test('is the role a new one replaced, kept before the folder’s news is asked for', async () => {
+        const [viewer, editor] = [await recordOf('viewer'), await recordOf('editor')];
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.client.buildCatalogue(WS);
+        await h.share(viewer);
+        const come = h.holdNews();
+        h.asked.length = 0;
+        const shared = h.share(editor);
+        await vi.waitFor(() => expect(h.asked).toEqual(['news']));
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
+        come();
+        expect(await shared).toMatchObject({ listed: true });
+        expect(h.stored()).toEqual([editor.digest]);
     });
 
     test('is the role a new one replaced, also when the list could not be read then', async () => {
@@ -855,6 +914,17 @@ describe('what is owed a list this device repairs first', () => {
         h.replaceList([since.entry]);
         expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
         expect(h.stored()).toEqual([since.digest]);
+    });
+
+    test('is kept before the repair is sent: with no room for it none is, until there is', async () => {
+        const a = await recordOf('viewer');
+        const h = await toRepair([a.entry], [pair]);
+        h.fillStorage();
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(1);
+        expect(h.stored()).toEqual([a.digest]);
+        h.fillStorage(false);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
     });
 
     test('is still owed a list whose version no list could have, where the repair fails', async () => {
@@ -1230,20 +1300,90 @@ describe('a share and an end that cross', () => {
         expect(h.stored()).toEqual([]);
     });
 
-    test('nor is it forgotten where another tab paid what this one owed before its write', async () => {
+    test('a look owed before a list is sent doesn’t stand for the one owed for it', async () => {
         const a = await recordOf('viewer');
         const h = harness([]);
         await h.client.open(USER);
-        let before: FamilyEnd[] = [];
-        h.beatNextWrite(() => (before = h.looks()));
-        h.loseNextWriteAnswer();
-        await h.share(a);
+        let check: Promise<unknown> = Promise.reject(new Error('never asked'));
+        check.catch(() => {});
+        let answer = () => {};
+        h.duringNextRead(() => {
+            answer = h.holdNextRead();
+            check = h.client.retryFamilyRemovals(WS);
+        });
+        h.leaveNextWriteOpen();
+        void h.share(a);
+        await vi.waitFor(() => expect(h.stored()).toEqual([a.digest]));
+        answer();
+        await check;
+        expect(h.looks().map((at) => at.from)).toEqual([2]);
         h.gone(a);
-        expect(before).toHaveLength(1);
-        // That tab compared a list from before this write.
-        h.owes(h.looks().filter((at) => !before.some(({ look }) => look === at.look)));
-        await h.client.retryFamilyRemovals(WS);
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
         expect(h.stored()).toEqual([]);
+    });
+
+    test('a check that got no whole answer doesn’t put back a look as it was before', async () => {
+        const [viewer, editor] = [await recordOf('viewer'), await recordOf('editor')];
+        const h = harness([viewer.entry]);
+        await h.client.open(USER);
+        let check: Promise<unknown> = Promise.resolve();
+        let answer = () => {};
+        h.duringNextRead(() => {
+            answer = h.holdNextRead();
+            check = h.client.retryFamilyRemovals(WS);
+        });
+        h.leaveNextWriteOpen();
+        void h.share(editor);
+        await vi.waitFor(() => expect(h.stored()).toContain(editor.digest));
+        h.checksAnswer(() => {
+            throw new TypeError('Failed to fetch');
+        });
+        answer();
+        await check;
+        expect(h.looks().map((at) => at.from)).toEqual([2]);
+    });
+
+    test.each([
+        ['lost', 'loseNextWriteAnswer'],
+        ['still to come', 'leaveNextWriteOpen'],
+    ] as const)(
+        'a look owed for a list is paid by that list or a later one, its answer %s',
+        async (_, how) => {
+            const a = await recordOf('viewer');
+            const h = harness([]);
+            await h.client.open(USER);
+            h.beatNextWrite(() => h.client.retryFamilyRemovals(WS));
+            h[how]();
+            void h.share(a);
+            await vi.waitFor(() => expect(h.stored()).toEqual([a.digest]));
+            h.gone(a);
+            expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+            expect(h.stored()).toEqual([]);
+        },
+    );
+
+    test.each([
+        ['a timeout', 408, 'conflict'],
+        ['a request to come back later', 429, 'conflict'],
+        ['a page of something in between', 403, 'unavailable'],
+    ] as const)('a share with %s for an answer owes the list a look', async (_, status, code) => {
+        const [viewer, editor] = [await recordOf('viewer'), await recordOf('editor')];
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(viewer);
+        h.loseNextAnswer(new DriveApiError('Please try again.', code, status));
+        await expect(h.share(editor)).rejects.toThrow('Please try again.');
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
+    });
+
+    test('a share the server refused owes the list nothing', async () => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        h.refuse(new DriveApiError('Not yours.', 'forbidden', 403));
+        await expect(h.share(a)).rejects.toThrow('Not yours.');
+        expect(h.looks()).toEqual([]);
     });
 
     test.each([
@@ -1310,6 +1450,24 @@ test('an end owed again while the list is written without the first one stays ow
 });
 
 describe('ending a family share whose answer is lost', () => {
+    test.each(['share', 'link'] as const)('a %s that never went out owes nothing', async (kind) => {
+        const a = await recordOf('viewer');
+        const h = harness([a.entry]);
+        h.noIdentity();
+        await h.client.open(USER).catch(() => {});
+        await expect(
+            h.client.endFamilyGrant(WS, {
+                kind,
+                id: kind === 'link' ? 'l1' : 's1',
+                nodeId: N1,
+                granteeUserId: GRANTEE,
+                record: a.record,
+            }),
+        ).rejects.toThrow('Failed to fetch');
+        expect(h.asked).not.toContain('end');
+        expect([...h.pending(), ...h.looks()]).toEqual([]);
+    });
+
     test('a second try is told it has ended already, and takes its entry off the list', async () => {
         const a = await recordOf('viewer');
         const h = harness([]);
@@ -1336,8 +1494,23 @@ describe('ending a family share whose answer is lost', () => {
         expect(h.stored()).toEqual([]);
     });
 
-    test('a folder this person can’t open, or a share not theirs to end, ends nothing and owes nothing', async () => {
+    test.each([
+        ['a timeout', 408, 'conflict'],
+        ['a page of something in between', 403, 'unavailable'],
+    ] as const)('an end with %s for an answer owes its entry', async (_, status, code) => {
+        const a = await recordOf('viewer');
+        const h = harness([]);
+        await h.client.open(USER);
+        await h.share(a);
+        h.loseNextAnswer(new DriveApiError('Please try again.', code, status));
+        await expect(h.end()).rejects.toThrow('Please try again.');
+        expect(await h.client.retryFamilyRemovals(WS)).toBe(0);
+        expect(h.stored()).toEqual([]);
+    });
+
+    test('a folder this person can’t open, a share not theirs to end, or too many requests ends nothing and owes nothing', async () => {
         for (const refusal of [
+            new DriveApiError('Please try again.', 'unavailable', 429),
             new DriveApiError('This workspace does not exist.', 'not-found', 404),
             new DriveApiError('Not yours.', 'forbidden', 403),
         ]) {

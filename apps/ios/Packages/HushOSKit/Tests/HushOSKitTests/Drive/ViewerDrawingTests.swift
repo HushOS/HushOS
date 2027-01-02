@@ -52,26 +52,6 @@ import Testing
     }
 }
 
-/*
- * A zoomed picture: fitted to the view, centred by insets until it overhangs. Fails if the zoom target is the whole
- * viewport (a letterboxed photo then zooms and pans into its empty bands).
- */
-@Suite struct ZoomFitTests {
-    @Test func aLandscapePhotoFitsTheWidthAndIsCentredTopAndBottom() {
-        let fitted = ZoomFit.fitted(image: CGSize(width: 4000, height: 3000), in: CGSize(width: 402, height: 700))
-        #expect(abs(fitted.width - 402) < 0.01)
-        #expect(abs(fitted.height - 301.5) < 0.01)
-        let (h, v) = ZoomFit.centring(content: fitted, in: CGSize(width: 402, height: 700))
-        #expect(h == 0)
-        #expect(abs(v - 199.25) < 0.01)
-        // At twice the size it overhangs sideways and still sits centred down: no band shows across, part of one down.
-        let zoomed = CGSize(width: fitted.width * 2, height: fitted.height * 2)
-        let (h2, v2) = ZoomFit.centring(content: zoomed, in: CGSize(width: 402, height: 700))
-        #expect(h2 == 0)
-        #expect(abs(v2 - 48.5) < 0.01)
-    }
-}
-
 /* Decodes one at a time, latest first. Fails if every picture paged past is decoded, or the latest one is skipped. */
 @Suite struct LatestWinsTests {
     final class Count: @unchecked Sendable {

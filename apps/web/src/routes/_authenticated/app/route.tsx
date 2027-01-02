@@ -287,7 +287,7 @@ function AppLayout() {
             <TransfersPanel />
             <InterruptedRuns />
             <RunQuestionDialog />
-            <StorageFullDialog />
+            <StorageFullDialog userId={user.id} />
             <CollisionDialog />
             <CommandCenter user={user} />
             {/* The lock and unlock dialogs; the account menu and the palette open them. */}

@@ -256,9 +256,11 @@ test('a photo opened from Shared with me has Info in its viewer too', async ({ b
     await rightClick(row('xmp-gps.jpg'), grip);
     await page.getByRole('menuitem', { name: 'Share', exact: true }).click();
     await shareWith(page, /E2E Tester/);
-    await expect(page.locator('[data-slot=dialog-content]')).toContainText('Can view', {
-        timeout: 60_000,
-    });
+    // Their row in the dialog comes once the share is made; "Can view" alone is there before it.
+    await expect(page.locator(`[data-slot=dialog-content] [data-share="${email}"]`)).toContainText(
+        'Can view',
+        { timeout: 60_000 },
+    );
     await guest.goto('/app/shared');
     await guest
         .locator('[data-shared="xmp-gps.jpg"]')
