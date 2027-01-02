@@ -1,0 +1,55 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyRemoval.kt
+  s_4677cab5ae2f49::t_10ec25c4294831 1268
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyFolders.swift
+  s_4677cab5ae2f49::t_266bf245b8b66b 95
+apps/web/src/lib/trust/looked-at.test.ts
+  s_4677cab5ae2f49::t_fd7e3cbffa6b17 13,99-113
+apps/web/src/lib/trust/looked-at.ts
+  s_4677cab5ae2f49::t_7f92f94486726e 7,56-57,60,62-66
+crates/hushos-core/docs/families.md
+  s_4677cab5ae2f49::t_0d94e1c22ca01f 933,940-943
+crates/hushos-core/src/groups/roster_calls.rs
+  s_4677cab5ae2f49::t_c0cfa0d1cb158a 231-241,729,957,1100,1105,1505-1510
+crates/hushos-core/src/groups/roster_calls/removal.rs
+  s_4677cab5ae2f49::t_759dc1c7b1c749 819-825,834,839,847,855
+crates/hushos-core/src/groups/roster_calls/tests.rs
+  s_4677cab5ae2f49::t_06eed04f3e9439 2158,2179,2187-2220
+crates/hushos-core/tests/common/removal_calls.rs
+  s_4677cab5ae2f49::t_801027bb6a3214 310-311
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_f3f00527f0ba81 387
+packages/crypto/src/asked.test.ts
+  s_4677cab5ae2f49::t_c9c9fae33c0045 50,606-620,1088
+packages/crypto/src/groups/family-v3.test.ts
+  s_4677cab5ae2f49::t_325d083215dd78 22,512-513,517,543-545,608-614
+packages/crypto/src/groups/group-verdicts.ts
+  s_4677cab5ae2f49::t_c68a1be458a158 13,16,253-255
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_b781270b0bfb02 1296-1304,4800-4801,4803-4807,4814-4815,4833-4840,4842-4843,4885-4892,4894-4896,4916-4917
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_4f3191714fa88f 4001-4017
+packages/crypto/src/session.kept-and-listed.test.ts
+  s_4677cab5ae2f49::t_1be212221d698b 140-144,152-153,161-162,204-205,212-216,219,234-261
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_4bb04318ebc264 39,2204,2208,2219,2221-2223,2225,4755,4759-4763,4786,4824-4845,5208-5211,5216,5232-5243
+packages/drive/src/evidence.ts
+  s_4677cab5ae2f49::t_ea3780ac533e5e 13,40,47,55,70-74
+packages/drive/src/named-records.ts
+  s_4677cab5ae2f49::t_03adec82289262 16-43,74,76-77,94
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a4298d9530b5855e5f6e266121a64ef266f0bc7b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
