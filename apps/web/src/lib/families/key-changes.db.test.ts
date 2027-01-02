@@ -107,7 +107,7 @@ async function write(by: Device, { groupId }: Family, name: string) {
         const { id, ...envelopes } = made.nodes[0]!;
         input = { existing: false, id, idSeed: node.seed, ...place, ...envelopes };
     }
-    const { checks, thumbnail, ...prepared } = await by.call('driveUploadPrepare', {
+    const { checks: _, thumbnail: __, ...prepared } = await by.call('driveUploadPrepare', {
         workspaceId: ws,
         nodeId: node.id,
         versionId: version.id,
@@ -115,7 +115,6 @@ async function write(by: Device, { groupId }: Family, name: string) {
         keyEpoch,
         plaintextSize: 5,
     });
-    void [checks, thumbnail];
     SIZE.now = prepared.ciphertextSize;
     const { upload } = await by.driveApi.beginUpload(ws, {
         node: input,

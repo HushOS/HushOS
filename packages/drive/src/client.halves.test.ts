@@ -903,64 +903,43 @@ describe('the wait', () => {
 });
 
 describe('a key change', () => {
-    test('vouches for what its halves bear out, and for the rest goes on without', async () => {
+    test('takes every record along as it was signed, whatever its half says, and asks for none of theirs', async () => {
         const drive = await driveInVersionTwo();
-        const { client, top, friend, put } = drive;
-        const [good, held] = [
-            await drive.put('file', 'good.txt', top, friend, 2),
-            await drive.put('file', 'held.txt', top, friend, 2),
+        const { client, put, top, friend, server } = drive;
+        /* Each with its own signature and its writer’s, as the server was handed it. */
+        const walk = async (...rows: NodeView[]) => {
+            await client.rotate(await drive.listed(rows[0]!.id));
+            const sent = drive.sent.slice(-rows.length);
+            expect(sent.map(({ id }) => id)).toEqual(rows.map(({ id }) => id));
+            for (const { rotated } of sent)
+                expect(rotated).toMatchObject({
+                    metadataSignature: null,
+                    metadataRekey: { signature: expect.any(String) },
+                });
+        };
+        const [good, held, wrong] = [
+            await put('file', 'good.txt', top, friend, 2),
+            await put('file', 'held.txt', top, friend, 2),
+            await put('file', 'wrong.txt', top, friend, 2),
         ];
         drive.leaveOut(held.metadataSignature);
-        /* What the worker was told, and in which form it signed. */
-        const walk = async (id: string) => {
-            await client.rotate(await drive.listed(id));
-            const { rotated } = drive.sent.filter((node) => node.id === id).at(-1)!;
-            const node = drive.rows.get(id)!;
-            const { nodes } = await drive.call('driveVerify', {
-                workspaceId: drive.ws,
-                signers: {},
-                nodes: [
-                    {
-                        id,
-                        kind: node.kind,
-                        metadataVersion: node.metadataVersion,
-                        metadataEnvelope: rotated!.metadataEnvelope!,
-                        metadataSigner: drive.owner.userId,
-                        metadataSignature: rotated!.metadataSignature!,
-                    },
-                ],
-            });
-            return nodes[0]!.metadata;
-        };
-        expect(await walk(good.id)).toBe('verified');
-        expect(await walk(held.id)).toBe('resealed');
-        onTheClock();
-        drive.server.halves = drive.server.writers = () => new Promise(() => {});
-        const other = await drive.put('file', 'other.txt', top, friend, 2);
-        const late = await byTheClock(walk(other.id));
-        expect(late.value).toBe('resealed');
-        expect(late.took).toBeLessThan(19_000);
+        drive.rows.set(wrong.id, {
+            ...drive.rows.get(wrong.id)!,
+            metadataSignature: anotherOf(wrong.metadataSignature),
+        });
+        for (const each of [good, held, wrong]) await walk(each);
+        // Nor is it held up by a server that doesn't say whose keys are whose: waited for once, in all its batches.
         const folder = await put('folder', 'Trip', top, friend, 2);
         const inside = [
             await put('file', 'a.txt', folder, friend, 2),
             await put('file', 'b.txt', folder, friend, 2),
         ];
-        // One that answers slowly has its time for each batch, and one that doesn't is waited for once.
-        drive.server.writers = async () => {};
-        drive.server.halves = () => new Promise((resolve) => setTimeout(resolve, 6000));
-        const slow = await byTheClock(walk(folder.id));
-        expect(slow.value).toBe('verified');
-        expect(slow.took).toBeGreaterThanOrEqual(18_000);
-        expect(drive.sent.slice(-3).map(({ id }) => id)).toEqual([
-            folder.id,
-            ...inside.map(({ id }) => id),
-        ]);
-        const next = await put('folder', 'Next', top, friend, 2);
-        for (const name of ['c.txt', 'd.txt']) await put('file', name, next, friend, 2);
-        drive.server.halves = () => new Promise(() => {});
-        const never = await byTheClock(walk(next.id));
-        expect(never.value).toBe('resealed');
+        onTheClock();
+        server.halves = server.writers = () => new Promise(() => {});
+        const never = await byTheClock(walk(folder, ...inside));
+        expect(never).not.toHaveProperty('error');
         expect(never.took).toBeLessThan(19_000);
+        expect(askedFor(drive).halves).toBe(0);
     });
 
     test.each([

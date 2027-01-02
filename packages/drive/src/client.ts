@@ -1908,12 +1908,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
     }
     /* What `nodes` are checked with, for as long as `wait` lasts. Nothing for records in version 1. */
-    const evidenceOf = (
-        workspaceId: string,
-        nodes: DriveSignedNode[],
-        wait: ActWait,
-        also?: readonly string[],
-    ) => inAct(wait, workspaceId, () => gathered.gather(workspaceId, nodes, meHere(), wait, also));
+    const evidenceOf = (workspaceId: string, nodes: DriveSignedNode[], wait: ActWait) =>
+        inAct(wait, workspaceId, () => gathered.gather(workspaceId, nodes, meHere(), wait));
     async function checkWith(
         workspaceId: string,
         nodes: DriveSignedNode[],
@@ -7178,12 +7174,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 : [own];
         });
     /*
-     * What those are checked with. Nothing where that can't be had, which is never said of a session that is over: the
-     * rest would be signed as re-sealed for good.
+     * What those are locked again by. Nothing where that can't be had, which is never said of a session that is over: the
+     * rest would be signed as if nobody were known for good.
      */
     async function evidenceOfWork(ws: string, work: RotationWorkNode[], wait: ActWait) {
         try {
-            return await evidenceOf(ws, signedOfWork(work), wait, listsOfWork(work));
+            const [nodes, lists] = [signedOfWork(work), listsOfWork(work)];
+            return await inAct(wait, ws, () =>
+                gathered.forKeyChange(ws, nodes, lists, currentUserId!, wait),
+            );
         } catch {
             stillIn(wait, ws, sitting);
             return {};
