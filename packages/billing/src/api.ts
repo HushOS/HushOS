@@ -398,7 +398,8 @@ export type AffiliateInviteView =
           url: string;
           expiresAt: string;
       }
-    | { state: 'other-address' | 'gone' };
+    /* `waiting`: still open, and whoever sent it can't add people at the moment. */
+    | { state: 'other-address' | 'waiting' | 'gone' };
 export type AffiliatePage = { asOf: string; places: AffiliatePlace[] };
 /* What the one above may change of somebody directly below them. */
 export type AffiliatePersonPatch = {

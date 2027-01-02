@@ -36,6 +36,11 @@ export const isAffiliate = ownAffiliateRepository.hasPlace;
 
 function placeView(place: Read): AffiliatePlace {
     const state = stateOf(place);
+    // Whoever has less than the lowest commission has none to give.
+    const canAdd =
+        state === 'working' &&
+        place.mayBringIn &&
+        place.commissionBps >= growthRepository.LOWEST_COMMISSION_BPS;
     const rates = new Map(place.people.map((person) => [person.id, person]));
     /* Whoever stands between the reader and this person, or the person themselves. */
     const directly = (person: Read['people'][number]) => {
@@ -60,8 +65,8 @@ function placeView(place: Read): AffiliatePlace {
         earns: place.earns,
         state,
         mayBringIn: place.mayBringIn,
-        canAdd: state === 'working' && place.mayBringIn,
-        canLetAdd: state === 'working' && place.mayBringIn && place.level === 1,
+        canAdd,
+        canLetAdd: canAdd && place.level === 1,
         addedBy: place.addedBy,
         earnings: earningsView(place.earnings),
         own: place.own,

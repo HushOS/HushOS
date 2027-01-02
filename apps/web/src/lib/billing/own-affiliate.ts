@@ -23,14 +23,21 @@ const isAffiliateQueryOptions = queryOptions({
 /* Whether the account has that page, also where no plans are sold: nobody else is offered it. */
 export const useIsAffiliate = () => useQuery(isAffiliateQueryOptions).data?.affiliate === true;
 
+/* A question from before the yes: its answer may come after it, and would stand for good. */
+const dropEarlierAnswer = (client: QueryClient) =>
+    client.cancelQueries({ queryKey: isAffiliateQueryOptions.queryKey });
+
 /* An invitation said yes to: there is such a page from now on, and it is read anew. */
-export function nowAnAffiliate(client: QueryClient) {
+export async function nowAnAffiliate(client: QueryClient) {
+    await dropEarlierAnswer(client);
     client.setQueryData(isAffiliateQueryOptions.queryKey, { affiliate: true });
     client.removeQueries({ queryKey: ownAffiliateQueryOptions.queryKey });
 }
 /* A yes that got no answer: whether it was made is asked again. */
-export const askIfAffiliate = (client: QueryClient) =>
-    client.invalidateQueries({ queryKey: isAffiliateQueryOptions.queryKey });
+export async function askIfAffiliate(client: QueryClient) {
+    await dropEarlierAnswer(client);
+    await client.invalidateQueries({ queryKey: isAffiliateQueryOptions.queryKey });
+}
 
 /*
  * A lock takes what the affiliates' pages and Invite friends had read, whichever page is open: every

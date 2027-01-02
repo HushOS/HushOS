@@ -318,12 +318,14 @@ export async function rememberCoupon(userId: string, code: string) {
 export async function listAffiliates(): Promise<AffiliateList> {
     // Pending emails whose accounts now exist are linked before the operator sees them.
     await growthRepository.linkAllPendingAffiliates();
-    const { asOf, affiliates } = await growthRepository.listAffiliates();
-    const invitations = await affiliateInvitationsRepository.everyInvitation();
+    // Of one moment: whoever says yes in between is there as an affiliate or as invited.
+    const { asOf, affiliates, beside } = await growthRepository.listAffiliates(
+        affiliateInvitationsRepository.everyInvitation,
+    );
     return {
         asOf: asOf.toISOString(),
         affiliates: affiliates.map(viewOf),
-        invitations: invitations.map((one) => ({
+        invitations: beside!.map((one) => ({
             ...one,
             expiresAt: one.expiresAt.toISOString(),
         })),

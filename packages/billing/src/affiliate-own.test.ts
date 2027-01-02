@@ -442,6 +442,18 @@ test('what an operator takes from somebody is told in HushOS’s name, once, and
     for (const patch of [{ active: true }, { commissionBps: 1500 }, { notes: 'Called' }])
         expect(await told(growth.updateAffiliate(ben.id, patch, operator))).toEqual([]);
 
+    // Another account gets Ben's place in the same save: nothing was lowered or paused for it.
+    const dana = await createTestAccount();
+    const handed = { userEmail: dana.email, commissionBps: 1000, active: false };
+    const along = await told(growth.updateAffiliate(ben.id, handed, operator));
+    expect(along.map(([to]) => to)).toEqual([cleo.email]);
+    expect(await told(growth.updateAffiliate(ben.id, { commissionBps: 900 }, operator))).toEqual(
+        expect.arrayContaining([
+            [dana.email, expect.anything(), expect.stringContaining('from 10% to 9%.')],
+        ]),
+    );
+    await told(growth.updateAffiliate(ben.id, { userEmail: ben.email, active: true }, operator));
+
     // Removed: whether they go on earning is said as it is, and not again when it ends later.
     for (const { id } of [ben, cleo])
         await growthRepository.recordEarning({
@@ -564,6 +576,13 @@ test('an invitation goes by mail and says whose, what for and until when; its ye
     });
     expect(await openAffiliateInvite(ada.userId, token)).toStrictEqual({ state: 'other-address' });
     expect(await openAffiliateInvite(userId, 'nothing')).toStrictEqual({ state: 'gone' });
+    // Ada is paused for a while: said to the address alone, and no reason.
+    const pause = (active: boolean) => growthRepository.updateAffiliate(ada.id, { active });
+    await pause(false);
+    expect(await openAffiliateInvite(userId, token)).toStrictEqual({ state: 'waiting' });
+    expect(await openAffiliateInvite(ada.userId, token)).toStrictEqual({ state: 'other-address' });
+    expect(await openAffiliateInvite(userId, 'nothing')).toStrictEqual({ state: 'gone' });
+    await pause(true);
 
     const { terms } = view as Extract<typeof view, { state: 'open' }>;
     const accept = (name: string, shown = terms) =>

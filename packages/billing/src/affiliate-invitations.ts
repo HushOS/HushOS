@@ -63,8 +63,9 @@ function explained(error: unknown) {
         case 'too-many-below':
             return refused(`You can add ${DIRECTLY_BELOW} people at most.`, error);
         case 'gone':
-        case 'waiting':
             return refused('This invitation isn’t open any more.', error);
+        case 'waiting':
+            return refused('This invitation can’t be accepted right now. Try again later.', error);
         case 'other-address':
             return refused('This invitation is for another address.', error);
         case 'changed':
@@ -203,8 +204,9 @@ export async function openAffiliateInvite(
         };
     } catch (error) {
         if (error instanceof invitations.AffiliateInvitationError) {
-            if (error.rule === 'other-address') return { state: 'other-address' };
-            if (error.rule === 'gone' || error.rule === 'waiting') return { state: 'gone' };
+            const { rule } = error;
+            if (rule === 'other-address' || rule === 'waiting' || rule === 'gone')
+                return { state: rule };
         }
         throw error;
     }

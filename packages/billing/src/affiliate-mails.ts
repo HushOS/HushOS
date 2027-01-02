@@ -31,11 +31,16 @@ const nameOf = async (by: growthRepository.ChangedBy, above: string | null) =>
 type Changed = NonNullable<Awaited<ReturnType<typeof growthRepository.updateAffiliate>>>;
 type Removed = NonNullable<Awaited<ReturnType<typeof growthRepository.endAffiliate>>>;
 
-/* To them, and to everybody below them whose commission it lowered along and who still earns. */
+/*
+ * To them, and to everybody below them whose commission it lowered along and who still earns. Where
+ * an operator gave the place to another account in the same change, neither account is told: the one
+ * that has it now never had the commission or the code that were, and the other has neither any more.
+ */
 export function tellOfChange(done: Changed, by: growthRepository.ChangedBy) {
     const { was, lowered, commissionBps } = done;
-    const less = commissionBps < was.commissionBps;
-    const paused = was.active && !done.active;
+    const theirs = done.userId === was.userId;
+    const less = theirs && commissionBps < was.commissionBps;
+    const paused = theirs && was.active && !done.active;
     if (!less && !lowered.length && !paused) return;
     later(async () => {
         const mails: [string | null, Change][] = [];

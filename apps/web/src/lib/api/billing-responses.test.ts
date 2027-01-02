@@ -667,6 +667,7 @@ const cases: Record<string, Case> = {
             another: { state: 'other-address' } satisfies Reply<
                 typeof invitations.openAffiliateInvite
             >,
+            waiting: { state: 'waiting' } satisfies Reply<typeof invitations.openAffiliateInvite>,
             gone: { state: 'gone' } satisfies Reply<typeof invitations.openAffiliateInvite>,
         },
         stray: (v) => v.terms ?? v,

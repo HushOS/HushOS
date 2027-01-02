@@ -1,6 +1,7 @@
 import type { AffiliateInviteView } from '@hushos/billing/api';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, Link, useRouter } from '@tanstack/react-router';
+import { cn } from 'cn';
 import { type ReactNode, useState } from 'react';
 import { DialogField } from '@/components/account/settings';
 import { AuthActions, AuthLayout, AuthNote, authLink } from '@/components/auth/auth-layout';
@@ -75,6 +76,8 @@ function InvitePage() {
     const session = useQuery(sessionQueryOptions);
     // The one that was declined: another link opened in this tab is another invitation.
     const [declined, setDeclined] = useState<string | null>(null);
+    // One answer at a time: while a yes or a no is on its way, the other can't be given.
+    const [answering, setAnswering] = useState<Answer | null>(null);
 
     if (declined && (!token || token === declined))
         return <Page title="You declined this invitation" />;
@@ -87,7 +90,14 @@ function InvitePage() {
             />
         );
     const back = () => rememberReturn(`/affiliate-invite#invite=${token}`);
-    const noThanks = <NoThanks token={token} onDeclined={() => setDeclined(token)} />;
+    const noThanks = (
+        <NoThanks
+            token={token}
+            onDeclined={() => setDeclined(token)}
+            answering={answering}
+            setAnswering={setAnswering}
+        />
+    );
     if (!session.data)
         return (
             <Page
@@ -118,18 +128,24 @@ function InvitePage() {
             key={token}
             token={token}
             account={{ name, email }}
+            answering={answering}
+            setAnswering={setAnswering}
             noThanks={noThanks}
             signedInAs={<SignedInAs email={email} kept={KEPT} onSignOut={back} />}
         />
     );
 }
 
+type Answer = 'yes' | 'no';
+type Answering = { answering: Answer | null; setAnswering: (answer: Answer | null) => void };
+
 function Invitation({
     token,
     account,
     noThanks,
     signedInAs,
-}: {
+    ...answer
+}: Answering & {
     token: string;
     account: { name: string; email: string };
     noThanks: ReactNode;
@@ -168,6 +184,29 @@ function Invitation({
                 footer={signedInAs}
             />
         );
+    // Still open, and whoever sent it can't add people at the moment. Why isn't said.
+    if (invitation.state === 'waiting')
+        return (
+            <Page
+                title="This invitation can’t be accepted right now"
+                description="Try again later."
+                footer={signedInAs}
+            >
+                <AuthActions
+                    action={
+                        <Button
+                            variant="outline"
+                            disabled={opened.isFetching}
+                            onClick={() => void opened.refetch()}
+                        >
+                            Try again
+                        </Button>
+                    }
+                >
+                    {noThanks}
+                </AuthActions>
+            </Page>
+        );
     // Also one that was accepted, opened from the mail again.
     if (invitation.state !== 'open')
         return (
@@ -191,6 +230,7 @@ function Invitation({
             readAgain={() => opened.refetch()}
             noThanks={noThanks}
             signedInAs={signedInAs}
+            {...answer}
         />
     );
 }
@@ -202,7 +242,9 @@ function Offer({
     readAgain,
     noThanks,
     signedInAs,
-}: {
+    answering,
+    setAnswering,
+}: Answering & {
     token: string;
     invitation: Extract<AffiliateInviteView, { state: 'open' }>;
     name: string;
@@ -213,7 +255,7 @@ function Offer({
     const router = useRouter();
     const queryClient = useQueryClient();
     const [name, setName] = useState(accountName);
-    const [accepting, setAccepting] = useState(false);
+    const accepting = answering === 'yes';
     const [refused, setRefused] = useState('');
     const facts: [string, ReactNode][] = [
         [
@@ -237,12 +279,12 @@ function Offer({
     ];
     async function accept() {
         if (!name.trim()) return setRefused('Enter a name.');
-        setAccepting(true);
+        setAnswering('yes');
         setRefused('');
         try {
             const { id } = await growthApi.acceptInvite({ token, name, shown: terms });
             forgetMailedToken(KEPT);
-            nowAnAffiliate(queryClient);
+            await nowAnAffiliate(queryClient);
             cue('success');
             await router.navigate({ to: '/app/affiliate', search: { place: id }, replace: true });
         } catch (error) {
@@ -252,7 +294,7 @@ function Offer({
             // What was offered may be why, or it may be accepted after all.
             await readAgain();
         } finally {
-            setAccepting(false);
+            setAnswering(null);
         }
     }
     return (
@@ -262,7 +304,7 @@ function Offer({
                 className="flex flex-col gap-5"
                 onSubmit={(event) => {
                     event.preventDefault();
-                    if (!accepting) void accept();
+                    if (!answering) void accept();
                 }}
             >
                 {refused && <AuthNote tone="danger">{refused}</AuthNote>}
@@ -296,7 +338,7 @@ function Offer({
                 </div>
                 <AuthActions
                     action={
-                        <Button type="submit" disabled={accepting}>
+                        <Button type="submit" disabled={answering !== null}>
                             <PendingLabel pending={accepting} idle="Accept" busy="Accepting" />
                         </Button>
                     }
@@ -317,12 +359,17 @@ function Offer({
 }
 
 /* The no, by anybody who has the link. */
-function NoThanks({ token, onDeclined }: { token: string; onDeclined: () => void }) {
+function NoThanks({
+    token,
+    onDeclined,
+    answering,
+    setAnswering,
+}: Answering & { token: string; onDeclined: () => void }) {
     const [asked, setAsked] = useState(false);
-    const [sending, setSending] = useState(false);
+    const sending = answering === 'no';
     const [failed, setFailed] = useState(false);
     async function decline() {
-        setSending(true);
+        setAnswering('no');
         setFailed(false);
         try {
             await growthApi.declineInvite(token);
@@ -330,12 +377,18 @@ function NoThanks({ token, onDeclined }: { token: string; onDeclined: () => void
             onDeclined();
         } catch {
             setFailed(true);
-            setSending(false);
+        } finally {
+            setAnswering(null);
         }
     }
     return (
         <>
-            <button type="button" className={authLink} onClick={() => setAsked(true)}>
+            <button
+                type="button"
+                className={cn(authLink, 'disabled:opacity-50')}
+                disabled={answering !== null}
+                onClick={() => setAsked(true)}
+            >
                 No thanks
             </button>
             <AlertDialog open={asked} onOpenChange={(next) => !sending && setAsked(next)}>
@@ -353,7 +406,10 @@ function NoThanks({ token, onDeclined }: { token: string; onDeclined: () => void
                     )}
                     <AlertDialogFooter>
                         <AlertDialogCancel disabled={sending}>Not now</AlertDialogCancel>
-                        <AlertDialogAction disabled={sending} onClick={() => void decline()}>
+                        <AlertDialogAction
+                            disabled={answering !== null}
+                            onClick={() => void decline()}
+                        >
                             <PendingLabel pending={sending} idle="Decline" busy="Declining" />
                         </AlertDialogAction>
                     </AlertDialogFooter>

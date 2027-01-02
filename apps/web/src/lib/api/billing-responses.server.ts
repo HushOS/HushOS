@@ -379,7 +379,9 @@ export const affiliateInviteResponse = t.Union([
         url: t.String(),
         expiresAt: t.String(),
     }),
-    t.Object({ state: t.Union([t.Literal('other-address'), t.Literal('gone')]) }),
+    t.Object({
+        state: t.Union([t.Literal('other-address'), t.Literal('waiting'), t.Literal('gone')]),
+    }),
 ]);
 
 /* POST /billing/affiliate-invite/accept: their place. */

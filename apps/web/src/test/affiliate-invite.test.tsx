@@ -237,7 +237,11 @@ const offer: AffiliateInviteView = {
 
 test('a yes sends back exactly what was shown, under the name that was typed', async () => {
     server.openInvite.mockResolvedValue(offer);
-    server.acceptInvite.mockResolvedValue({ id: 'maya-place' });
+    const yes = Promise.withResolvers<{ id: string }>();
+    server.acceptInvite.mockReturnValue(yes.promise);
+    // Asked before the yes, and answered after it.
+    const before = Promise.withResolvers<{ affiliate: boolean }>();
+    server.isAffiliate.mockReturnValue(before.promise);
     const user = show(<InvitePage />);
     const name = await screen.findByRole('textbox', { name: 'Name on your page' });
     expect(name).toHaveValue('Maya Chen');
@@ -246,7 +250,12 @@ test('a yes sends back exactly what was shown, under the name that was typed', a
     await user.clear(name);
     await user.type(name, 'Maya');
     await user.click(screen.getByRole('button', { name: 'Accept' }));
+    // While it is on its way there is no saying no.
+    expect(screen.getByRole('button', { name: 'No thanks' })).toBeDisabled();
+    yes.resolve({ id: 'maya-place' });
     await waitFor(() => expect(navigate).toHaveBeenCalled());
+    before.resolve({ affiliate: false });
+    await new Promise((resolve) => setTimeout(resolve));
     expect(server.acceptInvite.mock.calls).toEqual([
         [{ token: 'the-token', name: 'Maya', shown: terms }],
     ]);
@@ -277,6 +286,8 @@ test('terms that changed meanwhile are shown anew, and only those are accepted n
 test('a yes whose answer was lost leads on to the page it made', async () => {
     server.openInvite.mockResolvedValueOnce(offer).mockResolvedValue({ state: 'gone' });
     server.acceptInvite.mockRejectedValue(new Error('Failed to fetch'));
+    // Asked before the yes, and never answered.
+    server.isAffiliate.mockReturnValueOnce(new Promise(() => {}));
     const user = show(<InvitePage />);
     const accept = await screen.findByRole('button', { name: 'Accept' });
     server.isAffiliate.mockResolvedValue({ affiliate: true });
@@ -285,6 +296,14 @@ test('a yes whose answer was lost leads on to the page it made', async () => {
         'href',
         '/app/affiliate',
     );
+});
+
+test('an invitation that can’t be accepted for now is asked about again, never given up', async () => {
+    server.openInvite.mockResolvedValueOnce({ state: 'waiting' }).mockResolvedValue(offer);
+    const user = show(<InvitePage />);
+    await screen.findByRole('heading', { name: 'This invitation can’t be accepted right now' });
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await screen.findByRole('button', { name: 'Accept' });
 });
 
 test('another account is told nothing of who invited whom', async () => {
