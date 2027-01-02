@@ -147,6 +147,23 @@ test('the key that ends has no list yet, but for one that takes the place of a l
     expect(ring.entries.map(({ keyEnvelope }) => keyEnvelope !== null)).toEqual([true, true]);
 });
 
+/* Signed all the same, the server would refuse the file each time: a batch has to be asked for again. */
+test('a list is signed in the version its lines were asked for in, or the keys have changed since', async () => {
+    const of = await file();
+    const open = [{ keyId: await idOf(of.own), count: 1, digest: encode(lineOf(9)), listed: null }];
+    const now = { userId: OWNER, keyVersion: 1, signingKey: signing[OWNER]!.privateKey };
+    const upgraded = { signer: { ...now, inVersion2: { kept: () => 'in version 2' } } };
+    const moved = 'Your keys changed. Try again.';
+    await expect(rekeyed(of, { open }, upgraded)).rejects.toThrow(moved);
+    await expect(rekeyed(of, { open, list: 2 })).rejects.toThrow(moved);
+    const { ring } = await rekeyed(of, { open, list: 2 }, upgraded);
+    expect(ring.closes.map(({ signature }) => signature)).toEqual(['in version 2']);
+    // The same of what a comparison found has to be signed again.
+    const sign = new Map([[of.keyId, { count: 1, digest: lineOf(9) }]]);
+    const back = { keys: new Map(), entries: new Map(), names: new Map(), sign };
+    await expect(rekeyed(of, { list: 2 }, { ...upgraded, back })).rejects.toThrow(moved);
+});
+
 test('a list beside an envelope says nothing: what the entry holds goes along', async () => {
     const of = await file();
     const { closed } = await unsealed(of, OWNER);
