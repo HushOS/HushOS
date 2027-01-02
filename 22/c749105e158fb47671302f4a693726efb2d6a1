@@ -1,0 +1,25 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/OwnIdentity.kt
+  s_a4fcb04003856e::t_5be2ed4bc77c37 31
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/IdentityUpgradeTests.swift
+  s_a4fcb04003856e::t_3bffe5a17a2f70 100
+crates/hushos-core/AGENTS.md
+  s_a4fcb04003856e::t_f8eb0030661e90 368
+crates/hushos-core/src/account/identity.rs
+  s_a4fcb04003856e::t_1200c4348f3bf6 647-648
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "22c749105e158fb47671302f4a693726efb2d6a1",
+  "prompts": {},
+  "sessions": {
+    "s_a4fcb04003856e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d6ed-6479-75b2-9527-411c2d7a067a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
