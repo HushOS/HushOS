@@ -1777,7 +1777,7 @@ The payer changes tiers, between tiers billed the same way.
 
 ### 3.7 When nobody who manages the family comes back
 
-**Agreed 28 December 2026.** Built so far: the policy that names a stand-in, making and checking a take-over in both cores, the server's part with its notices ("Who is told"), and on the web, the iPhone, the Mac and Android saying "I'm here" and what the family page shows, and those notices in words on the web and both phones. All of it waits for a switch that is off (`identityV3.identity`): the server takes no list that names a stand-in, and nobody can ask or take over. No app offers it yet.
+**Agreed 28 December 2026.** Built so far: the policy that names a stand-in, making and checking a take-over in both cores, the server's part with its notices ("Who is told"), and on the web, the iPhone, the Mac and Android saying "I'm here" and what the family page shows, those notices in words on the web and both phones, and naming a stand-in there. All of it waits for a switch that is off (`identityV3.identity`): the server takes no list that names a stand-in, nobody can ask or take over, and no app offers it.
 
 A member list is signed by somebody who holds `members` on the list before it (2.4). So a family whose only manager is gone for good goes on opening and changing its files, and can never again invite, let in, remove or change who manages it.
 

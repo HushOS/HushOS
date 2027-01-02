@@ -650,6 +650,8 @@ final class DriveStore {
     var familyRefreshed: [String: Int] = [:]
     /* While somebody takes a family over: whether this account can still sign there, as its last check found (OwnKeys). */
     var familyStopKeys: [String: OwnKeys] = [:]
+    /* Whether the server lets a family name a stand-in (noteStandIns). */
+    var standInsOffered = false
     /* Moved by every trust reload (refreshSigners): pins saved or changed on another device are read again on it. */
     var trustGeneration = 0
     /* When the last pass over every family began checking them. A list read alone doesn't move it. */

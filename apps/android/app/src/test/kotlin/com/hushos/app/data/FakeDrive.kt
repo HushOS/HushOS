@@ -886,8 +886,8 @@ class FakeDrive : AutoCloseable {
             } else send(exchange, reply.first, reply.second)
         } catch (error: Throwable) {
             // Not an I/O error: the connection went while this answered. A test can end once the app has read the status, and
-            // stop the server before the body is written.
-            if (error !is java.io.IOException) unknown.add("$method $path threw $error")
+            // stop the server before the body is written. Nor an interrupt: the server was stopped while a test held the answer back.
+            if (error !is java.io.IOException && error !is InterruptedException) unknown.add("$method $path threw $error")
             failed(error)
             send(exchange, 500, JSONObject().put("message", error.toString()))
         }
