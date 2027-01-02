@@ -29,10 +29,12 @@ import { grantedByMember, holdsWorkspace } from './membership';
 import {
     asked,
     FilesWaitingError,
+    hasWaitingIn,
     lookAtFolders,
     lookAtTrash,
     settle,
     type WaitingTold,
+    withWaiting,
 } from './waiting';
 import {
     checkShareRecord,
@@ -5949,7 +5951,7 @@ export async function purgeNode(input: {
     unchangedSince?: number;
     /*
      * The sweep's, in days: refused unless it has been in the Trash for longer still, and where something in it
-     * is still to be compared (purgeExpiredTrash).
+     * is still to be compared or taken in (purgeExpiredTrash).
      */
     expiredAfter?: number;
     /* What the person was told waits, in it at least (waiting.ts). */
@@ -5984,8 +5986,11 @@ export async function purgeNode(input: {
                 .select({ id: driveNodes.id })
                 .from(driveNodes)
                 .where(and(eq(driveNodes.id, input.nodeId), trashedLongerThan(input.expiredAfter)));
-            if (!expired) return { status: 'waits' as const };
-            if (await hasReplacedIn(tx, input.workspaceId, input.nodeId))
+            if (
+                !expired ||
+                (await hasReplacedIn(tx, input.workspaceId, input.nodeId)) ||
+                (await hasWaitingIn(tx, input.workspaceId, input.nodeId))
+            )
                 return { status: 'waits' as const };
         }
         if (input.writer)
@@ -6500,8 +6505,9 @@ const trashedLongerThan = (days: number) =>
 
 /*
  * Trash roots past retention, purged like a person's delete-forever would. Not one that has, itself or
- * in it, something a manager's device still has to compare (kept.ts, keepReplaced): it waits for that,
- * or for somebody who may delete it. How long each has been there is asked again as it goes (purgeNode).
+ * in it, something a manager's device still has to compare (kept.ts, keepReplaced), or files sent through
+ * links that are still to be taken in (waiting.ts): it waits for that, or for somebody who may delete it.
+ * How long each has been there is asked again as it goes (purgeNode).
  */
 export async function purgeExpiredTrash(retentionDays: number, limit = 100) {
     const rows = await db
@@ -6513,6 +6519,7 @@ export async function purgeExpiredTrash(retentionDays: number, limit = 100) {
                 isNull(driveNodes.purgedAt),
                 // Here and not after the limit, or as many of them as that would hold up all the rest.
                 sql`${driveNodes.id} not in (${withReplaced(sql`select p.workspace_id from drive_replaced_parts p`)})`,
+                sql`${driveNodes.id} not in (${withWaiting()})`,
             ),
         )
         .orderBy(asc(driveNodes.trashedAt))

@@ -10,9 +10,11 @@ import {
     holdOwnWorkspace,
     ownFeed,
     resetDatabase,
+    sentFileInput,
 } from '../test/helpers';
 import { driveOf } from '../test/kept-device';
 import * as signed from '../test/signed';
+import { driveWithInbox } from '../test/taking';
 import { getOverview } from './admin';
 import { db } from './client';
 import { clearEarlierVersions } from './clear-versions';
@@ -22,9 +24,13 @@ import {
     driveNodes,
     driveObjectDeletions,
     driveObjects,
+    driveSentFiles,
     fileVersions,
     workspaceStorage,
 } from './schema';
+import { beginSentFile, startReceiving } from './sent-files';
+import { deleteWaitingFile, listWaitingFiles } from './take-in';
+import { waitingCounts } from './waiting';
 
 /* The worker's clean-up of earlier versions, with all the time it needs: how many went. */
 const cleared = async () => (await clearEarlierVersions(60_000)).purged;
@@ -659,5 +665,114 @@ describe('the sweeps', () => {
             expect([after.removableVersions, after.removableBytes]).toEqual([0, 0n]);
             expect((await storage()).used).toBe(keptNow.ciphertext + trashedNow.ciphertext);
         });
+    });
+});
+
+/* docs/editable-links-design.md 3: what was sent through a link and still waits goes with its folder only by hand. */
+describe('the Trash’s clean-up, with files sent through links', () => {
+    let d: Awaited<ReturnType<typeof driveWithInbox>>;
+    let ws: { workspaceId: string; writer: string };
+    beforeEach(async () => {
+        d = await driveWithInbox();
+        ws = { workspaceId: d.owner.workspaceId, writer: d.owner.userId };
+    });
+    /* In the Trash for that many days. */
+    async function trashed(nodeId: string, days = 31) {
+        expect((await drive.trashNode({ ...ws, nodeId })).status).toBe('ok');
+        await db
+            .update(driveNodes)
+            .set({ trashedAt: sql`now() - make_interval(days => ${days})` })
+            .where(eq(driveNodes.id, nodeId));
+    }
+    /* All of what the job does about the Trash; how many of its items went. */
+    async function swept(limit?: number) {
+        const gone = await drive.purgeExpiredTrash(30, limit);
+        while (await drive.purgeDescendants());
+        return gone;
+    }
+    const sent = async () => (await db.select().from(driveSentFiles)).map(({ id }) => id);
+    const listed = async () => (await listWaitingFiles(ws.writer)).rows.map(({ id }) => id);
+    const upload = async (on: Awaited<ReturnType<typeof d.link>>) => {
+        const input = sentFileInput(on);
+        expect((await beginSentFile(input)).status).toBe('ok');
+        return input;
+    };
+
+    test('a folder stays while one waits two folders down, and has it still when it is put back', async () => {
+        const deep = await d.folder(await d.folder(d.inbox));
+        const file = await d.waiting(await d.link({ nodeId: deep.id }));
+        const before = await d.storage();
+        await trashed(d.inbox.id);
+        expect(await swept()).toBe(0);
+        expect(await d.storage()).toEqual(before);
+        expect((await drive.restoreNode({ ...ws, nodeId: d.inbox.id })).status).toBe('ok');
+        expect(await listed()).toEqual([file.id]);
+        await d.takenIn(file, deep);
+    });
+
+    test('those that stay hold up none of the others, nor what was in the Trash before them', async () => {
+        const inside = await d.folder(d.inbox);
+        await trashed(inside.id);
+        await d.waiting(await d.link());
+        await trashed(d.inbox.id, 50);
+        const other = await d.folder(d.top);
+        await trashed(other.id, 40);
+        expect(await swept(1)).toBe(1);
+        expect(await swept(1)).toBe(1);
+        expect(await swept(1)).toBe(0);
+        const left = (await drive.listTrash(ws)).items.map(({ node }) => node.id);
+        expect(left).toEqual([d.inbox.id]);
+    });
+
+    test('one that only comes as the job has its list keeps the folder', async () => {
+        const file = await upload(await d.link());
+        await startReceiving(file.visit, file.id, file.object.id, file.box);
+        await trashed(d.inbox.id);
+        const job = behindRow(
+            { text: 'select 1 from workspaces where id = $1 for update', values: [ws.workspaceId] },
+            () => drive.purgeExpiredTrash(30),
+            // As if the folder was put back for a moment: nothing comes while it is in the Trash.
+            async (held) => {
+                await held.query(
+                    `update drive_sent_files set status = 'waiting', received_at = clock_timestamp(),
+                         multipart_id = null, expires_at = null, completing_at = null
+                     where id = $1`,
+                    [file.id],
+                );
+                await held.query(
+                    `update workspace_storage set used_bytes = reserved_bytes, reserved_bytes = 0
+                     where workspace_id = $1`,
+                    [ws.workspaceId],
+                );
+            },
+        );
+        expect(await job).toBe(0);
+        expect(await sent()).toEqual([file.id]);
+    });
+
+    test('it goes once nothing waits: taken in, deleted by who made the link, or never whole', async () => {
+        const link = await d.link();
+        const [taken, unwanted] = [await d.waiting(link), await d.waiting(link)];
+        await d.takenIn(taken);
+        await upload(link);
+        const half = await upload(link);
+        await startReceiving(half.visit, half.id, half.object.id, half.box);
+        await trashed(d.inbox.id);
+        expect(await swept()).toBe(0);
+        const at = { workspaceId: ws.workspaceId, linkId: link.id, id: unwanted.id };
+        expect(await deleteWaitingFile(ws.writer, at)).toBe('deleted');
+        expect(await swept()).toBe(1);
+        expect(await sent()).toEqual([]);
+        expect(await d.storage()).toEqual({ used: 0n, reserved: 0n });
+    });
+
+    test('somebody told of what waits deletes it at once', async () => {
+        await d.waiting(await d.link());
+        await trashed(d.inbox.id);
+        expect(await swept()).toBe(0);
+        const waiting = await waitingCounts(ws.writer);
+        const gone = await drive.purgeNode({ ...ws, nodeId: d.inbox.id, waiting });
+        expect(gone.status).toBe('ok');
+        expect(await sent()).toEqual([]);
     });
 });
