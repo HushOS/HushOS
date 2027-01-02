@@ -1,0 +1,67 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_be96805a608b96 1068,1072-1074
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Links.kt
+  s_4677cab5ae2f49::t_2961d49ae558d7 10,362,364-365,370,372,374-376,383
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/MakingRoom.kt
+  s_4677cab5ae2f49::t_142a3a7c591540 37,46,48,59
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveRuns.kt
+  s_4677cab5ae2f49::t_210f7fcf6367a1 18,389-390,974,1045,1249-1270,1272,1353-1356,1363-1385,1392-1393,1395,1397,1414-1416,1493-1495,1502,1505,1509,1555-1568,1600,1722
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_80f8605f5ff7b7 3390,3395-3401,4133,4754-4760,4844,5240
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_d0b73ac9cb73dd 841
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_d7f97d084a2dff 238,240-241,5115-5118,5864-5865,5889,5906-5909,5912,5925,5970,5987,5998,6026,6040,6075,6145,6198,6256,6306,6375,6575,6578
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_4677cab5ae2f49::t_c1e26b33742cad 315-316,397,566,761,789
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/CompressSheet.kt
+  s_4677cab5ae2f49::t_33d2cfb020086a 67-69,74
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ConvertImagesSheet.kt
+  s_4677cab5ae2f49::t_6c9cf569d8b1cd 111-112
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ExtractSheet.kt
+  s_4677cab5ae2f49::t_4b5177e99dbf20 81-83,88
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  s_4677cab5ae2f49::t_a4d3ee31210f14 105,393-405,639,641-643,653-654,657,737,893,919,996,1238
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImagesPdfSheet.kt
+  s_4677cab5ae2f49::t_087168d7d63da1 195-196
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/PdfPagesSheet.kt
+  s_4677cab5ae2f49::t_c04382c9c615cd 265
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TextEditor.kt
+  s_4677cab5ae2f49::t_c95cf83116dd83 77,583-595,598,600-602,614,743,754,794,813,824,868,977-978,981,984,1238
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ToolProgress.kt
+  s_4677cab5ae2f49::t_1d947a746e385b 1-20
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/MakingRoomTest.kt
+  s_4677cab5ae2f49::t_aba316378ab861 19,532-725,762,770-772
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunFaultTest.kt
+  s_4677cab5ae2f49::t_b4053ad4ca7308 22,40-41,175-179,210,227
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunTest.kt
+  s_4677cab5ae2f49::t_53b1cf69203eb0 111,1981-1994
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/ImageEditSaveTest.kt
+  s_4677cab5ae2f49::t_03b7937dadaafc 516-584
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/SharedTextEditTest.kt
+  s_4677cab5ae2f49::t_9b418215549fee 740-808
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_8f432cb7244235 625,3728-3757,3896-3897,3925-3926,3929-3933,3946-3987
+apps/web/src/components/drive/dialogs/storage-full-dialog.test.tsx
+  s_4677cab5ae2f49::t_59b374a25e25f4 165,213,247,260,283,318,335,349,363,410
+apps/web/src/components/drive/dialogs/storage-full-dialog.tsx
+  s_4677cab5ae2f49::t_2d2b5fae42cf12 257
+e2e/account.spec.ts
+  s_4677cab5ae2f49::t_e35110290f2655 101
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "841c7163446497866b57142db87fa1e4bf9f68e6",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
