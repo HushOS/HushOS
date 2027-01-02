@@ -3550,9 +3550,11 @@ class DriveViewModelTest {
             eventually("$what: it doesn't fit") { model.state.value.transfers.singleOrNull()?.noRoom == true }
             val row = setOf(model.state.value.transfers.single().id)
             fits = 9
+            // As after a key change here: the rows are read again, the folder's own too.
+            model.currentVault!!.nodes.forgetRows()
             model.sendAgain(row)
             model.sendAgain(row)
-            eventually("$what: it landed") { model.state.value.transfers.none { it.failed || !it.done } }
+            eventually("$what: it landed") { model.state.value.transfers.singleOrNull()?.let { it.done && !it.failed } == true }
             settle()
             assertEquals("$what: once", 1, server.children(into).count { server.record(it.id).name == name })
             model.clearFinished()

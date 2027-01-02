@@ -26,6 +26,7 @@ import com.hushos.app.data.trust.Trust
 import com.hushos.app.data.vault.CopiedInPart
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.PasteBegun
+import com.hushos.app.data.vault.addedMeanwhile
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.forgetWorkspaces
@@ -796,5 +797,25 @@ class MakingRoomTest {
         assertEquals(listOf("Inner"), names(server.child(made, "Sub").id))
         for (folder in listOf(made, server.child(made, "Sub").id)) assertEquals(listOf("First.txt"), names(server.child(folder, "Inner").id))
         assertEquals("First twice, for its two places, and Last three times", 5, asked.size)
+    }
+
+    /* A folder that didn't fit into a family's gets a file, or a folder, from another device. Fails if that moves too, and the family can open it. */
+    @Test
+    fun whatIsAddedToAFolderAfterItsMoveBeganStays() {
+        val family = inFamily()
+        for (folder in listOf(false, true)) {
+            val own = tree(server.root, "Own $folder")
+            vault.listChildren(server.root); vault.list(own, fresh = true)
+            val begun = PasteBegun()
+            answers(*Array(4) { full() })
+            assertEquals(402, assertThrows(ApiError::class.java) { vault.moveAcross(own, family.rootId, begun = begun) }.status)
+            val added = if (folder) server.folder(own, "Diary").also { server.file(it, "Page.txt", "page".toByteArray()) } else server.file(own, "Diary", "diary".toByteArray())
+            vault.list(own, fresh = true)
+            assertEquals(addedMeanwhile("Diary"), assertThrows(Refused::class.java) { vault.moveAcross(own, family.rootId, begun = begun) }.message)
+            assertEquals("$folder", own to null, server.node(added).let { it.parentId to it.trashedAt })
+            assertNull("$folder", server.node(own).trashedAt)
+            assertFalse("$folder", "Diary" in names(server.child(family.rootId, "Own $folder").id))
+            assertEquals("$folder: the rest went", listOf("Diary", "Sub"), names(own))
+        }
     }
 }

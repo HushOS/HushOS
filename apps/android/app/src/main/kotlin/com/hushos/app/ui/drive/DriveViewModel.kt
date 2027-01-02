@@ -232,8 +232,11 @@ data class TransferItem(
     val noRoom: Boolean get() = failed && (unpasted?.full ?: com.hushos.app.data.TransferQueue.isNoRoom(message))
 }
 
-/* One item of a paste, or moved or saved to another drive: as what, where, in which session, and what of it was made by then. */
-class Unpasted(val item: Opened, val folder: String, val cut: Boolean, val from: Vault?) {
+/*
+ * One item of a paste, or moved or saved to another drive: as what, where, in which session, and what of it was made by then.
+ * `sameDrive`: whether it stays in its drive, as decided at the first try, since the folder's row may be forgotten by the next.
+ */
+class Unpasted(val item: Opened, val folder: String, val cut: Boolean, val from: Vault?, @Volatile var sameDrive: Boolean? = null) {
     val begun = com.hushos.app.data.vault.PasteBegun()
     /* What it is called there, once that was decided. */
     @Volatile var name: String? = null
@@ -5048,7 +5051,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // Locked or signed out during a wait: the rest isn't the next session's to paste.
             if (vault !== left.from) return false
             val (item, cut) = left.item to left.cut
-            val sameDrive = item.node.workspaceId == targetWorkspace
+            val sameDrive = left.sameDrive ?: (item.node.workspaceId == targetWorkspace).also { left.sameDrive = it }
             if (cut && sameDrive) { move(item, folder).join(); continue }
             // A cut into or out of someone's share is refused before anything is read: Copy is the route there.
             if (cut && io({}) { it.mayMove(item.id, folder, item.node.workspaceId) } == false) { notify(com.hushos.app.data.vault.SHARE_MOVE_REFUSED); continue }
@@ -6467,7 +6470,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 continue
             }
             if (io({}) { it.mayMove(item.id, folder, item.node.workspaceId) } == false) { notify(com.hushos.app.data.vault.SHARE_MOVE_REFUSED); failed++; continue }
-            if (!across(Unpasted(item, folder, cut = true, from = vault))) failed++
+            if (!across(Unpasted(item, folder, cut = true, from = vault, sameDrive = false))) failed++
         }
         refresh(folder)
         val moved = moving.size - failed
@@ -6489,7 +6492,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // What stops this stops the copy too, which says so.
         val taken = com.hushos.core.FreeNames((quietly { it.listChildren(root) } ?: emptyList()).map { it.name })
         for (item in items) {
-            across(Unpasted(item, root, cut = false, from = vault).apply { name = taken.next(item.name) })
+            across(Unpasted(item, root, cut = false, from = vault, sameDrive = false).apply { name = taken.next(item.name) })
         }
         if (items.size == 1) notify("Saving a copy of “${items[0].name}”")
     }

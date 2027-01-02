@@ -2113,7 +2113,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val source = servedNow(held)
         // Under a name free where it lands (the web's nextName): two "Trips" side by side can't be told apart.
         val taken = listedNow(parent.id, parent.node.workspaceId).rows.map { it.name }.toSet()
-        moveTree(source, parent.id, UploadNames.freeName(source.name, taken), HashSet(), begun, progress)
+        try { moveTree(source, parent.id, UploadNames.freeName(source.name, taken), HashSet(), begun, progress) } finally { begun.triedOnce() }
     }
 
     /*
@@ -2144,6 +2144,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* `taken`: the source folders made at the destination so far, so the last look knows each one it finds (`onlyFolders`). */
     private fun moveTree(source: Opened, parentId: String, name: String, taken: MutableSet<String>, begun: PasteBegun, progress: (Float) -> Unit): Opened? {
+        if (!begun.knows(source.id)) throw Refused(MOVE_REFUSED_TITLE, addedMeanwhile(source.name))
         val prior = movePrior(source)
         if (source.isFolder) {
             val made = standing(begun, source.id, parentId) ?: createFolder(parentId, name, prior, source.metadata.attributes, moving = true).also { begun.madeFolder(source.id, parentId, it.id) }
@@ -5248,6 +5249,9 @@ const val SHARE_MOVE_REFUSED = "Items can’t move into or out of a shared folde
 
 /* Said when the server failed a move `stale`: the file changed after it was read, and stayed where it was. */
 fun movedMeanwhile(name: String) = "“$name” changed while it was being moved, so it stayed where it was."
+
+/* Said of what came into a folder after its move was first tried, as the rest of it goes on. */
+fun addedMeanwhile(name: String) = "“$name” was added after the move began, so it stayed where it was."
 
 /* Said when a moved folder stayed because something in it didn't move (a file that failed, or one added meanwhile). */
 fun folderStayed(name: String, count: Int) =

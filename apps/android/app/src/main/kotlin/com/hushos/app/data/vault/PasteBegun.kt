@@ -19,6 +19,16 @@ class PasteBegun {
      */
     internal fun asks(file: String, version: String, changeSeq: Int? = null): Boolean = (version to changeSeq).let { now -> (asked.putIfAbsent(file, now) ?: now) == now }
 
+    private val known = ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var tried = false
+
+    /*
+     * Whether a move found the item at its first try, which looks at all there is. What came into the folder since was never asked for,
+     * and would leave its place, maybe for one that others open.
+     */
+    internal fun knows(id: String): Boolean = if (tried) id in known else { known.add(id); true }
+    internal fun triedOnce() { tried = true }
+
     internal fun folder(source: String, into: String): String? = folders[source to into]
     internal fun madeFolder(source: String, into: String, id: String) { folders[source to into] = id }
     internal fun hasFile(source: String, into: String): Boolean = (source to into) in files
