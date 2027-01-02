@@ -1,4 +1,5 @@
 import type { DriveNode } from '@hushos/drive/client';
+import { addressOf } from '@hushos/drive/file-address';
 import { makeZip, predictLength } from 'client-zip';
 import { openSink } from '@/lib/drive/transfers/download-sinks';
 import { clientFor, fileNow } from '@/lib/drive/drive';
@@ -26,6 +27,8 @@ type SealedVersion = {
     object: string;
     contentKeyEnvelope: string;
     contentSuite: number;
+    /* In suite 4: what the object's chunks are held to (@hushos/crypto/content-root). */
+    contentRoot?: string;
     chunkSize: number;
     chunkCount: number;
     contentNonce: string;
@@ -85,6 +88,7 @@ function record(node: DriveNode): SealedRecord {
                       object: objectPath(version.objectId),
                       contentKeyEnvelope: version.contentKeyEnvelope,
                       contentSuite: version.contentSuite,
+                      ...(version.contentRoot && { contentRoot: version.contentRoot }),
                       chunkSize: version.chunkSize,
                       chunkCount: version.chunkCount,
                       contentNonce: version.contentNonce,
@@ -128,6 +132,24 @@ export function sealedManifest(root: DriveNode, nodes: SealedRecord[]): SealedMa
     };
 }
 
+async function stored(url: string) {
+    const response = await fetch(url);
+    if (!response.ok || !response.body)
+        throw new Error(`The store refused one of the files (${response.status}).`);
+    return response.body;
+}
+/* A file stored in several pieces: one after the other, each asked for when the one before it is through. */
+async function* inOrder(pieces: readonly { url: string }[]) {
+    for (const { url } of pieces) {
+        const reader = (await stored(url)).getReader();
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            yield value;
+        }
+    }
+}
+
 /* Streams the zip to disk through the sinks a download uses; returns the file name. */
 export async function saveSealedCopy(
     root: DriveNode,
@@ -152,14 +174,12 @@ export async function saveSealedCopy(
                 batch.map((file) => file.id),
             );
             for (const file of batch) {
-                const url = urls.find((issued) => issued.versionId === file.id)?.url;
-                if (!url) throw new Error('The store gave no address for one of the files.');
-                const response = await fetch(url);
-                if (!response.ok || !response.body)
-                    throw new Error(`The store refused one of the files (${response.status}).`);
+                const issued = urls.find(({ versionId }) => versionId === file.id);
+                if (!issued) throw new Error('The store gave no address for one of the files.');
+                const address = addressOf(issued);
                 yield {
                     name: file.object,
-                    input: response.body,
+                    input: 'url' in address ? await stored(address.url) : inOrder(address.pieces),
                     size: Number(file.ciphertextSize),
                 };
                 onProgress?.(++done, files.length);

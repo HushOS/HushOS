@@ -5,6 +5,7 @@ import {
     type PartUrls,
     type AddLinkView,
     type AddPageApi,
+    type AddressView,
     type AudienceDigest,
     type DriveApi,
     type OpenAddLinkView,
@@ -18,6 +19,7 @@ import {
     type WaitingFileView,
 } from './api';
 import type { DriveNode, Rpc } from './client';
+import { addressOf } from './file-address';
 import { CONTENT_SUITE } from './protocol';
 import { SignedTooLongAgo } from './signed-writes';
 import { holdFolder } from './walk-holds';
@@ -265,7 +267,7 @@ export function createMakersLinks(drive: {
      * taken in. False for one that is damaged; it throws where it couldn't be told. Once proven, it isn't
      * read again for as long as the worker holds it as it was.
      */
-    async function proveWaiting(file: Pick<WaitingFileView, 'objectId' | 'url'>) {
+    async function proveWaiting(file: Pick<WaitingFileView, 'objectId'> & AddressView) {
         const reader = `sent:${crypto.randomUUID()}`;
         const { chunkCount, proven } = await rpc('driveSentRead', {
             reader,
@@ -275,7 +277,7 @@ export function createMakersLinks(drive: {
             if (proven) return true;
             const read = await rpc(
                 'driveDownloadChunk',
-                { reader, url: file.url, index: chunkCount - 1 },
+                { reader, index: chunkCount - 1, ...addressOf(file) },
                 { idleTimeoutMs: 120_000 },
             );
             if (!read.ok && !read.damaged) throw new Error(read.message);

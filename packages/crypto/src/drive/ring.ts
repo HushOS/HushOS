@@ -298,8 +298,8 @@ export async function rekeyRing(input: {
 }
 
 /*
- * Whether a version's record opens under this key of its file. One of a suite this app doesn't know is refused: it
- * would be put down as under no key the file has had.
+ * Whether a version's record opens under this key of its file. One of a suite this app doesn't know is refused, and so
+ * is one said to be in suite 4 with another suite's record: it would be put down as under no key the file has had.
  */
 export async function opensUnder(
     at: { workspaceId: string; nodeId: string },
@@ -308,7 +308,10 @@ export async function opensUnder(
 ) {
     const suite = version.contentSuite;
     const envelope = decode(version.contentKeyEnvelope);
-    if (envelope.length !== versionEnvelopeBytes(suite)) return false;
+    if (envelope.length !== versionEnvelopeBytes(suite)) {
+        if (suite === SIGNED_CONTENT_SUITE) throw new CryptoError('Invalid file record.');
+        return false;
+    }
     const aad = contentKeyContext({
         ...at,
         versionId: version.id,
@@ -321,10 +324,12 @@ export async function opensUnder(
 }
 /*
  * Whether a version's line can't be made here: on a list of version 2 it says what the stored bytes of one in suite 4
- * are, and no row brings that yet. Nothing may be said of that list, or of the version, for it.
+ * are, and this row doesn't bring that. Nothing may be said of that list, or of the version, for it.
  */
-export const lineUntold = ({ contentSuite }: DriveVersionEnvelope, listVersion: 1 | 2) =>
-    listVersion === 2 && contentSuite === SIGNED_CONTENT_SUITE;
+export const lineUntold = (version: DriveVersionEnvelope, listVersion: 1 | 2) =>
+    listVersion === 2 &&
+    version.contentSuite === SIGNED_CONTENT_SUITE &&
+    version.contentRoot == null;
 /* A version's line on a list, as the server has the version. Null: signed by nobody who can be named, and on no list. */
 export async function lineOn(version: UnnamedVersion, listVersion: 1 | 2) {
     return listedVersion(listVersion, {
@@ -332,8 +337,11 @@ export async function lineOn(version: UnnamedVersion, listVersion: 1 | 2) {
         objectId: version.objectId,
         contentSuite: version.contentSuite,
         contentKeyEnvelope: decode(version.contentKeyEnvelope),
-        // A line of version 1 has no word for them.
-        bytes: 'unread',
+        // A line of version 1 has no word for them. The root is the row's, as the version itself is judged with.
+        bytes:
+            version.contentSuite === SIGNED_CONTENT_SUITE && version.contentRoot != null
+                ? { root: version.contentRoot }
+                : 'unread',
         signerId: version.signer || null,
         signature: version.signature ? decode(version.signature) : null,
         rekeySignature: version.rekey ? decode(version.rekey.signature) : null,

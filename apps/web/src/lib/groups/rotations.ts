@@ -101,6 +101,7 @@ export function rootInput(workspaceId: string, served: AreaRoot): AreaRotationIn
             objectId: version.objectId,
             contentKeyEnvelope: version.contentKeyEnvelope,
             contentSuite: version.contentSuite,
+            ...(version.contentRoot && { contentRoot: version.contentRoot }),
             plaintextSize: version.plaintextSize === null ? null : Number(version.plaintextSize),
             signer: version.signer?.id ?? null,
             signature: version.signature ?? null,

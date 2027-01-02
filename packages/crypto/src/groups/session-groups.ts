@@ -1275,10 +1275,13 @@ export function servedRekeyedRecord(
     keyEpoch: number,
     envelope: string,
     rekey: ServedRekey,
+    /* A version's, as its row has it: without it nothing could be said of one in suite 4. */
+    contentRoot: string | null | undefined,
 ): RekeyedRecord {
     return {
         record,
         statement,
+        ...(record === 'version' && { contentRoot }),
         keyEpoch,
         envelope: decode(envelope),
         origin: {
@@ -4819,6 +4822,7 @@ export function createGroupSession(host: GroupHost) {
                         node.keyEpoch ?? 0,
                         node.metadataEnvelope,
                         node.metadataRekey,
+                        null,
                     ),
                     key,
                     node.metadataSigner,
@@ -4871,6 +4875,7 @@ export function createGroupSession(host: GroupHost) {
                             past?.epoch ?? node.keyEpoch ?? 0,
                             version.contentKeyEnvelope,
                             rekey,
+                            version.contentRoot,
                         ),
                         past ? past.key : key,
                         version.signer,
@@ -4891,8 +4896,13 @@ export function createGroupSession(host: GroupHost) {
                             versionStatements(statement, decode(version.contentKeyEnvelope)),
                         version.signer,
                         version.signature,
-                        // One in suite 4 says what its bytes are, and no row brings that yet: it reads `newer-app`.
-                        () => recordOfRow('version', statement, decode(version.contentKeyEnvelope)),
+                        () =>
+                            recordOfRow(
+                                'version',
+                                statement,
+                                decode(version.contentKeyEnvelope),
+                                version.contentRoot,
+                            ),
                     );
                 // A version that no key change kept is checked without it.
                 past?.key?.fill(0);

@@ -1393,10 +1393,9 @@ export type WaitingFileView = {
     receivedAt: string;
     /* It was taken in as this file a while ago, and nobody has said since that the file opens. */
     taken?: { nodeId: string; versionId: string; takenSeq: number };
-    /* The object itself, for a while: its last chunk proves the sizes the drop gives. */
-    url: string;
+    /* Where the object itself is, for a while: its last chunk proves the sizes the drop gives. */
     urlExpiresAt: string;
-};
+} & AddressView;
 export type TakeInInput = {
     linkId: string;
     id: string;
@@ -1565,12 +1564,11 @@ export interface LinkApi {
     downloadUrl(
         token: string,
         versionId: string,
-    ): Promise<{ url: string; urlExpiresAt: string; node: NodeView; version: VersionView }>;
-    downloadUrls(
-        token: string,
-        versionIds: string[],
-    ): Promise<{ urls: { versionId: string; url: string }[]; urlExpiresAt: string }>;
-    thumbnailUrls(token: string, versionIds: string[]): Promise<ThumbnailUrls>;
+        /* With the list of its hashes, which only a file in suite 4 has (AddressView); with several likewise. */
+        hashes?: boolean,
+    ): Promise<FileAddressView>;
+    downloadUrls(token: string, versionIds: string[], hashes?: boolean): Promise<AddressViews>;
+    thumbnailUrls(token: string, versionIds: string[]): Promise<AddressViews>;
 }
 
 export type StorageBreakdown = {
@@ -1647,7 +1645,15 @@ export type AddressView =
  * which have a thumbnail trailer; the client asks only for the ones whose
  * envelope says so, and fetches the trailer's range from the same URL.
  */
-export type ThumbnailUrls = { urls: { versionId: string; url: string }[]; urlExpiresAt: string };
+export type AddressViews = {
+    urls: ({ versionId: string } & AddressView)[];
+    urlExpiresAt: string;
+};
+export type FileAddressView = AddressView & {
+    urlExpiresAt: string;
+    node: NodeView;
+    version: VersionView;
+};
 
 /*
  * A move between two of a person's workspaces that draw from one storage pool (My files and
@@ -1810,12 +1816,15 @@ export interface DriveApi {
     downloadUrl(
         workspaceId: string,
         versionId: string,
-    ): Promise<{ url: string; urlExpiresAt: string; node: NodeView; version: VersionView }>;
+        /* With the list of its hashes, which only a file in suite 4 has (AddressView); with several likewise. */
+        hashes?: boolean,
+    ): Promise<FileAddressView>;
     downloadUrls(
         workspaceId: string,
         versionIds: string[],
-    ): Promise<{ urls: { versionId: string; url: string }[]; urlExpiresAt: string }>;
-    thumbnailUrls(workspaceId: string, versionIds: string[]): Promise<ThumbnailUrls>;
+        hashes?: boolean,
+    ): Promise<AddressViews>;
+    thumbnailUrls(workspaceId: string, versionIds: string[]): Promise<AddressViews>;
     capabilities(): Promise<Capabilities>;
     workspace(): Promise<WorkspaceView>;
     allocateEpochs(workspaceId: string, count: number): Promise<{ from: number; to: number }>;
@@ -2331,12 +2340,11 @@ export interface ReportApi {
     downloadUrl(
         reportId: string,
         versionId: string,
-    ): Promise<{ url: string; urlExpiresAt: string; node: NodeView; version: VersionView }>;
-    downloadUrls(
-        reportId: string,
-        versionIds: string[],
-    ): Promise<{ urls: { versionId: string; url: string }[]; urlExpiresAt: string }>;
-    thumbnailUrls(reportId: string, versionIds: string[]): Promise<ThumbnailUrls>;
+        /* With the list of its hashes, which only a file in suite 4 has (AddressView); with several likewise. */
+        hashes?: boolean,
+    ): Promise<FileAddressView>;
+    downloadUrls(reportId: string, versionIds: string[], hashes?: boolean): Promise<AddressViews>;
+    thumbnailUrls(reportId: string, versionIds: string[]): Promise<AddressViews>;
     resolve(reportId: string, resolution: ReportResolution): Promise<{ report: ReportView }>;
     hold(reportId: string, held: boolean): Promise<{ report: ReportView }>;
     reopen(reportId: string): Promise<{ report: ReportView }>;

@@ -1,6 +1,7 @@
 import { nobodyAnswered } from '@hushos/drive/reach';
 import {
     DriveApiError,
+    type AddressView,
     type AddPageApi,
     type DriveApi,
     type LinkApi,
@@ -19,21 +20,23 @@ const api = () => apiClient().drive;
 const KNOWS = { pastKeys: '1' } as const;
 
 /*
- * This app reads files that are at one `url` (content suites 1 to 3). One that comes in pieces (AddressView in
- * @hushos/drive) it can't open, so it is left out, as one that isn't there.
+ * An address as the server's answer has it, which is one of two (AddressView in @hushos/drive) or of a form this app
+ * doesn't know: that file isn't among several, and by itself says what to do.
  */
-const fetchable = <A extends { url?: string }>(address: A): address is A & { url: string } =>
-    address.url !== undefined;
-type Addresses = { urls: { versionId: string; url?: string }[]; urlExpiresAt: string };
-async function several(reply: Promise<Addresses>) {
+const known = <A extends object>(address: A): address is A & AddressView =>
+    'url' in address || 'pieces' in address;
+async function several<A extends object>(reply: Promise<{ urls: A[]; urlExpiresAt: string }>) {
     const { urls, urlExpiresAt } = await reply;
-    return { urls: urls.filter(fetchable), urlExpiresAt };
+    return { urls: urls.filter((each) => known(each)), urlExpiresAt };
 }
-async function single<A extends { url?: string }>(reply: Promise<A>) {
+async function single<A extends object>(reply: Promise<A>) {
     const address = await reply;
-    if (fetchable(address)) return address;
+    if (known(address)) return address;
     throw new DriveApiError('Update HushOS to open this file.', 'unsupported', 409);
 }
+/* Asked for with a file in suite 4 alone, so every other request is what it was. */
+const WITH_HASHES = { hashes: '1' } as const;
+const withHashes = (hashes?: boolean) => (hashes ? { hashes: true } : {});
 
 /*
  * A visitor holding a link has no session. While the link page is open, reads
@@ -236,9 +239,9 @@ const serverApi: DriveApi = {
             ),
         );
     },
-    downloadUrls: (workspaceId, versionIds) => {
+    downloadUrls: (workspaceId, versionIds, hashes) => {
         const token = viaLink(workspaceId);
-        if (token) return linkApi.downloadUrls(token, versionIds);
+        if (token) return linkApi.downloadUrls(token, versionIds, hashes);
         const reportId = viaReport(workspaceId);
         if (reportId) {
             const held = versionIds.flatMap((id) => {
@@ -247,21 +250,34 @@ const serverApi: DriveApi = {
             });
             if (held.length === versionIds.length)
                 return Promise.resolve({ urls: held, urlExpiresAt: held[0]!.expiresAt });
-            return reportApi.downloadUrls(reportId, versionIds);
+            return reportApi.downloadUrls(reportId, versionIds, hashes);
         }
-        return several(unwrapDrive(api().versions.urls.post({ workspaceId, versionIds })));
+        return several(
+            unwrapDrive(
+                api().versions.urls.post({ workspaceId, versionIds, ...withHashes(hashes) }),
+            ),
+        );
     },
-    downloadUrl: (workspaceId, versionId) => {
+    downloadUrl: (workspaceId, versionId, hashes) => {
         const token = viaLink(workspaceId);
-        if (token) return linkApi.downloadUrl(token, versionId);
+        if (token) return linkApi.downloadUrl(token, versionId, hashes);
         const reportId = viaReport(workspaceId);
         if (reportId)
-            return reportApi.downloadUrl(reportId, versionId).then((issued) => {
+            return reportApi.downloadUrl(reportId, versionId, hashes).then((issued) => {
                 const held = evidenceUrl(versionId);
-                return held ? { ...issued, url: held.url, urlExpiresAt: held.expiresAt } : issued;
+                if (!held) return issued;
+                const at = { ...issued, urlExpiresAt: held.expiresAt };
+                if ('url' in at) return { ...at, url: held.url };
+                // The copy is one object, however the file's own was cut; the list is the file's.
+                const bytes = issued.version.ciphertextSize;
+                return { ...at, pieces: [{ url: held.url, from: '0', bytes }] };
             });
         return single(
-            unwrapDrive(api().versions({ id: versionId }).url.get({ query: { workspaceId } })),
+            unwrapDrive(
+                api()
+                    .versions({ id: versionId })
+                    .url.get({ query: { workspaceId, ...(hashes && WITH_HASHES) } }),
+            ),
         );
     },
     purge: (workspaceId, nodeId, waiting) =>
@@ -406,7 +422,7 @@ const serverApi: DriveApi = {
         const page = await unwrapDrive(
             api()['add-links'].waiting.get({ query: after ? { after } : {} }),
         );
-        return { ...page, files: page.files.filter(fetchable) };
+        return { ...page, files: page.files.filter((each) => known(each)) };
     },
     waitingCounts: (trash) =>
         unwrapDrive(
@@ -538,10 +554,23 @@ export const linkApi: LinkApi = {
                 .nodes({ nodeId: parentId })
                 .children.get({ ...linkHeaders(token), query: after ? { after } : {} }),
         ),
-    downloadUrl: (token, versionId) =>
-        single(unwrapDrive(linkRoutes().versions({ versionId }).url.get(linkHeaders(token)))),
-    downloadUrls: (token, versionIds) =>
-        several(unwrapDrive(linkRoutes().versions.urls.post({ versionIds }, linkHeaders(token)))),
+    downloadUrl: (token, versionId, hashes) =>
+        single(
+            unwrapDrive(
+                linkRoutes()
+                    .versions({ versionId })
+                    .url.get({ ...linkHeaders(token), ...(hashes && { query: WITH_HASHES }) }),
+            ),
+        ),
+    downloadUrls: (token, versionIds, hashes) =>
+        several(
+            unwrapDrive(
+                linkRoutes().versions.urls.post(
+                    { versionIds, ...withHashes(hashes) },
+                    linkHeaders(token),
+                ),
+            ),
+        ),
     thumbnailUrls: (token, versionIds) =>
         several(
             unwrapDrive(
@@ -585,10 +614,23 @@ export const reportApi: ReportApi = {
     open: (reportId) => unwrapDrive(admin().reports({ id: reportId }).open.post({})),
     children: (reportId, parentId) =>
         unwrapDrive(admin().reports({ id: reportId }).nodes({ nodeId: parentId }).children.get()),
-    downloadUrl: (reportId, versionId) =>
-        single(unwrapDrive(admin().reports({ id: reportId }).versions({ versionId }).url.get())),
-    downloadUrls: (reportId, versionIds) =>
-        several(unwrapDrive(admin().reports({ id: reportId }).versions.urls.post({ versionIds }))),
+    downloadUrl: (reportId, versionId, hashes) =>
+        single(
+            unwrapDrive(
+                admin()
+                    .reports({ id: reportId })
+                    .versions({ versionId })
+                    .url.get(...(hashes ? [{ query: WITH_HASHES }] : [])),
+            ),
+        ),
+    downloadUrls: (reportId, versionIds, hashes) =>
+        several(
+            unwrapDrive(
+                admin()
+                    .reports({ id: reportId })
+                    .versions.urls.post({ versionIds, ...withHashes(hashes) }),
+            ),
+        ),
     removal: (reportId, nodeIds) =>
         unwrapDrive(admin().reports({ id: reportId }).removal.post({ nodeIds })),
     resolve: (reportId, resolution) =>

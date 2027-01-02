@@ -6,10 +6,8 @@ import {
     chunkRange,
     ciphertextSize,
     contentLength,
-    CONTENT_SUITE,
     thumbnailRange,
 } from './drive';
-import { SIGNED_CONTENT_SUITE } from './content-v4';
 
 /*
  * Where a stored file's bytes are when it is stored in several pieces, each
@@ -55,28 +53,46 @@ function decimal(text: unknown) {
 const unreadable = () => new CryptoError('HushOS answered with something this app can’t read.');
 const outside = () => new CryptoError("These bytes aren't in the file.");
 
-/* Throws unless the pieces are the whole file, in order, and no chunk is in two. */
-export function storedPieces(
-    file: { suite: number; plaintextSize: number; thumbnailBytes: number },
-    pieces: readonly StoredPiece[],
-): StoredPieces {
-    // Suite 4 lays a file out as suite 3 does.
-    const suite = file.suite === SIGNED_CONTENT_SUITE ? CONTENT_SUITE : file.suite;
-    const { plaintextSize, thumbnailBytes } = file;
-    const chunks = chunkCount(contentLength(suite, plaintextSize, thumbnailBytes));
-    const sealed = CHUNK_SIZE + CHUNK_TAG_BYTES;
+const SEALED_CHUNK = CHUNK_SIZE + CHUNK_TAG_BYTES;
+/* Each piece's first byte in the whole file, and the one after its last. Throws unless they run on, chunk by chunk. */
+function laidOut(pieces: readonly StoredPiece[]) {
     const found: { from: number; end: number }[] = [];
     let end = 0;
     for (const piece of pieces) {
         const from = decimal(piece.from);
         const bytes = decimal(piece.bytes);
-        // The thumbnail belongs to the last chunk: no piece begins behind that one.
-        if (from !== end || bytes === 0 || from % sealed !== 0 || from / sealed >= chunks)
-            throw unreadable();
+        if (from !== end || bytes === 0 || from % SEALED_CHUNK !== 0) throw unreadable();
         end = from + bytes;
         found.push({ from, end });
     }
-    if (end !== ciphertextSize(suite, plaintextSize, thumbnailBytes)) throw unreadable();
+    if (!found.length) throw unreadable();
+    return found;
+}
+
+/*
+ * Where these bytes of the whole file are, whatever its sizes are said to be: for a record that may not be the file's
+ * (stored-file.ts). Cut off where the piece ends, and null behind the last one. What a right record asks for is never
+ * in two.
+ */
+export function bytesAt(pieces: readonly StoredPiece[], start: number, end: number) {
+    const found = laidOut(pieces);
+    const piece = found.findIndex((each) => each.from <= start && start < each.end);
+    const at = found[piece];
+    return at && { piece, start: start - at.from, end: Math.min(end + 1, at.end) - 1 - at.from };
+}
+
+/* Throws unless the pieces are the whole file, in order, and no chunk is in two. */
+export function storedPieces(
+    file: { suite: number; plaintextSize: number; thumbnailBytes: number },
+    pieces: readonly StoredPiece[],
+): StoredPieces {
+    const { suite, plaintextSize, thumbnailBytes } = file;
+    const chunks = chunkCount(contentLength(suite, plaintextSize, thumbnailBytes));
+    const found = laidOut(pieces);
+    const last = found.at(-1)!;
+    // The thumbnail belongs to the last chunk: no piece begins behind that one.
+    if (last.from / SEALED_CHUNK >= chunks) throw unreadable();
+    if (last.end !== ciphertextSize(suite, plaintextSize, thumbnailBytes)) throw unreadable();
 
     const locate = (range: { start: number; end: number }) => {
         const piece = found.findIndex(({ from, end }) => from <= range.start && range.end < end);
@@ -98,4 +114,25 @@ export function storedPieces(
             return { index, ...chunk(index), skip, take };
         },
     };
+}
+
+/* Where a file is: at one address, or in suite 4 in pieces with one each (AddressView, packages/drive/src/api.ts). */
+export type FileAddress = { url: string } | { pieces: readonly (StoredPiece & { url: string })[] };
+/* The address and the bytes there of a chunk, by its number, or of the thumbnail's window. */
+export function placeOf(
+    file: { suite: number; plaintextSize: number; thumbnailBytes: number },
+    address: FileAddress,
+    part: number | 'thumbnail',
+) {
+    if ('url' in address) {
+        const { suite, plaintextSize, thumbnailBytes } = file;
+        const range =
+            part === 'thumbnail'
+                ? thumbnailRange(suite, plaintextSize, thumbnailBytes)
+                : chunkRange(suite, plaintextSize, thumbnailBytes, part);
+        return { url: address.url, range };
+    }
+    const stored = storedPieces(file, address.pieces);
+    const { piece, ...range } = part === 'thumbnail' ? stored.thumbnail() : stored.chunk(part);
+    return { url: address.pieces[piece]!.url, range };
 }

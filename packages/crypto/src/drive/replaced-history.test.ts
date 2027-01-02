@@ -22,6 +22,7 @@ import {
     rekeyRing,
     type UnnamedVersion,
 } from './ring';
+import { sealVersionRecord } from './stored-content';
 
 /*
  * A file with two past keys, both closed and confirmed, that a member's batch then gave its present one. Each case
@@ -613,4 +614,47 @@ test('a list of version 2 is compared by its own lines, and never signed again a
     const verdict = await judge(of, said);
     expect(encode(verdict.repair!.entries.get(of.first.id)!.list!)).toBe(encode(digest));
     expect(verdict.repair!.sign.size).toBe(0);
+});
+
+test('a file in suite 4 is on a list of version 2 by the stored bytes its row names, and waits where it names none', async () => {
+    const of = await file();
+    const { id, objectId, ...rest } = of.versions[0]!;
+    const sealed = await sealVersionRecord(
+        {
+            suite: 4,
+            contentKey: random(32),
+            plaintextSize: 5,
+            thumbnailBytes: 0,
+            thumbnailHash: null,
+        },
+        of.first.key,
+        { ...at, versionId: id, objectId },
+    );
+    const signed = {
+        ...rest,
+        id,
+        objectId,
+        contentSuite: 4,
+        contentKeyEnvelope: encode(sealed),
+        contentRoot: encode(random(32)),
+    };
+    const digest = random(32);
+    const listed = encode((await lineOn(signed, 2))!);
+    const list = { listed, signature: encode(random(76)), signer: MEMBER, digest };
+    of.past.entries[0] = await of.row(of.first, list, of.present, { waits: true });
+    of.past.kept.shift();
+    const judged = (row: UnnamedVersion) => {
+        of.past.versions = [{ ...row, keyId: of.first.id }];
+        return judge(of, {
+            checked: async (row: ServedPast['entries'][number]) =>
+                row.keyId === of.first.id ? digest : checked(row),
+        });
+    };
+    expect(await judged(signed)).toEqual({ repair: null, wait: null });
+    // Neither is ever put right by a list this app would sign without them.
+    expect(await judged({ ...signed, contentRoot: encode(random(32)) })).toEqual({
+        repair: null,
+        wait: 'list',
+    });
+    expect(await judged({ ...signed, contentRoot: null })).toEqual({ repair: null, wait: 'list' });
 });
