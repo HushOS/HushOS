@@ -441,6 +441,7 @@ extension Vault {
         var here = false
         var repaired = 0
         while true {
+            let owed = sharesPending.of(workspaceId).ends
             var carry = try await familyCarry(workspaceId, judgedBy: start)
             if carry.carry.unreadable() { return (carry, nil) }
             let newest = try sharesMarks.read(workspaceId)
@@ -457,7 +458,7 @@ extension Vault {
                 let ending = try areaLedger.familyCarry(workspaceId: workspaceId, document: "", documentVersion: carry.served?.version, rosters: carry.rosters, mark: newest)
                 return (WalkCarry(carry: ending, served: carry.served, json: "", rosters: carry.rosters, unvouched: true), nil)
             } catch where FamilyListRefusal.isRepairable(error) {
-                let read = FamilySharesRead(version: Int(carry.served?.version ?? 0), json: carry.json, number: carry.served?.version)
+                let read = FamilySharesRead(version: Int(carry.served?.version ?? 0), json: carry.json, number: carry.served?.version, owed: owed)
                 guard repaired < FamilySharesList.repairs else { return (nil, here) }
                 do {
                     guard let leftOff = try await repairList(workspaceId, read: read) else { return (nil, here) }

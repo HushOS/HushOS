@@ -104,6 +104,10 @@ internal fun DriveApi.undoAddLink(linkId: String, workspaceId: String, waitingUn
 
 internal fun DriveApi.waitingFiles(after: String?): WaitingPage = WaitingPage.from(get("/add-links/waiting" + if (after != null) q("after" to after) else ""))
 
+/* How many wait for each link, anybody's, in folders this account may delete for good; `trash` and `upTo`: only what emptying that drive's Trash takes. */
+internal fun DriveApi.waitingCounts(trash: String?, upTo: String?): List<WaitingCount> =
+    get("/add-links/waiting/counts" + if (trash != null) q("trash" to trash, "upTo" to upTo) else "").getJSONArray("links").objects().map(WaitingCount::from)
+
 internal fun DriveApi.takeIn(files: List<JSONObject>, workspaceId: String, beforeSend: () -> Unit): List<TakenInAnswer> =
     write(workspaceId, "/add-links/waiting/take-in", JSONObject().put("workspaceId", workspaceId).put("files", JSONArray(files)), onSend = beforeSend)
         .getJSONArray("results").objects().map { TakenInAnswer(it.getString("id"), it.getString("status"), it.optJSONObject("node")?.let(NodeView::from), it.nullableString("code")) }

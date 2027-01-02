@@ -593,7 +593,7 @@ impl VersionToRead {
     }
 
     /* Under the file's present key, or the past one it is served with. */
-    fn open(&self, present: &Secret) -> CoreResult<ContentKey> {
+    pub(crate) fn open(&self, present: &Secret) -> CoreResult<ContentKey> {
         let version = &self.version;
         version_envelope_len(version.content_suite)?;
         // A key change found that no key opened it: none is tried, whatever the file's is by now.

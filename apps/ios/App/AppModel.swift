@@ -560,6 +560,8 @@ final class AppModel {
 
     /* `locked`: what is on its way goes on, as the lock left it (`Vault.close`). */
     private func sessionClosed(locked: Bool = false) {
+        // First: no photo is read, sealed or sent for it from here on.
+        PhotoBackup.use(nil)
         // Before the vault goes: no download of the session, family or personal, writes again (TemporaryCopies.endAccount).
         TemporaryCopies.endAccount(locked: locked)
         Here.shared.ended()

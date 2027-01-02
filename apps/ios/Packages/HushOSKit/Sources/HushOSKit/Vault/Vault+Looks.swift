@@ -101,6 +101,15 @@ extension DriveAPI {
 /* What Delete forever came to: it is gone; or it opens again since it was listed, and is where it was, or in the Trash. */
 public enum DeletedForever: Sendable, Equatable { case gone, opens, inTrash }
 
+/*
+ * More files came in through links than was told, so it wasn't deleted, and is where it was again. `item`: it as it is now, for the
+ * next answer to be about; nil where that can't be told, or where it opens by now.
+ */
+public struct WaitsInside: Error {
+    public let item: UnreadableItem?
+    public let refusal: FilesWaiting
+}
+
 /* What a set-aside item's Try again came to. */
 public enum TriedAgain: Sendable, Equatable {
     /* It opens, and has new keys. */
@@ -222,7 +231,7 @@ extension Vault {
     private func lookKey(_ ws: String) async throws -> KeptWorkspaceKey? {
         if isFamilyWorkspace(ws) { return nil }
         let own = try await loadWorkspace()
-        guard own.workspaceId.lowercased() == ws, workspace != nil, let held = workspaceKeyData() else { throw CatchingUp() }
+        guard own.workspaceId.lowercased() == ws, workspace != nil, let held = workspaceKeyData() else { throw notCaughtUp() }
         return KeptWorkspaceKey(version: own.grant?.workspaceKeyVersion ?? own.root?.parentKeyEpoch ?? 1, key: held)
     }
 
@@ -309,9 +318,9 @@ extension Vault {
     /*
      * Deleted forever, from where it is said not to open: only what a look here found nothing opens, as it was listed. Another device
      * may have given it a key that opens since, so it is looked at again in the Trash, and goes only as that look found it.
-     * `allowed` as `purge(_:from:allowed:)`.
+     * `waiting` and `allowed` as `purge(_:from:waiting:allowed:)`; refused for what came in since, `WaitsInside` is thrown.
      */
-    public func deleteForever(_ item: UnreadableItem, allowed: @escaping @Sendable () async -> Bool) async throws -> DeletedForever {
+    public func deleteForever(_ item: UnreadableItem, waiting: [WaitingTold] = [], allowed: @escaping @Sendable () async -> Bool) async throws -> DeletedForever {
         func changed() -> DriveAPIError { .stale(Self.changedSinceOpened) }
         guard item.isAside, opensNowhere(item.id, at: item.changeSeq) else { throw changed() }
         // When this put it in the Trash; none where it was there already.
@@ -339,10 +348,15 @@ extension Vault {
             }
             guard now.shut else { break }
             let aside = ItemAt(id: item.id.nodeId, changeSeq: now.changeSeq)
-            let answer = try await deletingForGood(in: item.id.workspaceId, allowed) {
-                let answer = try await api.purgeFrozen(workspaceId: item.id.workspaceId, frozen: aside)
-                if case .purged = answer { remove(item.id) }
-                return answer
+            let answer: TrashBatch.Answer?
+            do {
+                answer = try await deletingForGood(in: item.id.workspaceId, allowed) {
+                    let answer = try await api.purgeFrozen(workspaceId: item.id.workspaceId, frozen: aside, waiting: waiting)
+                    if case .purged = answer { remove(item.id) }
+                    return answer
+                }
+            } catch let refusal as FilesWaiting {
+                throw try await waitsInside(item, refusal, putBack: now.row.trashedAt != nil && now.row.trashedAt == trashedAt)
             }
             switch answer {
             case .purged:
@@ -355,6 +369,23 @@ extension Vault {
             }
         }
         throw inTrash ? DriveAPIError.stale("It’s in the Trash.") : changed()
+    }
+
+    /*
+     * Refused for what waits inside. Put in the Trash for this alone, it is taken out again before they are asked again, and looked at
+     * where it is then, or the next answer would be about a row that has changed.
+     */
+    private func waitsInside(_ item: UnreadableItem, _ refusal: FilesWaiting, putBack: Bool) async throws -> WaitsInside {
+        func ends(_ error: any Error) -> Bool { endsSession(error) || ErrorWords.isCancellation(error) }
+        if putBack {
+            do { try await restore(item) } catch {
+                if ends(error) { throw error }
+                throw DriveAPIError.stale("It’s in the Trash.")
+            }
+        }
+        var again: LookedAtOne?
+        do { again = try await lookAtOne(item.id) } catch where !ends(error) {}
+        return WaitsInside(item: again.flatMap { $0.shut ? UnreadableItem($0.row, opensNowhere: true) : nil }, refusal: refusal)
     }
 
     /*

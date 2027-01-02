@@ -1,4 +1,5 @@
 import Foundation
+import HushOSCore
 
 /*
  * One Trash for My files and for the family folders (App/Drive/RecentsView.swift TrashView): what differs between
@@ -145,6 +146,8 @@ public enum TrashRuns {
         case failed(String)
         /* No network: every later request would fail the same way, so none is sent. */
         case offline(String)
+        /* More files wait in it, sent through links, than was told: nothing of it went, and whoever asked is asked again. */
+        case waiting(FilesWaiting)
         case stopped
     }
 
@@ -183,6 +186,8 @@ public enum TrashRuns {
             case .offline(let reason):
                 run.failed.append((row, reason))
                 offline = reason
+            // Said of no restore.
+            case .waiting(let refusal): run.failed.append((row, refusal.errorDescription ?? "Try again."))
             case .stopped:
                 run.stopped = true
                 return run
@@ -200,25 +205,40 @@ public enum TrashRuns {
     public struct Purged: Sendable {
         /* Every row given that is deleted now, those inside a deleted folder included. */
         public var gone: Set<String> = []
+        /* Those the server refused for what came in since the question, and with each what is inside it; and what it said of them. */
+        public var kept: Set<String> = []
+        var refusals: [FilesWaiting] = []
         public var reason: String?
         public var stopped = false
+
+        /* How many of `rows` didn't go for any other reason. */
+        public func failed(of rows: [TrashRow]) -> Int { rows.filter { !gone.contains($0.id) && !kept.contains($0.id) }.count }
+
+        /* What to ask again about those it refused; nil where it refused none. `told`: what the requests carried. */
+        public func again(told: [WaitingTold]) -> AskedAgain? {
+            refusals.isEmpty ? nil : AskedAgain(.together(refusals), told: told, gone: gone.count)
+        }
     }
 
-    /* Deletes rows forever one after another; `progress` hears each request's row before it goes, `landed` what went with it. */
+    /* Deletes rows forever one after another, a refused one among them too; `progress` hears each request's row before it goes, `landed` what went with it. */
     @MainActor public static func purge(
         _ rows: [TrashRow], send: (TrashRow) async -> Sent, starting: (TrashRow, _ done: Int, _ of: Int) -> Void = { _, _, _ in },
         landed: (Set<String>) -> Void = { _ in }
     ) async -> Purged {
         var run = Purged()
         let tops = tops(rows)
+        func with(_ row: TrashRow) -> Set<String> { Set(rows.filter { $0.id == row.id || $0.inside([row.id]) }.map(\.id)) }
         for (index, row) in tops.enumerated() {
             starting(row, index, tops.count)
             switch await send(row) {
             case .done:
-                let went = Set(rows.filter { $0.id == row.id || $0.inside([row.id]) }.map(\.id))
+                let went = with(row)
                 run.gone.formUnion(went)
                 landed(went)
             case .failed(let reason): run.reason = run.reason ?? reason
+            case .waiting(let refusal):
+                run.kept.formUnion(with(row))
+                run.refusals.append(refusal)
             case .offline(let reason):
                 run.reason = run.reason ?? reason
                 return run
@@ -235,6 +255,10 @@ public enum TrashRuns {
         public var empty = false
         /* Something went, or may have: a batch was sent and not answered. */
         public var touched = false
+        /* How many items went, as far as the batches answered. */
+        public var gone = 0
+        /* It stopped for files that came in through links since. */
+        public var refused: FilesWaiting?
         public var why: (any Error)?
     }
 
@@ -244,9 +268,12 @@ public enum TrashRuns {
         do {
             while let step = try await batch() {
                 if step.purged > 0 { run.touched = true }
+                run.gone += step.purged
                 run.empty = step.remaining == 0
                 if run.empty || step.purged == 0 { return run }
             }
+        } catch let refused as FilesWaiting {
+            run.refused = refused
         } catch {
             run.touched = run.touched || EarlierVersions.mayHaveLanded(error)
             run.why = error
@@ -290,6 +317,7 @@ public struct EmptyTrashPlan: Sendable {
 /*
  * What somebody was shown of My files' Trash before it is emptied: the words, and the server's mark every batch is held to
  * (never read here, only sent back), both of one reading of the figures. Made for the question, and the only thing the requests take. What came into the Trash or changed after the reading stays.
+ * `waiting`: what it said waits in there, sent through links, which every batch carries too.
  */
 public struct TrashShown: Sendable, Equatable {
     public static let asks = "Empty the Trash?"
@@ -299,12 +327,22 @@ public struct TrashShown: Sendable, Equatable {
     let upTo: String?
     /* There is nothing to ask about. */
     public let nothing: Bool
+    let waiting: [WaitingTold]
 
-    private init(_ says: String, upTo: String? = nil, nothing: Bool = false) { (self.says, self.upTo, self.nothing) = (says, upTo, nothing) }
+    private init(_ says: String, upTo: String? = nil, nothing: Bool = false, waiting: [WaitingTold] = []) {
+        (self.says, self.upTo, self.nothing, self.waiting) = (says, upTo, nothing, waiting)
+    }
+
+    /* The same, once it is known what waits in it. */
+    func telling(_ waiting: [WaitingTold]) -> TrashShown { TrashShown(says, upTo: upTo, nothing: nothing, waiting: waiting) }
+
+    /* Where the server refused to empty it and can't be asked what waits: what it refused, by the same mark. No count, since the figures may be of another moment. */
+    static func refused(_ shown: TrashShown, _ waiting: [WaitingTold]) -> TrashShown { TrashShown(everything, upTo: shown.upTo, waiting: waiting) }
+    private static let everything = "Everything in the Trash is deleted for good. This can’t be undone."
 
     /* `figures`: nil where they couldn't be read. Without them, or of a server that gives no mark, no number is said: nothing would hold the requests to it. */
     public static func of(_ figures: StorageBreakdown?) -> TrashShown {
-        let everything = TrashShown("Everything in the Trash is deleted for good. This can’t be undone.")
+        let everything = TrashShown(Self.everything)
         guard let figures else { return everything }
         if figures.trashItems == 0 || figures.trashUpTo == .nothing { return TrashShown(none, nothing: true) }
         guard case .said(let upTo) = figures.trashUpTo else { return everything }
@@ -314,15 +352,32 @@ public struct TrashShown: Sendable, Equatable {
     }
 }
 
-/* What Empty Trash asks about My files', read for this question. `waiting`: what waits there from links; nil where that isn't known, and then it can't be answered. */
+/* What Empty Trash asks about My files', read for this question. `loss`: what waits there from links; unless it is known it can't be answered. */
 public struct EmptyTrashAsk: Sendable {
-    public let shown: TrashShown
-    public let waiting: Int?
+    /* An emptying the server refused, with what it went by and why it is asked again. */
+    public struct Refused: Sendable {
+        let shown: TrashShown
+        public let again: AskedAgain
 
-    @MainActor public static func of(figures: () async -> StorageBreakdown?, waiting: () async -> Int?) async -> EmptyTrashAsk {
+        public init(_ shown: TrashShown, _ refusal: FilesWaiting, gone: Int) { (self.shown, again) = (shown, AskedAgain(refusal, told: shown.waiting, gone: gone)) }
+    }
+
+    public let shown: TrashShown
+    public let loss: WaitingLoss
+    public let after: Refused?
+
+    /* All the question says. */
+    public var words: String { [shown.says, loss.words(after: after?.again)].compactMap(\.self).joined(separator: " ") }
+
+    /* `waiting`: what waits by the mark of what is shown, so that neither counts a folder the other doesn't; nil where the server can't be asked. */
+    @MainActor public static func of(after refused: Refused? = nil, figures: () async -> StorageBreakdown?, waiting: (TrashShown) async -> WaitingLoss?) async -> EmptyTrashAsk {
         let shown = TrashShown.of(await figures())
-        // After the figures: what waits in a folder that came meanwhile counts too.
-        return EmptyTrashAsk(shown: shown, waiting: shown.nothing ? 0 : await waiting())
+        if shown.nothing { return EmptyTrashAsk(shown: shown, loss: .nothing, after: nil) }
+        if let loss = await waiting(shown) { return EmptyTrashAsk(shown: shown.telling(loss.told), loss: loss, after: refused) }
+        guard let refused else { return EmptyTrashAsk(shown: shown, loss: .nothing, after: nil) }
+        // Links switched off: the server no longer says what waits, but refuses what would take it. What it said then is all there is.
+        let waits = refused.again.refusal.waiting
+        return EmptyTrashAsk(shown: .refused(refused.shown, waits), loss: .of(waits), after: refused)
     }
 }
 
@@ -336,11 +391,14 @@ public enum TrashWords {
     public static let kept = "Items are deleted for good after 30 days."
     public static let empty = "Items stay here for 30 days."
 
-    /* Under the list, while rows in it offer nothing or folders are missing from it; nil when there is nothing to explain. */
-    public static func stays(_ plan: EmptyTrashPlan) -> String? {
+    /*
+     * Under the list, while rows in it offer nothing or folders are missing from it; nil when there is nothing to explain.
+     * `waits`: what waits from links may keep a folder there longer (false once the server is known to have none).
+     */
+    public static func stays(_ plan: EmptyTrashPlan, waits: Bool) -> String? {
         var parts: [String] = []
         if plan.stays > 0 {
-            parts.append("Items this device can’t change stay up to 30 days.")
+            parts.append("Items this device can’t change stay\(waits ? "" : " up to 30 days").")
             if plan.keysChanged { parts.append(openToCheck) }
         }
         if plan.others > 0 { parts.append("Only a family manager can delete what others added or changed.") }

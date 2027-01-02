@@ -736,13 +736,13 @@ function isStale(error: unknown) {
 }
 /*
  * A refusal about the file a move takes from its place, never about the keys of the folder it goes
- * to: `true`, it changed since it was listed, for good; `busy`, only another upload of it is in the
- * way, and the same move can be made once that has ended.
+ * to: `true`, it is over, since the file changed since it was listed or isn't this person's to move out;
+ * `busy`, only another upload of it is in the way, and the same move can be made once that has ended.
  */
 function moveRefused(error: unknown) {
-    return isStale(error)
-        ? ((error as DriveApiError).data as { move?: true | 'busy' } | undefined)?.move
-        : undefined;
+    if (!isStale(error)) return undefined;
+    const why = ((error as DriveApiError).data as { move?: true | string } | undefined)?.move;
+    return why === undefined || why === 'busy' ? why : true;
 }
 /* A new version that waited out a key change, while someone else's version became current. */
 /* A replacement brought back after a reload whose file left its folder, or whose chosen version isn't known. */
@@ -1881,8 +1881,8 @@ export function createTransferManager(options: TransferManagerOptions) {
         options.onEvent?.({ type: 'lost', item: u.item });
     }
     /*
-     * A move refused because its file changed since it was listed: no retry and no reload can send
-     * it, since what it names is no longer there. The person moves the file again from where it is.
+     * A move refused for good (moveRefused): its file changed since it was listed, so what it names is no
+     * longer there, or may not be moved out by this person. No retry and no reload can send it.
      */
     async function movedOn(u: Internal, error: unknown) {
         await endForGood(u, wordsOf(u, error, 'The upload failed.'));

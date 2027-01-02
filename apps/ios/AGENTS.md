@@ -867,6 +867,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - `IdentityMarks` keeps the key version and the identity version. Once version 2 is opened, a version 1 identity for the account is refused at any key version. This is stricter than the web's same-key-version rule; every identity made since the release is version 2.
 - Every Auth request a vault makes passes `as: session`, so it never goes out under another stored session.
 - A record that does not open is `MarksWords.unreadable`; a mark that can't be kept is `MarksWords.unsaved`. The step it guards fails: an identity or settings are never taken without their mark.
+    - A catch that turns any error into a refusal with words (these, the guards', `CatchingUp`) asks `refuseEndedSession` first (`keepingMarks`, `notCaughtUp`): once the session has ended, nothing is said.
 - Deleted on every wipe with the rest of the account (`AccountStore.accountFiles`).
     - So are the plaintext files earlier versions kept across sign-outs (`local/settings-marks.json`, `local/identity-marks.json`). The first read folds them in and removes them.
 - The app and its extensions share the marks, so every write is one open-raise-seal under `flock` on `local/marks.lock` (`FileLock`):
@@ -1029,6 +1030,7 @@ Design: `docs/editable-links-design.md`; what the phones do otherwise is in sect
 | ---------------------------------------------------------- | ---------------------------------------------------------------- |
 | `HushOSKit/Drive/AddLinks.swift`, `AddLinkWords.swift`     | The routes and their answers; every sentence about such a link   |
 | `HushOSKit/Vault/Vault+AddLinks.swift`                     | Making, changing, ending and undoing one; who may                |
+| `HushOSKit/Drive/LinksSeen.swift`                          | The highest version read of each family folder's list of links   |
 | `HushOSKit/Drive/TakingIn.swift`                           | The rounds. Tests: `TakingInTests`                               |
 | `HushOSKit/Vault/Vault+TakingIn.swift`                     | What waits, opened; the proof of its sizes; the files made of it |
 | `App/Sharing/AddLinks.swift`, `App/Sharing/Arrivals.swift` | The screens                                                      |
@@ -1037,7 +1039,7 @@ Design: `docs/editable-links-design.md`; what the phones do otherwise is in sect
 - `TakingIn` decides what goes in and what is set aside, over `TakingInParts`, so its tests need no drive. What the person chose or agreed to lives as long as the app runs unlocked.
 - Whether the drive may be changed, and whether each file is still meant for that folder, is asked again as the request leaves. Keep that check last. It is `SendPermit`, past the wait for a family guard (`Vault.finalGate`). "Add here" means the folder a group is shown for, and takes back another one chosen before.
 - A name its sender typed proves nothing. Show it only through `SentBy.words`, which says "by link", and where room is short through `SentLine`: the name is cut, those words never are.
-- Before a deletion that takes waiting files with it, the count is read as the question opens (`WaitingLoss`), and the button waits for it. What is deleted is what was counted (`DeletionAsk`).
+- Before a deletion that takes waiting files with it, the count is read as the question opens (`WaitingLoss`), and the button waits for it. What is deleted is what was counted (`DeletionAsk`). That list goes with the request (each of them, and one kept and sent again later), and a refusal for more files asks again with the new number: nothing sends again by itself, and links are turned off only by an answer to the second question.
 - A file leaves the app through `DriveStore.handOver` only, with a `Leaving`: its name, its version and how it came, as they are at that moment. A kept copy's `byLink` was written down as it was kept; nil means that isn't known, and then a name that can run is asked about. `LeavingTests` counts the ways out.
 - A second go after an answer that was lost sends the same request, unless another folder was chosen since. The drive is read to its head first, so what the lost one made is found.
 

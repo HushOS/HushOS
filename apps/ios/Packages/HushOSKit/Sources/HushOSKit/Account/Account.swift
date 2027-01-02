@@ -291,6 +291,7 @@ extension Auth {
         // A server error without the step's code (a 503 from something in the way): the change may have gone through.
         if whole, read == .lost, reply.status >= 500 { return StepError.lost(lost) }
         if reply.status == 401 { return AuthError.sessionEnded(session: reply.session.tag) }
+        if let waits = FilesWaiting(status: reply.status, body: reply.body) { return waits }
         if reply.status == 409 { return AuthError.conflict(reply.body["message"] as? String ?? "This changed on another device. Try again.") }
         return AuthError.message(reply.body["message"] as? String ?? "Something went wrong. Try again in a moment.")
     }
@@ -430,12 +431,18 @@ extension Auth {
         try await AccountWipe.ifHere(asked) { try AppLock.shared.write(memory) }
     }
 
-    /* Proves the password once more, then the server removes the account; what is on this phone is the caller's to wipe (`AppModel.deleted`). */
-    public static func deleteAccount(password: String, twoStep: StepAnswer? = nil) async throws {
+    /*
+     * Proves the password once more, then the server removes the account; what is on this phone is the caller's to wipe
+     * (`AppModel.deleted`). `waiting`: what they were told waits in the folders that go with it, sent through links; with more
+     * there the server refuses (`FilesWaiting`). `endLinks`: turn those links off first, only once they were asked again.
+     */
+    public static func deleteAccount(password: String, twoStep: StepAnswer? = nil, waiting: [WaitingTold] = [], endLinks: Bool = false) async throws {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
         var (body, leaving) = try await TypedPassword.proof(password, from: "/api/auth/delete/start", wrong: "That isn’t your password.")
         if let twoStep { body["twoStep"] = try twoStep.json() }
+        body["waiting"] = waiting.wire
+        if endLinks { body["endLinks"] = true }
         try done(try await call("/api/auth/delete/finish", method: "POST", body: body, as: leaving, whole: true, lost: StepWords.lostDeleted), lost: StepWords.lostDeleted)
         // Owed from here, so the wipe happens even if the app stops before it.
         AccountStore.shared.owe(OwedWipe(leaving))

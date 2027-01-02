@@ -26,9 +26,11 @@ import {
     type RecordForm,
     type SignedRecord,
 } from '../drive/signed-records';
+import { digest } from '../primitives/signatures';
 import { signBatch, type BatchProof } from '../primitives/signature-batch';
 import { servedKeyDigest } from '../trust/pins';
 import { judgeWith, recordVerdicts } from './group-verdicts';
+import { LATER_KIND } from '../protocol';
 import type { MemberLink } from '../account/identity-v3';
 import type { GroupWriter } from './session-groups';
 import { signIdentity } from '../primitives/identity-signatures';
@@ -149,6 +151,81 @@ describe('a list', () => {
         await expect(acceptRosters(inputOf(late, people))).rejects.toThrow(
             'not signed by the member it names',
         );
+    });
+
+    test('asks for an update when a kind of key signed it that came after this app', async () => {
+        const at = async () => inputOf(h, people);
+        /* A change of the family key with `bytes` at one place of its statement. */
+        const changeTo = (
+            input: Awaited<ReturnType<typeof at>>,
+            version: number,
+            place: number,
+            bytes: number,
+        ) => {
+            const parts: unknown[] = Array.from({ length: 14 }, () => 'AAAA');
+            parts.splice(0, 2, 'hushos/group/key-succession', version);
+            parts[place] = encode(new Uint8Array(bytes));
+            const statement = new TextEncoder().encode(JSON.stringify(parts));
+            input.successions = [{ ...input.rosters[0]!, statement }];
+        };
+        const later: Record<string, (input: Awaited<ReturnType<typeof at>>) => void> = {
+            'the member’s signature': ({ rosters }) => {
+                rosters[1] = { ...rosters[1]!, signerSignature: new Uint8Array(5000) };
+            },
+            'the family’s signature': ({ rosters }) => {
+                const { signature } = rosters[1]!;
+                rosters[1] = {
+                    ...rosters[1]!,
+                    signature: { ...signature, mlDsa: new Uint8Array(5000) },
+                };
+            },
+            'a member’s key': ({ mlDsaKeys }) => {
+                for (const digest of Object.keys(mlDsaKeys))
+                    mlDsaKeys[digest] = encode(new Uint8Array(3000));
+            },
+            'the family’s next key': (input) => changeTo(input, 2, 10, 3000),
+            'a statement of a version to come': (input) => changeTo(input, 3, 10, 1952),
+        };
+        for (const [what, change] of Object.entries(later)) {
+            const input = await at();
+            input.rosters = [...input.rosters];
+            input.mlDsaKeys = { ...input.mlDsaKeys };
+            change(input);
+            await expect(acceptRosters(input), what).rejects.toMatchObject({
+                message: LATER_KIND,
+                refusedChain: true,
+            });
+        }
+        // One nothing is checked by changes no other refusal.
+        const unused = await at();
+        unused.mlDsaKeys = { ...unused.mlDsaKeys, unused: encode(new Uint8Array(3000)) };
+        unused.rosters = unused.rosters.map((roster, index) =>
+            index === 1 ? { ...roster, signerSignature: new Uint8Array(10) } : roster,
+        );
+        await expect(acceptRosters(unused)).rejects.toThrow('not signed by the member it names');
+        // The family's first keys, of a later kind: the ones that were checked, or others.
+        const first = await at();
+        const key = new Uint8Array(3000);
+        const pin = await pinAfter([], await upTo(1), CHECKED);
+        first.firstKeys = { ...first.firstKeys, mlDsaPublicKey: encode(key) };
+        first.pins = [{ ...pin, firstMlDsaPublicKeyDigest: await digest(key) }];
+        await expect(acceptRosters(first)).rejects.toThrow(LATER_KIND);
+        first.pins = [pin];
+        await expect(acceptRosters(first)).rejects.toThrow(
+            'not the group keys this person checked',
+        );
+        // As long a value elsewhere in it is no key.
+        const input = await at();
+        changeTo(input, 2, 12, 3000);
+        await expect(acceptRosters(input)).rejects.not.toThrow(LATER_KIND);
+        // One of a length it knows that doesn't hold, or a shorter one, is a list it refuses: no update helps.
+        for (const length of [4691, 4690, 3373, 10]) {
+            const input = await at();
+            input.rosters = input.rosters.map((roster, index) =>
+                index === 1 ? { ...roster, signerSignature: new Uint8Array(length) } : roster,
+            );
+            await expect(acceptRosters(input)).rejects.toThrow('not signed by the member it names');
+        }
     });
 
     test('keeps the mark a device had, through the lists of an upgraded manager', async () => {

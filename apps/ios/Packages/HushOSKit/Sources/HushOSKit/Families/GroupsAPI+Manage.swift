@@ -345,14 +345,15 @@ extension FamilyRecords {
         return outboxFolder.appendingPathComponent("\(userId.lowercased())_\(groupId)_\(outboxId.lowercased()).call")
     }
 
-    /* `body` under the records' lock while the session stands; throws `unsaved` when either can't be had. */
+    /* `body` under the records' lock while the session stands; throws `unsaved` when the lock can't be had, and the session's end as that. */
     private func underLock(_ body: () throws -> Void) throws {
         var outcome: Result<Void, Error> = .failure(GuardError.unsaved)
         let ran: Bool? = try {
             guard let session else { return FileLock.withLock(lockPathForOutbox, activity: activity) { outcome = Result { try body() } } }
             return try session.whileOpen { FileLock.withLock(lockPathForOutbox, activity: activity) { outcome = Result { try body() } } }
         }()
-        guard ran == true else { throw GuardError.unsaved }
+        guard let ran else { throw SessionOver() }
+        guard ran else { throw GuardError.unsaved }
         try outcome.get()
     }
 

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { openOwnIdentity, type OpenedIdentity, type OwnIdentitySteps } from './own-identity';
 import { IDENTITY_ROLLED_BACK } from './rollback-marks';
 
@@ -10,20 +10,27 @@ import { IDENTITY_ROLLED_BACK } from './rollback-marks';
  */
 
 type Envelope = Parameters<OwnIdentitySteps['open']>[0];
-const v1 = { version: 1, keyVersion: 3 } as Envelope;
-const v2 = { version: 2, keyVersion: 3, label: 'mine' } as unknown as Envelope;
-const theirs = { version: 2, keyVersion: 3, label: 'other device' } as unknown as Envelope;
+const envelope = (version: number, keyVersion: number, whose: string) =>
+    ({
+        version,
+        keyVersion,
+        encryptionPublicKey: 'x',
+        signingPublicKey: 'ed',
+        kem: { publicKey: 'kem' },
+        mlDsa: version > 1 ? { publicKey: `ml-dsa of ${whose}` } : undefined,
+    }) as unknown as Envelope;
+const v1 = envelope(1, 3, 'mine');
+const v2 = envelope(2, 3, 'mine');
+const theirs = envelope(2, 3, 'other device');
+const v3 = envelope(3, 4, 'larger');
 
-const v3 = { version: 3, keyVersion: 4, label: 'larger' } as unknown as Envelope;
-
-const openedFrom = (envelope: Envelope): OpenedIdentity => ({
-    keyVersion: envelope.keyVersion,
-    identityVersion: envelope.version,
-    encryptionPublicKey: 'x',
-    signingPublicKey: 'ed',
-    mlDsaPublicKey:
-        envelope.version > 1 ? `ml-dsa of ${(envelope as { label?: string }).label}` : null,
-    kemPublicKey: 'kem',
+const openedFrom = (from: Envelope): OpenedIdentity => ({
+    keyVersion: from.keyVersion,
+    identityVersion: from.version,
+    encryptionPublicKey: from.encryptionPublicKey,
+    signingPublicKey: from.signingPublicKey,
+    mlDsaPublicKey: from.mlDsa?.publicKey ?? null,
+    kemPublicKey: from.kem?.publicKey ?? null,
 });
 
 /* `served` first, then `after` on every later read: what the server holds once another device won. */
@@ -53,6 +60,14 @@ function steps(
             calls.push('store');
             return identity;
         },
+        larger: {
+            wanted: async () => false,
+            make: async () => {
+                calls.push('make larger');
+                return { identity: v3, signature: 'link' } as never;
+            },
+            store: async () => void calls.push('store larger'),
+        },
         seen: async () => marks,
         remember: async (keyVersion, identityVersion) => {
             marks = {
@@ -77,7 +92,7 @@ describe('opening this account’s identity', () => {
         expect(other.calls).toEqual(['fetch', 'open v3']);
         expect(own).toMatchObject({ identityVersion: 3, keyVersion: 4, envelope: v3 });
         expect(other.marks()).toEqual({ keyVersion: 4, identityVersion: 3 });
-        s = steps({ version: 2, keyVersion: 5, label: 'later' } as unknown as Envelope);
+        s = steps(envelope(2, 5, 'later'));
         s.setMarks(other.marks());
         await expect(openOwnIdentity(s.value)).rejects.toThrow(IDENTITY_ROLLED_BACK);
         expect(s.calls).toEqual(['fetch']);
@@ -183,6 +198,114 @@ describe('opening this account’s identity', () => {
         const stubborn = steps(v1, { store: async () => v1 });
         await expect(openOwnIdentity(stubborn.value)).rejects.toThrow(/could not be upgraded/);
         expect(stubborn.marks().identityVersion).toBe(0);
+    });
+});
+
+describe('the upgrade to version 3', () => {
+    const upgrading = (
+        over: Partial<OwnIdentitySteps['larger']>,
+        after: { identity: Envelope; history: Envelope[] },
+        served = v2,
+    ) => {
+        const made = steps(served, {}, after);
+        made.value.larger = { ...made.value.larger, wanted: async () => true, ...over };
+        return made;
+    };
+    const refused = (status: number) => ({
+        store: () => Promise.reject(Object.assign(new Error('refused'), { status })),
+    });
+    const larger = { identity: v3, history: [v2] };
+
+    test('opens the keys stored, with the ones before in the history', async () => {
+        const account = upgrading({}, larger);
+        const histories: Envelope[][] = [];
+        account.value.open = async (identity, history) => {
+            histories.push(history);
+            account.calls.push(`open v${identity.version}`);
+            return openedFrom(identity);
+        };
+        const own = await openOwnIdentity(account.value);
+        expect(own).toMatchObject({ identityVersion: 3, keyVersion: 4, envelope: v3 });
+        expect(account.calls.slice(-4)).toEqual([
+            'make larger',
+            'store larger',
+            'fetch',
+            'open v3',
+        ]);
+        expect(histories).toEqual([[], [v2]]);
+        expect(account.marks()).toEqual({ keyVersion: 4, identityVersion: 3 });
+    });
+
+    // Lost on its way back (0), or refused (409): what the server serves decides, never the answer.
+    test.each([0, 409])('opens them too where the answer was %s', async (status) => {
+        const own = await openOwnIdentity(upgrading(refused(status), larger).value);
+        expect(own).toMatchObject({ identityVersion: 3, envelope: v3 });
+    });
+
+    test('opens the keys another device replaced these with meanwhile', async () => {
+        const replaced = envelope(2, 4, 'replaced');
+        const account = upgrading(refused(409), { identity: replaced, history: [v2] });
+        expect(await openOwnIdentity(account.value)).toMatchObject({
+            identityVersion: 2,
+            keyVersion: 4,
+            envelope: replaced,
+        });
+    });
+
+    test.each([
+        ['the server doesn’t take it', { wanted: async () => false }],
+        ['the server can’t be asked', { wanted: () => Promise.reject(new Error('offline')) }],
+        ['the keys can’t be made', { make: () => Promise.reject(new Error('no memory')) }],
+        ['it is refused', refused(400)],
+    ])('leaves the account on the keys it has where %s', async (_, over) => {
+        const account = upgrading(over, { identity: v2, history: [] });
+        const own = await openOwnIdentity(account.value);
+        expect(own).toMatchObject({ identityVersion: 2, keyVersion: 3, envelope: v2 });
+        expect(account.marks()).toEqual({ keyVersion: 3, identityVersion: 2 });
+        expect(account.calls.filter((call) => call.startsWith('open'))).toEqual(['open v2']);
+    });
+
+    test('leaves it on them where what was stored can’t be read', async () => {
+        const account = upgrading({}, larger);
+        let reads = 0;
+        account.value.fetch = async () => {
+            if (reads++) throw new Error('offline');
+            return { identity: v2, history: [] };
+        };
+        expect((await openOwnIdentity(account.value)).envelope).toBe(v2);
+    });
+
+    test('never goes on with the keys it has where newer ones were opened while it asked', async () => {
+        const account = upgrading({}, larger);
+        account.value.larger.wanted = async () => {
+            await vi.waitFor(() => expect(account.calls).toContain('open v2'));
+            await account.value.remember(v3.keyVersion, v3.version);
+            return false;
+        };
+        expect((await openOwnIdentity(account.value)).envelope).toBe(v3);
+        expect(account.calls).not.toContain('make larger');
+    });
+
+    /* Another tab of this browser opened newer ones while this one waited. */
+    test.each([
+        ['served again', async () => ({ identity: v2, history: [] })],
+        ['or nothing is', () => Promise.reject(new Error('offline'))],
+    ])('never goes on with keys that are older by now, %s', async (_, again) => {
+        const account = upgrading({}, larger);
+        account.value.larger.make = async () => {
+            account.setMarks({ keyVersion: 4, identityVersion: 3 });
+            account.value.fetch = again;
+            throw new Error('no memory');
+        };
+        await expect(openOwnIdentity(account.value)).rejects.toThrow();
+    });
+
+    test('never opens older keys served after it', async () => {
+        const older = envelope(2, 2, 'older');
+        const account = upgrading({}, { identity: older, history: [] });
+        account.setMarks({ keyVersion: 3, identityVersion: 2 });
+        await expect(openOwnIdentity(account.value)).rejects.toThrow(IDENTITY_ROLLED_BACK);
+        expect(account.calls.filter((call) => call.startsWith('open'))).toEqual(['open v2']);
     });
 });
 

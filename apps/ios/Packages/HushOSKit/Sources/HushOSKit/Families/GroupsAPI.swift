@@ -25,6 +25,8 @@ public struct GroupsAPIError: Error, LocalizedError, Equatable, Sendable {
     public var invitee = false
     /* Route 20's `ends-lapsed`: the plans this person pays for that leaving ends (`data.plans`), each with an id and a name. */
     public var plans: [FamilyLapsedPlan] = []
+    /* More files wait in what a leave would end, sent through links, than was told. */
+    public var waiting: FilesWaiting? = nil
 
     public var isNotMember: Bool { status == 404 && code == "not-member" }
 
@@ -38,7 +40,7 @@ public struct GroupsAPIError: Error, LocalizedError, Equatable, Sendable {
         }
         return GroupsAPIError(status: status, code: DriveAPIError.ownCode(body), message: body?["message"] as? String ?? "Please try again.",
                               family: family, reason: detail?["reason"] as? String, invitee: detail?["invitee"] as? Bool == true,
-                              plans: FamilyLapsedPlan.list(in: detail?["plans"]))
+                              plans: FamilyLapsedPlan.list(in: detail?["plans"]), waiting: FilesWaiting(status: status, body: body))
     }
 
     /* What the families screens say, as the web's errorCopy words it for a read. */
@@ -424,14 +426,18 @@ public final class GroupsAPI: Sendable {
     /* 15: the invitation bound to this account, which must hold the invited address. Lets nobody in: the words and the join code come next. */
     /*
      * 20: this account leaves the family. `endsLapsed`: the plans an `ends-lapsed` refusal named, confirmed
-     * by id (always sent, possibly empty). True when leaving ended the family (the last one in it).
+     * by id (always sent, possibly empty). `waiting`: what they were told waits in its folders, sent through links, where the
+     * family ends with them; with more there the server refuses. `endLinks`: turn those links off first, so that nothing more
+     * comes in; only once they were asked again. True when leaving ended the family (the last one in it).
      */
-    public func leave(_ groupId: String, endsLapsed: [String]) async throws -> Bool {
+    func leave(_ groupId: String, endsLapsed: [String], waiting: [WaitingTold], endLinks: Bool) async throws -> Bool {
         struct Reply: Decodable {
             let state: String
             var dissolved: Bool? = nil
         }
-        return try await post("/groups/\(try id(groupId))/leave", body: ["endsLapsed": endsLapsed], as: Reply.self).dissolved == true
+        var body: [String: Any] = ["endsLapsed": endsLapsed, "waiting": waiting.wire]
+        if endLinks { body["endLinks"] = true }
+        return try await post("/groups/\(try id(groupId))/leave", body: body, as: Reply.self).dissolved == true
     }
 
     public func acceptInvitation(_ token: String) async throws -> String {

@@ -31,6 +31,8 @@ export type OwnIdentity = {
     envelope: IdentityEnvelope;
 };
 
+type UpgradeToV3 = Parameters<AuthApi['upgradeIdentityToV3']>[0];
+
 export type OwnIdentitySteps = {
     /*
      * The served identity and its history (GET /api/auth/identity and
@@ -48,6 +50,15 @@ export type OwnIdentitySteps = {
     upgrade(identity: Exclude<IdentityEnvelope, { version: 3 }>): Promise<IdentityEnvelope>;
     /* POST /api/auth/identity/upgrade, answering the identity stored. */
     store(identity: IdentityEnvelope): Promise<IdentityEnvelope>;
+    /*
+     * The upgrade to version 3 (docs/identity-v3-design.md 2): whether to try it at this opening, the
+     * worker's making of the keys, and POST /api/auth/identity/upgrade/v3.
+     */
+    larger: {
+        wanted(): Promise<boolean>;
+        make(identity: Exclude<IdentityEnvelope, { version: 3 }>): Promise<UpgradeToV3>;
+        store(made: UpgradeToV3): Promise<unknown>;
+    };
     /* This device's marks for the account, and raising them. */
     seen(): Promise<{ keyVersion: number; identityVersion: number }>;
     remember(keyVersion: number, identityVersion: number): Promise<void>;
@@ -79,12 +90,23 @@ const servedForm = (identity: IdentityEnvelope) => ({
     identityVersion: identity.version,
 });
 
+/* Whether `served` is the very identity opened: the same keys, at the same version. */
+export const isOpened = (served: IdentityEnvelope, own: OpenedIdentity) =>
+    served.version === own.identityVersion &&
+    served.keyVersion === own.keyVersion &&
+    served.encryptionPublicKey === own.encryptionPublicKey &&
+    served.signingPublicKey === own.signingPublicKey &&
+    (served.mlDsa?.publicKey ?? null) === own.mlDsaPublicKey &&
+    (served.kem?.publicKey ?? null) === own.kemPublicKey;
+
 export async function openOwnIdentity(
     steps: OwnIdentitySteps,
     refresh = false,
 ): Promise<OwnIdentity> {
     let { identity, history } = await steps.fetch();
     await refuseRollback(servedForm(identity), steps);
+    // Asked while it opens, which it would otherwise hold up. No answer is no.
+    const larger = identity.version === 3 ? false : steps.larger.wanted().catch(() => false);
     let opened = await steps.open(identity, history, refresh);
     await refuseRollback(opened, steps);
     if (opened.identityVersion === 1 && identity.version !== 3) {
@@ -100,6 +122,15 @@ export async function openOwnIdentity(
         // The identity adopted after a race, or answered by the server, is checked as any other.
         await refuseRollback(opened, steps);
     }
+    const stored =
+        identity.version !== 3 &&
+        opened.identityVersion === 2 &&
+        (await newerStored(identity, opened, await larger, steps));
+    if (stored) {
+        ({ identity, history } = stored);
+        opened = await steps.open(identity, history, true);
+        await refuseRollback(opened, steps);
+    }
     const { identityVersion } = opened;
     if (identityVersion === 1 || !opened.mlDsaPublicKey || !opened.kemPublicKey)
         throw new Error('Your keys could not be upgraded. Try again.');
@@ -113,4 +144,33 @@ export async function openOwnIdentity(
         kemPublicKey: opened.kemPublicKey,
         envelope: identity,
     };
+}
+
+/*
+ * The upgrade to version 3 made and sent where it is wanted, and what the server then serves, if it
+ * is another identity than the one open: the new keys, which a lost answer or another device may have
+ * stored as well, or keys that replaced these meanwhile. Null leaves the account on the keys it has,
+ * which do all it needs, until its next unlock.
+ */
+async function newerStored(
+    current: Exclude<IdentityEnvelope, { version: 3 }>,
+    opened: OpenedIdentity,
+    wanted: boolean,
+    steps: OwnIdentitySteps,
+) {
+    // Another tab may open newer keys at any time here: then these are no longer the account's.
+    const outdated = async () => identityRolledBack(servedForm(current), await steps.seen());
+    if (wanted) {
+        const made = await steps.larger.make(current).catch(() => null);
+        if (made) await steps.larger.store(made).catch(() => {});
+    } else if (!(await outdated())) return null;
+    let now;
+    try {
+        now = await steps.fetch();
+    } catch (error) {
+        if (await outdated()) throw error;
+        return null;
+    }
+    await refuseRollback(servedForm(now.identity), steps);
+    return isOpened(now.identity, opened) ? null : now;
 }

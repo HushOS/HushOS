@@ -40,6 +40,8 @@ class HushOSApplication : Application() {
             runCatching { com.hushos.app.data.TransferQueue.startupSweep(this) }
             // Updated since: what waited for the update goes on.
             runCatching { com.hushos.app.data.TransferQueue.goOn(this) }
+            // Photo backup that was chosen, and the app stopped before Android was asked to run it.
+            runCatching { com.hushos.app.data.photos.PhotoBackup.follow(this) }
             // Relay handles a sign-out or a replaced token left to delete, until the relay confirms.
             runCatching { com.hushos.app.data.platform.PushNotifications.registrar(this).drain() }
         }, "HushOSSweep").start()

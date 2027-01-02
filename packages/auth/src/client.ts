@@ -1,4 +1,4 @@
-import type { SecurityAction } from '@hushos/crypto';
+import type { CryptoResults, SecurityAction } from '@hushos/crypto';
 /* Shown on the contacts page; re-exported so the app needs no direct crypto dependency. */
 export {
     fingerprint,
@@ -84,6 +84,8 @@ export type AuthClientOptions = {
     identities?: DeviceIdentityStore;
     describeDevice?: () => { kind: DeviceKind; name: string };
     onRemoved?: () => Promise<void> | void;
+    /* Whether the server takes version 3 keys now (docs/identity-v3-design.md 8): a new account begins with them. */
+    largerKeys?: () => Promise<boolean>;
     /* How this device talks to passkeys and security keys; without it, it names none. */
     passkeys?: PasskeyDriver;
 };
@@ -382,7 +384,7 @@ export function createAuthClient(
     createTransport: () => CryptoTransport,
     deviceKeys: DeviceKeyStore,
     api: AuthApi,
-    { identities, describeDevice, onRemoved, passkeys }: AuthClientOptions = {},
+    { identities, describeDevice, onRemoved, passkeys, largerKeys }: AuthClientOptions = {},
 ) {
     /*
      * What this device can answer a step with beyond a code and the phrase, as it tells the
@@ -1070,6 +1072,27 @@ export function createAuthClient(
         }
     }
     let initializing: Promise<boolean> | undefined;
+    /*
+     * A new account's keys made and sent by `make`: version 3 where the server says it takes them (no
+     * answer is no). One that then refuses them, because it was switched off or another server
+     * answered, gets version 2 keys, which every server takes: asked again, the two could go on
+     * disagreeing. The account upgrades once it is open. Only after that refusal: any other is
+     * the caller's, and where the answer got lost, the account may be there.
+     */
+    async function withNewKeys(make: (identityV3: boolean) => Promise<unknown>) {
+        const asked = epoch;
+        const larger = (await largerKeys?.().catch(() => false)) ?? false;
+        if (asked !== epoch) throw lockedSince();
+        try {
+            await make(larger);
+        } catch (error) {
+            const { code } = (error ?? {}) as { code?: unknown };
+            if (!larger || code !== 'identity-version') throw error;
+            if (asked !== epoch) throw lockedSince();
+            await make(false);
+        }
+    }
+
     function initializeAccount(user: SessionUser): Promise<boolean> {
         if (store.getState().unlockedUserId !== user.id) return Promise.resolve(false);
         if (initializing) return initializing;
@@ -1082,17 +1105,23 @@ export function createAuthClient(
             )
                 return false;
             if (epoch !== setupEpoch) throw new Error('Your account was locked.');
-            const bundles = await rpc('initialize', {
-                userId: user.id,
-                recovery: missing.recovery,
-                identity: missing.identity,
-                workspace:
-                    missing.workspace || missing.workspaceKey
-                        ? { id: missing.workspaceId ?? crypto.randomUUID() }
-                        : undefined,
-            });
-            if (epoch !== setupEpoch) throw new Error('Your account was locked.');
-            await api.initialize(bundles);
+            const workspace =
+                missing.workspace || missing.workspaceKey
+                    ? { id: missing.workspaceId ?? crypto.randomUUID() }
+                    : undefined;
+            const finish = async (identityV3: boolean) => {
+                if (epoch !== setupEpoch) throw new Error('Your account was locked.');
+                const bundles = await rpc('initialize', {
+                    userId: user.id,
+                    recovery: missing.recovery,
+                    identity: missing.identity,
+                    identityV3,
+                    workspace,
+                });
+                if (epoch !== setupEpoch) throw new Error('Your account was locked.');
+                await api.initialize(bundles);
+            };
+            await (missing.identity ? withNewKeys(finish) : finish(false));
             return missing.recovery;
         })().finally(() => {
             initializing = undefined;
@@ -1437,6 +1466,8 @@ export function createAuthClient(
         backfillSuccessionConsent: (input: Parameters<AuthApi['backfillSuccessionConsent']>[0]) =>
             api.backfillSuccessionConsent(input),
         upgradeIdentity: (identity: AnyIdentityEnvelope) => api.upgradeIdentity({ identity }),
+        upgradeIdentityToV3: (input: CryptoResults['identityUpgradeV3']) =>
+            api.upgradeIdentityToV3(input),
         lookupContact: (email: string) => api.lookupContact(email),
         settings: () => api.settings(),
         saveSettings: (input: Parameters<AuthApi['saveSettings']>[0]) => api.saveSettings(input),
@@ -1991,10 +2022,12 @@ export function createAuthClient(
         securityEvents: () => api.securityEvents(),
         register: ({ id: enrollmentId, email }: Enrollment, name: string, password: string) =>
             exclusive(async () => {
-                const start = await own('registerStart', { password });
-                const challenge = await api.registerStart({ enrollmentId, ...start });
-                const finish = await own('registerFinish', challenge);
-                await api.registerFinish({ enrollmentId, name, ...finish });
+                await withNewKeys(async (identityV3) => {
+                    const start = await own('registerStart', { password });
+                    const challenge = await api.registerStart({ enrollmentId, ...start });
+                    const finish = await own('registerFinish', { ...challenge, identityV3 });
+                    await api.registerFinish({ enrollmentId, name, ...finish });
+                });
                 try {
                     // A new account has no device here to prove: no need to read the store.
                     const user = await login(email, password, { asNewDevice: true });
