@@ -1788,7 +1788,10 @@ class ServedRows : AbstractMutableList<JSONObject>() {
     }
 }
 
-/* The folders the app's FileProvider serves, which it reads from a resource these tests run without. */
+/*
+ * The folders the app's FileProvider serves, under the names they have in its own shared_paths.xml, a resource these tests run
+ * without: a copy that is closed is looked for by the address it was given (DecryptedCopies.use).
+ */
 fun servesFiles() {
     val app = org.robolectric.RuntimeEnvironment.getApplication()
     val provider = androidx.core.content.FileProvider::class.java
@@ -1796,8 +1799,11 @@ fun servesFiles() {
     val strategy = provider.declaredClasses.single { it.simpleName == "SimplePathStrategy" }
     val served = strategy.getDeclaredConstructor(String::class.java).apply { isAccessible = true }.newInstance(authority)
     val addRoot = strategy.getDeclaredMethod("addRoot", String::class.java, java.io.File::class.java).apply { isAccessible = true }
-    addRoot.invoke(served, "files", app.filesDir)
-    addRoot.invoke(served, "cache", app.cacheDir)
+    val paths = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(java.io.File("src/main/res/xml/shared_paths.xml")).documentElement.childNodes
+    for (path in (0 until paths.length).mapNotNull { paths.item(it) as? org.w3c.dom.Element }) {
+        val root = when (path.tagName) { "cache-path" -> app.cacheDir; "files-path" -> app.filesDir; else -> error(path.tagName) }
+        addRoot.invoke(served, path.getAttribute("name"), java.io.File(root, path.getAttribute("path")))
+    }
     @Suppress("UNCHECKED_CAST")
     (provider.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<String, Any>)[authority] = served
 }

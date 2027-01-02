@@ -3,7 +3,7 @@ import type { ReplacedPage } from './api';
 
 /*
  * One record as its keys are asked for (RecordWriters in api.ts): an item's own, or a version of a file, with everybody
- * it names. `longer`: signed in version 2, or after it.
+ * it names. `longer`: signed in version 2, or after it, or about to be kept in it (namedToKeep).
  */
 export type NamedRecord = {
     kind: 'node' | 'version';
@@ -82,6 +82,15 @@ export function namedInNodes(nodes: readonly DriveSignedNode[]): NamedRecord[] {
         ];
     });
 }
+/*
+ * The same for a key change signed in version 2. It says under which of their keys everybody signed, which a record in
+ * version 1 doesn't by itself: of whoever wrote one, they are asked for as well.
+ */
+export const namedToKeep = (nodes: readonly DriveSignedNode[]): NamedRecord[] =>
+    namedInNodes(nodes).map((record) => ({
+        ...record,
+        people: record.people.map(({ id }) => ({ id, longer: true })),
+    }));
 
 /* Every signature of an item's records, of the lists of its past keys and of what a member's batch replaced of it. */
 export const signaturesInReplaced = (page: ReplacedPage) =>

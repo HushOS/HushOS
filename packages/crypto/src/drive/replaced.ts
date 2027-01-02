@@ -70,6 +70,10 @@ export type ReplacedItem = KeptItem & {
         unopened?: boolean;
         /* Not the file's present one. */
         earlier?: true;
+        /* Who signed it, for its line on the list that closes its key. */
+        signer?: string | null;
+        signature?: string | null;
+        rekey?: { signature: string } | null;
     }[];
     replaced: {
         keys: readonly {
@@ -96,6 +100,7 @@ export type ReplacedInput = Omit<KeptInput, 'page' | 'known'> & {
         ...entry: Parameters<PastInput['checked']>
     ) => ReturnType<PastInput['checked']>;
     here?: PastInput['here'];
+    signs?: PastInput['signs'];
 };
 /*
  * A kept part that opened, whose batch replaced it, and what of the present one: whether a key of the
@@ -422,6 +427,15 @@ export async function judgeReplaced(input: ReplacedInput): Promise<ReplacedOpene
                     checked: async (entry) =>
                         input.checked ? input.checked(node.id, entry) : 'unchecked',
                     here: (userId) => input.here?.(userId) ?? false,
+                    signs: input.signs,
+                    records: item.versions
+                        .filter(({ earlier }) => earlier)
+                        .map(({ signer = null, signature = null, ...version }) => ({
+                            ...version,
+                            plaintextSize: null,
+                            signer,
+                            signature,
+                        })),
                 },
                 ring,
             );

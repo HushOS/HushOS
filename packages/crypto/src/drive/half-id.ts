@@ -55,3 +55,19 @@ function lengthOf(value: string) {
         return null;
     }
 }
+
+/* One item of a key change, as far as what it is signed with goes: as the worker gives it, and as it is sent. */
+type ChangedItem = {
+    metadataSignature: string | null;
+    metadataRekey?: { signature: string } | null;
+    versions: readonly { signature: string | null; rekey?: { signature: string } | null }[];
+    ring?: { closes: readonly { signature: string }[] } | null;
+};
+/* Every signature in it that has a lattice half. */
+export const halvesIn = ({ metadataSignature, metadataRekey, versions, ring }: ChangedItem) =>
+    [
+        metadataSignature,
+        metadataRekey?.signature,
+        ...versions.flatMap(({ signature, rekey }) => [signature, rekey?.signature]),
+        ...(ring?.closes ?? []).map(({ signature }) => signature),
+    ].filter((signature) => signature != null && halfId(signature) !== null) as string[];

@@ -498,11 +498,14 @@ const serverApi: DriveApi = {
                     query: { workspaceId, ...(after ? { after } : {}), ...KNOWS },
                 }),
         ),
-    rotateNodes: (workspaceId, nodeId, nodes) =>
+    rotateNodes: (workspaceId, nodeId, nodes, halves) =>
         unwrapDrive(
             api()
                 .nodes({ id: nodeId })
-                .rotation.nodes.post({ workspaceId, nodes }, { query: KNOWS }),
+                .rotation.nodes.post(
+                    { workspaceId, nodes, ...withHalves(halves) },
+                    { query: KNOWS },
+                ),
         ),
     rotationItems: (workspaceId, nodeId, items) =>
         unwrapDrive(
