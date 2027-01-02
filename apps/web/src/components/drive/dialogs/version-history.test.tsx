@@ -14,10 +14,18 @@ vi.mock('@/lib/auth/auth-view', () => ({ useAuthView: () => 'me' }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
 vi.mock('@/lib/drive/transfers/downloads', () => ({ downloadAsShown: () => {} }));
 vi.mock('@/lib/drive/sent-by', () => ({ sentOf: () => null, sentWords: () => '' }));
-/* Says whose record it holds, as the viewer opens its bytes. */
+/* Says whose record it holds, and the key it opens its bytes with. */
 vi.mock('@/components/drive/viewers/preview', () => ({
-    Preview: ({ current }: { current: { currentVersion: { checkedOf: string } } | null }) =>
-        current && <output>open: {current.currentVersion.checkedOf}</output>,
+    Preview: ({
+        current,
+    }: {
+        current: { keyEpoch: number; currentVersion: { checkedOf: string } } | null;
+    }) =>
+        current && (
+            <output>
+                open: {current.currentVersion.checkedOf}, key {current.keyEpoch}
+            </output>
+        ),
 }));
 vi.mock('@/components/drive/node-actions', () => ({ NodeMoreMenu: () => null }));
 vi.mock('@/components/drive/sharing/add-someone', () => ({ firstName: (name: string) => name }));
@@ -31,7 +39,8 @@ vi.mock('@/lib/trust/integrity-lines', () => ({
     versionWriter: (_: unknown, check?: { integrity: string }) =>
         check?.integrity === 'verified' ? { name: 'Tomas', checked: true } : null,
 }));
-vi.mock('@/lib/drive/drive', () => {
+vi.mock('@/lib/drive/drive', async () => {
+    const { createLookedAt } = await import('@/lib/trust/looked-at');
     const day = '2026-12-01T10:00:00.000Z';
     const version = () => ({
         id: 'v1',
@@ -44,6 +53,8 @@ vi.mock('@/lib/drive/drive', () => {
         objectStatus: 'ready',
         content: null,
         mayDelete: true,
+        // The file got new keys since the row it is opened from was listed.
+        keyEpoch: 2,
     });
     const client = {
         versionsPage: async () => ({ versions: [version()], nextCursor: null, whole: true }),
@@ -54,6 +65,9 @@ vi.mock('@/lib/drive/drive', () => {
     };
     return {
         clientFor: () => client,
+        lookedAt: createLookedAt(() => {
+            throw new Error('No version here is looked at.');
+        }),
         driveKeys: { versions: (id: string) => ['versions', id] },
         versionTimeQueryOptions: () => ({ queryKey: ['time'], queryFn: async () => null }),
         driveError: String,
@@ -74,7 +88,14 @@ function show() {
             <Dialog open>
                 <DialogContent>
                     <VersionHistory
-                        node={{ id: 'f', name: 'Payroll.xlsx', workspaceId: 'w' } as DriveNode}
+                        node={
+                            {
+                                id: 'f',
+                                name: 'Payroll.xlsx',
+                                workspaceId: 'w',
+                                keyEpoch: 1,
+                            } as DriveNode
+                        }
                         onOpenChange={() => {}}
                         writable
                     />
@@ -102,10 +123,10 @@ test('the viewer closes, and says why, once its version has another record: noth
     Object.assign(world, { checkedOf: 'as it was', answer: true });
     const queryClient = show();
     fireEvent.click(await screen.findByRole('button', { name: /^Open/ }));
-    await screen.findByText('open: as it was');
+    await screen.findByText('open: as it was, key 2');
     // Read again word for word: it stays.
     await queryClient.invalidateQueries({ queryKey: ['versions', 'f'] });
-    expect(screen.getByText('open: as it was')).toBeDefined();
+    expect(screen.getByText('open: as it was, key 2')).toBeDefined();
     world.checkedOf = 'in other words';
     await queryClient.invalidateQueries({ queryKey: ['versions', 'f'] });
     await screen.findByText('This version changed. Open it again.');

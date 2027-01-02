@@ -1,10 +1,11 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { driveKeys } from '@/lib/drive/drive';
+import { driveKeys, lookedAt } from '@/lib/drive/drive';
 import { forgetThumbnails } from '@/lib/viewers/thumbnails';
 
 /*
  * What was read through a family folder's client, as that client is let go of (the family wiped
- * from this device, the folder deleted): its decoded thumbnails, its tag list, how it opened, and
+ * from this device, the folder deleted): its decoded thumbnails, what was found of the items
+ * looked at, its tag list, how it opened, and
  * everything kept by one of its items (a folder's listing, names and all, a file's versions, its
  * shares and links, the name offered for a zip). Most are keyed by the item alone, so `knows` (what
  * the client has listed) says whose they are. They would otherwise stay in memory until the query
@@ -16,6 +17,7 @@ export function forgetSpaceReads(
     knows: (nodeId: string) => boolean,
 ) {
     forgetThumbnails(workspaceId);
+    lookedAt.clear(workspaceId);
     queryClient.removeQueries({
         queryKey: driveKeys.all,
         predicate: ({ queryKey }) =>

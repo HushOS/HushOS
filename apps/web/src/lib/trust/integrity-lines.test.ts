@@ -93,6 +93,11 @@ describe('integrity lines', () => {
             { text: COULDNT_CHECK, action: { kind: 'retry' } },
         ]);
         expect(markLabel(both)).toBe('Couldn’t check');
+        // Without an answer it isn't checked yet; the way out is the same, and one that couldn't be is said first.
+        const none = both.map((one) => ({ ...one, unanswered: true as const }));
+        expect(markLabel(none)).toBe('Not checked');
+        expect(issueLines(none, names)).toEqual(issueLines(both, names));
+        expect(markLabel([both[0]!, none[1]!])).toBe('Couldn’t check');
         // One signed in a way that came later: a reload is the way out, and nobody is named.
         const later = [issue('newer-app', null), issue('newer-app', null, 'version')];
         expect(issueLines(later, names)).toEqual([{ text: NEWER_APP, action: null }]);

@@ -1,6 +1,6 @@
 import type { HistoryPage } from '@hushos/drive/api';
 import type { DriveClient, DriveNode } from '@hushos/drive/client';
-import { PENDING, recordIssues, type IntegrityIssue } from '@hushos/drive/trust';
+import { PENDING, type IntegrityIssue } from '@hushos/drive/trust';
 import {
     useInfiniteQuery,
     useQueries,
@@ -71,6 +71,8 @@ import {
     versionWriter,
     type SignerNames,
 } from '@/lib/trust/integrity-lines';
+import { isLookedAt, versionIssues, versionVerdict, type VersionRow } from '@/lib/trust/looked-at';
+import { useLook } from '@/lib/trust/use-looked-at';
 
 /*
  * A file's versions where the server keeps more than one (docs/version-history-design.md 7): newest first under their
@@ -90,7 +92,15 @@ type Version = Page['versions'][number];
 /* By each version's `checkedOf`: a verdict is for that alone. */
 type Checks = Awaited<ReturnType<DriveClient['checkVersions']>>;
 
-const cameAt = (version: Version) => version.readyAt ?? version.createdAt;
+/* As its own check has it. Not in yet, it says nothing, like one in version 2 that nobody looked at. */
+const UNSAID = { integrity: 'unchecked', rekeyed: null, waits: true } as const;
+const checkedRow = (version: Version, check: ReturnType<Checks['get']>): VersionRow => ({
+    ...version,
+    ...(check ?? UNSAID),
+});
+
+const cameAt = (version: Pick<Version, 'readyAt' | 'createdAt'>) =>
+    version.readyAt ?? version.createdAt;
 /*
  * The file as of one version, for the viewer and a download: its bytes, and its own check, never the one of the row
  * in the folder. Not checked yet until that is in.
@@ -99,6 +109,8 @@ function asOf(node: DriveNode, version: Version, check: ReturnType<Checks['get']
     const { integrity } = node;
     return {
         ...node,
+        // The one that opened it, which a key change since the row was listed left behind.
+        keyEpoch: version.keyEpoch,
         currentVersion: version,
         content: version.content,
         integrity: !integrity
@@ -112,10 +124,15 @@ function asOf(node: DriveNode, version: Version, check: ReturnType<Checks['get']
                         metadata: integrity.rekeyed?.metadata ?? null,
                         version: check.rekeyed,
                     },
+                    waits: {
+                        metadata: integrity.waits?.metadata ?? null,
+                        version: check.waits ? 'unasked' : null,
+                    },
+                    trust: Math.min(integrity.trust ?? 0, check.trust ?? 0),
                 },
     };
 }
-const sizeOf = ({ content }: Version) =>
+const sizeOf = ({ content }: Pick<Version, 'content'>) =>
     content ? formatBytes(content.plaintextSize) : 'Size unknown';
 
 /* Of all pages. */
@@ -296,7 +313,9 @@ export function VersionHistory({
         }
     }
 
-    const said = (version: Version) => saidOf(node, version, checked.get(version.checkedOf), names);
+    const rowFor = (version: Version) => checkedRow(version, checked.get(version.checkedOf));
+    const shownRow = shown && rowFor(shown);
+    const shownSaid = useSaid(node, shownRow, names);
     const view = (version: Version) => {
         setLost(null);
         setViewing({ version, over: present });
@@ -402,9 +421,10 @@ export function VersionHistory({
                                     </li>
                                 )}
                                 <Row
-                                    version={version}
+                                    node={node}
+                                    version={rowFor(version)}
+                                    names={names}
                                     at={listed.at}
-                                    said={said(version)}
                                     now={openedAt}
                                     entries={entriesFor(version)}
                                     onOpen={() => view(version)}
@@ -438,11 +458,12 @@ export function VersionHistory({
                 onChange={(next) => !next && setViewing(null)}
                 onDownload={(shown) => void downloadAsShown(shown, { ask: true })}
                 version={
-                    viewing && shown && !shown.current
+                    viewing && shown && shownRow && !shown.current
                         ? {
+                              row: shownRow,
                               meta: [
                                   whenExactly(cameAt(shown)),
-                                  said(shown).sent ?? said(shown).writer?.name,
+                                  shownSaid?.sent ?? shownSaid?.writer?.name,
                                   sizeOf(shown),
                               ]
                                   .filter(Boolean)
@@ -466,8 +487,8 @@ export function VersionHistory({
                 <DialogContent className="sm:max-w-[420px]">
                     {detail && (
                         <Details
-                            version={detail}
-                            said={said(detail)}
+                            node={node}
+                            version={rowFor(detail)}
                             names={names}
                             stays={staysWords(detail.stays)}
                         />
@@ -559,19 +580,21 @@ type Said = {
     /* "Greta, by link", for one that came through a link. */
     sent: string | null;
 };
-function saidOf(
+/* By its own check, and by what a look at that one found (lib/trust/looked-at.ts). It asks for nothing. */
+function useSaid<T extends VersionRow | null>(
     node: DriveNode,
-    version: Version,
-    check: ReturnType<Checks['get']>,
+    version: T,
     names: SignerNames,
-): Said {
+): Said | (T & null) {
+    const look = useLook(version && isLookedAt(node, version) ? node : null, version ?? undefined);
+    if (!version) return null as T & null;
     // The name they typed is kept on the file, for the version it was made with: another came from somebody else.
     const made = version.createdAt === node.createdAt ? sentOf(node) : null;
     const sent = version.byLink ? sentWords(made ?? { name: null }) : null;
-    const issues = check?.integrity
-        ? recordIssues('version', check.integrity, version.signer ?? null, check.rekeyed)
-        : [];
-    const writer = issues.length ? null : versionWriter(version, check, names);
+    const issues = versionIssues(version, look);
+    const writer = issues.length
+        ? null
+        : versionWriter(version, versionVerdict(version, look), names);
     return { issues, writer, sent };
 }
 
@@ -587,20 +610,23 @@ function PinnedMenu({ name, entries }: { name: string; entries: MenuEntry[][] })
 }
 
 function Row({
+    node,
     version,
+    names,
     at,
-    said,
     now,
     entries,
     onOpen,
 }: {
-    version: Version;
+    node: DriveNode;
+    version: VersionRow;
+    names: SignerNames;
     at: string;
-    said: Said;
     now: number;
     entries: MenuEntry[][];
     onOpen: () => void;
 }) {
+    const said = useSaid(node, version, names);
     const there = version.objectStatus === 'ready';
     const facts = [
         said.sent ?? (said.writer && firstName(said.writer.name)),
@@ -628,7 +654,7 @@ function Row({
                     <span className="text-[15px] font-semibold tabular-nums">{at}</span>
                     {version.current && <Badge variant="secondary">Now</Badge>}
                     <span className="pointer-events-auto flex">
-                        <UnverifiedMark issues={said.issues} variant="icon" />
+                        <UnverifiedMark node={node} version={version} variant="icon" />
                     </span>
                 </span>
                 <span className="text-[13px] text-muted-foreground tabular-nums">
@@ -674,18 +700,18 @@ function More({ failed, busy, onMore }: { failed: boolean; busy: boolean; onMore
 }
 
 function Details({
+    node,
     version,
-    said,
     names,
     stays,
 }: {
-    version: Version;
-    said: Said;
+    node: DriveNode;
+    version: VersionRow;
     names: SignerNames;
     stays: string | null;
 }) {
-    const { writer, sent } = said;
-    const [issue] = said.issues;
+    const { issues, writer, sent } = useSaid(node, version, names);
+    const [issue] = issues;
     return (
         <>
             <DialogHeader>
@@ -708,8 +734,9 @@ function Details({
                 {issue && (
                     <Fact label={changedByLabel(issue)}>
                         <span className="inline-flex flex-wrap items-center gap-2">
-                            {changedByWords(issue, names)}
-                            <UnverifiedMark issues={[issue]} />
+                            {/* The mark says it already where no answer came. */}
+                            {!issue.unanswered && changedByWords(issue, names)}
+                            <UnverifiedMark node={node} version={version} />
                         </span>
                     </Fact>
                 )}
