@@ -456,8 +456,11 @@ extension Vault {
         }
     }
 
-    /* A file on its way into another drive, readable and outside every backup: once its version is here it isn't fetched again for a look that waited. */
-    private final class FetchedFile {
+    /*
+     * A file on its way into another drive, readable and outside every backup: once its version is here it isn't fetched again for a
+     * look that waited. Unchecked: one move or copy has it, whose looks follow each other, all of them in the vault.
+     */
+    private final class FetchedFile: @unchecked Sendable {
         let directory: URL
         var version: String?
         var thumbnail: Data?
