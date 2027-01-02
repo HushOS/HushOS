@@ -1318,6 +1318,7 @@ extension Vault: FamilySharesLedger {
             try await FamilySharesList.update(workspaceId, on: self, change: change)
             return true
         } catch {
+            try refuseEndedSession()
             if endsSession(error) { throw error }
             return false
         }

@@ -1222,6 +1222,20 @@ extension OnFakeDrive {
             #expect(pending.of(m.family.workspaceId).isEmpty)
         }
 
+        /* The session ends while the list is written after an end. Fails if that is said as an end that is only half done. */
+        @Test func anEndTheSessionEndsUnderSaysThat() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (file, link, _, _) = try await Self.sharedFile(m), vault = m.phone.vault
+            let row = FamilyShareRow(id: link.id, workspaceId: m.family.workspaceId, nodeId: file.id, createdAt: link.createdAt, sharedBy: nil, hasPassword: false)
+            m.server.keptRoute = { [weak vault] method, rest, _, _ in
+                if method == "PUT", rest.contains("documents") { vault?.close() }
+                return nil
+            }
+            await #expect(throws: SessionOver.self) { try await vault.endFamilyShare(row) }
+            #expect(m.server.lock.withLock { m.server.manage.ended }.count == 1)
+        }
+
         /*
          * A link the server made whose digest the list couldn't take is a partial success, in the owner's words. Fails if
          * it is said as a failure (or as anything else).
