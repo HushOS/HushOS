@@ -510,7 +510,7 @@ extension Vault {
             key = nil
         } else {
             let own = try await loadWorkspace()
-            guard own.workspaceId.lowercased() == ws, workspace != nil, let held = workspaceKeyData() else { throw CatchingUp() }
+            guard own.workspaceId.lowercased() == ws, workspace != nil, let held = workspaceKeyData() else { throw notCaughtUp() }
             key = KeptWorkspaceKey(version: own.grant?.workspaceKeyVersion ?? own.root?.parentKeyEpoch ?? 1, key: held)
         }
         let body = if let own { Data(own.utf8) } else { try await NotServed.asking { try await api.kept(workspaceId: ws, after: after, item: item) } }

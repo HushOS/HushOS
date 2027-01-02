@@ -1486,6 +1486,7 @@ struct PeopleView: View {
             standings = found
             standingsError = nil
         } catch {
+            if endsSession(error) { store.report(error); return }
             standings = nil
             standingsError = ErrorWords.say(error, otherwise: GuardWords.unreadable)
         }

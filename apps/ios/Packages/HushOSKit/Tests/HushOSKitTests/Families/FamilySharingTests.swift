@@ -401,8 +401,8 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
         let ended = TemporaryCopies.session(account)
         let folder = root.appendingPathComponent("local/groups", isDirectory: true)
         TemporaryCopies.endAccount(account)
-        #expect(throws: GuardError.self) { try FamilySharesPending(folder: folder, userId: user, session: ended).owe(grant, in: Self.folder) }
-        #expect(throws: GuardError.self) { try FamilySharesMarks(folder: folder, userId: user, session: ended).write(Self.folder, FamilySharesMark(seen: [])) }
+        #expect(throws: SessionOver.self) { try FamilySharesPending(folder: folder, userId: user, session: ended).owe(grant, in: Self.folder) }
+        #expect(throws: SessionOver.self) { try FamilySharesMarks(folder: folder, userId: user, session: ended).write(Self.folder, FamilySharesMark(seen: [])) }
         #expect((try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty ?? true)
     }
 

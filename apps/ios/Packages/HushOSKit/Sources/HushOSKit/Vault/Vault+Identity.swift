@@ -104,7 +104,7 @@ extension Vault {
             guard shut.isEmpty else { throw AccountPartUnopened(lasting: lasting) }
             // A settings mark an earlier version kept under any of these keys becomes the account's, so a
             // device that saw version 7 before a succession still refuses 6 (identityKeys covers the current key).
-            try await RollbackMarkStore.shared(session: session.token).adopt(userId: session.userId, encryptionPublicKeys: earlier.map(\.encryptionPublicKey), keys: marksKeys())
+            try await keepingMarks { try await $0.adopt(userId: session.userId, encryptionPublicKeys: earlier.map(\.encryptionPublicKey), keys: marksKeys()) }
             guard generation == identityGeneration else { continue }
             earlier.sort { $0.keyVersion > $1.keyVersion }
             earlierIdentities = earlier
@@ -133,9 +133,11 @@ extension Vault {
             return try await identityKeys()
         } catch let error as DriveAPIError {
             throw error
-        } catch AuthError.message(let text) where [IdentityMarks.downgraded, MarksWords.unreadable, MarksWords.unsaved].contains(text) {
-            throw DriveAPIError.server(400, text)
         } catch {
+            try refuseEndedSession()
+            if case AuthError.message(let text) = error, [IdentityMarks.downgraded, MarksWords.unreadable, MarksWords.unsaved].contains(text) {
+                throw DriveAPIError.server(400, text)
+            }
             // Without the identity the server would refuse the write; say so rather than send it unsigned.
             throw DriveAPIError.server(400, "Your keys couldn’t be opened to sign this change. Try again.")
         }

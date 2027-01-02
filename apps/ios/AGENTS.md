@@ -855,6 +855,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - `IdentityMarks` keeps the key version and the identity version. Once version 2 is opened, a version 1 identity for the account is refused at any key version. This is stricter than the web's same-key-version rule; every identity made since the release is version 2.
 - Every Auth request a vault makes passes `as: session`, so it never goes out under another stored session.
 - A record that does not open is `MarksWords.unreadable`; a mark that can't be kept is `MarksWords.unsaved`. The step it guards fails: an identity or settings are never taken without their mark.
+    - A catch that turns any error into a refusal with words (these, the guards', `CatchingUp`) asks `refuseEndedSession` first (`keepingMarks`, `notCaughtUp`): once the session has ended, nothing is said.
 - Deleted on every wipe with the rest of the account (`AccountStore.accountFiles`).
     - So are the plaintext files earlier versions kept across sign-outs (`local/settings-marks.json`, `local/identity-marks.json`). The first read folds them in and removes them.
 - The app and its extensions share the marks, so every write is one open-raise-seal under `flock` on `local/marks.lock` (`FileLock`):

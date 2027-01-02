@@ -1553,6 +1553,32 @@ extension OnFakeDrive {
     }
 
     /*
+     * The session ends as a write asks for the feed it waits for, and before its last check. Fails if it is said as catching up,
+     * which puts words over the sign-in screen.
+     */
+    @Test func aWriteTheSessionEndsUnderEndsAsThat() async throws {
+        let feed = try FeedServer()
+        let file = Self.newMirror()
+        #expect(try await vault(feed, at: file).buildCatalogue())
+        let vault = try await vault(feed, at: file)
+        feed.failing = [feed.asked.count + 1]
+        #expect(await !vault.buildCatalogue())
+        let posts = HookLog<Bool>()
+        feed.drive.intercept = { method, _, _ in
+            if method != "GET" { posts.add(true) }
+            return nil
+        }
+        let held = feed.hold(request: feed.asked.count + 1)
+        let move = Task { [server = feed.drive] in try await vault.move(server.a, to: server.b) }
+        await held.arrived()
+        vault.close()
+        held.release()
+        await #expect(throws: SessionOver.self) { try await move.value }
+        #expect(posts.all.isEmpty)
+        await #expect(throws: SessionOver.self) { try await vault.finalGate(feed.drive.workspace) }
+    }
+
+    /*
      * The server's answer for the workspace lands between two batches of a launch's rows, with a key other than the saved
      * copy's: the batch already chosen holds rows under folders that failed under the old key. They are tried again once their
      * folders open. Fails if they are taken for unreadable, and stay out of every list.

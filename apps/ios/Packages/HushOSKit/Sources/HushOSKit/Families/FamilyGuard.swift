@@ -215,13 +215,15 @@ extension Vault {
     /*
      * The family guard for the core: what this phone holds, or `unreadable` when its store could
      * not be read, which the core refuses (never first use, and nothing taken on it). Read afresh
-     * for every call, so a guard another process stored meanwhile is a mark here too.
+     * for every call, so a guard another process stored meanwhile is a mark here too. Throws only
+     * that the session ended meanwhile, which says nothing of the guard.
      */
-    func heldFamilyGuard(_ groupId: String) async -> FamilyGuard {
+    func heldFamilyGuard(_ groupId: String) async throws -> FamilyGuard {
         do {
             guard let pin = try await familyGuardStore(create: false).family(groupId) else { return .absent }
             return .held(pin: pin)
         } catch {
+            try refuseEndedSession()
             return .unreadable
         }
     }
@@ -229,7 +231,7 @@ extension Vault {
     /*
      * A guard an acceptance (or a wipe) handed back, stored (merged, never lower) before anything
      * else of it is. Throws `unsaved` when it isn't on disk, `raced` when another process held the
-     * lock past the wait, `FamilyGuardConflict` for another history.
+     * lock past the wait, `FamilyGuardConflict` for another history; a session that ended meanwhile as that.
      */
     @discardableResult
     func keepFamilyGuard(_ groupId: String, _ pin: GroupPin, of history: PinHistory) async throws -> GroupPin {
@@ -242,6 +244,7 @@ extension Vault {
             // The lock was busy (another process writing the guard): try again, never "free up some space".
             throw GuardError.raced
         } catch {
+            try refuseEndedSession()
             throw GuardError.unsaved
         }
         try afterFamilyGuard?()

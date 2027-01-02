@@ -167,7 +167,7 @@ extension FamilySync {
         let me = try await vault.ownIdentities()
         while true {
             let joined = try ledger.joinFirstUse(me: me, groupId: groupId, record: records.read(userId: userId, groupId: groupId)?.envelope,
-                                                 served: served, guard: await vault.heldFamilyGuard(groupId), now: Self.checkTime(now()))
+                                                 served: served, guard: try await vault.heldFamilyGuard(groupId), now: Self.checkTime(now()))
             switch joined {
             case .recordUnreadable:
                 try await dropUnreadableRecord(groupId)
@@ -256,7 +256,7 @@ extension FamilySync {
             let result: JoinAcceptance
             do {
                 result = try ledger.acceptJoining(me: me, groupId: groupId, record: records.read(userId: userId, groupId: groupId)?.envelope,
-                                                  served: served, matched: matched, guard: await vault.heldFamilyGuard(groupId))
+                                                  served: served, matched: matched, guard: try await vault.heldFamilyGuard(groupId))
             } catch {
                 await vault.familyGuardKept(debt)
                 throw error
