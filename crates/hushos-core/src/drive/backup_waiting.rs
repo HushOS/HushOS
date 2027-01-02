@@ -304,6 +304,8 @@ mod tests {
         let account_key = [9; 32];
         let upload = context(WaitingKey::upload(&account_key, &at).unwrap());
         assert_eq!(upload, format!(r#"["hushos/waiting-upload",1{place}]"#));
+        let photo = context(WaitingKey::photo(&account_key, &at).unwrap());
+        assert_eq!(photo, format!(r#"["hushos/waiting-photo",1{place}]"#));
         let name = context(WaitingKey::name(&account_key, &at).unwrap());
         assert_eq!(name, format!(r#"["hushos/waiting-name",1{place}]"#));
         let hashes = context(WaitingKey::upload_hashes(&account_key, &at, &[255; 16], 12).unwrap());
