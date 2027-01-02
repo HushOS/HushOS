@@ -211,7 +211,6 @@ async function begin({ call }: Tab, folder: DriveNode, name: string, over?: Driv
         versionIdSeed: version.seed,
         objectId: object.id,
         objectIdSeed: object.seed,
-        contentSuite: 3,
         ...prepared,
         ciphertextSize: String(prepared.ciphertextSize),
     } as never);

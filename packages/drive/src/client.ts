@@ -1322,6 +1322,7 @@ const OPERATIONS: { [K in DriveOperation]: KindOf<K> } = {
     driveUploadPrepare: 'upload',
     driveUploadReopen: 'upload',
     driveUploadRewrap: 'upload',
+    driveUploadSign: 'upload',
     driveAddLinkChange: 'own',
     driveAddLinkMake: 'own',
     driveChangeBackup: 'own',

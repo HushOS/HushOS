@@ -54,6 +54,7 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     beginUpload: ['w', { node: { existing: false, ...node }, versionId: 'v' } as never],
     uploadState: ['w', 'u'],
     uploadPartUrls: ['w', 'u', 1],
+    uploadParts: ['w', 'u', { parts: [] }],
     completeUpload: ['w', 'u', []],
     attachUpload: ['w', 'u', { mode: 'same-node' } as never],
     abortUpload: ['w', 'u'],

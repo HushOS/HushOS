@@ -1,3 +1,4 @@
+import { SIGNED_CONTENT_SUITE } from '@hushos/crypto/drive';
 import { isAlbum } from '@hushos/drive/album';
 import type { DriveClient, DriveNode } from '@hushos/drive/client';
 import type { NodeView } from '@hushos/drive/api';
@@ -15,6 +16,8 @@ import { authClient } from '@/lib/auth/auth-client';
 import { onSignedOutElsewhere } from '@/lib/account/device-data';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { readPhoto } from '@/lib/images/photo-value';
+import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
+import { signsVersion2 } from '@/lib/trust/contacts';
 import { guardsKept } from '@/lib/trust/guard-turn';
 import { renderThumbnail } from '@/lib/viewers/thumbnails';
 import {
@@ -270,6 +273,12 @@ export const transfers = createTransferManager({
         await guardsKept(groupOfSpace(workspaceId));
     },
     keysSettled: async (workspaceId) => clientFor(workspaceId).keysSettled(workspaceId),
+    signsParts: async () => {
+        const userId = authClient.store.getState().unlockedUserId;
+        if (!queryClient || !userId || !signsVersion2(userId)) return false;
+        const { contentSuites } = await queryClient.fetchQuery(capabilitiesQueryOptions);
+        return contentSuites.includes(SIGNED_CONTENT_SUITE);
+    },
     api: driveApi,
     reach,
     // A run's record, and the cancel and lock checks, made where the request leaves the write gate.

@@ -74,6 +74,7 @@ const WRITES: Record<Exclude<Write, Elsewhere>, 'whole' | 'each'> = {
     createFolders: 'whole',
     rename: 'whole',
     beginUpload: 'whole',
+    uploadParts: 'whole',
     completeUpload: 'whole',
     attachUpload: 'whole',
     copy: 'whole',

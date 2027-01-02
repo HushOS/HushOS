@@ -190,6 +190,11 @@ export function harness(
         keysSettled?: TransferManagerOptions['keysSettled'];
         /* The write gate every request goes through, as the app wires it. */
         gate?: WriteGate;
+        /* New files are written in suite 4 (TransferManagerOptions.signsParts). */
+        signsParts?: boolean;
+        /* Before the server has read a request for addresses by hash, and once it did all of it. */
+        partsAsked?: (parts: number[]) => unknown;
+        partsTaken?: (parts: number[]) => unknown;
         /* How many files go at once; two without it. */
         slots?: number;
         /* The account's session (a sign-out closes it). */
@@ -272,6 +277,8 @@ export function harness(
     };
     /* What driveUploadHash read of each object, a chunk at a time. */
     const hashed = new Map<string, string[]>();
+    /* In suite 4: how many parts an object has, and those the worker has the hash of. */
+    const sealed = new Map<string, { count: number; parts: Set<number> }>();
     /* What driveUploadEncrypt read of each object prepared with `hash`, by chunk. */
     const sent = new Map<string, { chunks: number; digests: Map<number, string> }>();
     /* As the worker does: a version is sealed only under the epoch asked for. */
@@ -397,6 +404,12 @@ export function harness(
                         signAs: (input as CryptoRequests['driveUploadPrepare']).signAs,
                     });
                 const chunks = Math.max(1, Math.ceil(plaintextSize / CHUNK));
+                const { contentSuite = 3 } = input as CryptoRequests['driveUploadPrepare'];
+                const { hashes = [] } = input as CryptoRequests['driveUploadReopen'];
+                sealed.set((input as CryptoRequests['driveUploadPrepare']).objectId, {
+                    count: chunks,
+                    parts: new Set(hashes.flatMap((hash, index) => (hash === null ? [] : [index]))),
+                });
                 const { objectId, hash } = input as CryptoRequests['driveUploadPrepare'];
                 // A reopened upload never read what went before.
                 sent.delete(objectId);
@@ -404,6 +417,8 @@ export function harness(
                     sent.set(objectId, { chunks, digests: new Map() });
                 // Every prepare mints a fresh content key, so its envelope is never the same twice.
                 return {
+                    contentSuite,
+                    versionSignature: contentSuite === 4 ? null : 'vs',
                     contentNonce: 'n',
                     contentKeyEnvelope: `c-${calls.filter((call) => call === operation).length}`,
                     keyId: `key-of-${(input as CryptoRequests['driveUploadPrepare']).nodeId}`,
@@ -424,12 +439,18 @@ export function harness(
                 await options.encryptHold?.(index);
                 const digest = digestOfInput(file, index);
                 sent.get(objectId)?.digests.set(index, digest);
+                sealed.get(objectId)?.parts.add(index);
                 return {
                     digest,
                     // Of the same bytes, by the same name: enough for the engine to tell them apart.
                     check: digest,
                     bytes: CHUNK + 16,
                 } as CryptoResults[K];
+            }
+            case 'driveUploadSign': {
+                const of = sealed.get((input as CryptoRequests['driveUploadSign']).objectId)!;
+                if (of.parts.size !== of.count) throw new Error('This upload isn’t finished.');
+                return { versionSignature: 'signed' } as CryptoResults[K];
             }
             case 'driveUploadSend': {
                 const { objectId, index, url } = input as CryptoRequests['driveUploadSend'];
@@ -495,6 +516,10 @@ export function harness(
                 status: string;
                 expiresAt: string;
                 expectedVersionId?: string | null;
+                /* In suite 4. */
+                count?: number;
+                hashes?: Map<number, string>;
+                signed?: boolean;
             }
         >(),
         aborted: [] as string[],
@@ -506,6 +531,8 @@ export function harness(
         epochs: [] as number[],
         /* Every begin as sent, ids and seeds included. */
         begins: [] as Parameters<DriveApi['beginUpload']>[1][],
+        /* Every request for addresses by hash, and whether it brought the signature. */
+        partsAsked: [] as { parts: number[]; signed: boolean }[],
     };
     let nextUpload = options.uploadsFrom ?? 0;
     let nextEpoch = 5;
@@ -539,6 +566,7 @@ export function harness(
                 status: 'open',
                 expiresAt,
                 expectedVersionId: expected,
+                ...(input.contentSuite === 4 && { count: input.chunkCount, hashes: new Map() }),
             });
             return {
                 upload: {
@@ -552,7 +580,12 @@ export function harness(
                     expiresAt,
                 },
                 parts: Array.from(
-                    { length: Math.min(input.chunkCount, options.firstUrls ?? Infinity) },
+                    {
+                        length:
+                            input.contentSuite === 4
+                                ? 0
+                                : Math.min(input.chunkCount, options.firstUrls ?? Infinity),
+                    },
                     (_, i) => ({
                         partNumber: i + 1,
                         length: CHUNK + 16,
@@ -574,6 +607,41 @@ export function harness(
                 ...(options.endsAt && { uploadExpiresAt: options.endsAt() }),
             };
         },
+        /* As packages/db takes them (addParts): a hash stays what it is, and the last one brings the signature. */
+        uploadParts: async (
+            _ws: string,
+            id: string,
+            { parts, versionSignature }: Parameters<DriveApi['uploadParts']>[2],
+        ) => {
+            const numbers = parts.map((part) => part.partNumber);
+            server.partsAsked.push({ parts: numbers, signed: versionSignature !== undefined });
+            await options.partsAsked?.(numbers);
+            const upload = server.uploads.get(id)!;
+            const refused = (code: 'hash-changed' | 'signature-due' | 'parts-due') => {
+                throw new DriveApiError('No.', code, 409);
+            };
+            const all = new Map(upload.hashes);
+            for (const { partNumber, sha256 } of parts) {
+                if ((all.get(partNumber) ?? sha256) !== sha256) refused('hash-changed');
+                all.set(partNumber, sha256);
+            }
+            if (!upload.signed && all.size === upload.count && !versionSignature)
+                refused('signature-due');
+            if (versionSignature && all.size !== upload.count) refused('parts-due');
+            upload.hashes = all;
+            upload.signed = all.size === upload.count;
+            await options.partsTaken?.(numbers);
+            return {
+                parts: numbers.map((partNumber) => ({
+                    partNumber,
+                    length: CHUNK + 16,
+                    url: `https://store/${id}/${partNumber}?${all.get(partNumber)}`,
+                    headers: [],
+                })),
+                urlExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+                signed: upload.signed,
+            };
+        },
         uploadState: async (_ws: string, id: string) => {
             const upload = server.uploads.get(id);
             if (!upload) throw new DriveApiError('This upload no longer exists.', 'not-found', 404);
@@ -584,15 +652,27 @@ export function harness(
                     etag,
                     size: CHUNK + 16,
                 })),
+                ...(upload.hashes && {
+                    contentSuite: 4,
+                    signed: upload.signed ?? false,
+                    hashes: Array.from(upload.hashes.keys(), (from) => ({
+                        from,
+                        hashes: 'A'.repeat(43),
+                    })),
+                }),
             };
         },
         completeUpload: async (
             _ws: string,
             id: string,
-            parts: { partNumber: number }[],
+            sent: { partNumber: number }[] | undefined,
             record?: CompletedNameInput,
         ) => {
             await options.completeHold?.();
+            const hashed = server.uploads.get(id)?.hashes;
+            if (!sent !== (hashed !== undefined))
+                throw new Error('Its parts are named in suite 3.');
+            const parts = sent ?? Array.from(hashed!.keys(), (partNumber) => ({ partNumber }));
             const expected = server.uploads.get(id)?.expectedVersionId;
             if (
                 options.serverVersion &&
@@ -708,6 +788,7 @@ export function harness(
         session: options.session,
         writable: options.writable,
         keysSettled: options.keysSettled,
+        ...(options.signsParts && { signsParts: async () => true }),
         dispatch: options.gate?.dispatch,
         onPublished: (n) => published.push(n.id),
         // Ids as the server derives them, minted without Web Crypto's real-time digest,
@@ -742,6 +823,7 @@ export function harness(
             | 'allocateEpochs'
             | 'beginUpload'
             | 'uploadPartUrls'
+            | 'uploadParts'
             | 'uploadState'
             | 'completeUpload'
             | 'attachUpload'

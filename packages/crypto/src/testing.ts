@@ -52,7 +52,7 @@ export const concat = (...parts: Uint8Array[]) => {
 };
 /*
  * A whole file in suite 4, as its writer's device stores it and the server has it: for the tests of whatever reads
- * one. No client makes such a file yet.
+ * one.
  */
 export async function signedFile(
     at: { workspaceId: string; nodeId: string; versionId: string; objectId: string },

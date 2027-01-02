@@ -208,6 +208,12 @@ const serverApi: DriveApi = {
                 .uploads({ id: uploadId })
                 .parts.get({ query: count ? { workspaceId, from, count } : { workspaceId, from } }),
         ),
+    uploadParts: (workspaceId, uploadId, input, halves) =>
+        unwrapDrive(
+            api()
+                .uploads({ id: uploadId })
+                .parts.post({ workspaceId, ...input, ...withHalves(halves) }),
+        ),
     completeUpload: (workspaceId, uploadId, parts, name, halves) =>
         unwrapDrive(
             api()

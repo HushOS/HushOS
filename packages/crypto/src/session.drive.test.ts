@@ -2120,7 +2120,7 @@ describe('writer signatures', () => {
         expect(
             await holds(
                 await versionStatement(versionCtx, decode(prepared.contentKeyEnvelope)),
-                prepared.versionSignature,
+                prepared.versionSignature!,
             ),
         ).toBe(true);
         const rewrapped = (await call('driveUploadRewrap', {

@@ -126,7 +126,6 @@ async function write(by: Device, { groupId }: Family, name: string) {
         versionIdSeed: version.seed,
         objectId: object.id,
         objectIdSeed: object.seed,
-        contentSuite: 3,
         ...prepared,
         ciphertextSize: String(prepared.ciphertextSize),
     } as never);
