@@ -1,10 +1,12 @@
 import { uploadAudienceDigest } from '@hushos/crypto/backup-record';
-import type { TakenIn, WaitingFile } from '@hushos/drive/add-links-client';
+import type { ReadBackFile, TakenIn, WaitingFile } from '@hushos/drive/add-links-client';
 import type { WaitingFilesView } from '@hushos/drive/api';
 import type { Opener } from '@hushos/drive/openers';
 import { expect, test } from 'vitest';
 import {
+    asideAnywhere,
     asideGroups,
+    asideIn,
     createTakingIn,
     deleteEach,
     NO_ARRIVALS,
@@ -50,8 +52,12 @@ function drive() {
         /* And while they are sealed. */
         sealing: () => {},
         answer: (id: string): TakenIn => ({ id, status: 'gone' }),
+        /* The next read back gives no answer. */
+        silent: false,
         sent: [] as { into: string; names: string[]; audience: string }[],
         here: true,
+        decides: true,
+        readBack: [] as ReadBackFile[][],
     };
     let shown: Arrivals = NO_ARRIVALS;
     const takingIn = createTakingIn((now) => (shown = now));
@@ -80,6 +86,13 @@ function drive() {
         },
         openers: async () => server.openers,
         groupOf: () => null,
+        decides: () => server.decides,
+        readBack: async (_workspaceId, files, beforeSend) => {
+            beforeSend();
+            if (server.silent) throw new TypeError('network');
+            server.readBack.push(files);
+            return files.map(() => 'same');
+        },
         prove: async ({ file: { id } }) => {
             server.meanwhile();
             return !server.damaged.includes(id);
@@ -354,4 +367,79 @@ test('deleting several stops with the session, or once their drive can’t be ch
         await (says ? expect(run).rejects.toThrow(says) : run);
         expect([sent, gone]).toEqual([['a'], ['a']]);
     }
+});
+
+/* A family's folder (docs/editable-links-design.md 19): any member's device, whoever made the link. */
+const made = (id: string, takenSeq = 7) =>
+    ({
+        id,
+        status: 'taken',
+        takenSeq,
+        name: `${id}.pdf`,
+        node: { id: `node-${id}`, currentVersion: { id: `version-${id}` } },
+    }) as unknown as TakenIn;
+
+test('what was taken in is read back, as it was made, before the round ends', async () => {
+    const { server, round, aside } = drive();
+    server.files = [file('a'), file('b'), file('c')];
+    // Another device had been first with b: its name is that one's. c was my files', with nothing to read back.
+    server.answer = (id) =>
+        id === 'a'
+            ? made(id)
+            : ({
+                  ...made(id, 5),
+                  name: undefined,
+                  ...(id === 'c' && { takenSeq: undefined }),
+              } as TakenIn);
+    await round();
+    expect(server.readBack).toMatchObject([
+        [
+            { file: { id: 'a' }, nodeId: 'node-a', versionId: 'version-a', takenSeq: 7 },
+            { file: { id: 'b' }, nodeId: 'node-b', versionId: 'version-b', takenSeq: 5 },
+        ],
+    ]);
+    expect(server.readBack[0]!.map(({ name }) => name)).toEqual(['a.pdf', undefined]);
+    expect(aside()).toEqual([]);
+});
+
+test('one that somebody’s device took in and never read back is read back here, and not taken in again', async () => {
+    const { server, round, aside } = drive();
+    const left = { nodeId: 'node-a', versionId: 'version-a', takenSeq: 7 };
+    const one = file('a');
+    server.files = [{ ...one, file: { ...one.file, taken: left } } as WaitingFile, file('b')];
+    await round();
+    expect(server.sent.map(({ names }) => names)).toEqual([['b.pdf']]);
+    expect(server.readBack).toMatchObject([[{ file: { id: 'a' }, ...left }]]);
+    expect(aside()).toEqual([]);
+
+    // Where this device may not write, it is somebody else's to do.
+    server.writable = false;
+    await round();
+    expect(server.readBack).toHaveLength(1);
+});
+
+test('no answer to the reading back leaves the file in the folder and the round going', async () => {
+    const { server, round, aside } = drive();
+    server.files = [file('a')];
+    server.answer = (id) => made(id);
+    server.silent = true;
+    await round();
+    expect([server.sent.length, aside()]).toEqual([1, []]);
+});
+
+test('a family’s other members are told nothing of a file that can’t be added, and answer who may see one', async () => {
+    const { server, round, now } = drive();
+    server.decides = false;
+    server.files = [file('a', { opened: undefined, error: 'file' }), file('b')];
+    server.openers = [opener('eve', { noted: false })];
+    await round();
+    expect(asideIn(now(), INBOX).map(({ why }) => why)).toEqual(['seen']);
+    expect(asideAnywhere(now())).toEqual([]);
+    server.decides = true;
+    await round();
+    expect(
+        asideIn(now(), INBOX)
+            .map(({ why }) => why)
+            .sort(),
+    ).toEqual(['damaged', 'seen']);
 });

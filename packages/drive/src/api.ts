@@ -530,6 +530,8 @@ export type DocumentView = {
     updatedAt: string;
     /* As on nodes: 1 today, and anything else is refused. */
     envelopeSuite: number;
+    /* Read of a kind that only a family's folder has (FAMILY_DOCUMENT_KINDS): the folder's key version it is under. */
+    workspaceKeyVersion?: number;
 };
 /* A node the rotation still has to visit, with everything sealed under its key. */
 export type RotationWorkNode = NodeView & {
@@ -2163,7 +2165,7 @@ export interface DriveApi {
         waitingUntil: string | null,
     ): Promise<{ trashed: number; deleted: number }>;
     /* What waits for this account in every drive, and taking it in, up to MAX_UPLOAD_BATCH at once. */
-    waitingFiles(after?: string): Promise<WaitingFilesView>;
+    waitingFiles(after?: string, everyone?: boolean): Promise<WaitingFilesView>;
     /*
      * In every drive this account holds: the links with some on folders it may delete for good. `trash`: only what
      * emptying that drive's Trash takes, with the `upTo` the emptying is to have.
@@ -2172,7 +2174,14 @@ export interface DriveApi {
         workspaceId: string;
         upTo?: string;
     }): Promise<{ links: WaitingLinkView[] }>;
-    takeIn(workspaceId: string, files: TakeInInput[]): Promise<{ results: TakenInView[] }>;
+    /* `readBack`: in a family's folder what was sent stays until this or another device says that the file opens. */
+    takeIn(
+        workspaceId: string,
+        files: TakeInInput[],
+        readBack?: boolean,
+    ): Promise<{ results: TakenInView[] }>;
+    /* They were read back and open, so what was sent goes. How many there still were. */
+    closeTaken(workspaceId: string, files: ClosedInput[]): Promise<{ closed: number }>;
     deleteWaiting(workspaceId: string, linkId: string, id: string): Promise<{ deleted: boolean }>;
     /* Everything the caller shares out, by account and by link, with the nodes to name them. */
     sharedByMe(): Promise<{

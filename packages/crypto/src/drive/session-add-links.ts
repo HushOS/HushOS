@@ -741,6 +741,19 @@ export function createAddLinksSession(session: {
         if (!file) throw new CryptoError('This file isn’t open here. Try again.');
         return file;
     }
+    /* What was sent, and the ids it has in the drive, its key a copy for the caller to wipe. Null where it isn't held. */
+    function sentRecord(workspaceId: string, objectId: string) {
+        const file = held.get(objectId);
+        if (!file || file.workspaceId !== workspaceId) return null;
+        const { record, ids } = file;
+        return {
+            ...record,
+            contentKey: record.contentKey.slice(),
+            suite: CONTENT_SUITE,
+            nodeId: ids.node.id,
+            versionId: ids.version.id,
+        };
+    }
     /* Whether its last chunk opened, for the very record that was read, if that is still held. */
     function proved(file: HeldFile, opened: boolean) {
         if (heldFile(file.objectId) !== file)
@@ -763,6 +776,7 @@ export function createAddLinksSession(session: {
         openSent,
         linksSeen,
         heldFile,
+        sentRecord,
         proved,
         forgetSent: ({ objectIds }: AddLinkRequests['driveSentForget']) => ({
             forgotten: objectIds.filter(forgetFile).length,

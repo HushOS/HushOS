@@ -53,6 +53,7 @@ import {
 } from '@/lib/drive/listing-cache';
 export { putListed } from '@/lib/drive/listing-cache';
 import { copyNames } from '@/lib/drive/free-name';
+import { linksSeen } from '@/lib/drive/links-seen';
 import { createSpaceRegistry } from '@/lib/drive/space-registry';
 import {
     buildingAcross,
@@ -126,6 +127,7 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     viaLink,
     reportApi,
     openSettingsKey: (userId, create) => marksKeyReady(userId, create, null),
+    linksSeen: linksSeen(() => authClient.store.getState().unlockedUserId),
     ledger: sharingLedger(() => authClient.store.getState().unlockedUserId),
 });
 // A lock, an unlock or a sign-out: no write's rows are held over from the session before.

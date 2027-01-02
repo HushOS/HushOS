@@ -247,6 +247,7 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     stopAddLink: whole,
     undoAddLink: whole,
     takeIn: whole,
+    closeTaken: whole,
     deleteWaiting: whole,
     putDocument: whole,
     startRotation: whole,

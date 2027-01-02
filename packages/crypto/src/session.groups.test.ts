@@ -7869,6 +7869,113 @@ describe('a link that lets people add files, on a family folder', () => {
         ).toEqual({ token: link.token, secret: link.secret });
     });
 
+    /* What the server then serves of it: the file's row, its first version with it. */
+    const rowOf = (
+        f: Family,
+        made: CryptoResults['driveSentTakeIn'],
+        over: Partial<CryptoRequests['driveSentCheck']['node']> = {},
+    ): CryptoRequests['driveSentCheck']['node'] => ({
+        id: made.node.id,
+        parentId: f.area.root.id,
+        parentKeyEpoch: 1,
+        keyEpoch: 4,
+        keyEnvelope: made.keyEnvelope,
+        metadataVersion: 1,
+        metadataEnvelope: made.metadataEnvelope,
+        version: {
+            id: made.version.id,
+            objectId: OBJECT,
+            contentSuite: CONTENT_SUITE,
+            contentKeyEnvelope: made.contentKeyEnvelope,
+            plaintextSize: null,
+        },
+        ...over,
+    });
+    const broken = (envelope: string) => {
+        const bytes = decode(envelope);
+        bytes[bytes.length - 1]! ^= 1;
+        return encode(bytes);
+    };
+
+    test('a file read back is the one that was sent, by its served row alone', async () => {
+        const f = await family();
+        const { alice, bob } = f;
+        await bob.call('driveOpenNodes', { workspaceId: f.ws, nodes: [f.rootListing] });
+        const link = await make(f, at(f));
+        const [sentOne, another] = [await sent(f, link), await sent(f, link)];
+        const open = (call: Call, userId: string, file = sentOne.file) =>
+            call('driveSentOpen', {
+                userId,
+                links: [placeOf(f)],
+                families: [at(f, link.links)],
+                files: [file],
+            });
+        await open(bob.call, BOB);
+        await open(alice.call, ALICE);
+        const check = async (
+            node: CryptoRequests['driveSentCheck']['node'],
+            name?: string,
+            call = bob.call,
+        ) => (await call('driveSentCheck', { workspaceId: f.ws, objectId: OBJECT, node, name })).is;
+        const object = (from: typeof sentOne) => from.object as Uint8Array<ArrayBuffer>;
+        const made = await takenIn(f, alice.call, object(sentOne));
+        const row = rowOf(f, made);
+        const version = row.version!;
+        // Taken in by Alice's device, read back by Bob's.
+        expect(await check(row)).toBe('same');
+        expect(await check(row, 'beach.jpg')).toBe('same');
+        expect(await check(row, 'beach (1).jpg')).toBe('other');
+
+        // Bob holds its key from here on, which must not make up for what the server has by then.
+        await bob.call('driveOpenNodes', { workspaceId: f.ws, nodes: [row] });
+        for (const shut of [
+            { keyEnvelope: broken(row.keyEnvelope) },
+            { metadataEnvelope: broken(row.metadataEnvelope) },
+            {
+                version: { ...version, contentKeyEnvelope: broken(version.contentKeyEnvelope) },
+            },
+        ])
+            expect(await check({ ...row, ...shut })).toBe('shut');
+
+        // Under a key of the folder that this device hasn't got: it can't say, so nothing is done by it.
+        expect(await check({ ...row, parentKeyEpoch: 2 })).toBe('unknown');
+        // Saved again since: the version that was made of it is another one of the file's.
+        expect(await check({ ...row, version: { ...version, id: LATER } })).toBe('unknown');
+        expect(await check({ ...row, version: null })).toBe('unknown');
+
+        // It opens, and its bytes don't: the key in it is another drop's of the same object.
+        await open(alice.call, ALICE, another.file);
+        const wrong = await takenIn(f, alice.call, object(another));
+        expect(wrong.version.id).toBe(made.version.id);
+        expect(await check(rowOf(f, wrong))).toBe('other');
+
+        // Let go of, or the device was locked: nothing to hold it against.
+        await bob.call('driveSentForget', { objectIds: [OBJECT] });
+        expect(await check(row)).toBe('unknown');
+    });
+
+    test('the file’s key has the name that its versions are kept under', async () => {
+        const f = await family();
+        const { call } = f.alice;
+        const link = await make(f, at(f));
+        const { file, object } = await sent(f, link);
+        await call('driveSentOpen', { userId: ALICE, links: [recordOf(f, link)], files: [file] });
+        const made = await takenIn(f, call, object as Uint8Array<ArrayBuffer>);
+        const row = rowOf(f, made);
+        await call('driveOpenNodes', { workspaceId: f.ws, nodes: [row] });
+        // The next version, under the same key, names it alike: an apart one would be held for a past key's.
+        const next = await call('driveRestoreVersion', {
+            workspaceId: f.ws,
+            nodeId: row.id,
+            keyEpoch: row.keyEpoch,
+            row: undefined,
+            version: row.version!,
+            versionId: LATER,
+            signAs: 'saved',
+        });
+        expect(made.keyId).toBe(next.keyId);
+    });
+
     test('its address names the family’s key as this device checked it', async () => {
         const f = await family();
         const link = await make(f, undefined);

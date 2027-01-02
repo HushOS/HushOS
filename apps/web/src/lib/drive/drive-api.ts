@@ -380,9 +380,11 @@ const serverApi: DriveApi = {
         unwrapDrive(api()['add-links']({ id: linkId }).delete({ workspaceId })),
     undoAddLink: (workspaceId, linkId, waitingUntil) =>
         unwrapDrive(api()['add-links']({ id: linkId }).undo.post({ workspaceId, waitingUntil })),
-    waitingFiles: async (after) => {
+    waitingFiles: async (after, everyone) => {
         const page = await unwrapDrive(
-            api()['add-links'].waiting.get({ query: after ? { after } : {} }),
+            api()['add-links'].waiting.get({
+                query: { ...(after ? { after } : {}), ...(everyone ? { everyone: '1' } : {}) },
+            }),
         );
         return { ...page, files: page.files.filter(fetchable) };
     },
@@ -392,8 +394,16 @@ const serverApi: DriveApi = {
                 query: trash ? { trash: trash.workspaceId, upTo: trash.upTo } : {},
             }),
         ),
-    takeIn: (workspaceId, files) =>
-        unwrapDrive(api()['add-links'].waiting['take-in'].post({ workspaceId, files })),
+    takeIn: (workspaceId, files, readBack) =>
+        unwrapDrive(
+            api()['add-links'].waiting['take-in'].post({
+                workspaceId,
+                files,
+                ...(readBack ? { readBack } : {}),
+            }),
+        ),
+    closeTaken: (workspaceId, files) =>
+        unwrapDrive(api()['add-links'].waiting.close.post({ workspaceId, files })),
     deleteWaiting: (workspaceId, linkId, id) =>
         unwrapDrive(
             api()['add-links']({ id: linkId }).waiting({ fileId: id }).delete({ workspaceId }),

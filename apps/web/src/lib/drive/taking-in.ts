@@ -1,14 +1,14 @@
 import { uploadAudienceDigest } from '@hushos/crypto/backup-record';
 import { checkName } from '@hushos/crypto/drive';
-import type { TakenIn, WaitingFile } from '@hushos/drive/add-links-client';
+import type { ReadBack, ReadBackFile, TakenIn, WaitingFile } from '@hushos/drive/add-links-client';
 import { DriveApiError, type WaitingFilesView } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { audienceSaid, openerEntry, type Opener } from '@hushos/drive/openers';
 
 /*
- * Taking in what came through this person's links that let people add files
- * (docs/editable-links-design.md 3): looked for in rounds, each file put into the folder its link is
- * on, or set aside with why it can't be. Kept free of the app's Drive client (lib/drive/arrivals.ts
+ * Taking in what came through links that let people add files: this person's own, and anybody's to a
+ * family's folder (docs/editable-links-design.md 3 and 19). Looked for in rounds, each file put into the
+ * folder its link is on, or set aside with why it can't be. Kept free of the app's Drive client (lib/drive/arrivals.ts
  * gives it what it asks through), so what is asked of whom is tested without one.
  */
 
@@ -18,6 +18,8 @@ type Aside = FolderAt & {
     file: WaitingFile;
     /* `linkFolderId`: the folder its link is on, whatever other one was chosen since. */
     linkFolderId: string;
+    /* This person says what becomes of it: they made the link, or manage the family. Others aren't told of it. */
+    decides: boolean;
 };
 export type AsideFile = Aside &
     (
@@ -52,6 +54,8 @@ export type TakingInParts = {
     folder: (at: FolderAt) => Promise<{ folder: Into; opens: boolean; names: Set<string> }>;
     openers: (folder: Into) => Promise<Opener[]>;
     groupOf: (workspaceId: string) => string | null;
+    /* Whether this person made that link, or manages the family whose folder it is on. */
+    decides: (link: WaitingFilesView['links'][number]) => boolean;
     /* Reads the last piece of it: false for a damaged one, and it throws where that couldn't be told. */
     prove: (file: Opened) => Promise<boolean>;
     takeIn: (
@@ -61,6 +65,12 @@ export type TakingInParts = {
         /* Throws where nothing may be sent any more: asked as the request leaves. */
         beforeSend: () => void,
     ) => Promise<TakenIn[]>;
+    /* Reads files back that were made of what was sent, and lets go of what was sent for those that are the same. */
+    readBack: (
+        workspaceId: string,
+        files: ReadBackFile[],
+        beforeSend: () => void,
+    ) => Promise<ReadBack[]>;
     freeName: (name: string, taken: Set<string>) => string;
     /* Files landed in it. */
     landed: (folder: Into) => void;
@@ -86,7 +96,7 @@ export function asideGroups(aside: readonly AsideFile[]) {
     const groups = new Map<string, AsideFile[]>();
     for (const one of aside) {
         const by = one.why === 'seen' ? one.by.map(openerEntry).sort() : [];
-        const key = [one.why, one.folderId, ...by].join(' ');
+        const key = [one.why, one.decides, one.folderId, ...by].join(' ');
         groups.set(key, [...(groups.get(key) ?? []), one]);
     }
     return [...groups].map(([key, files]) => ({ key, files }));
@@ -126,6 +136,22 @@ export async function deleteEach(
     }
 }
 
+/*
+ * Of a folder: those for it, and those its links brought. Who can open it is asked of whoever has it open;
+ * what couldn't be added is said to who decides about it.
+ */
+export const asideIn = ({ aside }: Arrivals, folderId: string) =>
+    aside.filter(
+        (one) =>
+            (one.linkFolderId === folderId || one.folderId === folderId) &&
+            (one.decides || one.why === 'seen'),
+    );
+/* On Home: never that question of a family's folder, which another member's device may be able to answer. */
+export const asideAnywhere = (
+    { aside }: Arrivals,
+    inFamily: (workspaceId: string) => boolean = () => false,
+) => aside.filter((one) => one.decides && (one.why !== 'seen' || !inFamily(one.workspaceId)));
+
 export function createTakingIn(changed: (now: Arrivals) => void) {
     let now = NO_ARRIVALS;
     /* What the person said, for as long as the page is open: where a file goes instead, by object, */
@@ -162,8 +188,18 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
             if (!parts.stands()) return;
             const links = new Map(page.links.map((link) => [link.id, link]));
             const places = new Map<string, { at: FolderAt; files: Aside[] }>();
+            const made = new Map<string, ReadBackFile[]>();
             for (const file of page.files) {
                 const link = links.get(file.file.linkId);
+                // A file of the folder already, which whoever made it never read back.
+                if (link && file.file.taken) {
+                    if (file.error === undefined)
+                        made.set(file.workspaceId, [
+                            ...(made.get(file.workspaceId) ?? []),
+                            { file: file.file, ...file.file.taken },
+                        ]);
+                    continue;
+                }
                 // For a folder in the Trash it waits unsaid: until the folder is back, or is deleted
                 // for good, which deletes both.
                 if (!link || link.trashed.length) continue;
@@ -174,11 +210,15 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
                     folderId: linkFolderId,
                 };
                 const place = places.get(at.folderId) ?? { at, files: [] };
-                place.files.push({ ...at, file, linkFolderId });
+                place.files.push({ ...at, file, linkFolderId, decides: parts.decides(link) });
                 places.set(at.folderId, place);
             }
             for (const { at, files } of places.values()) {
                 await into(parts, at, files);
+                if (!parts.stands()) return;
+            }
+            for (const [workspaceId, files] of made) {
+                await back(parts, workspaceId, files);
                 if (!parts.stands()) return;
             }
             after = page.after ?? undefined;
@@ -187,6 +227,16 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
         settled(new Set(now.aside.map(objectOf).filter((id) => !listed.has(id))));
     }
 
+    /* Reads these back. One that isn't what was sent, and one without an answer, is for another time. */
+    async function back(parts: TakingInParts, workspaceId: string, files: ReadBackFile[]) {
+        if (!files.length || !parts.writable(workspaceId)) return;
+        await parts
+            .readBack(workspaceId, files, () => {
+                if (!parts.stands() || !parts.writable(workspaceId))
+                    throw new Error('This changed meanwhile.');
+            })
+            .catch(() => {});
+    }
     /* One folder's share of a page. */
     async function into(parts: TakingInParts, at: FolderAt, files: Aside[]) {
         // Not to be changed from here now: nothing is done with them, nor asked about them.
@@ -276,7 +326,15 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
         }
         settled(done);
         if (refused.length) setAside(refused);
+        const taken = answers.flatMap((answer, index): ReadBackFile[] => {
+            if (answer.status !== 'taken' || answer.takenSeq === undefined) return [];
+            const { node, takenSeq, name } = answer;
+            const { file } = whole[index]!.file;
+            const versionId = node.currentVersion?.id;
+            return versionId ? [{ file, nodeId: node.id, versionId, takenSeq, name }] : [];
+        });
         if (answers.some(({ status }) => status === 'taken')) parts.landed(folder);
+        await back(parts, at.workspaceId, taken);
     }
     /* Those whose sizes hold; a damaged one is set aside, and one that couldn't be read waits. */
     async function proven(parts: TakingInParts, files: Aside[]) {

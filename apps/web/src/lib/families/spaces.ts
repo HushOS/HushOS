@@ -25,6 +25,7 @@ import {
     trustedSigners,
 } from '@/lib/trust/contacts';
 import { asFirstUse } from '@/lib/groups/family-checks';
+import { linksSeen } from '@/lib/drive/links-seen';
 import {
     driveClient,
     driveKeys,
@@ -213,6 +214,7 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
         onKept: saidKept,
         trustAt: () => lookedAt.trustAt(),
         openSettingsKey: (account, create) => marksKeyReady(account, create, null),
+        linksSeen: linksSeen(() => authClient.store.getState().unlockedUserId),
         mirror:
             typeof indexedDB === 'undefined'
                 ? undefined

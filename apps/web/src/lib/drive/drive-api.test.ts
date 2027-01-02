@@ -133,6 +133,7 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     waitingFiles: [],
     waitingCounts: [],
     takeIn: ['w', []],
+    closeTaken: ['w', []],
     deleteWaiting: ['w', 'l', 'f'],
     sharedByMe: [],
     reportOperators: [],
