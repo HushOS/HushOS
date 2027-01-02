@@ -323,6 +323,40 @@ test('someone else’s item arriving while it asks to empty the Trash takes the 
     expect(sent).toEqual([]);
 });
 
+test('a folder that files still wait for says that it stays, and so does one this device can’t change', async () => {
+    const folder = (id: string, workspaceId: string, name: string) => {
+        const at = row(id, workspaceId, name);
+        at.node.kind = 'folder';
+        return at;
+    };
+    const waiting = (workspaceId: string, trashed: string[], files: number) => ({
+        workspaceId,
+        trashed,
+        files,
+    });
+    waits.counts = async () => [
+        waiting('house', ['same'], 2),
+        // On a folder inside it that was put in the Trash before.
+        waiting('house', ['inner', 'same'], 1),
+        waiting('photos', ['closed'], 4),
+    ];
+    await show(
+        [
+            folder('same', 'house', 'Summer'),
+            folder('same', 'photos', 'Beach'),
+            folder('closed', 'photos', 'Winter'),
+        ],
+        { refused: ({ node }) => (node.id === 'closed' ? 'read-only' : null) },
+    );
+    await screen.findByText('Stays while 3 files sent through links wait here');
+    const said = screen.getAllByText(/^Stays while/).map((at) => at.closest('tr')!.textContent);
+    expect(said).toEqual([
+        expect.stringMatching(/Summer.*Stays while 3 files/),
+        expect.stringMatching(/Winter.*Stays while 4 files/),
+    ]);
+    expect(screen.getByText('Items this device can’t change stay.')).toBeVisible();
+});
+
 test('files that wait for a folder are told of before it is deleted, and nothing goes until it is known', async () => {
     const summer = row('a', 'house', 'Summer');
     summer.node.kind = 'folder';

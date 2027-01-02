@@ -427,13 +427,14 @@ type Stays = Pick<EmptyPlan, 'stays' | 'keysChanged' | 'unopened'>;
 /*
  * The line under the list, while it holds items this device can't change or misses folders it
  * couldn't open: why those rows have no actions, and why Empty Trash leaves them. Null when
- * there is nothing to explain.
+ * there is nothing to explain. `waiting`: one of those it can't change stays for what waits in it (waitsLine),
+ * so no time is said.
  */
-export function staysLine(plan: Stays & Pick<EmptyPlan, 'others'>) {
+export function staysLine(plan: Stays & Pick<EmptyPlan, 'others'>, waiting = false) {
     const parts = [
         plan.others > 0 ? 'Only a family manager can delete what others added or changed.' : null,
         plan.stays > 0
-            ? `Items this device can’t change stay up to ${TRASH_RETENTION_DAYS} days.`
+            ? `Items this device can’t change stay${waiting ? '' : ` up to ${TRASH_RETENTION_DAYS} days`}.`
             : null,
         plan.stays > 0 && plan.keysChanged ? CHECK_AGAIN : null,
         plan.unopened
@@ -442,6 +443,10 @@ export function staysLine(plan: Stays & Pick<EmptyPlan, 'others'>) {
     ].filter(Boolean);
     return parts.length ? parts.join(' ') : null;
 }
+
+/* On a folder's row: the clean-up after 30 days passes it over while `files` sent through links wait in it. */
+export const waitsLine = (files: number) =>
+    `Stays while ${files} ${files === 1 ? 'file' : 'files'} sent through links ${files === 1 ? 'waits' : 'wait'} here`;
 
 /* Added to a confirmation when some of what is selected isn't this person's to delete. */
 export const othersStay = (n: number) =>

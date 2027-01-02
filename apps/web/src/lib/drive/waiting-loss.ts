@@ -1,10 +1,11 @@
 import { DriveApiError, waitingNow, type WaitingTold } from '@hushos/drive/api';
-import type { DriveClient } from '@hushos/drive/client';
+import type { DriveClient, TrashItem } from '@hushos/drive/client';
 import { MAX_WAITING_LINKS } from '@hushos/drive/protocol';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import { driveClient, driveKeys, driveOpenQueryOptions } from '@/lib/drive/drive';
+import { trashKey } from '@/lib/drive/trash-place';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import { GroupApiError, groupsApi } from '@/lib/groups/api';
 
@@ -69,6 +70,33 @@ export async function waitingWithAccount() {
             for (const { workspaceId } of areas) stays.add(workspaceId);
     }
     return waiting.filter(({ workspaceId }) => !stays.has(workspaceId));
+}
+
+/*
+ * How many wait in each folder that the Trash lists, or in a folder inside it: those it stays for. Only of folders
+ * this person may delete for good, as the server tells them; of any other, and without an answer, nothing is known.
+ */
+export function useWaitingInTrash(rows: readonly TrashItem[]) {
+    const { data: offered } = useQuery({
+        ...capabilitiesQueryOptions,
+        select: (can) => can.addLinks === true,
+    });
+    const { data: links } = useQuery({
+        queryKey: [...driveKeys.all, 'waiting-in-trash'],
+        queryFn: waitingAnywhere,
+        enabled: offered === true && rows.some(({ node }) => node.kind === 'folder'),
+        retry: 1,
+    });
+    return useMemo(() => {
+        const inside = new Map<string, number>();
+        if (!offered) return inside;
+        for (const { workspaceId, trashed, files } of links ?? [])
+            for (const id of trashed) {
+                const key = trashKey({ workspaceId, id });
+                inside.set(key, (inside.get(key) ?? 0) + files);
+            }
+        return inside;
+    }, [offered, links]);
 }
 
 type Question = {
