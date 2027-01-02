@@ -73,30 +73,33 @@ export async function waitingWithAccount() {
 }
 
 /*
- * How many wait in each folder that the Trash lists, or in a folder inside it: those it stays for. Only of folders
- * this person may delete for good, as the server tells them; of any other, and without an answer, nothing is known.
+ * How many wait in each folder that the Trash lists and this person may delete for good, in a folder inside it too:
+ * those it stays for. The server asks that of the link's own folder, so a listed one is asked by its own answer.
+ * Under the Trash's key, so it is read again whenever that is. `may`: whether any could wait, which is so until the
+ * server has said that it has no such links; without an answer about the files, none is known.
  */
 export function useWaitingInTrash(rows: readonly TrashItem[]) {
-    const { data: offered } = useQuery({
-        ...capabilitiesQueryOptions,
-        select: (can) => can.addLinks === true,
-    });
+    const { data: can } = useQuery(capabilitiesQueryOptions);
     const { data: links } = useQuery({
-        queryKey: [...driveKeys.all, 'waiting-in-trash'],
+        queryKey: [...driveKeys.trash, 'waiting'],
         queryFn: waitingAnywhere,
-        enabled: offered === true && rows.some(({ node }) => node.kind === 'folder'),
+        enabled: can?.addLinks === true && rows.some(({ node }) => node.kind === 'folder'),
         retry: 1,
     });
     return useMemo(() => {
-        const inside = new Map<string, number>();
-        if (!offered) return inside;
-        for (const { workspaceId, trashed, files } of links ?? [])
-            for (const id of trashed) {
-                const key = trashKey({ workspaceId, id });
-                inside.set(key, (inside.get(key) ?? 0) + files);
+        const files = new Map<string, number>();
+        const may = can === undefined || can.addLinks === true;
+        if (!can?.addLinks || !links) return { files, may };
+        const listed = new Set(
+            rows.filter(({ mayDelete }) => mayDelete).map(({ node }) => trashKey(node)),
+        );
+        for (const link of links)
+            for (const id of link.trashed) {
+                const key = trashKey({ workspaceId: link.workspaceId, id });
+                if (listed.has(key)) files.set(key, (files.get(key) ?? 0) + link.files);
             }
-        return inside;
-    }, [offered, links]);
+        return { files, may };
+    }, [can, links, rows]);
 }
 
 type Question = {

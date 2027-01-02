@@ -262,10 +262,7 @@ export function TrashView({
     // What Empty Trash deletes and what stays, from the same reading as the list and the line under it.
     const plan = emptyPlan(rows, place.refused, trash.data?.unopened);
     const waitingIn = useWaitingInTrash(rows);
-    const stays = staysLine(
-        plan,
-        rows.some((item) => !mayChange(item) && waitingIn.has(trashKey(item.node))),
-    );
+    const stays = staysLine(plan, waitingIn.may);
     // Not with others' items there: it could empty only some of it.
     const emptiable = plan.going.length > 0 && plan.others === 0;
     // Only what may be acted on is selected, so Select all and the keys skip the rest. All of it can be
@@ -690,7 +687,7 @@ export function TrashView({
                                 );
                             const rowBusy = active?.key === key ? active.verb : null;
                             const rowFailed = failedKeys.has(key);
-                            const filesWaiting = waitingIn.get(key);
+                            const filesWaiting = waitingIn.files.get(key);
                             const mark = (
                                 <FileMark node={item.node} size={mobile ? 'row' : 'list'} />
                             );
