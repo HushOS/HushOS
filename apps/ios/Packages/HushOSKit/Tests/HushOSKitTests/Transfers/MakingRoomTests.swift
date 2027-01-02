@@ -298,7 +298,8 @@ extension OnFakeDrive {
         let photo = try await FamilyWriteTests().photoAsShare(family, server, vault)
         _ = try await vault.children(of: family.personalRoot.id)
         let reads = try Self.reads(family, server), before = HookLog<Int>(), ended = Tally()
-        let share = try Self.received(photo.node), content = server.lock.withLock { server.everything }
+        nonisolated(unsafe) let share = try Self.received(photo.node)
+        let content = server.lock.withLock { server.everything }
         server.lock.withLock { server.everything = { method, path in
             path == "/api/drive/shares/received" ? (200, ended.count > 0 ? ["shares": [], "people": []] : share) : content?(method, path)
         } }
