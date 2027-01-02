@@ -237,28 +237,24 @@ actor FakeWriter: SaveRunWriter {
     func listed(_ id: String, in folder: Opened) async throws -> Opened? {
         live.contains(id) ? opened(id, parent: folder.id, workspace: listedWorkspace) : nil
     }
-    /* Items in a folder, for lookFolder; and a hook that runs before each look. */
-    var items: [String: Int] = [:]
+    /* Runs before each look for a folder (isThere). */
     var looking: (@Sendable () async -> Void)?
-    func set(items count: Int, in id: String) { items[id] = count }
     func set(looking: @escaping @Sendable () async -> Void) { self.looking = looking }
-    func makeGone(_ id: String) { live.remove(id) }
-    /* There, but out of this person's reach (a share that ended): answered not found. And folders whose items can't be counted. */
+    func makeGone(_ id: String) {
+        live.remove(id)
+        trashed.remove(id)
+    }
+    /* There, but out of this person's reach (a share that ended): answered not found. */
     var unreachable = Set<String>()
-    var uncounted = Set<String>()
-    func seed(live: [String] = [], trashed: [String] = [], unreachable: [String] = [], uncounted: [String] = []) {
+    func seed(live: [String] = [], trashed: [String] = [], unreachable: [String] = []) {
         self.live.formUnion(live)
         self.trashed.formUnion(trashed)
         self.unreachable.formUnion(unreachable)
-        self.uncounted.formUnion(uncounted)
     }
-    func countAgain(_ id: String) { uncounted.remove(id) }
-    func lookFolder(_ id: String, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> FolderCount? {
+    func isThere(_ id: String, in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool) async throws -> Bool {
         await looking?()
         if offline { throw DriveAPIError.transport("offline") }
-        if unreachable.contains(id) { return nil }
-        if uncounted.contains(id) { return .uncounted }
-        return live.contains(id) || trashed.contains(id) ? .items(items[id] ?? 0) : nil
+        return !unreachable.contains(id) && (live.contains(id) || trashed.contains(id))
     }
     func keyChangePause(_ workspaceId: String, attempt: Int) async throws {}
     /* How often the server has no room as an upload begins; what runs in each part of the pause, and what was told of it. */
@@ -314,18 +310,18 @@ actor FakeWriter: SaveRunWriter {
         if losesNextBatch { throw DriveAPIError.transport("The network connection was lost.") }
         return fates
     }
-    func purge(_ ids: [String], as made: [String: MadeAndTrashed]?, in workspaceId: String,
+    func purge(_ ids: [String], as made: [String: MadeAndTrashed], in workspaceId: String,
                while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] {
         guard stillOn() else { return Dictionary(uniqueKeysWithValues: ids.map { ($0, .refused) }) }
         sent.append("purge")
         await beforePurge?()
         // A server from before it could tell refuses the whole request, and deletes nothing.
-        if made != nil, tooOld { return Dictionary(uniqueKeysWithValues: ids.map { ($0, .unchecked) }) }
+        if tooOld { return Dictionary(uniqueKeysWithValues: ids.map { ($0, .unchecked) }) }
         // An item a test only says is there (a row's) sits in the run's folder, as it was made.
         let now = live.union(trashed).map { changed[$0] ?? MadeItem(id: $0, parentId: places[$0] ?? "f", metadataVersion: 1, versionId: versions[$0]) }
         var fates: [String: SaveItemFate] = [:]
         for id in ids {
-            if busy.contains(id) { fates[id] = .refused } else if trashed.contains(id), let made, !stillMade(id, made[id], trashedAt[id], among: now) {
+            if busy.contains(id) { fates[id] = .refused } else if trashed.contains(id), !stillMade(id, made[id], trashedAt[id], among: now) {
                 fates[id] = .changed
             } else if trashed.remove(id) != nil {
                 purged.insert(id)
@@ -740,32 +736,6 @@ let own = SaveSources.ownWriting
         try await run.finish()
     }
 
-    /* A waiting folder found in the Trash is never said to hold nothing. */
-    @Test func aWaitingFolderFoundInTheTrashIsNeverSaidToHoldNothing() async throws {
-        let writer = FakeWriter()
-        await writer.seed(live: ["full"], trashed: ["slow"], uncounted: ["slow"])
-        await writer.set(items: 2, in: "full")
-        let rows = journal()
-        try rows.put(SaveRunRow(id: "answered", workspaceId: "ws", nodeIds: ["slow", "full"], uploadIds: [], at: Date(), launch: "an-earlier-launch",
-                                uncertain: ["slow": Date(timeIntervalSince1970: 1)], chosen: "delete"))
-        _ = await SaveRuns.interrupted(writer: writer, journal: rows)
-        await SaveRuns.quietlySettled()
-        let seen = try #require(rows.list().first)
-        #expect(seen.holds == 2)
-        #expect(seen.uncounted == true)
-        #expect(seen.chosen == nil)
-        // Counted alone, a later look says so plainly.
-        await writer.countAgain("slow")
-        await writer.set(items: 1, in: "slow")
-        var asked = seen
-        asked.chosen = "delete"
-        try rows.put(asked)
-        _ = await SaveRuns.interrupted(writer: writer, journal: rows)
-        await SaveRuns.quietlySettled()
-        #expect(rows.list().first?.holds == 3)
-        #expect(rows.list().first?.uncounted == nil)
-    }
-
     /* A pause that kept only a version's reservation keeps the row but never says what was made is still there. */
     @Test func aPauseThatKeptOnlyAVersionsReservationSaysNothingRemains() async throws {
         let writer = FakeWriter()
@@ -1040,12 +1010,10 @@ let own = SaveSources.ownWriting
 
     /*
      * An interrupted run's row says what the run made, so it is deleted from the row alone while that is all there is; one
-     * that doesn't say (from before rows did) is left in the Trash, and one offered again with how many items it holds goes
-     * with them, as the person was told. Fails if a Delete at the next open takes what someone put there since.
+     * that doesn't say (from before rows did) is left in the Trash. Fails if a Delete at the next open takes what someone put there since.
      */
-    @Test func anInterruptedRunIsDeletedForeverOnlyAsItsRowSaysItWasMadeOrToldOf() async throws {
-        for (holds, says, added, cleanup) in [(nil, true, false, .deleted), (nil, true, true, .keptInTrash), (nil, false, false, .keptInTrash),
-                                              (1, false, true, .deleted)] as [(Int?, Bool, Bool, SaveCleanup)] {
+    @Test func anInterruptedRunIsDeletedForeverOnlyAsItsRowSaysItWasMade() async throws {
+        for (says, added, cleanup) in [(true, false, .deleted), (true, true, .keptInTrash), (false, false, .keptInTrash)] as [(Bool, Bool, SaveCleanup)] {
             let writer = FakeWriter()
             let rows = journal()
             let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: rows)
@@ -1055,11 +1023,13 @@ let own = SaveSources.ownWriting
             let left = try #require(rows.list().first)
             await run.abandon()
             let row = SaveRunRow(id: left.id, workspaceId: left.workspaceId, nodeIds: left.nodeIds, uploadIds: [], at: left.at, launch: "an-earlier-launch",
-                                 holds: holds, made: says ? left.made : nil)
+                                 made: says ? left.made : nil)
             try rows.put(row)
             if added { await writer.add("theirs", in: made.id) }
             #expect(await SaveRuns.cleanUp(row, writer: writer, journal: rows) == cleanup)
             #expect(await writer.purged == (cleanup == .deleted ? [made.id] : []))
+            // Not left to the server to refuse: a row that doesn't say asks nothing of it.
+            #expect(await writer.sent.contains("purge") == says)
             #expect(rows.list().isEmpty)
         }
     }
@@ -1590,10 +1560,10 @@ let own = SaveSources.ownWriting
 
     /*
      * A folder whose creation was on its way when the app ended: the row says so, the next open doesn't find it and
-     * keeps the row, the folder then appears and the open after removes it. Past the creation window, one still not
-     * there was never made.
+     * keeps the row, the folder then appears and the open after offers it again: deleted then, it stays in the Trash,
+     * since someone added to it. Past the creation window, one still not there was never made.
      */
-    @Test func aFolderOnItsWayWhenTheAppEndedKeepsItsRowUntilItAppearsThenGoes() async throws {
+    @Test func aFolderOnItsWayWhenTheAppEndedKeepsItsRowUntilItAppearsAndStaysInTheTrashOnceAddedTo() async throws {
         let writer = FakeWriter()
         let gate = AsyncGate()
         await writer.set(making: { await gate.wait() })
@@ -1617,18 +1587,26 @@ let own = SaveSources.ownWriting
         await SaveRuns.quietlySettled()
         #expect(later.list().count == 1)
         // It lands, and someone fills it: the next open deletes nothing unasked. The answer goes, and the open after
-        // offers the row again with what the folder holds now.
+        // offers the row again.
         await writer.makeLive("made-Out")
-        await writer.set(items: 2, in: "made-Out")
+        await writer.add("theirs", in: "made-Out")
         #expect(await SaveRuns.interrupted(writer: writer, journal: later, now: start.addingTimeInterval(120), launch: "a-later-launch").isEmpty)
         await SaveRuns.quietlySettled()
         #expect(await writer.purged.isEmpty)
         #expect(await writer.trashed.isEmpty)
         let again = try #require(await SaveRuns.interrupted(writer: writer, journal: later, now: start.addingTimeInterval(150), launch: "a-later-launch").first)
-        #expect(again.nodeIds == ["made-Out"] && again.holds == 2 && again.chosen == nil)
+        #expect(again.nodeIds == ["made-Out"] && again.chosen == nil)
+        // A Delete pressed on the question from before it was found does nothing: it was about a folder not there yet.
+        #expect(await SaveRuns.cleanUp(row, writer: writer, journal: later, now: start.addingTimeInterval(150)) == .left)
+        #expect(await writer.trashed.isEmpty)
+        #expect(later.list() == [again])
+        #expect(await SaveRuns.cleanUp(again, writer: writer, journal: later, now: start.addingTimeInterval(150)) == .keptInTrash)
+        #expect(await writer.trashed.contains("made-Out"))
+        #expect(await writer.purged.isEmpty)
+        #expect(later.list().isEmpty)
         // Not found once creationSettle has passed: never made, and the row goes quietly.
         await writer.makeGone("made-Out")
-        var answered = again
+        var answered = row
         answered.chosen = "delete"
         try later.put(answered)
         #expect(await SaveRuns.interrupted(writer: writer, journal: later, now: start.addingTimeInterval(SaveRuns.creationSettle), launch: "a-later-launch").isEmpty)
@@ -1726,7 +1704,7 @@ let own = SaveSources.ownWriting
         _ = await SaveRuns.interrupted(writer: writer, journal: rows)
         await SaveRuns.quietlySettled()
         #expect(looks.value == 1)
-        #expect(rows.list().first?.chosen == nil && rows.list().first?.holds == 0)
+        #expect(rows.list().count == 1 && rows.list().first?.chosen == nil)
     }
 
     /* A family manager's pause (403 held) is not lost access: the row stays and says so; the open after the hold cleans up. */
@@ -1821,7 +1799,6 @@ let own = SaveSources.ownWriting
         try rows.put(answered)
         let writer = FakeWriter()
         await writer.makeLive("slow")
-        await writer.set(items: 2, in: "slow")
         // The person's Keep lands on the journal's next access after the look, between any read and the write after it.
         let armed = Locked(false)
         rows.between = {
@@ -2860,34 +2837,13 @@ extension OnFakeDrive {
             #expect(begun.value == 1)
         }
 
-        /* A folder's look asks for no next page after a sign-out: it ends unanswered, never counted from what it saw. */
-        @Test func aFolderLookAsksForNoPageAfterASignOut() async throws {
-            let server = try FakeDrive()
-            let vault = try await vault(server)
-            let on = Locked(true)
-            let pages = Locked(0)
-            let root = try JSONSerialization.jsonObject(with: JSONEncoder().encode(server.nodes[server.root]!))
-            server.intercept = { method, parts, _ in
-                guard method == "GET", parts.last == "children" else { return nil }
-                pages.value += 1
-                // Signed out while the first page was on its way; one more page follows it.
-                on.value = false
-                return (200, ["folder": root, "ancestors": [Any](), "children": [Any](), "nextCursor": pages.value == 1 ? "more" : NSNull()])
-            }
-            await #expect(throws: CancellationError.self) {
-                _ = try await vault.lookFolder(server.root, in: server.workspace, while: { on.value })
-            }
-            #expect(pages.value == 1)
-            server.intercept = nil
-        }
-
         /*
          * The real vault against the server: another device moves a file into the folder a run made, or saves a newer version
          * of a file in it, which this phone never hears of, and the run is cancelled. The folder is in the Trash with their
          * work in it, and nothing was deleted forever; without it the same cancel deletes the folder. A server from before
          * refuses to be told what was made, and nothing is sent it that deletes without looking.
          */
-        @Test(arguments: ["nothing", "moved in", "saved over", "not theirs to delete", "put back", "an older server", "an older server, past its cap"])
+        @Test(arguments: ["nothing", "moved in", "saved over", "not theirs to delete", "files waiting", "put back", "an older server", "an older server, past its cap"])
         func whatAnotherDeviceDidInTheRunsFolderSurvivesACancel(_ since: String) async throws {
             let server = try FakeDrive()
             let vault = try await vault(server)
@@ -2903,6 +2859,8 @@ extension OnFakeDrive {
                 // Its body had to have `nodeIds`.
                 if since == "an older server" { return (422, ["type": "validation", "on": "body"]) }
                 if since == "an older server, past its cap" { return (413, ["code": "too-large", "message": "Too large."]) }
+                // Sent through a link to it, and not added yet.
+                if since == "files waiting" { return (409, ["code": "files-waiting", "message": "More files came in.", "data": ["waiting": [Any]()]]) }
                 // A family folder's, for a member who doesn't manage it.
                 if since == "not theirs to delete" {
                     let made = body["made"] as? [[String: Any]] ?? []
@@ -2951,18 +2909,19 @@ extension OnFakeDrive {
             #expect(batches.value == 1)
             #expect(fates["node-0"] == .done)
             #expect(fates[ids.last!] == .refused)
-            // Purge, each asked for by the person: one request per id, none after the sign-out.
+            // A delete forever of more than one request takes: no second after the sign-out.
             on.value = true
             let purges = Locked(0)
             server.intercept = { method, parts, _ in
-                guard method == "DELETE", parts.contains("nodes") else { return nil }
+                guard method == "POST", parts.last == "purge-batch" else { return nil }
                 purges.value += 1
                 on.value = false
-                return (200, ["purged": true])
+                return (200, ["results": [Any]()])
             }
-            let purged = try await vault.purge(["node-a", "node-b"], as: nil, in: server.workspace, while: { on.value })
+            let what = MadeAndTrashed(made: try nothingMade(), trashedAt: "then")
+            let purged = try await vault.purge(ids, as: Dictionary(uniqueKeysWithValues: ids.map { ($0, what) }), in: server.workspace, while: { on.value })
             #expect(purges.value == 1)
-            #expect(purged["node-b"] == .refused)
+            #expect(purged[ids.last!] == .refused)
             // An abort still finishing: no next try after the sign-out.
             on.value = true
             let aborts = Locked(0)

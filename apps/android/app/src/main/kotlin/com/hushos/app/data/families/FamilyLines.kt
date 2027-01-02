@@ -127,12 +127,15 @@ object FamilyLines {
 
     /* The re-keyer verdicts that leave the record unmarked: said in Info, never as a mark (decision D5). */
     private val infoOnly = setOf(GroupVerdict.VERIFIED, GroupVerdict.SAVED_FROM_LINK, GroupVerdict.RETIRED_KEY, GroupVerdict.UNKNOWN_SIGNER, GroupVerdict.SEEN,
-        GroupVerdict.UNCHECKED, GroupVerdict.NEWER_APP, GroupVerdict.FORMER_MEMBER, GroupVerdict.RESEALED)
+        GroupVerdict.UNCHECKED, GroupVerdict.UNASKED, GroupVerdict.NEWER_APP, GroupVerdict.FORMER_MEMBER, GroupVerdict.RESEALED)
 
     private fun trusted(verdict: GroupVerdict) = verdict == GroupVerdict.VERIFIED || verdict == GroupVerdict.SAVED_FROM_LINK
 
-    /* No issue at all (trust.ts UNMARKED): verified, a first-seen writer's (`seen`), a copy saved from a link. */
-    private fun unmarked(verdict: GroupVerdict) = trusted(verdict) || verdict == GroupVerdict.SEEN
+    /*
+     * No issue at all (trust.ts UNMARKED): verified, a first-seen writer's (`seen`), a copy saved from a link. Nor is one
+     * signed in version 2 whose second signature nobody asked for, as a list doesn't: but it names nobody either.
+     */
+    private fun unmarked(verdict: GroupVerdict) = trusted(verdict) || verdict == GroupVerdict.SEEN || verdict == GroupVerdict.UNASKED
 
     fun recordIssues(record: FamilyRecordKind, integrity: GroupVerdict, signer: String?, note: RekeyNote?): List<FamilyIssue> {
         // Said by itself, and of nobody, whatever else is known of the record.
@@ -165,7 +168,7 @@ object FamilyLines {
         GroupVerdict.RESEALED -> 6
         GroupVerdict.UNCHECKED -> 7
         GroupVerdict.NEWER_APP -> 8
-        GroupVerdict.VERIFIED, GroupVerdict.SAVED_FROM_LINK -> 9
+        GroupVerdict.VERIFIED, GroupVerdict.SAVED_FROM_LINK, GroupVerdict.UNASKED -> 9
     }
 
     /* trust.ts sortIssues: worst first, stable; a re-key that is not attested ranks with a re-sealed record. */
@@ -260,7 +263,7 @@ object FamilyLines {
                 val by = when (named) { Named.You -> "you"; is Named.Contact -> plainContact(named.name, named.vouched); else -> "someone you haven’t checked" }
                 Line("${if (version) "This version was re-locked" else "Re-locked"} by $by; HushOS couldn’t confirm who wrote it before.")
             }
-            GroupVerdict.VERIFIED, GroupVerdict.SAVED_FROM_LINK -> Line("")
+            GroupVerdict.VERIFIED, GroupVerdict.SAVED_FROM_LINK, GroupVerdict.UNASKED -> Line("")
         }
     }
 
@@ -392,10 +395,11 @@ object FamilyLines {
 
     /*
      * The first-seen writer Info names, with no mark speaking instead: the content's writer first (who added what is there
-     * now), then the name's. Someone nobody can name gets no line; neither does this account.
+     * now), then the name's. Someone nobody can name gets no line; neither does this account, nor anybody while one of the
+     * two isn't told yet: who wrote the name didn't add the file.
      */
     private fun seenWriter(judged: List<FamilyJudged>, issues: List<FamilyIssue>, names: FamilyNames): FamilySeen? {
-        if (issues.isNotEmpty()) return null
+        if (issues.isNotEmpty() || judged.any { it.verdict == GroupVerdict.UNASKED }) return null
         for (record in judged.sortedBy { if (it.record == FamilyRecordKind.VERSION) 0 else 1 }) {
             if (record.verdict != GroupVerdict.SEEN || record.note != null) continue
             val id = record.signer?.lowercase() ?: continue

@@ -1,7 +1,13 @@
 import { CryptoError } from '../primitives/errors';
 import { decode, encode } from '../primitives/keys';
+import { COMPARE_AGAIN, KEYS_MOVED } from '../protocol';
 import type { DriveVersionEnvelope } from '../session';
-import { contentKeyContext, openEnvelopeBytes, versionEnvelopeBytes } from './drive';
+import {
+    contentKeyContext,
+    openEnvelopeBytes,
+    SIGNED_CONTENT_SUITE,
+    versionEnvelopeBytes,
+} from './drive';
 import {
     historyKeyId,
     historyListBy,
@@ -15,6 +21,7 @@ import {
     type HistoryList,
     type ListSigner,
 } from './history';
+import type { InVersion2 } from './own-signatures';
 import type { PastRepair } from './replaced-history';
 
 /*
@@ -27,7 +34,6 @@ import type { PastRepair } from './replaced-history';
  * A key this device can't open the entry of goes along as it is: said to be missing, never left out.
  */
 
-const LIST_VERSION = 1;
 /* As many past keys, and versions named at once, as the server takes with a file. */
 export const MOST_WITH_A_FILE = 1000;
 
@@ -39,6 +45,8 @@ export type UnnamedVersion = DriveVersionEnvelope & {
 };
 /* What the work says of the file's past (RotationWorkNode's `history` in @hushos/drive/api). */
 export type ServedHistory = {
+    /* The version of the lists `open` has lines and digests of, which is the one the asker signs. Absent: 1. */
+    list?: 2;
     entries: {
         keyId: string;
         keyEnvelope: string | null;
@@ -116,7 +124,13 @@ export async function rekeyRing(input: {
     back?: PastRepair | null;
     /* Earlier versions this change seals under the new key, as they are now: no key that ends has them under it. */
     leave?: readonly UnnamedVersion[];
-    signer: { userId: string; keyVersion: number; signingKey: Uint8Array };
+    signer: {
+        userId: string;
+        keyVersion: number;
+        signingKey: Uint8Array;
+        /* On version 3 keys, which sign lists of version 2. */
+        inVersion2?: InVersion2 | null;
+    };
     /* Whose signature is taken for a past key that comes without its entry: of those who are here now (session.ts). */
     closer: (userId: string) => ListSigner | Promise<ListSigner>;
     /* The key that ends here was put in the place of a later one: a change before this may have ended it too. */
@@ -127,6 +141,11 @@ export async function rekeyRing(input: {
     const at = { workspaceId, nodeId };
     const history = input.history ?? { entries: [], open: [], unnamed: [] };
     if (input.kind !== 'file') throw new CryptoError('Invalid list.');
+    const listVersion = signer.inVersion2 ? 2 : 1;
+    // Asked for with other keys than it is signed by: every line and digest here is of the other version.
+    if (input.history && (history.list ?? 1) !== listVersion) throw new CryptoError(KEYS_MOVED);
+    if (back?.sign.size && (back.list ?? 1) !== listVersion) throw new CryptoError(COMPARE_AGAIN);
+    const lineOf = (version: UnnamedVersion) => lineOn(version, listVersion);
     // More than the server takes with one file, before any work on them: what is here goes into the ring whole, but
     // for the versions somebody else settles, and that adds to it (counted again below).
     const settled = new Set([
@@ -184,7 +203,7 @@ export async function rekeyRing(input: {
             if (keyEnvelope || past.has(keyId) || !closed || !own) continue;
             const list = await historyListBy(
                 {
-                    version: LIST_VERSION,
+                    version: 1,
                     ...at,
                     closes: { key: decode(keyId, KEY_ID_BYTES) },
                     signer: { userId: closed.signerId, keyVersion: closed.signerKeyVersion },
@@ -241,18 +260,23 @@ export async function rekeyRing(input: {
                 [count, digest] = [listed.length / LISTED_BYTES, await digestOf(listed)];
             }
             const list: HistoryList = {
-                version: LIST_VERSION,
+                version: listVersion,
                 ...at,
                 closes: { key: decode(keyId, KEY_ID_BYTES) },
                 signer: { userId: signer.userId, keyVersion: signer.keyVersion },
             };
-            const { signature, statementDigest } = await signHistoryList(
+            const { signature, statement, statementDigest } = await signHistoryList(
                 list,
                 count,
                 digest,
                 signer.signingKey,
             );
-            closes.push({ keyId, signature: encode(signature) });
+            closes.push({
+                keyId,
+                signature:
+                    signer.inVersion2?.kept(signature, statement, { form: 'written' }) ??
+                    encode(signature),
+            });
             const own = again ? past.get(keyId) : held.get(keyId);
             if (own)
                 past.set(keyId, {
@@ -313,9 +337,15 @@ export async function opensUnder(
     opened?.fill(0);
     return opened !== null;
 }
+/*
+ * Whether a version's line can't be made here: on a list of version 2 it says what the stored bytes of one in suite 4
+ * are, and no row brings that yet. Nothing may be said of that list, or of the version, for it.
+ */
+export const lineUntold = ({ contentSuite }: DriveVersionEnvelope, listVersion: 1 | 2) =>
+    listVersion === 2 && contentSuite === SIGNED_CONTENT_SUITE;
 /* A version's line on a list, as the server has the version. Null: signed by nobody who can be named, and on no list. */
-export async function lineOf(version: UnnamedVersion) {
-    return listedVersion(LIST_VERSION, {
+export async function lineOn(version: UnnamedVersion, listVersion: 1 | 2) {
+    return listedVersion(listVersion, {
         versionId: version.id,
         objectId: version.objectId,
         contentSuite: version.contentSuite,
@@ -334,3 +364,5 @@ const ignoreCryptoError = (error: unknown) => {
 };
 /* A list as served: `decode` refuses no bytes at all, which a list may be. */
 export const listedBytes = (listed: string) => (listed ? decode(listed) : new Uint8Array(0));
+/* The same on a list of version 1. */
+export const lineOf = (version: UnnamedVersion) => lineOn(version, 1);

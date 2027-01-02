@@ -1717,19 +1717,6 @@ public actor Vault {
         return OpenedVersion(content: content, versionId: id)
     }
 
-    /* Downloads and decrypts a file's version to `destination`, chunk by chunk. */
-    /*
-     * The current version of `item`, at the path `destination` names for a row (made under its
-     * gate by the caller). When the row held here is newer than `item` (the vault learned a newer
-     * version while the screen showed the older), the copy is made once more for that row, so the
-     * newer content shows instead of a refusal on every Try again. Returns the row the copy is of.
-     * A held row older than `item`, or a second mismatch, is the refusal (VersionChanged). Rows are
-     * looked up by workspace and id, never by id alone (which answers with the own drive's row
-     * first), a personal file's as much as a family one's. A row held older by the ordering counters
-     * is never taken; when they don't decide (a received share's rows carry no change order, and
-     * restoring an earlier version moves neither key epoch nor metadata version), the row held is
-     * the one the latest listing returned, and it is trusted.
-     */
     /*
      * A row of another workspace this vault doesn't hold (a family's or a share's file still on
      * screen from the session's last vault, the same account signed in again): its folder is listed
@@ -1746,16 +1733,20 @@ public actor Vault {
         _ = try await listChildren(of: parent, in: item.node.workspaceId)
     }
 
-    public func downloadCurrent(_ item: Opened, gate: FamilyCopyGate? = nil, to destination: @Sendable (Opened) async throws -> URL,
-                                progress: @Sendable (Double) -> Void = { _ in }) async throws -> (item: Opened, file: URL) {
+    /*
+     * What `bring` makes of the current version of `item`. When the row held here is newer than `item` (the vault learned a newer
+     * version while the screen showed the older), it is asked once more for that row, so the newer content shows instead of a refusal
+     * on every Try again. Returns the row it is of. A held row older than `item`, or a second mismatch, is the refusal
+     * (VersionChanged). Rows are looked up by workspace and id, never by id alone (which answers with the own drive's row
+     * first), a personal file's as much as a family one's. A row held older by the ordering counters
+     * is never taken; when they don't decide (a received share's rows carry no change order, and
+     * restoring an earlier version moves neither key epoch nor metadata version), the row held is
+     * the one the latest listing returned, and it is trusted.
+     */
+    public func current<Got: Sendable>(_ item: Opened, _ bring: @Sendable (Opened) async throws -> Got) async throws -> (item: Opened, got: Got) {
         var item = item
         for attempt in 0 ..< 2 {
-            let file = try await destination(item)
-            if FileManager.default.fileExists(atPath: file.path) { return (item, file) }
-            do {
-                try await download(item.id, ref: item.ref, expectedVersionId: item.node.currentVersion?.id, to: file, gate: gate, progress: progress)
-                return (item, file)
-            } catch is VersionChanged where attempt == 0 {
+            do { return (item, try await bring(item)) } catch is VersionChanged where attempt == 0 {
                 guard let held = opened[item.ref], held.node.currentVersion?.id != item.node.currentVersion?.id,
                       !held.node.isOlder(than: item.node) else { throw VersionChanged() }
                 item = held
@@ -1765,6 +1756,7 @@ public actor Vault {
     }
 
     /*
+     * Downloads and decrypts a file's version to `destination`, chunk by chunk.
      * `expectedVersionId`: the version the destination's path is named after (the row on screen).
      * The row held here may name another (an older answer kept out, a newer one since): then nothing
      * is written, so a copy's path never holds another version's content.

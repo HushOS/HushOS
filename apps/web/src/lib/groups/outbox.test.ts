@@ -1176,11 +1176,15 @@ describe('review round 1', () => {
                 joinCode: null,
                 needsCheck: [],
                 replaced: [{ workspaceId: AREA, kind: 'tags' }],
+                linksRead: [],
             });
             const restage = h.results.groupRestage!;
             h.results.groupRestage = (input) => ({
                 ...(restage(input) as object),
-                replaced: stillJunk ? [{ workspaceId: AREA, kind: 'tags' }] : [],
+                // The folder's links come back by themselves, so nobody is told of those.
+                replaced: stillJunk
+                    ? ['tags', 'add-links'].map((kind) => ({ workspaceId: AREA, kind }))
+                    : [],
             });
             const documentsCleared = vi.fn();
             const staged = await stageChange({ ...h.ctx, documentsCleared }, GROUP, {
@@ -1208,4 +1212,45 @@ describe('review round 1', () => {
             );
         }
     });
+
+    test.each([
+        ['as it is staged', 'staged'],
+        ['as it is made again for the server', 'rebuilt'],
+    ])(
+        'a folder’s list of links the worker opened for a key change %s counts as read on this device, and no other',
+        async (_, when) => {
+            for (const linksRead of [[{ workspaceId: AREA, version: 3 }], []]) {
+                const h = harness();
+                await synced(h);
+                const read: object[] = [];
+                h.ctx.rotations!.linksRead = (workspaceId, version) =>
+                    void read.push({ workspaceId, version });
+                const restage = h.results.groupRestage!;
+                h.results.groupRestage = (input) => ({ ...(restage(input) as object), linksRead });
+                if (when === 'rebuilt') {
+                    const stale = { stale: [{ workspaceId: AREA, kind: 'add-links' }] };
+                    h.server.script.push(refusal(409, 'document-stale', stale));
+                    await sendChainCall(h.ctx, entry());
+                } else {
+                    const stage = h.results.groupStage!;
+                    h.results.groupStage = async (input) => ({
+                        ...((await stage(input)) as object),
+                        body: { ...rosterBody('rotate'), expectedRevision: input.expectedRevision },
+                        linksRead,
+                    });
+                    await stageChange(h.ctx, GROUP, {
+                        kind: 'rotate',
+                        rotation: {
+                            workspaceId: AREA,
+                            targetEpoch: 9,
+                            root: {} as never,
+                            // The worker leaves a change it was given out where none is needed.
+                            documents: [{ kind: 'add-links', version: 3, envelope: 'list' }],
+                        },
+                    });
+                }
+                expect(read).toEqual(linksRead);
+            }
+        },
+    );
 });

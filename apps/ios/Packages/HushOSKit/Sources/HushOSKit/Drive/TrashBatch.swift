@@ -268,6 +268,9 @@ public enum TrashBatch {
     /* A server without the batch routes (an older self-hosted one): one request an item instead. */
     public struct Unsupported: Error {}
 
+    /* Files sent through a link wait in what was to go for good (409 `files-waiting`): nothing of the request went. */
+    public struct FilesWaiting: Error {}
+
     /* A whole batch request refused before anything moved, in the web's words. */
     public enum RequestRefusal: Error, WordedError, Sendable {
         case busy, tooMany, tooLarge

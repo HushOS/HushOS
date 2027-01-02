@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import type { DriveSignedNode } from '@hushos/crypto';
 import type { ReplacedPage } from './api';
-import { namedInNodes, namedInReplaced } from './named-records';
+import { namedInNodes, namedInReplaced, signaturesInReplaced } from './named-records';
 
 /*
  * Somebody left out here is never asked about, and what they wrote reads as unchecked for good: every
@@ -82,6 +82,7 @@ test('so do those a member’s batch replaced, which are asked for by their item
                     },
                 ],
                 replaced: { parts: [by('before', V2)] },
+                past: { entries: [{ signerId: 'closer', signature: V2 }] },
             },
         ],
     } as unknown as ReplacedPage;
@@ -94,7 +95,10 @@ test('so do those a member’s batch replaced, which are asked for by their item
                 { id: 'walker', longer: true },
                 { id: 'author', longer: true },
                 { id: 'before', longer: true },
+                { id: 'closer', longer: true },
             ],
         },
     ]);
+    // Each signature's half is asked for, the lists' as well.
+    expect(signaturesInReplaced(page).filter((each) => each === V2)).toHaveLength(3);
 });

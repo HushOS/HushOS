@@ -10,7 +10,7 @@ import {
     type LookEvidence,
 } from './act-wait';
 import type { DriveApi, SignatureHalves } from './api';
-import { namedInNodes } from './named-records';
+import { namedInNodes, recordsOf, signaturesOf, type NamedRecord } from './named-records';
 import { MAX_HALVES_ASKED } from './protocol';
 import { createRecordWriters } from './record-writers';
 
@@ -37,32 +37,14 @@ const ONCE_MORE_AFTER_MS = 1000;
  */
 export type Evidence = { halves?: SignatureHalves; writers?: ServedWriter[]; short?: true };
 
-/* A record's signatures: its own, a key change's over it, and the one its writer gave it before that. */
-type Signed = {
-    signature: string | null;
-    rekey?: {
-        signature: string;
-        origin: { signature: string | null; signerId?: string | null };
-    } | null;
-};
-const signaturesOf = ({ signature, rekey }: Signed) => [
-    signature,
-    rekey?.signature,
-    rekey?.origin.signature,
-];
-const nameOf = (node: DriveSignedNode): Signed => ({
-    signature: node.metadataSignature,
-    rekey: node.metadataRekey,
-});
+type Signed = ReturnType<typeof recordsOf>[number];
 const idsOf = (record: Signed, of: (signature: string) => boolean = () => true) =>
     signaturesOf(record).flatMap((signature) =>
         signature && of(signature) ? (halfId(signature) ?? []) : [],
     );
-const recordsOf = (nodes: readonly DriveSignedNode[]): Signed[] =>
-    nodes.flatMap((node) => [nameOf(node), ...(node.versions ?? [])]);
 /* What each lattice half of these records is asked for by, once. */
 export const halfIdsIn = (nodes: readonly DriveSignedNode[]) => [
-    ...new Set(recordsOf(nodes).flatMap((record) => idsOf(record))),
+    ...new Set(nodes.flatMap(recordsOf).flatMap((record) => idsOf(record))),
 ];
 /*
  * Those a check of them needs. Beside a key change's word a record's own is for older apps, and one that isn't a
@@ -70,12 +52,12 @@ export const halfIdsIn = (nodes: readonly DriveSignedNode[]) => [
  */
 const neededOf = (record: Signed) =>
     idsOf(record.rekey ? { ...record, signature: null } : record, hasHalf);
-const needed = (nodes: readonly DriveSignedNode[]) => recordsOf(nodes).flatMap(neededOf);
+const needed = (nodes: readonly DriveSignedNode[]) => nodes.flatMap(recordsOf).flatMap(neededOf);
 
 /*
  * Whether whoever wrote a record, or changed its keys, still waits for an answer: not where one left out something of
  * theirs, whatever else is missing. Where nothing of the writer's is, theirs hangs on the other's: only a change of
- * keys that is good tells whether it kept what was written.
+ * keys that is good tells whether it kept what was written. An earlier version hangs on its list as well.
  */
 export function unanswered(
     node: DriveSignedNode,
@@ -85,7 +67,11 @@ export function unanswered(
     const [version] = node.versions ?? [];
     const { signature, rekey, signer } =
         record === 'metadata'
-            ? { ...nameOf(node), signer: node.metadataSigner }
+            ? {
+                  signature: node.metadataSignature,
+                  rekey: node.metadataRekey,
+                  signer: node.metadataSigner,
+              }
             : { ...version, signature: version?.signature ?? null };
     const why = (half: string | null | undefined, person: string | null | undefined) => {
         const id = half && hasHalf(half) ? halfId(half) : null;
@@ -100,7 +86,9 @@ export function unanswered(
     };
     const theirs = rekey ? why(rekey.signature, signer) : [];
     const own = rekey ? why(rekey.origin.signature, rekey.origin.signerId) : why(signature, signer);
-    const whys = who === 'rekeyer' || !own.length ? theirs : own;
+    const pastKey = record === 'version' ? version?.pastKey : null;
+    const list = pastKey ? why(pastKey.signature, pastKey.signerId) : [];
+    const whys = [...(who === 'rekeyer' || !own.length ? theirs : own), ...list];
     return !whys.includes('left out') && whys.includes('no answer');
 }
 
@@ -219,17 +207,8 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
     ): Promise<Evidence> {
         const ids = halfIdsIn(nodes);
         if (!ids.length) return {};
-        const startedIn = session;
-        const whose = me === null ? null : namedBy(nodes, me);
-        moreWait(wait);
-        // Both at once, on the one wait: each counts it from where it was.
-        const [forHalves, forPeople] = [{ ...wait }, { ...wait }];
-        const [came, known] = await Promise.all([
-            halvesOf(workspaceId, ids, forHalves),
-            whose?.size ? people.know(workspaceId, whose, forPeople) : undefined,
-        ]);
-        wait.left = Math.min(wait.left, forHalves.left, forPeople.left);
-        if (session !== startedIn) throw new Error('Your account was locked.');
+        const whose = me === null ? null : namedBy(namedInNodes(nodes), me);
+        const { came, known } = await ask(workspaceId, ids, whose, wait);
         // Of an item somebody looks at, what came before stays until another comes.
         const halves = wait.look?.halves ?? came;
         const lacking = needed(nodes).filter((id) => !halves.has(id));
@@ -239,6 +218,42 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
             ...(halves.size ? { halves: served(halves) } : {}),
             ...writers(workspaceId, whose),
             ...(short ? { short } : {}),
+        };
+    }
+
+    /* Halves and people at once, on the one wait: each counts it from where it was. */
+    async function ask(workspaceId: string, ids: string[], whose: Named | null, wait: ActWait) {
+        const startedIn = session;
+        moreWait(wait);
+        const [forHalves, forPeople] = [{ ...wait }, { ...wait }];
+        const [came, known] = await Promise.all([
+            halvesOf(workspaceId, ids, forHalves),
+            whose?.size ? people.know(workspaceId, whose, forPeople) : undefined,
+        ]);
+        wait.left = Math.min(wait.left, forHalves.left, forPeople.left);
+        if (session !== startedIn) throw new Error('Your account was locked.');
+        return { came, known };
+    }
+
+    /*
+     * What a key change goes by: the keys of whomever its records name (`named`), and the halves of the lists it may
+     * seal a past key with. Every record goes along as it was signed, whatever its half says, so none of theirs is
+     * asked for.
+     */
+    async function forKeyChange(
+        workspaceId: string,
+        named: readonly NamedRecord[],
+        lists: readonly string[],
+        me: string,
+        wait: ActWait,
+    ): Promise<Evidence> {
+        const ids = [...new Set(lists.flatMap((signature) => halfId(signature) ?? []))];
+        const whose = namedBy(named, me);
+        if (!ids.length && !whose.size) return {};
+        const { came } = await ask(workspaceId, ids, whose, wait);
+        return {
+            ...(came.size ? { halves: served(came) } : {}),
+            ...writers(workspaceId, whose),
         };
     }
 
@@ -266,7 +281,7 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
         nodes: readonly DriveSignedNode[],
         me: string,
         look?: LookEvidence,
-    ) => writers(workspaceId, namedBy(nodes, me), look);
+    ) => writers(workspaceId, namedBy(namedInNodes(nodes), me), look);
     function writers(
         workspaceId: string,
         whose: Named | null,
@@ -283,6 +298,7 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
 
     return {
         gather,
+        forKeyChange,
         together,
         halvesFor,
         known,
@@ -293,11 +309,11 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
     };
 }
 
-type Named = Map<string, ReturnType<typeof namedInNodes>>;
+type Named = Map<string, NamedRecord[]>;
 /* Everybody but this account whom a record in version 2 names, with those records. */
-function namedBy(nodes: readonly DriveSignedNode[], me: string): Named {
+function namedBy(records: readonly NamedRecord[], me: string): Named {
     const by: Named = new Map();
-    for (const record of namedInNodes(nodes))
+    for (const record of records)
         for (const { id: named, longer } of record.people) {
             const id = named.toLowerCase();
             if (longer && id !== me.toLowerCase()) by.set(id, [...(by.get(id) ?? []), record]);

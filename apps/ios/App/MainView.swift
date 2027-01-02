@@ -155,11 +155,15 @@ struct MainView: View {
                 .onChange(of: scenePhase) { _, phase in store.takingIn.inFront = phase != .background }
                 // While the app is on screen the lists follow the server; in the background nothing polls.
                 .task(id: scenePhase) {
-                    // Back from the phone's settings: the lines in Settings › Advanced read them again.
-                    if scenePhase == .active { BackgroundAccess.shared.version += 1; await BackgroundAccess.shared.readNotifications() }
-                    // Another device may be asking this one to confirm it's you: looked for whenever the app comes to the front.
-                    if scenePhase == .active { await ApprovalInbox.shared.load() }
-                    if scenePhase == .active { await store.liveSync() }
+                    if scenePhase == .active {
+                        // Beside the sync, which waits for neither: iOS takes its time to answer just after a restart. They end with it.
+                        // Back from the phone's settings: the lines in Settings › Advanced read them again.
+                        BackgroundAccess.shared.version += 1
+                        async let _ = BackgroundAccess.shared.readNotifications()
+                        // Another device may be asking this one to confirm it's you: looked for whenever the app comes to the front.
+                        async let _ = ApprovalInbox.shared.load()
+                        await store.liveSync()
+                    }
                     if scenePhase == .background { await store.photos.keepNow() }
                 }
                 // Photos was switched on or off meanwhile: Settings moves, and what was open goes with it.

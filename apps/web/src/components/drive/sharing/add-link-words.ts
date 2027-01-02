@@ -9,6 +9,9 @@ import { formatSpace } from '@/lib/platform/format';
 
 /* A link with its title as this account's own device opens it: '' for none, null for one that isn't its own or doesn't open. */
 export type TitledAddLink = { link: AddLinkView; title: string | null };
+/* Shut until a manager has chosen: whoever made it was removed, or nobody can open what it would bring. */
+export const takesNothing = ({ choice }: Pick<AddLinkView, 'choice'>) =>
+    choice !== undefined && choice.after !== 'left';
 export type AddLinkUndo = AddLinksView['undo'][number];
 
 /* Between the facts of a row. It stays at the end of a line, and the next begins with a word. */
@@ -68,6 +71,7 @@ export function describeAddLink(
             number ? `link ${number}` : null,
             titled ? 'can add files' : null,
             madeWords(made, by),
+            takesNothing(link) ? 'not taking files' : null,
             // A no-break space, so that a narrow row never ends between the number and its unit.
             maker?.files
                 ? `${files(maker.files)}, ${formatSpace(maker.bytes).replace(' ', '\u00a0')}`

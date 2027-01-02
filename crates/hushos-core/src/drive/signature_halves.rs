@@ -67,6 +67,17 @@ pub(crate) fn has_half(signature: &[u8]) -> bool {
     matches!(record_signature_read(signature.to_vec()), Ok(ServedSignature::V2 { .. }))
 }
 
+/*
+ * Whether what these signatures lack is only that nobody asked for their halves: one at least wasn't, and none was left
+ * out of an answer. `halves` none: nothing was asked for.
+ */
+pub(crate) fn is_unasked(halves: Option<&SignatureHalves>, signatures: &[&[u8]]) -> bool {
+    let ids = signatures.iter().copied().filter(|one| has_half(one)).filter_map(half_id).collect();
+    let none = SignatureHalves::default();
+    let states = halves.unwrap_or(&none).states(ids);
+    states.contains(&HalfState::NotAsked) && !states.contains(&HalfState::LeftOut)
+}
+
 fn once(ids: impl Iterator<Item = String>) -> Vec<String> {
     let mut seen = HashSet::new();
     ids.filter(|id| seen.insert(id.clone())).collect()

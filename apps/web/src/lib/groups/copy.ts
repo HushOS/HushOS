@@ -106,6 +106,10 @@ export function refusalCopy(
     const person = ctx.person ?? 'They';
     switch (code) {
         case 'invalid':
+            if (stringField(data, 'reason') === 'stand-in')
+                return 'This server doesn’t offer this yet.';
+            if (stringField(data, 'reason') === 'stand-in-managers')
+                return 'Too many people manage this family.';
             return 'Couldn’t save that change. Reload and try again.';
         case 'succession-due':
             return 'A manager needs to finish an earlier change first. Try again later.';

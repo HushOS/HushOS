@@ -351,9 +351,10 @@ struct ArchiveScreen: View {
 
     /* Where to save it, once asked where it came through a link and can run. */
     private func pick(_ entry: ArchiveEntry) {
+        let session = store.beginSession()
         Task {
             guard let leaving = await leaving(entry) else { return }
-            store.handOver(leaving, .download) {
+            store.handOver(leaving, .download, in: session) {
                 saving = entry
                 picking = true
             }

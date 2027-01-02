@@ -1,10 +1,11 @@
 import { DriveApiError, waitingNow, type WaitingTold } from '@hushos/drive/api';
-import type { DriveClient } from '@hushos/drive/client';
+import type { DriveClient, TrashItem } from '@hushos/drive/client';
 import { MAX_WAITING_LINKS } from '@hushos/drive/protocol';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import { driveClient, driveKeys, driveOpenQueryOptions } from '@/lib/drive/drive';
+import { trashKey } from '@/lib/drive/trash-place';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import { GroupApiError, groupsApi } from '@/lib/groups/api';
 
@@ -69,6 +70,36 @@ export async function waitingWithAccount() {
             for (const { workspaceId } of areas) stays.add(workspaceId);
     }
     return waiting.filter(({ workspaceId }) => !stays.has(workspaceId));
+}
+
+/*
+ * How many wait in each folder that the Trash lists and this person may delete for good, in a folder inside it too:
+ * those it stays for. The server asks that of the link's own folder, so a listed one is asked by its own answer.
+ * Under the Trash's key, so it is read again whenever that is. `may`: whether any could wait, which is so until the
+ * server has said that it has no such links; without an answer about the files, none is known.
+ */
+export function useWaitingInTrash(rows: readonly TrashItem[]) {
+    const { data: can } = useQuery(capabilitiesQueryOptions);
+    const { data: links } = useQuery({
+        queryKey: [...driveKeys.trash, 'waiting'],
+        queryFn: waitingAnywhere,
+        enabled: can?.addLinks === true && rows.some(({ node }) => node.kind === 'folder'),
+        retry: 1,
+    });
+    return useMemo(() => {
+        const files = new Map<string, number>();
+        const may = can === undefined || can.addLinks === true;
+        if (!can?.addLinks || !links) return { files, may };
+        const listed = new Set(
+            rows.filter(({ mayDelete }) => mayDelete).map(({ node }) => trashKey(node)),
+        );
+        for (const link of links)
+            for (const id of link.trashed) {
+                const key = trashKey({ workspaceId: link.workspaceId, id });
+                if (listed.has(key)) files.set(key, (files.get(key) ?? 0) + link.files);
+            }
+        return { files, may };
+    }, [can, links, rows]);
 }
 
 type Question = {

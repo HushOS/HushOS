@@ -372,6 +372,7 @@ describe('members who upgraded', () => {
 
         test('goes on the list with the one who removes somebody', async () => {
             const f = await family();
+            await f.alice.upgradeKeys(f.a);
             await manages(f, f.mallory);
             await f.bob.upgradeKeys(f.b);
             await owes(f.bob);
@@ -958,6 +959,7 @@ describe('the family’s key', () => {
 describe('a share out of a family folder', () => {
     test('is kept for somebody outside who upgraded, when the folder’s keys change', async () => {
         const f = await family();
+        await f.alice.upgradeKeys(f.a);
         const a = await f.a.open(f.groupId);
         const { folder } = await a.client.listFolder(a.rootId);
         const [one] = await a.client.createFolderPath(folder, ['One']);

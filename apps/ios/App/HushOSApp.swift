@@ -52,8 +52,8 @@ struct HushOSApp: App {
                 Task {
                     // A sign-in from the Files sheet while the app was away: show that account, not the last one.
                     await model.checkAccount()
-                    // Back on screen, signed in: notices no push showed (the start's own catch-up runs from signedIn).
-                    if model.state == .signedIn { await PhonePush.shared.catchUp() }
+                    // Back on screen, signed in: notices no push showed (the start's own catch-up runs from signedIn). No transfer waits for them.
+                    if model.state == .signedIn { Task { await PhonePush.shared.catchUp() } }
                     await BackgroundTransfers.shared.look()
                 }
             }

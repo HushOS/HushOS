@@ -1,6 +1,7 @@
 package com.hushos.app.data.drive
 
 import com.hushos.app.data.transfers.MadeAndTrashed
+import com.hushos.app.data.transfers.MakingRoom
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.SaveAbortFate
 import com.hushos.app.data.trust.OwnedShare
@@ -1220,7 +1221,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             .getJSONObject("node"))
 
     fun copy(sourceNodeId: String, workspaceId: String, body: JSONObject): NodeView =
-        NodeView.from(write(workspaceId, "/nodes/$sourceNodeId/copy", body.put("workspaceId", workspaceId)).getJSONObject("node"))
+        NodeView.from(MakingRoom.asked { write(workspaceId, "/nodes/$sourceNodeId/copy", body.put("workspaceId", workspaceId)) }.getJSONObject("node"))
 
     /* One request of a selection to the trash, or back in place (Undo): up to MAX_TRASH_BATCH ids of one workspace. */
     /* `before` runs before each send, the one more after a lost answer too (the save path's session check: a throw sends nothing). */
@@ -1337,7 +1338,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
         }
     }
 
-    fun beginUpload(workspaceId: String, body: JSONObject): UploadBegun = UploadBegun.from(write(workspaceId, "/uploads", body.put("workspaceId", workspaceId)))
+    fun beginUpload(workspaceId: String, body: JSONObject): UploadBegun =
+        UploadBegun.from(MakingRoom.asked { write(workspaceId, "/uploads", body.put("workspaceId", workspaceId)) })
 
     fun partUrls(uploadId: String, workspaceId: String, from: Int): List<PartUrl> =
         get("/uploads/$uploadId/parts" + q("workspaceId" to workspaceId, "from" to from.toString(), "count" to "64"))

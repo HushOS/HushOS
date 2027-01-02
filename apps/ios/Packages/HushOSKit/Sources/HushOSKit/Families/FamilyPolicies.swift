@@ -19,12 +19,20 @@ public enum PolicyWords {
 extension FamilySync {
     /* Who may share from the family's folders: `policy` signed into the next member list. */
     public func changeSharing(_ summary: GroupSummary, to policy: SharingPolicy) async throws -> RoleEnd {
-        try await exclusive(summary.id) { try await self.changeSharingInTurn(summary, to: policy) }
+        try await changePolicies(summary) { $0.sharing == policy ? nil : ["sharing": sharingPolicyValue(policy: policy)] }
+    }
+
+    /*
+     * A settings change: `changes` says what, asked of the very list it is signed over, each time it is made. Nil: so
+     * already (by another manager, or this change landed before its answer was lost). `StageRefused` refuses it in its words.
+     */
+    func changePolicies(_ summary: GroupSummary, _ changes: @escaping @Sendable (FamilyView) throws -> [String: String]?) async throws -> RoleEnd {
+        try await exclusive(summary.id) { try await self.changePoliciesInTurn(summary, changes) }
     }
 
     private struct AlreadySet: Error {}
 
-    private func changeSharingInTurn(_ summary: GroupSummary, to policy: SharingPolicy) async throws -> RoleEnd {
+    private func changePoliciesInTurn(_ summary: GroupSummary, _ changes: @escaping @Sendable (FamilyView) throws -> [String: String]?) async throws -> RoleEnd {
         let me = userId.lowercased()
         do {
             for _ in 0 ..< 3 {
@@ -36,13 +44,12 @@ extension FamilySync {
                             throw StageRefused(words: PolicyWords.managersOnly)
                         }
                         if view.unknownPolicies { throw StageRefused(words: FamilySharingWords.unknownPolicies) }
-                        if view.sharing == policy { throw AlreadySet() }
+                        guard let policies = try changes(view) else { throw AlreadySet() }
                         return try self.ledger.policiesBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(),
                                                             groupId: summary.id, expectedRevision: revision,
-                                                            policies: ["sharing": sharingPolicyValue(policy: policy)])
+                                                            policies: policies)
                     }
                 } catch is AlreadySet {
-                    // Set already (by another manager, or this change landed before its answer was lost): done.
                     return .landed
                 }
                 switch staged {

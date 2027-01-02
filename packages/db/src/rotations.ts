@@ -426,6 +426,8 @@ async function workNodes(
               )
         : [];
     const list = askedBy && carries.size ? await listVersionOf(tx, askedBy) : 1;
+    /* Of a file that has neither past keys nor earlier versions. */
+    const nothing = { ...(list === 2 ? { list } : {}), entries: [], open: [], unnamed: [] };
     const history = await historyWork(tx, [...carries], list, changedAlready(nodes));
     const shares = ids.length
         ? await tx
@@ -531,7 +533,7 @@ async function workNodes(
                         unopened: v.unopened,
                     })),
                 ...(carries.has(row.id) && node.kind === 'file'
-                    ? { history: history.get(row.id) ?? { entries: [], open: [], unnamed: [] } }
+                    ? { history: history.get(row.id) ?? nothing }
                     : {}),
                 shares: shares
                     .filter((s) => s.nodeId === row.id)

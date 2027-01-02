@@ -718,6 +718,7 @@ public final class DriveAPI: Sendable {
         }
         let (status, data) = try await send(try mutation("/workspaces/\(workspaceId)/purge-batch", body: ["made": items]))
         if status == 413 || status == 422 { throw TrashBatch.Unsupported() }
+        if status == 409, (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "files-waiting" { throw TrashBatch.FilesWaiting() }
         return try TrashBatch.answers(status: status, data: data, session: session.tag)
     }
 

@@ -1,6 +1,12 @@
 import { describe, expect, test, vi } from 'vitest';
 import { DriveApiError, type DriveApi, type SignatureHalves } from './api';
-import { SignedTooLongAgo, signatureTaken, signing, type OwnSignatures } from './signed-writes';
+import {
+    KeysMovedError,
+    SignedTooLongAgo,
+    signatureTaken,
+    signing,
+    type OwnSignatures,
+} from './signed-writes';
 import { createWriteGate, isUnsent, ROW_UNSETTLED } from './write-gate';
 
 /*
@@ -35,6 +41,9 @@ function worker(upgrades = true) {
         }),
         renew: vi.fn<OwnSignatures['renew']>(async () => void (whole = upgrades)),
         keep: vi.fn<OwnSignatures['keep']>(async () => {}),
+        ofKeyChange: vi.fn<OwnSignatures['ofKeyChange']>(async (signatures) =>
+            whole ? halvesOf(signatures) : null,
+        ),
     };
     return { own, onVersion3: () => void (whole = true) };
 }
@@ -324,6 +333,50 @@ test('one whose records were signed too long ago names them, and never left', as
     expect(error).toMatchObject({ signatures: [now(2)] });
     expect(isUnsent(error)).toBe(true);
     expect(createFolders).not.toHaveBeenCalled();
+});
+
+describe('a key change’s request', () => {
+    const node = (at: number, signature: string, list?: string) =>
+        ({
+            id: `item ${at}`,
+            rotated: {
+                metadataSignature: null,
+                metadataRekey: { signature },
+                versions: [],
+                ring: list ? { closes: [{ signature: list }] } : null,
+            },
+        }) as never;
+    const changing = (answer = vi.fn()) =>
+        vi.fn<DriveApi['rotateNodes']>(answer.mockResolvedValue({ results: [] }));
+
+    test('has the halves of all its records and lists, and none where it is in version 1', async () => {
+        const { own, onVersion3 } = worker();
+        const rotateNodes = changing();
+        const api = through({ rotateNodes }, own);
+        const before = [node(1, old(1), old(2))];
+        await api.rotateNodes('drive', 'folder', before);
+        expect(own.ofKeyChange).not.toHaveBeenCalled();
+        onVersion3();
+        const after = [node(1, now(1), now(2)), node(2, now(3))];
+        await api.rotateNodes('drive', 'folder', after);
+        expect(rotateNodes.mock.calls).toEqual([
+            ['drive', 'folder', before],
+            ['drive', 'folder', after, halvesOf([now(1), now(2), now(3)])],
+        ]);
+    });
+
+    test('signed by keys that were replaced since never leaves, and isn’t signed again by the new ones', async () => {
+        const { own } = worker();
+        const rotateNodes = changing();
+        const sent = through({ rotateNodes }, own).rotateNodes('drive', 'folder', [
+            node(1, now(1)),
+        ]);
+        const error = await sent.catch((reason: unknown) => reason);
+        expect(error).toBeInstanceOf(KeysMovedError);
+        expect(isUnsent(error)).toBe(true);
+        expect(rotateNodes).not.toHaveBeenCalled();
+        expect(own.asNow).not.toHaveBeenCalled();
+    });
 });
 
 test('a request without a record brings nothing, whatever the keys', async () => {

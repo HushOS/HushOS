@@ -147,7 +147,7 @@ fun openWith(context: android.content.Context, uri: android.net.Uri, file: Leavi
 }
 
 fun openWith(context: android.content.Context, copy: Fetched, model: DriveViewModel) =
-    openWith(context, copy.uri, copy.file, model, copy.row.node.workspaceId, copy.version?.let { copy.row to it })
+    copy.use { openWith(context, copy.uri, copy.file, model, copy.row.node.workspaceId, copy.version?.let { copy.row to it }) }
 
 /* The file's size from its provider, or null when it doesn't say. */
 private fun sizeOf(context: android.content.Context, uri: android.net.Uri): Long? = runCatching {
@@ -157,7 +157,7 @@ private fun sizeOf(context: android.content.Context, uri: android.net.Uri): Long
 }.getOrNull()
 
 /* To another app, asked about first where it should be (AddLinksModel.handOver): the person's default for this type, or Android's own chooser. */
-fun openElsewhere(context: android.content.Context, uri: android.net.Uri, file: Leaving, model: DriveViewModel) = model.addLinks.handOver(listOf(file), RunAsk.Way.OPEN) {
+fun openElsewhere(context: android.content.Context, uri: android.net.Uri, file: Leaving, model: DriveViewModel) = model.addLinks.handOver(listOf(uri to file), RunAsk.Way.OPEN) {
     val type = file.mime
     // Straight to the app Android picks for this type: the person's default, or Android's own
     // "Just once / Always" when there is none, so a default sticks.
@@ -167,18 +167,23 @@ fun openElsewhere(context: android.content.Context, uri: android.net.Uri, file: 
     // A kind nobody named (no type, or raw bytes) counts as none: apps that claim raw bytes (Google
     // Wallet's pass importer, for one) take the file and close without a word.
     val unknown = type == null || type == "application/octet-stream"
-    if (unknown) return@handOver model.noApp(uri, file)
+    if (unknown) {
+        model.noApp(uri, file)
+        return@handOver false
+    }
     try {
         from.startActivity(intent)
+        true
     } catch (error: android.content.ActivityNotFoundException) {
         // No app for this kind: HushOS says so and offers Send a copy, not the system's bare "No apps can perform this action".
         model.noApp(uri, file)
+        false
     }
 }
 
 /* Copies to the share sheet, asked about first where they should be. `still`: whether they may leave now, asked last. */
-fun sendFiles(context: android.content.Context, files: List<Pair<android.net.Uri, Leaving>>, model: DriveViewModel, still: () -> Boolean = { true }) = model.addLinks.handOver(files.map { it.second }, RunAsk.Way.SEND) {
-    if (!still()) return@handOver
+fun sendFiles(context: android.content.Context, files: List<Pair<android.net.Uri, Leaving>>, model: DriveViewModel, still: () -> Boolean = { true }) = model.addLinks.handOver(files, RunAsk.Way.SEND) {
+    if (!still()) return@handOver false
     val from = startsFrom(context)
     val types = files.map { it.second.mime }
     val send = if (files.size == 1) Intent(Intent.ACTION_SEND).setType(types[0] ?: "*/*").putExtra(Intent.EXTRA_STREAM, files[0].first)
@@ -187,7 +192,7 @@ fun sendFiles(context: android.content.Context, files: List<Pair<android.net.Uri
     send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     val chooser = shareChooser(from, send, files.singleOrNull()?.second?.name ?: "${files.size} files")
     if (from !is android.app.Activity) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    runCatching { from.startActivity(chooser) }
+    runCatching { from.startActivity(chooser) }.isSuccess
 }
 
 /* The screen it was asked from, or the app where that one is gone since (the phone was turned under a question). */

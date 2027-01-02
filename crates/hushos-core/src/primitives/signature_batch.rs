@@ -21,6 +21,7 @@ use sha2::{Digest as _, Sha256};
 
 /// Who signs a record: an account by its key version, or a link by its generation. The kinds are a closed list.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RecordWriter {
     Account { user_id: String, key_version: u64 },
     Link { link_id: String, generation: u64 },
