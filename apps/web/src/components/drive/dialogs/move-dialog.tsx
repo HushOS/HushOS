@@ -399,7 +399,13 @@ function MovePicker({
                     const { moveAcross } = await import('@/lib/drive/move-across');
                     await moveAcross(queryClient, going, destination, {
                         onProgress: setProgress,
-                        ...(asksOut && { ahead: askOut }),
+                        ...(asksOut && {
+                            ahead: async (childrenOf) => {
+                                asking = true;
+                                await askOut(childrenOf);
+                                asking = false;
+                            },
+                        }),
                         // Long after this is closed, maybe: each folder once it is through. The phone goes
                         // on backing up to one that isn't.
                         onMoved: (folders) =>

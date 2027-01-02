@@ -27,6 +27,8 @@ const world = vi.hoisted(() => ({
     /* What the uploads say, whether the folder's file is still in it, and what went to the Trash. */
     said: new Set<(event: { type: string; item: { id: string } }) => void>(),
     left: false,
+    /* A file as it is by now, where that isn't as it was listed. */
+    now: null as unknown,
     /* What happens as each upload is queued. */
     onQueued: null as ((id: string) => void) | null,
     trash: vi.fn(async () => {}),
@@ -58,7 +60,7 @@ const folder = {
 
 const sinceIn = (id: string) => (['source-folder', 'empty-folder'].includes(id) ? world.since : []);
 vi.mock('@/lib/drive/drive', () => ({
-    fileNow: async (node: DriveNode) => node,
+    fileNow: async (node: DriveNode) => (world.now as DriveNode | null) ?? node,
     clientFor: (workspaceId: string) => ({
         checkToSign: async (_node: DriveNode, wait: unknown) => {
             world.waits.push(wait);
@@ -374,6 +376,27 @@ describe('a move across spaces', () => {
         await new Promise((resolve) => setTimeout(resolve, 20));
         expect(world.trash).not.toHaveBeenCalled();
         world.left = false;
+    });
+
+    test('copies of a Live Photo keep one name between them, beside what is there', async () => {
+        world.queued.length = 0;
+        const children = [{ name: 'IMG.HEIC' }];
+        const there = { fetchQuery: async () => ({ children }) } as unknown as QueryClient;
+        const halves = ['IMG.HEIC', 'IMG.MOV'].map((name) => ({ ...file, id: name, name }));
+        await copyAcross(there, halves as DriveNode[], destination);
+        const names = world.queued.map(({ name }) => name!.replace(/\.\w+$/, ''));
+        expect(names).toHaveLength(2);
+        expect(names[0]).not.toBe('IMG');
+        expect(names[1]).toBe(names[0]);
+    });
+
+    test('nothing is copied where a file grew too large since it was listed', async () => {
+        world.made.length = 0;
+        world.queued.length = 0;
+        world.now = { ...file, content: { plaintextSize: 1e12, thumbnailBytes: 0 } };
+        await expect(copyAcross(queryClient, [file], destination)).rejects.toThrow('too large');
+        expect(world.queued).toEqual([]);
+        world.now = null;
     });
 
     test('is told of the tree that goes before any of it is made, and stops there when refused', async () => {

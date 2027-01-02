@@ -14,7 +14,7 @@ import {
     invalidateFolders,
     refuseWrite,
 } from '@/lib/drive/drive';
-import { freeNames } from '@/lib/drive/free-name';
+import { copyNames, freeNames } from '@/lib/drive/free-name';
 import { SHARE_STAYS } from '@/lib/drive/shared-folder';
 import { familiesSyncQueryOptions } from '@/lib/families/families';
 import { standing } from '@/lib/families/families-keys';
@@ -119,21 +119,32 @@ type Options = {
 
 async function sendAcross(
     queryClient: QueryClient,
-    nodes: DriveNode[],
+    picked: DriveNode[],
     destination: DriveNode,
     options: Options,
     copies: boolean,
 ) {
     // Asked here, not only of what the picker offered: an editor could trash the original in its
     // owner's drive once its copy stood here.
-    if (inShare(destination) || nodes.some(inShare)) throw new Error(SHARE_STAYS);
+    if (inShare(destination) || picked.some(inShare)) throw new Error(SHARE_STAYS);
     // A sign-out while this reads and seals the bytes means none of it is kept afterwards.
     const start = copyStart();
     const into = clientFor(destination.workspaceId);
     const listing = await queryClient.fetchQuery(
         folderQueryOptions(destination.id, destination.workspaceId),
     );
-    const free = freeNames(listing.children.map((child) => child.name));
+    const taken = listing.children.map((child) => child.name);
+    // A copy is of what is there now: a newer version may be too large where the one listed wasn't.
+    const nodes: DriveNode[] = [];
+    for (const node of picked) nodes.push(copies ? await fileNow(node) : node);
+    const free = freeNames(taken);
+    // Named as copies are everywhere, a Live Photo's two halves alike.
+    const names = copies
+        ? copyNames(
+              nodes.map((node) => node.name),
+              taken,
+          )
+        : null;
     let done = 0;
     const tick = () => {
         done += 1;
@@ -210,8 +221,8 @@ async function sendAcross(
     await options.ahead?.(ahead.children);
     for (const node of nodes) await refuseLarge(node, ahead.children, copies);
     try {
-        for (const node of nodes) {
-            const name = free.next(node.name);
+        for (const [at, node] of nodes.entries()) {
+            const name = names?.[at] ?? free.next(node.name);
             const folders: { from: DriveNode; to: DriveNode }[] = [];
             if (copies || node.kind === 'file') {
                 await moveTree(node, destination, name, folders);

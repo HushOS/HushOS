@@ -98,6 +98,7 @@ vi.mock('@/lib/billing/queries', () => ({
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
 
 const { MoveDialog } = await import('./move-dialog');
+const { toast } = await import('@/components/ui/toast');
 
 beforeEach(() => {
     world.manages = false;
@@ -216,4 +217,19 @@ test('nobody is said to see the photos of a backup folder that stays', async () 
     expect(screen.queryByText(/photos, and new ones/)).toBeNull();
     await press(user, 'Move here');
     await waitFor(() => expect(sent(moveAcross)).toEqual([[his.id]]));
+});
+
+test('what came to stay is still said when the dialog was closed meanwhile', async () => {
+    const add = vi.spyOn(toast, 'add').mockReturnValue('1');
+    let answer!: (value: { stays: string[] }) => void;
+    checkMoveOut
+        .mockResolvedValueOnce({ stays: [] })
+        .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    await press(await toMyFiles([hers]), 'Move here');
+    await waitFor(() => expect(checkMoveOut).toHaveBeenCalledTimes(2));
+    cleanup();
+    await act(async () => answer({ stays: [hers.id] }));
+    await waitFor(() =>
+        expect(add).toHaveBeenCalledWith(expect.objectContaining({ title: 'Couldn’t move' })),
+    );
 });
