@@ -1,0 +1,21 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/AddLinkWords.kt
+  s_4677cab5ae2f49::t_3d28277f5678a8 62-64,67,71
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/AddLinksUi.kt
+  s_4677cab5ae2f49::t_5e2e6d087ca2cb 254
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "911619e4e563ad7d657e352c4363213d6fe6147a",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
