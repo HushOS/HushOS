@@ -1693,6 +1693,7 @@ fn a_kept_admission_goes_only_to_the_keys_it_was_staged_over_by_their_commitment
             ml_dsa_public_key_hash: Some(pin.ml_dsa_public_key_hash.clone()),
             kem_public_key_hash: Some(pin.kem_public_key_hash.clone()),
             fingerprint: String::new(),
+            only_version2: vec![],
         })
         .unwrap()
     };

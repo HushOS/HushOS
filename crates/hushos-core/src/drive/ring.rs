@@ -674,8 +674,8 @@ pub struct PastKeysChange {
 /// let (me, root) = ("00000001-abcd-4abc-8abc-abcdefabcdef", random_bytes(32)?);
 /// let walker = identity_open(me.into(), root.clone(), identity_create(me.into(), root, 1)?)?;
 /// let seed = walker.signing_seed.to_vec();
-/// let keys = TrustedKeys { current: signing_public_key(seed)?, retired: vec![], seen: false };
-/// let owner = RecordReader { user_id: me.into(), keys };
+/// let keys = TrustedKeys { current: signing_public_key(seed)?, retired: vec![], seen: false, only_version2: vec![] };
+/// let owner = RecordReader { user_id: me.into(), keys, identities: vec![] };
 /// let fresh_key = random_bytes(32)?;
 /// let change = PastKeysChange {
 ///     workspace_id: "80558a81-8dfc-8914-8447-0417b55e2ec5".into(),
@@ -733,8 +733,7 @@ pub(crate) fn own_list_signer(owner: &RecordReader, user_id: &str) -> ListSigner
     if !owner.user_id.eq_ignore_ascii_case(user_id) {
         return ListSigner::Nobody;
     }
-    let keys = [&owner.keys.current].into_iter().chain(&owner.keys.retired).cloned().collect();
-    ListSigner::Known { keys, links_loaded: true }
+    ListSigner::of(&owner.trusted(), true)
 }
 
 #[cfg(test)]
@@ -742,13 +741,15 @@ mod tests {
     use super::*;
     use crate::drive::drive::{version_open, version_seal};
     use crate::drive::past::{version_read, version_restore, DriveOwner, Listed, PastKey, VersionToRead};
-    use crate::groups::group_trust::GroupIntegrity;
+    use crate::groups::group_trust::{GroupIntegrity, GroupVerdict};
     use crate::groups::group_verdicts::RecordVerdict;
-    use crate::primitives::bytes::random;
+    use crate::primitives::bytes::{base64url_encode, random};
     use crate::primitives::error::CoreError;
     use crate::primitives::signatures::{
         signing_public_key, version_integrity, version_sign, Integrity, TrustedKeys, VersionStatement,
     };
+    use crate::primitives::sizes::ML_DSA_87;
+    use crate::trust::only_version2::SigningIdentity;
 
     const DRIVE: &str = "80558a81-8dfc-8914-8447-0417b55e2ec5";
     const FILE: &str = "0e0e0e0e-0000-4000-8000-000000000002";
@@ -794,11 +795,11 @@ mod tests {
         let made = crate::identity_create(ME.into(), root.clone(), 1).unwrap();
         let keys = crate::identity_open(ME.into(), root, made).unwrap();
         let current = signing_public_key(keys.signing_seed.to_vec()).unwrap();
-        (keys, TrustedKeys { current, retired: vec![], seen: false })
+        (keys, TrustedKeys { current, retired: vec![], seen: false, only_version2: vec![] })
     }
 
     fn owner(keys: &TrustedKeys) -> RecordReader {
-        RecordReader { user_id: ME.into(), keys: keys.clone() }
+        RecordReader { user_id: ME.into(), keys: keys.clone(), identities: vec![] }
     }
 
     fn change(old: &[u8], epoch: u64, fresh: &[u8], history: FileHistory) -> PastKeysChange {
@@ -856,8 +857,10 @@ mod tests {
                 signer_key_version: 1,
                 signature: ring.closes[0].signature.clone(),
             }),
+            content_root: None,
         };
-        let drive = DriveOwner { user_id: ME.into(), keys: Some(keys.clone()), whole: true };
+        let drive =
+            DriveOwner { user_id: ME.into(), keys: Some(keys.clone()), whole: true, identities: vec![] };
         let read = |served: &VersionToRead, drive: DriveOwner| {
             version_read(served.clone(), third.clone().into(), Some(keys.clone()), drive)
         };
@@ -887,14 +890,18 @@ mod tests {
         assert_eq!(integrity, Integrity::Verified);
 
         // In somebody else's drive a key of theirs may be missing here, and with none loaded nothing is told.
-        let theirs =
-            TrustedKeys { current: signing_public_key(random(32)).unwrap(), retired: vec![], seen: false };
+        let theirs = TrustedKeys {
+            current: signing_public_key(random(32)).unwrap(),
+            retired: vec![],
+            seen: false,
+            only_version2: vec![],
+        };
         for (keys, whole, listed) in [
             (Some(theirs.clone()), false, Listed::Unchecked),
             (Some(theirs), true, Listed::Unlisted),
             (None, false, Listed::Unchecked),
         ] {
-            let found = read(&served, DriveOwner { user_id: ME.into(), keys, whole });
+            let found = read(&served, DriveOwner { user_id: ME.into(), keys, whole, identities: vec![] });
             assert_eq!((found.listed, found.confirmed), (Some(listed), false));
             assert!(found.content.is_some());
         }
@@ -902,6 +909,72 @@ mod tests {
         let found = read(&served, DriveOwner { user_id: SOMEBODY.into(), ..drive.clone() });
         assert_eq!(found.listed, Some(Listed::Unlisted));
         assert_eq!(found.restore_as, Some(Integrity::Resealed));
+
+        // Closed in version 1 by a key of the owner's own that never signed it, which only their identities say.
+        let identity = SigningIdentity {
+            key_version: 1,
+            signing_public_key: base64url_encode(keys.current.clone()),
+            ml_dsa_public_key: Some(base64url_encode(vec![7; ML_DSA_87.public_key])),
+        };
+        let found = read(&served, DriveOwner { identities: vec![identity.clone()], ..drive.clone() });
+        assert_eq!((found.listed, found.confirmed), (Some(Listed::Unlisted), false));
+        // The version's own signature by that key is no better, under the present key too. Somebody else's stands.
+        let shown = DriveOwner { identities: vec![identity.clone()], ..drive.clone() };
+        let present = VersionToRead { past_key: None, ..served.clone() };
+        let own = |drive: DriveOwner| {
+            let found = version_read(present.clone(), first.clone().into(), Some(keys.clone()), drive);
+            (found.verdict, found.restore_as)
+        };
+        let said = |verdict| RecordVerdict::Signed { verdict: GroupIntegrity { verdict, via: None } };
+        assert_eq!(own(shown.clone()), (said(GroupVerdict::BadSignature), Some(Integrity::BadSignature)));
+        assert_eq!(read(&served, shown.clone()).verdict, said(GroupVerdict::BadSignature));
+        let others = DriveOwner { user_id: SOMEBODY.into(), ..shown };
+        assert_eq!(own(others), (said(GroupVerdict::Verified), Some(Integrity::Verified)));
+        let closer = RecordReader { identities: vec![identity], ..owner(&keys) };
+        assert!(matches!(own_list_signer(&closer, ME), ListSigner::Known { keys, .. } if keys.is_empty()));
+
+        // Signed in version 2: it opens, accuses nobody, and doesn't go back as anybody's.
+        let mut later = VersionToRead { past_key: None, ..served.clone() };
+        later.version.signature = Some([&[2, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0][..], &[9; 64]].concat());
+        // Nor does a stranger's: nobody has looked at it here.
+        for (signer, said) in
+            [(Some(keys.clone()), GroupVerdict::Unchecked), (None, GroupVerdict::UnknownSigner)]
+        {
+            let found = version_read(later.clone(), first.clone().into(), signer, drive.clone());
+            assert!(found.content.is_some());
+            let said = GroupIntegrity { verdict: said, via: None };
+            assert_eq!(found.verdict, RecordVerdict::Signed { verdict: said });
+            assert_eq!(found.restore_as, None);
+        }
+        // A damaged one, cut short or too long, has no other half to wait for: it goes back as nobody's, whoever is named.
+        // A newer version's isn't damaged, and may still say who wrote it.
+        let two = later.version.signature.clone().unwrap();
+        let newer = [&[3, 1, 1][..], &two[3..]].concat();
+        for (signature, restore_as) in [
+            (two[..70].to_vec(), Some(Integrity::Resealed)),
+            ([&two[..], &[0]].concat(), Some(Integrity::Resealed)),
+            (newer, None),
+        ] {
+            let mut damaged = later.clone();
+            damaged.version.signature = Some(signature);
+            for signer in [Some(keys.clone()), None] {
+                let found = version_read(damaged.clone(), first.clone().into(), signer, drive.clone());
+                assert!(found.content.is_some());
+                assert_eq!(found.restore_as, restore_as);
+            }
+            // Where its key's list can't be told yet, that still decides first.
+            let owner = DriveOwner { user_id: ME.into(), keys: None, whole: false, identities: vec![] };
+            let past = VersionToRead { past_key: served.past_key.clone(), ..damaged };
+            let found = version_read(past, third.clone().into(), Some(keys.clone()), owner);
+            assert_eq!((found.listed, found.restore_as), (Some(Listed::Unchecked), None));
+        }
+        // Off the list its key was closed with it goes back, as nobody's: its half couldn't change that.
+        for signer in [Some(keys.clone()), None] {
+            let off = VersionToRead { past_key: served.past_key.clone(), ..later.clone() };
+            let found = version_read(off, third.clone().into(), signer, drive.clone());
+            assert_eq!((found.listed, found.confirmed), (Some(Listed::Unlisted), false));
+            assert_eq!((found.content.is_some(), found.restore_as), (true, Some(Integrity::Resealed)));
+        }
 
         // One a key change marked as opening with nothing: no key is tried on it, though one here opens it.
         let mut marked = served;
@@ -1161,8 +1234,8 @@ mod tests {
 
     /* Its record is sealed again and opens; who has it now can't say so in a version 1 signature. */
     #[test]
-    fn a_version_in_suite_4_is_not_restored_with_a_version_1_signature() {
-        let (walker, _) = me();
+    fn a_version_in_suite_4_opens_but_is_not_restored_with_a_version_1_signature() {
+        let (walker, keys) = me();
         let key = random(32);
         let content = crate::ContentKey {
             key: random(32).into(),
@@ -1177,6 +1250,7 @@ mod tests {
             version: RotatingVersion { content_suite, envelope, ..version(1, &key, &walker.signing_seed) },
             plaintext_size: None,
             past_key: None,
+            content_root: None,
         };
         let restore = |version: VersionToRead| {
             version_restore(
@@ -1189,7 +1263,21 @@ mod tests {
         };
         let ordinary = version(1, &key, &walker.signing_seed).envelope;
         assert!(restore(served(3, ordinary)).is_ok());
-        assert!(matches!(restore(served(4, envelope)), Err(CoreError::UpgradeFirst(_))));
+        assert!(matches!(restore(served(4, envelope.clone())), Err(CoreError::UpgradeFirst(_))));
+
+        // Version 1 says nothing of what the bytes are. It opens all the same, by what its row says they are.
+        let content_root = Some(base64url_encode(random(32)));
+        let drive =
+            DriveOwner { user_id: ME.into(), keys: Some(keys.clone()), whole: true, identities: vec![] };
+        let bare = served(4, envelope);
+        let whole = VersionToRead { content_root: content_root.clone(), ..bare.clone() };
+        let read = |version| version_read(version, key.clone().into(), Some(keys.clone()), drive.clone());
+        let found = read(whole);
+        let unchecked = GroupIntegrity { verdict: GroupVerdict::Unchecked, via: None };
+        assert_eq!(found.verdict, RecordVerdict::Signed { verdict: unchecked });
+        assert_eq!((found.content.is_some(), found.restore_as), (true, None));
+        assert_eq!(found.root.map(|root| root.root.clone()), content_root);
+        assert_eq!(read(bare).root, None);
     }
 
     /* A file saved by a later release: this one can't say what opens it, and must not write down that nothing does. */
@@ -1206,13 +1294,15 @@ mod tests {
                 rotate_past_keys(change(&present, 1, &fresh, history), owner(&keys), walker.clone());
             assert!(matches!(refused, Err(CoreError::UnknownSuite(_))));
 
-            let drive = DriveOwner { user_id: ME.into(), keys: Some(keys.clone()), whole: true };
+            let drive =
+                DriveOwner { user_id: ME.into(), keys: Some(keys.clone()), whole: true, identities: vec![] };
             let served = VersionToRead {
                 workspace_id: DRIVE.into(),
                 node_id: FILE.into(),
                 version: later.clone(),
                 plaintext_size: None,
                 past_key: None,
+                content_root: None,
             };
             let read = version_read(served.clone(), present.clone().into(), Some(keys.clone()), drive);
             assert!(read.unknown_suite && read.content.is_none());

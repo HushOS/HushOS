@@ -209,7 +209,7 @@ extension Vault {
     private func judge(_ page: String, _ ground: ReplacedGround, in ws: String, changing: Bool) async throws -> [ReplacedLook] {
         try await Task.detached(priority: changing ? .userInitiated : .utility) { [areaLedger] in
             try areaLedger.judgeReplaced(groupId: ground.groupId, workspaceId: ws, reader: ground.reader, writers: ground.writers, grantees: ground.identities,
-                                         page: page, changing: changing, cache: nil)
+                                         page: page, changing: changing, cache: nil, halves: nil)
         }.value
     }
 
@@ -281,6 +281,8 @@ extension Vault {
                     pass.leave(id, at: nil)
                     pass.more = true
                 }
+            // Who wrote its name can't be told now, which nothing in the folder says once it can: at the next look, which nothing hurries.
+            case .wait(.unchecked): pass.leave(id, at: nil)
             case .wait: pass.leave(id, at: stamp(id))
             }
         }

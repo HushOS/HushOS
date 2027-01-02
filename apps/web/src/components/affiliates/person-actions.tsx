@@ -1,4 +1,4 @@
-import type { AffiliatePerson, AffiliatePlace } from '@hushos/billing/api';
+import type { AffiliateOpenInvitation, AffiliatePerson, AffiliatePlace } from '@hushos/billing/api';
 import { useQueryClient } from '@tanstack/react-query';
 import { EllipsisIcon } from 'lucide-react';
 import { type ReactNode, useId, useState } from 'react';
@@ -46,7 +46,8 @@ import { percentText } from '@/lib/billing/percent';
 /*
  * What an affiliate can do with somebody directly below them, from their row or their page: the menu,
  * and the one question or form that is open, which keeps whom it was opened for while the page is
- * read again. Nobody else has any of it (`canChange`), and nothing here marks anything as paid.
+ * read again. Nobody else has any of it (`canChange`), and nothing here marks anything as paid. An
+ * invitation has a menu of its own (invitation-menu.tsx).
  */
 
 type Asked = { what: 'commission' | 'code' | 'remove'; person: AffiliatePerson };
@@ -108,6 +109,12 @@ export function usePersonActions(place: AffiliatePlace) {
                 person.id,
                 () => growthApi.removePerson(person.id),
                 () => toast.add({ type: 'success', title: `${personName(person)} removed` }),
+            ),
+        takeBack: (invitation: AffiliateOpenInvitation) =>
+            act(
+                invitation.id,
+                () => growthApi.takeBackInvitation(invitation.id),
+                () => toast.add({ type: 'success', title: 'Invitation taken back' }),
             ),
         question: asked && {
             ...asked,
