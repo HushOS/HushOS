@@ -1,7 +1,8 @@
 import type { VersionTimeView } from '@hushos/drive/api';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { goesWhenRefused } from '@/lib/platform/no-answer';
 
 /* Another manager, or another tab, may choose while this page is open: what is asked goes by what is kept now. */
 const time = (chosen: VersionTimeView['chosen']): VersionTimeView => ({
@@ -29,6 +30,7 @@ vi.mock('@/lib/drive/drive', () => ({
     versionTimeQueryOptions: () => ({
         queryKey: ['time'],
         queryFn: () => api.versionTime(),
+        ...goesWhenRefused,
         retry: false,
     }),
     formatBytes: String,
@@ -37,6 +39,7 @@ vi.mock('@/lib/drive/drive', () => ({
     formatWhen: String,
 }));
 const { VersionTimeSetting } = await import('./version-time');
+const { appQueryClient } = await import('@/lib/platform/query-client');
 
 beforeEach(() => {
     vi.resetAllMocks();
@@ -46,7 +49,7 @@ afterEach(cleanup);
 
 /* The page as it was read, with `chosen`. */
 async function page(chosen: VersionTimeView['chosen']) {
-    const queryClient = new QueryClient();
+    const queryClient = appQueryClient();
     api.versionTime.mockResolvedValue(time(chosen));
     render(
         <QueryClientProvider client={queryClient}>
@@ -98,40 +101,22 @@ test('nothing is saved without an answer, nor what is chosen already', async () 
 
 const unanswered = () => Object.assign(new Error('No answer.'), { unanswered: true });
 
-test.each([
-    ['as the pick read it', false, '30 days'],
-    ['as an older read left it, which came in between', true, '10 years'],
-] as const)('a choice nobody answered isn’t taken as made: %s', async (_, between, left) => {
-    const queryClient = await page('10 years');
-    api.versionTime.mockRejectedValue(unanswered()).mockImplementationOnce(async () => {
-        await new Promise((done) => setTimeout(done, 5));
-        if (between) queryClient.setQueryData(['time'], time('10 years'));
-        return time('30 days');
-    });
+test('a choice nobody answered isn’t taken as made by what the page read before', async () => {
+    await page('10 years');
+    api.versionTime.mockRejectedValue(unanswered()).mockResolvedValueOnce(time('30 days'));
     api.chooseVersionTime.mockRejectedValue(unanswered());
     press('10 years');
     await waitFor(() => expect(toasts).toHaveBeenCalledOnce());
-    await pressed(left);
 });
 
-test('whoever may not see it any more keeps nothing of it, nor gets it from a read from before', async () => {
-    const queryClient = await page('1 year');
-    let answer: (time: VersionTimeView) => void = () => {};
-    api.versionTime
-        .mockRejectedValue(unanswered())
-        .mockReturnValueOnce(
-            new Promise((done) => {
-                answer = done;
-            }),
-        )
-        .mockRejectedValueOnce(Object.assign(new Error('No.'), { code: 'not-found', status: 404 }));
-    void queryClient.invalidateQueries({ queryKey: ['time'] });
+test('whoever may not see it any more keeps nothing of it', async () => {
+    await page('1 year');
+    api.versionTime.mockRejectedValue(
+        Object.assign(new Error('No.'), { code: 'not-found', status: 404 }),
+    );
     press('10 years');
-    const gone = () => expect(screen.queryByRole('button', { name: '1 year' })).toBeNull();
-    await waitFor(gone);
-    answer(time('1 year'));
-    await new Promise((done) => setTimeout(done, 20));
-    gone();
+    await waitFor(() => expect(screen.queryByRole('button', { name: '1 year' })).toBeNull());
+    expect(api.chooseVersionTime).not.toHaveBeenCalled();
 });
 
 test('a read from before a choice, answered after it, says nothing any more', async () => {

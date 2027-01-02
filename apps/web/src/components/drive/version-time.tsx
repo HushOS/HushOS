@@ -20,7 +20,6 @@ import { driveClient, driveError, stillWanted, versionTimeQueryOptions } from '@
 import { driveApi } from '@/lib/drive/drive-api';
 import { keptWords, losesVersions, shorterWords, VERSION_TIMES } from '@/lib/drive/version-words';
 import { noAnswer } from '@/lib/platform/no-answer';
-import { dropRefused } from '@/lib/platform/query-client';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -90,31 +89,15 @@ export function VersionTimeSetting({ workspaceId }: { workspaceId: string }) {
     async function pick(keep: VersionTime) {
         const stands = sessionNow();
         setPicked(keep);
-        const heldSince = () => queryClient.getQueryState(queryKey)?.dataUpdatedAt;
-        const before = heldSince();
-        let time: VersionTimeView;
+        // What is asked, and what is sent, goes by a read for this pick alone. What is shown comes from the query.
+        let time: VersionTimeView | undefined;
         try {
-            // A read for this pick alone: the cache may answer with what it had, or go on later.
             time = await driveApi.versionTime(workspaceId);
         } catch (error) {
-            setPicked(null);
-            if (!stands()) return;
-            sayFailed(error);
-            if (!noAnswer(error)) {
-                // First what is on its way: a query that holds nothing would go on with it.
-                await queryClient.cancelQueries({ queryKey });
-                dropRefused(queryClient.getQueryCache().find({ queryKey }));
-            }
-            return void queryClient.invalidateQueries({ queryKey });
+            if (stands()) sayFailed(error);
         }
-        if (!stands()) return setPicked(null);
-        // Shown, unless something came meanwhile that may be later: the page's own read decides then.
-        if (heldSince() === before) queryClient.setQueryData(queryKey, time);
-        const read = queryClient.invalidateQueries({ queryKey });
-        if (!time.mayChoose || keep === time.chosen) {
-            await read;
-            return setPicked(null);
-        }
+        if (stands()) await queryClient.invalidateQueries({ queryKey });
+        if (!stands() || !time?.mayChoose || keep === time.chosen) return setPicked(null);
         const shown = time.chosen;
         if (!losesVersions(time, keep)) return save(keep, shown);
         const late = new Promise<null>((done) => setTimeout(done, COUNTED_BY_MS, null));
