@@ -1567,6 +1567,7 @@ describe('ending a family share whose answer is lost', () => {
             await h.share(a);
             h.refuse(refusal);
             await expect(h.end()).rejects.toBe(refusal);
+            expect(h.looks()).toEqual([]);
             await h.client.retryFamilyRemovals(WS);
             expect(h.stored()).toEqual([a.digest]);
             expect(h.pending()).toEqual([]);
