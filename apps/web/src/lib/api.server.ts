@@ -142,6 +142,8 @@ export async function handleApiRequest(request: Request): Promise<Response> {
                   path === '/api/auth/identity/upgrade' ||
                   path === '/api/auth/identity/upgrade/v3' ||
                   path === '/api/auth/register/finish' ||
+                  // Up to MAX_WAITING_LINKS links with files that wait.
+                  path === '/api/auth/delete/finish' ||
                   path === '/api/auth/setup'
                 ? 64 * 1024
                 : 16_384;

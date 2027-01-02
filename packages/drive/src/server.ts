@@ -23,6 +23,7 @@ import {
     keptRepository,
     restoreRepository,
     versionTimeRepository,
+    type waitingRepository,
 } from '@hushos/db';
 import type { PartCheck } from '@hushos/db/schema';
 import { log, sanitizeFailure } from '@hushos/logging';
@@ -1241,13 +1242,18 @@ export async function restoreNodes(userId: string, workspaceId: string, nodeIds:
  * Delete forever for a selection: each item as purgeNode would have it,
  * refused one by one (driveRepository.purgeNodes). A member's, as for one. With `made`, a
  * clean-up's: each only while it is still what the caller made (api.ts). With `frozen`: the one item,
- * only while it is still set aside in a key change, as it was at that change number.
+ * only while it is still set aside in a key change, as it was at that change number. `waiting`: what
+ * the person was told waits in them, sent through links; with more than that none goes (FilesWaitingError).
  */
 export async function purgeNodes(
     userId: string,
     workspaceId: string,
     nodeIds: string[],
-    { made, frozen }: { made?: MadeNode[]; frozen?: number } = {},
+    {
+        made,
+        frozen,
+        waiting,
+    }: { made?: MadeNode[]; frozen?: number; waiting?: waitingRepository.WaitingTold[] } = {},
 ) {
     await requireBatch(userId, nodeIds);
     await requireMember(userId, workspaceId);
@@ -1264,6 +1270,7 @@ export async function purgeNodes(
                     ]),
                 ),
             frozen,
+            waiting,
             writer: userId,
         }),
     );
@@ -1339,9 +1346,19 @@ export async function restoreNode(
 }
 
 /* Delete forever: purges one trashed node now; its descendants follow in the worker's fan-out. */
-export async function purgeNode(userId: string, workspaceId: string, nodeId: string) {
+export async function purgeNode(
+    userId: string,
+    workspaceId: string,
+    nodeId: string,
+    waiting?: waitingRepository.WaitingTold[],
+) {
     await requireMember(userId, workspaceId);
-    const result = await driveRepository.purgeNode({ workspaceId, nodeId, writer: userId });
+    const result = await driveRepository.purgeNode({
+        workspaceId,
+        nodeId,
+        writer: userId,
+        waiting,
+    });
     switch (result.status) {
         case 'not-found':
             throw notFound();
@@ -1352,7 +1369,8 @@ export async function purgeNode(userId: string, workspaceId: string, nodeId: str
         case 'forbidden':
             throw notYoursToDelete();
         case 'waits':
-            throw new Error('Only the clean-up of the Trash passes an item over.');
+        case 'changed':
+            throw new Error('Only the clean-up of the Trash and emptying it pass an item over.');
         case 'ok':
             return { purged: true };
     }
@@ -2080,6 +2098,7 @@ export async function storageBreakdown(userId: string, workspaceId: string) {
     return {
         trashBytes: breakdown.trashBytes.toString(),
         trashItems: breakdown.trashItems,
+        trashUpTo: breakdown.trashUpTo === null ? null : String(breakdown.trashUpTo),
         supersededBytes: breakdown.supersededBytes.toString(),
         supersededVersions: breakdown.supersededVersions,
         removableBytes: breakdown.removableBytes.toString(),
@@ -2247,13 +2266,32 @@ export async function discardSupersededVersions(
     return { purged, remaining: left.superseded, removable: left.removable };
 }
 
+/* A `trashUpTo` as it comes back from an app. Every number of 15 digits is a number to JavaScript too. */
+export function changeNumber(upTo: string | undefined) {
+    if (upTo === undefined) return undefined;
+    if (!/^\d{1,15}$/.test(upTo))
+        throw new DriveError('invalid', 'That is not what the storage said.', 400);
+    return Number(upTo);
+}
+
 /*
  * Empties the trash a batch of roots at a time; the client calls until nothing remains. Refused part
- * of the way too, as discardSupersededVersions.
+ * of the way too, as discardSupersededVersions. With `upTo`, the `trashUpTo` of the storage somebody was
+ * shown, both the emptying and what it says remains are about what was in it then and hasn't changed.
+ * `waiting` as purgeNodes'.
  */
-export async function emptyTrash(userId: string, workspaceId: string) {
+export async function emptyTrash(
+    userId: string,
+    workspaceId: string,
+    { upTo, waiting }: { upTo?: string; waiting?: waitingRepository.WaitingTold[] } = {},
+) {
+    const counted = changeNumber(upTo);
     await requireHolder(userId, workspaceId, notWholeTrash);
-    const result = await driveRepository.emptyTrash(workspaceId, 100, userId);
+    const result = await driveRepository.emptyTrash(workspaceId, {
+        writer: userId,
+        upTo: counted,
+        waiting,
+    });
     if (result.status === 'forbidden') throw notWholeTrash();
     return { purged: result.purged, remaining: result.remaining };
 }

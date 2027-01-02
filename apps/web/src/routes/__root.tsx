@@ -14,7 +14,7 @@ import {
     useLocation,
 } from '@tanstack/react-router';
 import { createMiddleware } from '@tanstack/react-start';
-import { useEffect, useRef, type ReactNode } from 'react';
+import { use, useEffect, useRef, type ReactNode } from 'react';
 
 import { NewPhraseGate } from '@/components/account/new-phrase-gate';
 import { MotionProvider } from '@/components/shared/motion';
@@ -29,12 +29,18 @@ import {
     checkRelease,
     getReleaseServerFn,
     mayReloadPublicPage,
-    MissingFile,
     reloadIfStale,
     setServedRelease,
     startReleaseChecks,
     useReleaseStale,
 } from '@/lib/platform/release';
+import {
+    DIDNT_LOAD,
+    firstPageDrawn,
+    isMissingFile,
+    loadAgainScript,
+    loadingAgain,
+} from '@/lib/platform/load-again';
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
 import { ThemeProvider, useTheme } from '@/components/theme/theme-provider';
 import { Button } from '@/components/ui/button';
@@ -141,13 +147,13 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         <StatusPage title="This page doesn’t exist." description="The page may have moved." />
     ),
     errorComponent: ({ error, reset }) =>
-        error instanceof MissingFile ? (
+        isMissingFile(error) ? (
             <StatusPage
-                title="This page didn’t load."
-                description="HushOS was updated, or the connection dropped. Reload to open it."
+                title={DIDNT_LOAD.title}
+                description={DIDNT_LOAD.description}
                 action={
                     <Button onClick={() => window.location.reload()} variant="outline">
-                        Reload
+                        {DIDNT_LOAD.action}
                     </Button>
                 }
             />
@@ -197,11 +203,16 @@ function StatusPage({
     );
 }
 
+const never = new Promise<never>(() => {});
+
 function RootDocument({ children }: { children: ReactNode }) {
+    // The server's page stays as it is until the reload, and none of this is ever drawn.
+    if (loadingAgain()) use(never);
     const data = Route.useLoaderData();
     const context = Route.useRouteContext();
     // The document brought them; without this the browser's first move would ask for them again.
     useEffect(() => keepSiteFacts(context), [context]);
+    useEffect(firstPageDrawn, []);
     return (
         <ThemeProvider theme={data?.theme ?? 'system'} contrast={data?.contrast ?? false}>
             <Document release={data?.release ?? null}>{children}</Document>
@@ -248,6 +259,7 @@ function Document({ children, release }: { children: ReactNode; release: string 
         <html lang="en" className={contrast ? `${theme} hc` : theme}>
             <head>
                 <ScriptOnce>{keepSubmits}</ScriptOnce>
+                <ScriptOnce>{loadAgainScript}</ScriptOnce>
                 <HeadContent />
                 {/*
                  * The ground of the chosen appearance, or one per scheme when it follows the

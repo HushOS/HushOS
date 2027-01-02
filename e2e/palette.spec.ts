@@ -54,8 +54,23 @@ test('empties the trash from anywhere, after asking', async () => {
     await page.goto('/app/contacts', { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: 'Search' }).click();
     await palette(page).fill('empty trash');
+    // Not before what is in there was read for the question.
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    await page.route('**/api/drive/workspaces/*/storage', async (route) => {
+        await held;
+        await route.continue();
+    });
     await page.keyboard.press('Enter');
-    await page.getByRole('alertdialog').getByRole('button', { name: 'Empty Trash' }).click();
+    const question = page.getByRole('alertdialog');
+    const yes = question.getByRole('button', { name: 'Empty Trash' });
+    await expect(question).toContainText('Everything in the Trash is deleted for good.');
+    await expect(yes).toBeDisabled();
+    answer();
+    await expect(question).toContainText('1 item (');
+    const sent = page.waitForRequest('**/trash/empty');
+    await yes.click();
+    expect((await sent).postDataJSON().upTo).toMatch(/^\d+$/);
     await expect(page.getByText('Trash emptied')).toBeVisible({ timeout: 60_000 });
     await page.goto('/app/trash');
     await expect(page.getByText('Trash is empty')).toBeVisible();
@@ -69,4 +84,8 @@ test('locks this device, after asking', async () => {
     await expect(
         page.getByRole('heading', { level: 1, name: 'HushOS is locked here' }),
     ).toBeVisible();
+    // Places are still offered, and nothing that needs the account's keys.
+    await page.keyboard.press(`${await shortcutModifier(page)}+k`);
+    await expect(page.getByRole('option', { name: 'Contacts' })).toBeVisible();
+    await expect(page.getByRole('option', { name: 'Empty Trash' })).toHaveCount(0);
 });

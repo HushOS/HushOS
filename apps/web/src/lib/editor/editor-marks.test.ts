@@ -1,7 +1,8 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { describe, expect, test } from 'vitest';
-import { shownIntegrity } from '@hushos/drive/trust';
+import { integrityIssues, shownIntegrity } from '@hushos/drive/trust';
 import { headerRow, markedRow, nextRead } from '@/lib/editor/editor-marks';
+import { withLook, type Listed, type Look } from '@/lib/trust/looked-at';
 
 /*
  * While the editor is open the viewer's Unverified mark speaks for the text on screen. Fails if a
@@ -40,6 +41,43 @@ describe('the marks while editing', () => {
         expect(
             shownIntegrity(markedRow(row('v3', 'verified'), read, saved).integrity)?.version,
         ).toBe('verified');
+    });
+
+    test('a draft from another version stays unchecked whatever is found of the version opened', () => {
+        // Checked since others are trusted: later than anything a draft's row says.
+        const good = { metadata: 'verified', version: 'verified', trust: 3 } as const;
+        const waits = { metadata: 'unasked', version: 'unasked' } as const;
+        const read = {
+            ...row('v2', 'verified'),
+            integrity: { metadata: 'unchecked', version: 'unchecked', waits },
+        } as DriveNode;
+        const look: Look = { asked: null, answer: { checks: good, whole: true } };
+        const judged = (one: DriveNode) => withLook(one, look);
+        const editing = (contentUnknown: boolean) => ({
+            target: read,
+            read: nextRead({ row: read, versionId: 'v2' }, 'v2', undefined, contentUnknown),
+        });
+        expect(headerRow(read, read, editing(false), judged)?.integrity).toEqual(good);
+        const draft = headerRow(read, read, editing(true), judged)!;
+        expect(integrityIssues(draft)).toMatchObject([
+            { record: 'version', integrity: 'unchecked' },
+        ]);
+        // The name's own warning stands: whoever changed its keys can't be confirmed.
+        const by = { id: 'maya', name: 'Maya' };
+        const note = { writer: by, by, integrity: 'bad-signature', bound: true } as const;
+        const rekeyed = { metadata: note, version: { ...note, by: null } };
+        const renamed = headerRow(read, read, editing(true), (one) =>
+            withLook(one, { asked: null, answer: { checks: { ...good, rekeyed }, whole: true } }),
+        );
+        expect(
+            integrityIssues(renamed!).map((issue) => [issue.record, issue.rekey?.cause]),
+        ).toEqual([
+            ['metadata', 'unattested'],
+            ['version', undefined],
+        ]);
+        // A mark that looks for itself would take that back, so it doesn't take such a row.
+        // @ts-expect-error The look is in it already.
+        draft satisfies Listed;
     });
 
     test('another device’s newer version never takes the warning off the text read', () => {

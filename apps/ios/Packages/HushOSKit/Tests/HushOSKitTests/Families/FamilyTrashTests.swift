@@ -84,7 +84,7 @@ extension OnFakeDrive {
             defer { b.phone.done() }
             let row = try #require(try await b.vault.trashList(inFamily: b.family.workspaceId).rows.first { $0.item.id == b.family.fileId })
             b.server.clearRequests()
-            try await b.vault.purge(row.item, from: .family(b.family.groupId))
+            try await b.vault.purge(row.item, from: .family(b.family.groupId), allowed: { true })
             #expect(b.server.sent("/api/drive/nodes/\(b.family.fileId)", method: "DELETE").map { $0["workspaceId"] as? String } == [b.family.workspaceId])
             #expect(b.server.node(b.family.fileId) == nil)
             #expect(b.server.node(b.family.photo.id) != nil)
@@ -178,7 +178,7 @@ extension OnFakeDrive {
                                                 kind: .folder, name: "Photos", writer: b.family.creator, keyEpoch: 9))
             _ = await b.phone.sync.sync(b.family.summary)
             b.server.clearRequests()
-            await #expect(throws: (any Error).self) { try await b.vault.purge(file.item, from: .family(b.family.groupId)) }
+            await #expect(throws: (any Error).self) { try await b.vault.purge(file.item, from: .family(b.family.groupId), allowed: { true }) }
             await #expect(throws: (any Error).self) { _ = try await b.vault.restore(file.item, parentTrashed: false) }
             await #expect(throws: (any Error).self) { _ = try await b.vault.restore(tax.item, parentTrashed: true, top: b.family.rootId) }
             #expect(b.server.writes.isEmpty, "a write reached a folder this phone may not change: \(b.server.writes)")
@@ -199,7 +199,7 @@ extension OnFakeDrive {
             writes.writable = false
             _ = await b.phone.sync.sync(family.summary)
             b.server.clearRequests()
-            await #expect(throws: (any Error).self) { try await b.vault.purge(row.item, from: .family(b.family.groupId)) }
+            await #expect(throws: (any Error).self) { try await b.vault.purge(row.item, from: .family(b.family.groupId), allowed: { true }) }
             #expect(b.server.writes.isEmpty)
         }
 
@@ -222,7 +222,7 @@ extension OnFakeDrive {
             await #expect(throws: FamilyWriteError.notOpen) { _ = try await late.value }
             #expect(await vault.item(b.family.photo.ref) == nil, "a late page put a family's row back")
             b.server.clearRequests()
-            await #expect(throws: (any Error).self) { try await vault.purge(row.item, from: .family(b.family.groupId)) }
+            await #expect(throws: (any Error).self) { try await vault.purge(row.item, from: .family(b.family.groupId), allowed: { true }) }
             await #expect(throws: (any Error).self) { _ = try await vault.trashList(inFamily: workspace) }
             #expect(b.server.writes.isEmpty)
         }
@@ -241,12 +241,12 @@ extension OnFakeDrive {
             b.server.lock.withLock { b.server.trashAlsoLists = b.family.workspaceId }
             #expect(try await b.vault.trashList().rows.map(\.item.name) == ["Receipt.txt"])
             b.server.clearRequests()
-            await #expect(throws: (any Error).self) { try await b.vault.purge(row.item, from: .mine) }
+            await #expect(throws: (any Error).self) { try await b.vault.purge(row.item, from: .mine, allowed: { true }) }
             await #expect(throws: (any Error).self) { _ = try await b.vault.restore(row.item, parentTrashed: false, from: .mine) }
             // Nor a family's Trash another family's, nor this account's own.
-            await #expect(throws: (any Error).self) { try await b.vault.purge(row.item, from: .family(UUID().uuidString)) }
+            await #expect(throws: (any Error).self) { try await b.vault.purge(row.item, from: .family(UUID().uuidString), allowed: { true }) }
             let own = try #require(try await b.vault.trashList().rows.first)
-            await #expect(throws: (any Error).self) { try await b.vault.purge(own.item, from: .family(b.family.groupId)) }
+            await #expect(throws: (any Error).self) { try await b.vault.purge(own.item, from: .family(b.family.groupId), allowed: { true }) }
             #expect(b.server.writes.isEmpty, "a write left for another Trash's item: \(b.server.writes)")
             #expect(b.server.node(b.family.fileId) != nil)
         }
@@ -274,7 +274,7 @@ extension OnFakeDrive {
         /*
          * The check stops answering while the request waits at the vault's final gate, after everything the write did to
          * prepare: the last moment before it goes. Fails if leave is asked for before that gate and not in it, for a
-         * delete, a restore where it was, one to the top, or My files' Trash emptied by the server.
+         * delete, a restore where it was, one to the top, My files' Trash emptied by the server, versions, or a clean-up.
          */
         @Test(.timeLimit(.minutes(2))) func leaveTakenBackAtTheFinalGateSendsNothing() async throws {
             let b = try await bench()
@@ -293,6 +293,19 @@ extension OnFakeDrive {
             await #expect(throws: FamilyWriteError.notOpen) { _ = try await vault.restore(tax.item, parentTrashed: true, top: rootId, from: place, allowed: allowed) }
             leave.given = true
             await #expect(throws: FamilyWriteError.notOpen) { _ = try await vault.emptyTrash(allowed: allowed) }
+            // Versions go for good too: one, all of a file's, and every file's.
+            let photo = b.family.photo.ref, item = try #require(rows.first { $0.item.id == photo.nodeId }?.item)
+            let older = FamilyWriteTests.listed(try #require(b.family.photo.currentVersion))
+            leave.given = true
+            await #expect(throws: FamilyWriteError.notOpen) { try await vault.discardVersion(older, of: item, allowed: allowed) }
+            leave.given = true
+            await #expect(throws: FamilyWriteError.notOpen) {
+                try await vault.discardHistory(of: item, beneath: older.id, versionChanges: 1, versions: 2, allowed: allowed)
+            }
+            leave.given = true
+            await #expect(throws: FamilyWriteError.notOpen) { _ = try await vault.discardEarlierVersions(upTo: nil, allowed: allowed) }
+            leave.given = true
+            #expect(try await vault.purge([file.item.id], as: nil, in: b.family.workspaceId, while: { leave.given }) == [file.item.id: .refused])
             #expect(b.server.writes.isEmpty, "a write went after leave was taken back: \(b.server.writes)")
             // The same requests with leave still given go.
             await vault.setBeforeGate(nil)
@@ -380,7 +393,7 @@ extension OnFakeDrive {
                                   changeSeq: 1, createdAt: nil, updatedAt: nil)
             let row = Opened(node: theirs, metadata: NodeMetadata(name: "Theirs", mime: nil, size: 1, modified: nil, attributes: [:]), nodeKey: nil)
             b.server.clearRequests()
-            await #expect(throws: (any Error).self) { try await b.vault.purge(row, from: .mine) }
+            await #expect(throws: (any Error).self) { try await b.vault.purge(row, from: .mine, allowed: { true }) }
             #expect(b.server.writes.isEmpty)
         }
     }

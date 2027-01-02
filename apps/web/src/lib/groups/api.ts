@@ -1,4 +1,5 @@
 import type { CreateGroupBody, RosterCallBody, WorkspaceKeyEnvelope } from '@hushos/crypto';
+import type { WaitingTold } from '@hushos/drive/api';
 import type { GroupErrorCode } from '@hushos/groups/protocol';
 import { apiClient } from '@/lib/platform/api-client';
 
@@ -177,8 +178,17 @@ export function createGroupsApi(client = () => apiClient()) {
                 plans: LapsedPlanNamed[];
             }>,
         /* 20 */
-        leave: (groupId: string, confirm: { endsLapsed?: string[]; expect?: 'accepted' } = {}) =>
-            answer(groups(groupId).leave.post(confirm)),
+        leave: (
+            groupId: string,
+            confirm: {
+                endsLapsed?: string[];
+                expect?: 'accepted';
+                /* Where it ends the family: what they were told waits in its folders. */
+                waiting?: WaitingTold[];
+                /* Turns the links there off first. */
+                endLinks?: boolean;
+            } = {},
+        ) => answer(groups(groupId).leave.post(confirm)),
         /* 21 */
         createArea: (groupId: string, call: RosterCallBody) =>
             answer(groups(groupId).areas.post(body(call))) as unknown as Promise<ChainHead>,

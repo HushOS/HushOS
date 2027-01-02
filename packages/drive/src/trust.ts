@@ -525,7 +525,14 @@ export type RekeyNote = {
     integrity: RecordIntegrity;
     via?: string | null;
     bound: boolean | null;
+    /* As on NodeIntegrity, for the re-keyer. */
+    waits?: Waits;
 };
+/*
+ * Why a verdict of a record in version 2 is `unchecked`, where it lacks only what the server keeps beside it: nobody
+ * asked for that, and a list says nothing of it; or somebody did, and no answer came.
+ */
+export type Waits = 'unasked' | 'unanswered';
 
 /*
  * An item's checks: its metadata, and its current version when it has one;
@@ -534,12 +541,17 @@ export type RekeyNote = {
  * family"), null for one this person's own words check vouched for.
  * `rekeyed`, per record a rotation re-keyed: who wrote it and who locked it
  * again (RekeyNote); absent or null for a record no rotation kept.
+ * `trust`: how often whom this person trusts had changed as the check began
+ * (DriveClientOptions.trustAt), so that of two the later is known.
  */
 export type NodeIntegrity = {
     metadata: RecordIntegrity;
     version: RecordIntegrity | null;
     via?: { metadata: string | null; version: string | null };
+    /* Whatever goes by the verdict itself takes one that waits as `unchecked`. */
+    waits?: { metadata: Waits | null; version: Waits | null };
     rekeyed?: { metadata: RekeyNote | null; version: RekeyNote | null };
+    trust?: number;
 };
 
 /*
@@ -577,6 +589,8 @@ export type IntegrityIssue = {
     integrity: Exclude<RecordIntegrity, 'verified' | 'seen' | 'saved-from-link'>;
     signer: Signer | null;
     rekey?: { cause: RekeyCause; rekeyer: RecordIntegrity };
+    /* No answer came to check it with: it isn't checked, rather than something that couldn't be. */
+    unanswered?: true;
 };
 
 /*
@@ -610,8 +624,15 @@ export function recordIssues(
     integrity: RecordIntegrity,
     signer: Signer | null,
     note?: RekeyNote | null,
+    /*
+     * It is `unchecked` only for what the server keeps beside it (NodeIntegrity's `waits`): not asked for yet, or
+     * without an answer. What else there is of it is said.
+     */
+    waits: Waits | null = null,
 ): IntegrityIssue[] {
     const issues: IntegrityIssue[] = [];
+    const marked = waits !== 'unasked' && !UNMARKED.includes(integrity);
+    const without = waits ? { unanswered: true as const } : {};
     // Said by itself, and of nobody, whatever else is known of the record.
     if (integrity === 'newer-app') return [{ record, integrity, signer: null }];
     if (note) {
@@ -633,11 +654,12 @@ export function recordIssues(
                 rekey: { cause: 'unconfirmed', rekeyer },
             });
         else {
-            if (!UNMARKED.includes(integrity))
+            if (marked)
                 issues.push({
                     record,
                     integrity: integrity as IntegrityIssue['integrity'],
                     signer: note.writer,
+                    ...without,
                 });
             if (!INFO_ONLY.includes(rekeyer))
                 issues.push({
@@ -649,8 +671,13 @@ export function recordIssues(
         }
         return issues;
     }
-    if (!UNMARKED.includes(integrity))
-        issues.push({ record, integrity: integrity as IntegrityIssue['integrity'], signer });
+    if (marked)
+        issues.push({
+            record,
+            integrity: integrity as IntegrityIssue['integrity'],
+            signer,
+            ...without,
+        });
     return issues;
 }
 
@@ -672,12 +699,14 @@ export function integrityIssues(
     },
 ): IntegrityIssue[] {
     if (!node.integrity || node.integrity === PENDING) return [];
+    const { waits } = node.integrity;
     const issues: IntegrityIssue[] = [
         ...recordIssues(
             'metadata',
             node.integrity.metadata,
             node.metadataSigner ?? null,
             node.integrity.rekeyed?.metadata,
+            waits?.metadata,
         ),
         ...(node.integrity.version === null
             ? []
@@ -686,6 +715,7 @@ export function integrityIssues(
                   node.integrity.version,
                   node.currentVersion?.signer ?? null,
                   node.integrity.rekeyed?.version,
+                  waits?.version,
               )),
     ];
     return sortIssues(issues);

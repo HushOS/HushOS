@@ -1,9 +1,10 @@
-import { DriveApiError } from '@hushos/drive/api';
+import { DriveApiError, waitingNow, type WaitingTold } from '@hushos/drive/api';
 import type { DriveClient, DriveNode, TrashItem } from '@hushos/drive/client';
 import { MAX_TRASH_BATCH, TRASH_RETENTION_DAYS } from '@hushos/drive/protocol';
 import { asShown } from '@/lib/drive/as-shown';
 import { FOLDER_GONE, type createSpaceRegistry } from '@/lib/drive/space-registry';
 import { purgeBatch, restoreBatch, SESSION_OVER } from '@/lib/drive/trash-batch';
+import { refusedTogether } from '@/lib/drive/waiting-told';
 import { KEY_CHANGE_WAIT } from '@/lib/families/key-change-words';
 
 /*
@@ -48,13 +49,16 @@ export type TrashPlace = {
     begin: () => TrashRun;
     /*
      * Empties what is listed; resolves to how many of `going` went, with why the first that stayed
-     * did, and hears of them as they go.
+     * did, and hears how many have gone as they go, which may be more than `going`. `told` as
+     * TrashRun's `purge`; `upTo`: what My files' question counted (useTrashQuestion).
      */
     empty: (
         run: TrashRun,
         going: TrashItem[],
         onGone: (gone: number) => void,
-    ) => Promise<{ gone: number; error: unknown }>;
+        told: WaitingTold[],
+        upTo?: string,
+    ) => Promise<{ gone: number; error: unknown; changed?: boolean }>;
     words: TrashWords;
 };
 
@@ -107,10 +111,15 @@ export type TrashRun = {
         items: TrashItem[],
         onBack?: (keys: string[]) => void,
     ) => Promise<{ failed: { key: string; error: unknown }[] }>;
-    /* Deletes forever, in batch requests (purgeBatch): `gone` holds what went, inside a folder too. */
+    /*
+     * Deletes forever, in batch requests (purgeBatch): `gone` holds what went, inside a folder too. `told`:
+     * what the person was told waits in them, sent through links, every request with all of it. Where more does, `error` is the server's
+     * refusal, of all the requests it refused for that together.
+     */
     purge: (
         items: TrashItem[],
         onGone?: (keys: string[]) => void,
+        told?: WaitingTold[],
     ) => Promise<{ gone: string[]; error: unknown }>;
 };
 
@@ -148,7 +157,7 @@ export function trashRun(
         if (refused) throw new Error(refused);
         return spaces.clientFor(workspaceId);
     };
-    const parts = (items: TrashItem[]) => {
+    const parts = (items: TrashItem[], told: WaitingTold[] = []) => {
         // Rows carry their own folders: the catalogue leaves out what is in the Trash.
         const above = new Map(items.map((item) => [item.node.id, item.ancestors]));
         return {
@@ -157,19 +166,19 @@ export function trashRun(
             restore: (workspaceId: string, ids: string[], beforeSend?: () => void) =>
                 client(workspaceId).restoreMany(workspaceId, ids, beforeSend),
             purge: (workspaceId: string, ids: string[], beforeSend?: () => void) =>
-                client(workspaceId).purgeMany(workspaceId, ids, beforeSend),
+                client(workspaceId).purgeMany(workspaceId, ids, beforeSend, told),
             ancestorsOf: (node: DriveNode) => above.get(node.id) ?? [],
             refuse,
             pause,
         };
     };
     // One folder's rows at a time: within one, an id names one row.
-    const perFolder = (items: TrashItem[]) =>
+    const perFolder = (items: TrashItem[], told?: WaitingTold[]) =>
         [...new Set(items.map((item) => item.node.workspaceId))].map((workspaceId) => {
             const rows = items.filter((item) => item.node.workspaceId === workspaceId);
             return {
                 nodes: rows.map((item) => item.node),
-                parts: parts(rows),
+                parts: parts(rows, told),
                 keyOf: (id: string) => trashKey({ workspaceId, id }),
             };
         });
@@ -216,17 +225,27 @@ export function trashRun(
             }
             return { failed };
         },
-        purge: async (picked, onGone) => {
+        purge: async (picked, onGone, told) => {
             const { left: items, held } = await shown(picked);
             const gone: string[] = [];
             let why: unknown = null;
-            for (const folder of perFolder(items)) {
-                const result = await purgeBatch(folder.nodes, folder.parts, (ids) => {
+            const refused: WaitingTold[] = [];
+            for (const folder of perFolder(items, told)) {
+                const noting: typeof folder.parts = {
+                    ...folder.parts,
+                    purge: (...request) =>
+                        folder.parts.purge(...request).catch((error: unknown) => {
+                            refused.push(...(waitingNow(error) ?? []));
+                            throw error;
+                        }),
+                };
+                const result = await purgeBatch(folder.nodes, noting, (ids) => {
                     if (stands()) onGone?.(ids.map(folder.keyOf));
                 });
                 gone.push(...result.gone.map(folder.keyOf));
                 why ??= result.error;
             }
+            if (refused.length) return { gone, error: refusedTogether(refused) };
             return { gone, error: why ?? held[0]?.error ?? null };
         },
     };
@@ -432,9 +451,11 @@ export const othersStay = (n: number) =>
  * What is said once Empty Trash has run: "Trash emptied" only when nothing can be left, so never
  * while some family folders couldn't be opened here. A deletion that failed is an error with why
  * (`why`, as the Trash says it for any other), and what stays is said beside it; what stays on its
- * own is a plain warning.
+ * own is a plain warning. `changed`: as emptiedTitle's.
  */
-export function emptyResult(outcome: Stays & { asked: number; gone: number; why: string }) {
+export function emptyResult(
+    outcome: Stays & { asked: number; gone: number; why: string; changed?: boolean },
+) {
     const failed = outcome.asked - outcome.gone;
     const left = [
         outcome.stays > 0
@@ -460,10 +481,14 @@ export function emptyResult(outcome: Stays & { asked: number; gone: number; why:
         };
     return {
         type: 'success' as const,
-        title: 'Trash emptied',
+        title: emptiedTitle(outcome.changed ?? false),
         description: undefined,
     };
 }
+
+/* `changed`: something came in or changed since the question, and stayed. */
+export const emptiedTitle = (changed: boolean) =>
+    changed ? 'Trash emptied, except for what changed meanwhile' : 'Trash emptied';
 
 export type TrashWords = {
     /* The list, to a screen reader. */
@@ -471,17 +496,15 @@ export type TrashWords = {
     description: string;
     empty: string;
     emptyTitle: string;
-    emptyText: (plan: EmptyPlan) => string;
+    /* What Empty Trash deletes, by the list. Not said of My files', whose question reads the Trash itself. */
+    emptyText?: (plan: EmptyPlan) => string;
     /* What Delete forever says before it deletes `items`. */
     deleteText: (items: TrashItem[]) => string;
 };
 
-/* What emptying My files' Trash deletes: all of it, which is `size` where that is known. */
-export const wholeTrashText = (items: number, size?: string) =>
-    `${allOf(items)}${size ? ` (${size})` : ''} ${items === 1 ? 'is' : 'are'} deleted. This can’t be undone.`;
-
-/* The same where nothing was read for the question itself: an older count could be too small. */
-export const EVERYTHING_GOES = 'Everything in the Trash is deleted for good. This can’t be undone.';
+/* What emptying My files' Trash deletes: all of it, as it was read for the question (trash-question.ts). */
+export const wholeTrashText = (items: number, size: string) =>
+    `${allOf(items)} (${size}) ${items === 1 ? 'is' : 'are'} deleted. This can’t be undone.`;
 
 /* My files' Trash; `tabs` when the family's is beside it, so Empty Trash says which it empties. */
 export const myTrashWords = (tabs: boolean): TrashWords => ({
@@ -489,7 +512,6 @@ export const myTrashWords = (tabs: boolean): TrashWords => ({
     description: `Items are deleted for good after ${TRASH_RETENTION_DAYS} days.`,
     empty: `Items stay here for ${TRASH_RETENTION_DAYS} days.`,
     emptyTitle: tabs ? 'Empty My files’ Trash?' : 'Empty the Trash?',
-    emptyText: ({ going }) => wholeTrashText(going.length),
     deleteText: (items) =>
         items.some((item) => item.node.kind === 'folder')
             ? 'Everything inside goes too. This can’t be undone.'
@@ -497,12 +519,12 @@ export const myTrashWords = (tabs: boolean): TrashWords => ({
 });
 
 /* The family folders' Trash: everyone's in the family, so what is deleted goes for everyone. */
-export const FAMILY_TRASH_WORDS: TrashWords = {
+export const FAMILY_TRASH_WORDS = {
     label: 'Family folders’ Trash',
     description: `Items are deleted for good after ${TRASH_RETENTION_DAYS} days.`,
     empty: `Items stay here for ${TRASH_RETENTION_DAYS} days.`,
     emptyTitle: 'Empty the family folders’ Trash?',
-    emptyText: (plan) => {
+    emptyText: (plan: EmptyPlan) => {
         const goes = plan.going.length;
         return [
             `${plan.stays === 0 && !plan.unopened ? allOf(goes) : count(goes)} ${goes === 1 ? 'is' : 'are'} deleted for everyone in the family.`,
@@ -517,8 +539,8 @@ export const FAMILY_TRASH_WORDS: TrashWords = {
             .filter(Boolean)
             .join(' ');
     },
-    deleteText: (items) =>
+    deleteText: (items: TrashItem[]) =>
         items.some((item) => item.node.kind === 'folder')
             ? 'Everything inside goes too, for everyone in the family. This can’t be undone.'
             : `${items.length === 1 ? 'It’s' : 'They’re'} deleted for everyone in the family. This can’t be undone.`,
-};
+} satisfies TrashWords;

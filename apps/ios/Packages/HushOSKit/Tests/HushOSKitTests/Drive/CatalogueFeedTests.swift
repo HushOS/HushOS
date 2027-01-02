@@ -542,7 +542,7 @@ extension OnFakeDrive {
 
         feed.trash(server.a, at: 7)
         _ = try await vault.sync()
-        try await vault.purge(try #require(await vault.item(server.a)), from: .mine)
+        try await vault.purge(try #require(await vault.item(server.a)), from: .mine, allowed: { true })
         #expect(await !listed(vault).contains(server.f))
     }
 
@@ -1195,7 +1195,7 @@ extension OnFakeDrive {
         let vault = try await vault(feed, at: Self.newMirror())
         #expect(await vault.buildCatalogue())
         #expect(await vault.catalogueTrash()?.map(\.item.id) == [server.g])
-        #expect(try await vault.emptyTrash().remaining == 0)
+        #expect(try await vault.emptyTrash(allowed: { true }).remaining == 0)
         #expect(await vault.catalogueTrash() == nil)
         feed.bury(server.g, at: 8)
         _ = try await vault.sync()

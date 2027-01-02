@@ -266,6 +266,7 @@ describe('what this browser still owes a folder’s list', () => {
             { ...at, digest: 'd' },
             { ...at, addedAt: 7, except: 'e' },
             { ...at, addedAt: 0, look: 'one' },
+            { ...at, addedAt: 0, look: 'two', from: 7 },
         ];
         writePending(USER, WS, ends);
         expect(readPending(USER, WS)).toEqual(ends);
@@ -290,6 +291,8 @@ describe('what this browser still owes a folder’s list', () => {
             { addedAt: 2, except: 5 },
             { addedAt: 0, look: 5 },
             { look: 'one' },
+            { addedAt: 0, look: 'one', from: 'x' },
+            { addedAt: 2, from: 7 },
         ]) {
             keep([{ ...at, ...damaged }, other]);
             expect(readPending(USER, WS)).toEqual([other]);

@@ -25,11 +25,14 @@ import Observation
         public let versions: [String]?
         /* Every version it has is this person's to delete, so Replace and delete may be offered; false without an answer. */
         public let mayReplace: Bool
+        /* The file's changes as that list was read (`FileVersions.changes`): what a Replace and delete is held to. */
+        public let changes: Int?
 
-        public init(audience: ImageEditing.Audience, versions: [String]?, mayReplace: Bool) {
+        public init(audience: ImageEditing.Audience, versions: [String]?, mayReplace: Bool, changes: Int? = nil) {
             self.audience = audience
             self.versions = versions
             self.mayReplace = mayReplace
+            self.changes = changes
         }
     }
     /* `versions`: whether the list is needed. Throws when its session is refused: nothing is left to decide. */
@@ -49,6 +52,8 @@ import Observation
         public let onTopOf: String?
         /* Whether Replace and delete is one of its answers. */
         public let mayReplace: Bool
+        /* The file's changes as they were for this question. Unknown: nothing is deleted. */
+        public var changes: Int? = nil
     }
 
     public enum Step: Equatable, Sendable {
@@ -84,13 +89,14 @@ import Observation
         let step = { [state] (now: Now) -> Step in
             // A version somebody else wrote meanwhile can't be deleted: asked again, with a new file as the answer.
             if case .replace(let reason) = attempt {
-                let question = Question(reason: reason, who: now.audience.who, onTopOf: onTopOf, mayReplace: now.mayReplace)
+                let question = Question(reason: reason, who: now.audience.who, onTopOf: onTopOf, mayReplace: now.mayReplace, changes: now.changes)
                 return now.mayReplace ? .confirm(question) : .ask(question)
             }
             switch state.plan(edit, shared: now.audience.shared, behind: state.behind(now.versions, over: over), newFile: mine) {
             case .version: return .version(onTopOf: onTopOf)
             case .newFile(let mark): return .newFile(mark)
-            case .ask(let reason): return .ask(Question(reason: reason, who: now.audience.who, onTopOf: onTopOf, mayReplace: now.mayReplace))
+            case .ask(let reason):
+                return .ask(Question(reason: reason, who: now.audience.who, onTopOf: onTopOf, mayReplace: now.mayReplace, changes: now.changes))
             }
         }
         // Nothing an edit can take away is taken away: nothing to ask, and nobody is waited for.
@@ -138,7 +144,8 @@ extension Vault {
         }
         let audience = family ? nil : try await answer { try await sharingNow(of: file, firstName: firstName) }
         let listed = versions ? try await answer { try await versionsNow(of: file.ref) } ?? nil : nil
-        return ImageDecisions.Now(audience: audience ?? .unknown, versions: listed?.map(\.id), mayReplace: ImageClean.mayReplaceOriginal(listed))
+        return ImageDecisions.Now(audience: audience ?? .unknown, versions: listed?.versions.map(\.id),
+                                  mayReplace: ImageClean.mayReplaceOriginal(listed?.versions), changes: listed?.changes)
     }
 
     /*

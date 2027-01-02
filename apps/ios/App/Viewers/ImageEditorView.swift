@@ -52,7 +52,6 @@ struct ImageEditorScreen: View {
     private var frozen: Bool { marking.list.frozen }
     /* "Saved. An earlier version couldn’t be deleted…" is up, and whether a close waits on its OK. */
     @State private var purgeNotice = false
-    @State private var purgeNoticeWords = ImageEditing.savedNotPurged
     @State private var closeAfterNotice = false
     /*
      * The session's saves: the edit as last opened or saved (anything else is a change), whether a location is left to ask
@@ -251,7 +250,7 @@ struct ImageEditorScreen: View {
             Text(EditorWords.leaveText(shown.name))
         }
         // Replace and delete saved, but an earlier version is still in the history: said until acknowledged.
-        .alert(purgeNoticeWords, isPresented: $purgeNotice) {
+        .alert(ImageEditing.saved(saveState.purge), isPresented: $purgeNotice) {
             Button(ImageWords.ok) {
                 saveState.acknowledged()
                 revision += 1
@@ -866,21 +865,20 @@ struct ImageEditorScreen: View {
             let from = question.onTopOf ?? startedFrom
             let (using, send) = saveSession.save(from: from, at: Date())
             let name = file.name
-            // Through the vault, as the Versions screen deletes (its family guard before every request), each deletion
-            // only while this save's version is current.
+            // Through the vault, as the Versions screen deletes (its family guard, and `goes`, before the request), only while
+            // this save's version is current.
             let (saved, purge) = try await ImageSave.replace(
                 { try await ImageSave.rendered(bytes, edit, name: name) },
                 of: listed, in: folder, startedFrom: from, start: TextSave.runs(vault), session: send,
                 confirm: { @MainActor in await confirm(question) && savable }, history: .vault(vault, file: listed),
+                asked: question.changes,
                 stillOn: { @MainActor in goes(token) })
             guard stillOn(token) else { return }
             switch saved {
             case .stale(let current): showStale(current, .replace(question.reason))
             case .saved(let landed, let versionId):
                 landedVersion(landed, versionId: versionId, session: using, edit: edit, .replaced(purge))
-                status = purge == .deleted ? ImageEditing.savedPurged
-                    : purge == .unsupported ? ImageEditing.savedServerTooOld : ImageEditing.savedNotPurged
-                purgeNoticeWords = purge == .unsupported ? ImageEditing.savedServerTooOld : ImageEditing.savedNotPurged
+                status = ImageEditing.saved(purge)
                 // The upload is saved whatever the purge did; an earlier version left is said in an alert the person
                 // acknowledges, and the editor doesn't close before that.
                 if saveState.owesPurgeNotice { purgeNotice = true }
