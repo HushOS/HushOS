@@ -212,7 +212,7 @@ describe('a row signed in version 2', () => {
         for (const signature of [at(0, 3), at(1, 9), at(2, 9)])
             for (const who of [known, null])
                 expect(await versionTwoIntegrity({ ...one, signature }, who)).toBe('newer-app');
-        // A file whose signature covers its bytes, which no row brings here yet.
+        // A file whose signature covers its bytes, and a row that doesn’t bring their root.
         expect(await versionTwoIntegrity({ ...one, signed: file(4) }, known)).toBe('newer-app');
         // Cut short, it is nobody's word, and no later app's.
         const short = one.signature.slice(0, 70);

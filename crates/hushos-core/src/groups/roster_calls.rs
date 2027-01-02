@@ -549,6 +549,7 @@ fn pin_commitment(pin: &crate::groups::ledger_settings::ContactPin) -> Option<St
         ml_dsa_public_key_hash: pin.ml_dsa_public_key_hash.clone(),
         kem_public_key_hash: pin.kem_public_key_hash.clone(),
         fingerprint: String::new(),
+        only_version2: vec![],
     })
 }
 

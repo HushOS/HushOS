@@ -1,14 +1,13 @@
 import { CryptoError } from '../primitives/errors';
 import { copyOf, decode } from '../primitives/keys';
 import { proofCopy, sameWriter, type BatchProof } from '../primitives/signature-batch';
-import type { Integrity } from '../primitives/signatures';
-import { SIZES } from '../primitives/sizes';
-import { SIGNED_CONTENT_SUITE } from './content-v4';
-import { halfIdOf } from './half-id';
+import { isLonger, type Integrity } from '../primitives/signatures';
+import { halfIdOf, isHalfOver, isPlace } from './half-id';
 import type { HeldHalves } from './held-halves';
 import { readRecordSignature, rowWriter } from './record-signature';
 import {
     recordIntegrity,
+    saysMore,
     wholeIntegrity,
     type SignedRecord,
     type SignedVerdict,
@@ -20,12 +19,6 @@ import {
  * that came after this app. `by-link` and `rekeyed` (SignedVerdict) stay here: they are no answer to who wrote it.
  */
 export type RowVerdict = Integrity | 'newer-app';
-
-/*
- * Whether a row's signature, as it is served, is more than version 1's, which is Ed25519 alone. One cut short is
- * no longer than that, and is read as version 1, where it can't hold.
- */
-export const isLonger = (signature: Uint8Array) => signature.length > SIZES.writerSignature[1];
 
 /* A row's signature where it is more than that; null for one in version 1, none, or one that isn't readable. */
 export function longerSignature(signature: string | null) {
@@ -41,6 +34,7 @@ export type ProofOf = (signature: Uint8Array) => BatchProof | null | 'not asked'
  */
 export const edAlone: ProofOf = () => 'not asked';
 export { edHalf } from './half-id';
+export { isLonger } from '../primitives/signatures';
 
 /*
  * The lattice halves as the server hands them out (POST /drive/workspaces/:id/signature-halves). `id` is the SHA-256
@@ -52,17 +46,18 @@ export type ServedHalves = {
 };
 /*
  * Those halves by the signature each goes with: the one place where what is served becomes a proof. One that can't be
- * read is as one that isn't here, for the server garbled it and not the writer.
+ * one by its form is as one that isn't here, for it was garbled on its way and says nothing of the writer.
  */
 export function proofsIn(halves: ServedHalves | null | undefined): ProofOf {
     const proofs = new Map<string, BatchProof>();
-    const signatures = (halves?.batches ?? []).map(({ signature }) => bytesOf(signature));
+    const batches = (halves?.batches ?? []).map((batch) =>
+        isHalfOver(batch) ? { count: batch.count, signature: decode(batch.signature) } : null,
+    );
     for (const { id, batch, index, path } of halves?.records ?? []) {
-        const signature = signatures[batch];
-        // A batch of one record has no path.
-        const steps = path === '' ? new Uint8Array() : bytesOf(path);
-        if (signature && steps)
-            proofs.set(id, { count: halves!.batches[batch]!.count, index, path: steps, signature });
+        const over = batches[batch];
+        if (over && isPlace(over.count, index, path))
+            // A batch of one record has no path.
+            proofs.set(id, { ...over, index, path: path ? decode(path) : new Uint8Array() });
     }
     return (signature) => proofs.get(halfIdOf(signature)) ?? null;
 }
@@ -101,12 +96,7 @@ export async function versionTwoIntegrity(
     try {
         const by = readRecordSignature(signature);
         if (by.is === 'v1') throw new CryptoError('Invalid signature.');
-        // A file in suite 4 says what its bytes are, and no row brings that yet.
-        if (
-            by.is === 'newer' ||
-            (signed.record === 'version' && signed.statement.contentSuite >= SIGNED_CONTENT_SUITE)
-        )
-            return 'newer-app';
+        if (by.is === 'newer' || saysMore(signed)) return 'newer-app';
         if (by.form === 'rekeyed') return 'unchecked';
         const writer = rowWriter(by, signerId);
         // Nobody serves a link's keys, so its word can't be told from anybody else's.

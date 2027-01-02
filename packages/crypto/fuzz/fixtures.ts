@@ -59,6 +59,35 @@ export const linkWriter = (by: 'web' | 'core'): LinkWriterFixture =>
 /* crates/hushos-core/fixtures/history-cases.json: the lists of a file's past keys, in both versions. */
 export const historyCases = () => read('crates/hushos-core/fixtures/history-cases.json');
 /* crates/hushos-core/fixtures/files-v4-cases.json: records signed in version 2, with their keys and lattice halves. */
+const versionTwoCases = () => read('crates/hushos-core/fixtures/version-two-cases.json');
+export const versionTwoHalves = (): string[] => versionTwoCases().latticeSignatures;
+/* Each of its rows as the document `signed_v2` takes: with the pin, the keys and the links its person comes with. */
+export function versionTwoRows(): { name: string; expected: string; row: object }[] {
+    const { rows, people, identities, links } = versionTwoCases();
+    return rows
+        .filter((k: Json) => k.id)
+        .map((k: Json) => {
+            const by = k.by && people[k.by];
+            const person = by && {
+                userId: by.userId,
+                pin: by.pin,
+                mlDsaPublicKey: by.served && identities[by.served].mlDsaPublicKey,
+                links: by.links.map((link: string) => links[link]),
+            };
+            const { record: signed, signer, signature, half: answer, seen = false } = k;
+            const { contentRoot } = k;
+            const row = {
+                signed,
+                contentRoot,
+                signer,
+                signature,
+                answer,
+                person: person ?? null,
+                seen,
+            };
+            return { name: k.name, expected: k.expected, row };
+        });
+}
 export const filesV4Cases = () => read('crates/hushos-core/fixtures/files-v4-cases.json');
 /* crates/hushos-core/fixtures/link-writer-cases.json: which signatures of such a link count. */
 export const linkWriterCases = () => read('crates/hushos-core/fixtures/link-writer-cases.json');

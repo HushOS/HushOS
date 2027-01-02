@@ -29,4 +29,18 @@ class FamilyLinesTest {
         assertTrue(left, left.contains("$shown (sam@example.com)"))
         assertEquals(address, said(maya))
     }
+
+    /* One this app is too old to read, and one by somebody whose account and keys are gone: neither is said of anyone. */
+    @Test
+    fun whatCantBeToldNamesNobody() {
+        val names = FamilyNames(me, emptyMap(), emptyMap(), "Lindqvist family", mapOf(sam to FamilyNames.Member("Sam Lindqvist", "sam@example.com")))
+        fun verdict(vararg records: FamilyJudged) = FamilyLines.verdict(records.toList(), names, group)
+        val note = RekeyNote(maya, sam, GroupVerdict.BAD_SIGNATURE, false)
+        val newer = verdict(FamilyJudged(FamilyRecordKind.METADATA, GroupVerdict.NEWER_APP, null, sam, note), FamilyJudged(FamilyRecordKind.VERSION, GroupVerdict.NEWER_APP, null, maya, null))
+        assertEquals(FamilyMark("Couldn’t check", listOf("Update HushOS to see who changed this."), danger = false, retry = false, check = null), newer.mark)
+        assertEquals("Not checked", newer.changedBy?.second)
+        val gone = verdict(FamilyJudged(FamilyRecordKind.METADATA, GroupVerdict.UNTOLD, null, sam, null))
+        assertEquals(FamilyMark("Unverified", listOf("HushOS can’t confirm who wrote this."), danger = false, retry = false, check = null), gone.mark)
+        assertEquals("Unknown", gone.changedBy?.second)
+    }
 }

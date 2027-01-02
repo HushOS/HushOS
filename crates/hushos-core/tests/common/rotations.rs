@@ -1035,6 +1035,7 @@ fn served_record(value: &Value) -> ServedRecord {
                 object_id: text(&s["objectId"]).unwrap(),
                 content_suite: s["contentSuite"].as_u64().unwrap() as u32,
             },
+            content_root: None,
         }
     };
     ServedRecord {
@@ -1091,6 +1092,7 @@ pub fn read_back(
         current: base64url_decode(p.served.signing_public_key.clone()).unwrap(),
         retired: vec![],
         seen: false,
+        only_version2: vec![],
     };
     let me = &people[reader - 1];
     let writers: Vec<GroupWriter> = people
@@ -1108,6 +1110,9 @@ pub fn read_back(
             links: Some(vec![]),
             personal: Some(keys_of(p)),
             gone: false,
+            kept: None,
+            keys_signature: None,
+            pin: None,
         })
         .collect();
     let verdicts = served
@@ -1119,9 +1124,14 @@ pub fn read_back(
                     match ledger
                         .record_verdict(
                             GROUP.into(),
-                            RecordReader { user_id: me.user_id.clone(), keys: keys_of(me) },
+                            RecordReader {
+                                user_id: me.user_id.clone(),
+                                keys: keys_of(me),
+                                identities: vec![],
+                            },
                             writers.clone(),
                             served_record(record),
+                            None,
                             None,
                         )
                         .expect("the family the folder was opened under")
