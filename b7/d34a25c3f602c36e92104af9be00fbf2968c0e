@@ -1,0 +1,19 @@
+apps/web/src/lib/viewers/file-readers.test.ts
+  s_9a6b26a12d279d::t_a69fb59a88a27c 12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b7d34a25c3f602c36e92104af9be00fbf2968c0e",
+  "prompts": {},
+  "sessions": {
+    "s_9a6b26a12d279d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d6f0-ce38-78c1-b374-10dec7c2bf2a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
