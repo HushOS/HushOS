@@ -10,7 +10,7 @@ import {
     type LookEvidence,
 } from './act-wait';
 import type { DriveApi, SignatureHalves } from './api';
-import { namedInNodes, recordsOf, signaturesOf } from './named-records';
+import { namedInNodes, recordsOf, signaturesOf, type NamedRecord } from './named-records';
 import { MAX_HALVES_ASKED } from './protocol';
 import { createRecordWriters } from './record-writers';
 
@@ -207,7 +207,7 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
     ): Promise<Evidence> {
         const ids = halfIdsIn(nodes);
         if (!ids.length) return {};
-        const whose = me === null ? null : namedBy(nodes, me);
+        const whose = me === null ? null : namedBy(namedInNodes(nodes), me);
         const { came, known } = await ask(workspaceId, ids, whose, wait);
         // Of an item somebody looks at, what came before stays until another comes.
         const halves = wait.look?.halves ?? came;
@@ -236,18 +236,19 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
     }
 
     /*
-     * What a key change goes by: the keys of everybody its records name, and the halves of the lists it may seal a past
-     * key with. Every record goes along as it was signed, whatever its half says, so none of theirs is asked for.
+     * What a key change goes by: the keys of whomever its records name (`named`), and the halves of the lists it may
+     * seal a past key with. Every record goes along as it was signed, whatever its half says, so none of theirs is
+     * asked for.
      */
     async function forKeyChange(
         workspaceId: string,
-        nodes: readonly DriveSignedNode[],
+        named: readonly NamedRecord[],
         lists: readonly string[],
         me: string,
         wait: ActWait,
     ): Promise<Evidence> {
         const ids = [...new Set(lists.flatMap((signature) => halfId(signature) ?? []))];
-        const whose = namedBy(nodes, me);
+        const whose = namedBy(named, me);
         if (!ids.length && !whose.size) return {};
         const { came } = await ask(workspaceId, ids, whose, wait);
         return {
@@ -280,7 +281,7 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
         nodes: readonly DriveSignedNode[],
         me: string,
         look?: LookEvidence,
-    ) => writers(workspaceId, namedBy(nodes, me), look);
+    ) => writers(workspaceId, namedBy(namedInNodes(nodes), me), look);
     function writers(
         workspaceId: string,
         whose: Named | null,
@@ -308,11 +309,11 @@ export function createEvidence(api: Pick<DriveApi, 'signatureHalves' | 'writers'
     };
 }
 
-type Named = Map<string, ReturnType<typeof namedInNodes>>;
+type Named = Map<string, NamedRecord[]>;
 /* Everybody but this account whom a record in version 2 names, with those records. */
-function namedBy(nodes: readonly DriveSignedNode[], me: string): Named {
+function namedBy(records: readonly NamedRecord[], me: string): Named {
     const by: Named = new Map();
-    for (const record of namedInNodes(nodes))
+    for (const record of records)
         for (const { id: named, longer } of record.people) {
             const id = named.toLowerCase();
             if (longer && id !== me.toLowerCase()) by.set(id, [...(by.get(id) ?? []), record]);

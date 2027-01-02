@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { CryptoRequests } from '@hushos/crypto';
 import { halfId } from '@hushos/crypto/half-id';
-import { KEY_UNOPENED } from '@hushos/crypto/protocol';
+import { KEY_CHANGE_PENDING, KEY_UNOPENED } from '@hushos/crypto/protocol';
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { driveInVersionTwo, person } from '../test/version-two';
 import type { NodeView, ReplacedPage } from './api';
@@ -997,7 +997,8 @@ describe('a key change', () => {
                 } as never;
             },
         }));
-        const file = await drive.put('file', 'a.txt', drive.top, drive.friend, 2);
+        // In version 1, which says nothing of the keys it was signed with: of those who left, too, they are asked for.
+        const file = await drive.put('file', 'a.txt', drive.top, drive.friend, 1);
         const handed: unknown[] = [];
         drive.server.worker.driveRotateNodes = (input: CryptoRequests['driveRotateNodes']) => {
             handed.push(input.group!.writers);
@@ -1007,7 +1008,36 @@ describe('a key change', () => {
             'Far enough.',
         );
         expect(handed).toEqual([answers ? known : list]);
-        expect(JSON.stringify(about)).toContain(drive.friend.userId);
+        const by = [{ id: drive.friend.userId, longer: true }];
+        expect(about).toEqual([
+            { kind: 'node', id: file.id, people: by },
+            { kind: 'version', id: file.currentVersion!.id, people: by },
+        ]);
+    });
+
+    test('goes out where the drive is up to date, and nothing else does while it is signed', async () => {
+        const drive = await driveInVersionTwo(() => ({ mirror: createMemoryMirror() }));
+        const { client, gated, put, top, owner, server, ws } = drive;
+        const [file, other] = [
+            await put('file', 'a.txt', top, owner, 2),
+            await put('file', 'b.txt', top, owner, 2),
+        ];
+        await client.buildCatalogue(ws);
+        await vi.waitFor(() => expect(client.settling()).toBe(false));
+        let signed = 0;
+        server.changing = async () => {
+            if (signed++) return;
+            const held = [
+                gated.rename(ws, other.id, {} as never),
+                gated.rotateNodes(ws, other.id, []),
+            ].map((another) => expect(another).rejects.toThrow(KEY_CHANGE_PENDING));
+            await Promise.all(held);
+        };
+        await client.rotate(await drive.listed(file.id));
+        expect(signed).toBe(1);
+        expect(drive.sent.map(({ id }) => id)).toEqual([file.id]);
+        expect(drive.asked('rotateNodes')).toHaveLength(1);
+        await client.rename(await drive.listed(other.id), 'c.txt');
     });
 
     test('that goes on after a lock signs nothing as if it couldn’t be checked', async () => {

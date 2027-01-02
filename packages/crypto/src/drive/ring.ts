@@ -1,6 +1,6 @@
 import { CryptoError } from '../primitives/errors';
 import { decode, encode } from '../primitives/keys';
-import { KEYS_MOVED } from '../protocol';
+import { COMPARE_AGAIN, KEYS_MOVED } from '../protocol';
 import type { DriveVersionEnvelope } from '../session';
 import {
     contentKeyContext,
@@ -143,11 +143,8 @@ export async function rekeyRing(input: {
     if (input.kind !== 'file') throw new CryptoError('Invalid list.');
     const listVersion = signer.inVersion2 ? 2 : 1;
     // Asked for with other keys than it is signed by: every line and digest here is of the other version.
-    if (
-        (input.history && (history.list ?? 1) !== listVersion) ||
-        (back?.sign.size && (back.list ?? 1) !== listVersion)
-    )
-        throw new CryptoError(KEYS_MOVED);
+    if (input.history && (history.list ?? 1) !== listVersion) throw new CryptoError(KEYS_MOVED);
+    if (back?.sign.size && (back.list ?? 1) !== listVersion) throw new CryptoError(COMPARE_AGAIN);
     const lineOf = (version: UnnamedVersion) => lineOn(version, listVersion);
     // More than the server takes with one file, before any work on them: what is here goes into the ring whole, but
     // for the versions somebody else settles, and that adds to it (counted again below).

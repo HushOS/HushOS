@@ -158,10 +158,12 @@ test('a list is signed in the version its lines were asked for in, or the keys h
     await expect(rekeyed(of, { open, list: 2 })).rejects.toThrow(moved);
     const { ring } = await rekeyed(of, { open, list: 2 }, upgraded);
     expect(ring.closes.map(({ signature }) => signature)).toEqual(['in version 2']);
-    // The same of what a comparison found has to be signed again.
+    // What a comparison found has to be signed again is compared once more.
     const sign = new Map([[of.keyId, { count: 1, digest: lineOf(9) }]]);
     const back = { keys: new Map(), entries: new Map(), names: new Map(), sign };
-    await expect(rekeyed(of, { list: 2 }, { ...upgraded, back })).rejects.toThrow(moved);
+    await expect(rekeyed(of, { list: 2 }, { ...upgraded, back })).rejects.toThrow(
+        'this is compared once more',
+    );
 });
 
 test('a list beside an envelope says nothing: what the entry holds goes along', async () => {

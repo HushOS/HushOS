@@ -3779,9 +3779,6 @@ export function createCryptoSession() {
                             ...(upgraded ? { upgraded: previous } : {}),
                         });
                     }
-                    // What a comparison found was to be signed by the keys there were: it is looked at again.
-                    if (identityKey && identityKey.identityVersion !== identity.version)
-                        replaced.forget();
                     forgetIdentity();
                     identityKey = {
                         userId,

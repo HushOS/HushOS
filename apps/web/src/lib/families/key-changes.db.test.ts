@@ -295,9 +295,12 @@ async function changedByBob(f: Family, both = false) {
     expect(await entries()).toEqual([{ waits: true, both, listed: 1 }]);
 }
 /* A manager's device compares what members' key changes replaced (kept-items.ts). */
-async function compare(by: Device, { groupId }: Family) {
+async function compare(by: Device, { groupId }: Family, meanwhile = async () => {}) {
     const { client, ws } = await by.open(groupId);
-    const changeKeys = (node: NodeView) => client.changeKeptKeys(node, false);
+    const changeKeys = async (node: NodeView) => {
+        await meanwhile();
+        return client.changeKeptKeys(node, false);
+    };
     const { confirmed, restored, left } = await client.settleReplaced(ws, { changeKeys });
     return { confirmed, restored, left };
 }
@@ -350,6 +353,17 @@ describe('a list that a member closed a file’s key with, once its manager is o
             expect(await earlierLooked(f.m, f)).toEqual(['former-member', true]);
         },
     );
+
+    test('is compared once more where the manager’s keys are new ones by the time it is put right', async () => {
+        const f = await family();
+        await changedByBob(f);
+        await remove(f.a, f, f.bob);
+        await db.$client.query('update drive_history_keys set key_envelope = null');
+        const elsewhere = async () => f.alice.upgradeKeys(await deviceOf(f.alice, []));
+        expect(await compare(f.a, f, elsewhere)).toEqual({ confirmed: 1, restored: 1, left: 0 });
+        expect(await entries()).toEqual([{ waits: false, both: true, listed: 1 }]);
+        expect(await earlierLooked(f.m, f)).toEqual(['former-member', true]);
+    });
 
     test('waits with its file where both halves closed it, until somebody on version 3 keys is here', async () => {
         const f = await family();

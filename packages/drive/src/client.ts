@@ -39,6 +39,7 @@ import {
     KEY_CHANGE_PENDING,
     KEY_UNOPENED,
     NOT_CARRIED,
+    COMPARE_AGAIN,
     KEYS_MOVED,
     SHARED_IN_FAMILY,
 } from '@hushos/crypto/protocol';
@@ -115,6 +116,7 @@ import { createEvidence, hasAllOf, unanswered, type Evidence } from './evidence'
 import {
     namedInNodes,
     namedInReplaced,
+    namedToKeep,
     signaturesInReplaced,
     signsLonger,
     type NamedRecord,
@@ -7179,10 +7181,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      */
     async function evidenceOfWork(ws: string, work: RotationWorkNode[], wait: ActWait) {
         try {
-            const [nodes, lists] = [signedOfWork(work), listsOfWork(work)];
-            return await inAct(wait, ws, () =>
-                gathered.forKeyChange(ws, nodes, lists, currentUserId!, wait),
-            );
+            const [me, nodes, lists] = [currentUserId!, signedOfWork(work), listsOfWork(work)];
+            const named = (options.signsVersion2?.(me) ? namedToKeep : namedInNodes)(nodes);
+            return await inAct(wait, ws, () => gathered.forKeyChange(ws, named, lists, me, wait));
         } catch {
             stillIn(wait, ws, sitting);
             return {};
@@ -7243,7 +7244,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
          */
         const groupFor = async (work: RotationWorkNode[]) => {
             if (!group || !currentUserId || !options.signsVersion2?.(currentUserId)) return group;
-            const records = namedInNodes(signedOfWork(work));
+            const records = namedToKeep(signedOfWork(work));
             return inAct(wait, ws, () => options.rotationTrust!(true, records, wait)).catch(() => {
                 stillIn(wait, ws, sitting);
                 return group;
@@ -7292,6 +7293,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const triedBack = new Set<string>();
         /* Those of them the server didn't take so: they go on as if nothing were kept, which a later look finds. */
         const refusedBack = new Set<string>();
+        /* Those compared once more, by the keys this account has now. */
+        const comparedAgain = new Set<string>();
         /* Those of them that go in the batches after this look: what is in them goes back with them. */
         const goingBack = new Set<string>();
         /* Whether the server has served this walk a look: it does only for the drive's holder. */
@@ -8055,6 +8058,16 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         if (result.error === NOT_CARRIED) notCarried = true;
                         if (result.error === SHARED_IN_FAMILY) shared = true;
                         if (result.error === KEYS_MOVED) moved ??= new KeysMovedError();
+                        if (result.error === COMPARE_AGAIN) {
+                            const at = `${source.id}:${source.changeSeq ?? 0}`;
+                            // What can't be compared in this walk goes on without, and a later look puts it back.
+                            if (comparedAgain.has(at)) refusedBack.add(at);
+                            else {
+                                comparedAgain.add(at);
+                                for (const before of [lookedAt, triedBack]) before.delete(at);
+                                wants(source);
+                            }
+                        }
                         if (result.unopened) {
                             pages.shut(source, result.unopened, result);
                             wants(source);
@@ -8271,8 +8284,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     asked = identityUsed();
                     pages = createWalkPages(rootId);
                     listed.clear();
-                    // What a comparison found was to be signed by those as well.
-                    lookedAt.clear();
                     continue;
                 }
                 // The same keys there were: made with them again, it would be refused again.

@@ -1,6 +1,7 @@
 import { encryptKey } from '../primitives/aead';
 import { CryptoError, UnopenedError } from '../primitives/errors';
 import {
+    CHUNK_TAG_BYTES,
     ENVELOPE_NONCE_BYTES,
     KEY_ENVELOPE_BYTES,
     LEGACY_CONTENT_SUITE,
@@ -476,17 +477,28 @@ async function rawRecord({ record, statement, envelope, old, aad, plaintextSize 
         } catch (error) {
             if (!(error instanceof CryptoError)) throw error;
         }
-        // To the step the server asks of every name.
-        const padded = new Uint8Array(
-            Math.ceil(raw.length / METADATA_PAD_STEP) * METADATA_PAD_STEP,
-        );
-        padded.fill(0x20);
-        padded.set(raw);
-        return padded;
+        return paddedName(raw);
     } finally {
         raw.fill(0);
     }
 }
+/* To the step the server asks of every name. */
+function paddedName(raw: Uint8Array) {
+    const padded = new Uint8Array(Math.ceil(raw.length / METADATA_PAD_STEP) * METADATA_PAD_STEP);
+    padded.fill(0x20);
+    padded.set(raw);
+    return padded;
+}
+async function padName(envelope: Uint8Array, old: Uint8Array, fresh: Uint8Array, aad: Uint8Array) {
+    const raw = await openEnvelopeBytes(envelope, old, aad);
+    try {
+        return await sealRaw(paddedName(raw), fresh, aad);
+    } finally {
+        raw.fill(0);
+    }
+}
+const isPaddedName = (envelope: Uint8Array) =>
+    (envelope.length - ENVELOPE_NONCE_BYTES - CHUNK_TAG_BYTES) % METADATA_PAD_STEP === 0;
 
 /*
  * One record re-sealed the way rotations wrote it before re-keyed records,
@@ -581,12 +593,19 @@ export async function legacyRecord(
  * becomes its own origin; anything else is re-sealed (decision D6). `judge`
  * says what legacy signature goes beside a re-key, judged on the writer's
  * record: none in a family folder.
+ *
+ * A name from before names were padded is padded, as the server takes no other, and is then not what
+ * anybody signed: re-sealed, whoever's it is. None of those has a writer's signature to lose, as the server took
+ * padded names alone before it took the first signature.
  */
 export async function rekeyRecord(
     input: ResealInput,
 ): Promise<{ envelope: Uint8Array } & RotatedRecord> {
     const { record, statement, envelope, old, fresh, targetEpoch, by } = input;
-    const next = await rekeyEnvelope(envelope, old, fresh, input.aad);
+    const asItIs = record === 'version' || isPaddedName(envelope);
+    const next = asItIs
+        ? await rekeyEnvelope(envelope, old, fresh, input.aad)
+        : await padName(envelope, old, fresh, input.aad);
     const statementsOver = (bytes: Uint8Array) => async () =>
         record === 'metadata'
             ? metadataStatements(statement as MetadataStatement, bytes)
@@ -614,6 +633,7 @@ export async function rekeyRecord(
                   versionId: (statement as VersionStatement).versionId,
               };
     let origin: Omit<RecordOrigin, 'signerId'> & { signerId: string | null };
+    if (!asItIs) return resealed(!!input.rekey);
     if (input.rekey) {
         const served = input.rekey.origin;
         // The rekeyed statement names the writer: an origin whose writer is gone, or that names a

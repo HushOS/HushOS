@@ -280,6 +280,8 @@ export async function driveInVersionTwo(
         /* What it does before it answers for halves, or for people. */
         halves: async () => {},
         writers: async () => {},
+        /* What happens while the worker makes a key change's halves, its request admitted already. */
+        changing: async () => {},
         /* What it does before it hands a key change this item. */
         work: async (_id: string) => {},
         knows: [friend] as Person[],
@@ -477,8 +479,11 @@ export async function driveInVersionTwo(
     const trust: DriveSigners = { [friend.userId]: await pinned(friend) };
     const own = {
         asNow: (signatures: string[]) => rpc('driveSignatures', { signatures }),
-        ofKeyChange: async (signatures: string[]) =>
-            (await call('driveRotateHalves', { signatures })).halves,
+        ofKeyChange: async (signatures: string[]) => {
+            // The worker answers later, never as it is asked.
+            await Promise.resolve().then(server.changing);
+            return (await call('driveRotateHalves', { signatures })).halves;
+        },
         renew: async () => {},
         keep: (signatures: string[]) => call('driveSignaturesKeep', { signatures }),
     };
@@ -511,6 +516,7 @@ export async function driveInVersionTwo(
         top,
         rows,
         client,
+        gated,
         server,
         worker,
         servedKeys,
