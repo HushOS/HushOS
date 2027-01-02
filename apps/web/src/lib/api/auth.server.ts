@@ -17,6 +17,7 @@ import {
     deviceRemovalSchema,
     emailSchema,
     envelopeSchema,
+    accountKeyVersionSchema,
     hybridSignatureSchema,
     identitySchema,
     identityV3Schema,
@@ -814,6 +815,7 @@ export const authApi = new Elysia()
                 ]),
                 // The successor's consent: two hybrid signatures.
                 consent: t.Optional(bytesSchema(SIZES.identity[2].successionConsent)),
+                accountKeyVersion: t.Optional(accountKeyVersionSchema),
             }),
             response: { 200: successionResponse },
         },
@@ -880,7 +882,13 @@ export const authApi = new Elysia()
     )
     .put(
         '/auth/settings-key',
-        { body: settingsKeySchema, response: { 200: settingsKeyStoredResponse } },
+        {
+            body: t.Object({
+                ...settingsKeySchema.properties,
+                accountKeyVersion: t.Optional(accountKeyVersionSchema),
+            }),
+            response: { 200: settingsKeyStoredResponse },
+        },
         ({ request, sessionToken, body }) => {
             guardAuthMutation(request);
             return auth.putSettingsKey(sessionToken, body);
