@@ -13,6 +13,7 @@ import {
 } from '../primitives/signatures';
 import { SIZES } from '../primitives/sizes';
 import { ENVELOPE_NONCE_BYTES, KEY_BYTES } from './drive';
+import type { HeldHalves } from './held-halves';
 import { readRecordSignature, type ServedSignature } from './record-signature';
 import { bytesParts, writerKeysCopy, type StoredBytes, type WriterKeys } from './signed-records';
 
@@ -233,6 +234,21 @@ export function listSignature(stored: Uint8Array, signerKeyVersion: number) {
         : null;
 }
 
+/* The same where a later app's is none of these, and bytes that are no signature at all are left to version 1. */
+function signedAs(stored: Uint8Array, signerKeyVersion: number) {
+    try {
+        if (readRecordSignature(stored).is === 'newer') return 'newer';
+        return listSignature(stored, signerKeyVersion);
+    } catch (error) {
+        if (!(error instanceof CryptoError)) throw error;
+        return null;
+    }
+}
+/* Which version a list is, and its lines with it, as its signature says. */
+export function listVersionOf(stored: Uint8Array): 1 | 2 {
+    return stored.length > SIZES.writerSignature[1] ? 2 : 1;
+}
+
 /* A list as it was asked about: whoever handed it may change theirs while a digest is awaited. */
 const listCopy = (list: HistoryList): HistoryList => ({
     ...list,
@@ -266,7 +282,8 @@ export async function checkedHistoryList(
 /*
  * The same for a list of version 2, by the one pair of its signer's keys that the statement names; null where `keys`
  * are another's, or of another version. `proof` null: the server gave no lattice half, which is `unchecked`. `not
- * asked` goes by the Ed25519 half alone, as a row that is only listed does.
+ * asked` goes by the Ed25519 half alone, as a row that is only listed does. `held`: the halves that were good before
+ * in this session, which take the place of one that isn't here (held-halves.ts).
  */
 export async function checkedHistoryListV2(
     list: HistoryList,
@@ -274,6 +291,7 @@ export async function checkedHistoryListV2(
     signature: Uint8Array,
     proof: BatchProof | null | 'not asked',
     keys: WriterKeys,
+    held?: HeldHalves,
 ): Promise<Uint8Array | 'unchecked' | null> {
     const by = { kind: 'account', ...list.signer } as const;
     if (list.version !== 2 || !sameWriter(by, keys.writer)) return null;
@@ -287,30 +305,53 @@ export async function checkedHistoryListV2(
         return null;
     }
     if (!(await verifyStatement(statement, given, own.signingPublicKey))) return null;
-    if (half === null) return 'unchecked';
-    if (half !== 'not asked' && !(await verifyBatch(statement, half, by, own.mlDsaPublicKey)))
-        return null;
+    if (half === 'not asked') return sha256(statement);
+    const name = await held?.named(statement, own.mlDsaPublicKey);
+    if (!name || !held!.has(name)) {
+        if (half === null) return 'unchecked';
+        if (!(await verifyBatch(statement, half, by, own.mlDsaPublicKey))) return null;
+        if (name) held!.add(name);
+    }
     return sha256(statement);
 }
 
 /*
- * Whose keys may have signed a list: all that somebody who may has had. `linksLoaded` false says that one of theirs may
- * be missing. Null for nobody who may; `unchecked` while that can't be told.
+ * What a version 2 list's statement hashes to where its Ed25519 half and what goes with it hold, as its signer's pairs
+ * have it (list-signers.ts).
  */
-export type ListSigner = { keys: readonly Uint8Array[]; linksLoaded: boolean } | 'unchecked' | null;
+export type ListCheck = (
+    list: HistoryList,
+    listed: Uint8Array,
+    signature: Uint8Array,
+) => Promise<Uint8Array | 'unchecked' | null>;
+/*
+ * Whose keys may have signed a list: all that somebody who may has had. `linksLoaded` false says that one of theirs may
+ * be missing. Null for nobody who may; `unchecked` while that can't be told. `inVersion2` checks a list of that version;
+ * without it there is nothing to check one with.
+ */
+export type ListSigner =
+    | { keys: readonly Uint8Array[]; linksLoaded: boolean; inVersion2?: ListCheck }
+    | 'unchecked'
+    | null;
 
 /*
  * Somebody who may, by the keys known of them, but for those that never signed version 1: only a list of that version
  * is held to these (historyListBy).
  */
-export function listSignerOf(known: TrustedSigner, linksLoaded: boolean): ListSigner {
+export function listSignerOf(
+    known: TrustedSigner,
+    linksLoaded: boolean,
+    inVersion2?: ListCheck,
+): ListSigner {
     const { current, retired } = inVersionOne(known);
-    return { keys: [...(current ? [current] : []), ...retired], linksLoaded };
+    const keys = [...(current ? [current] : []), ...retired];
+    return { keys, linksLoaded, ...(inVersion2 ? { inVersion2 } : {}) };
 }
 
 /*
- * checkedHistoryList by whoever may sign it: the statement's digest, null for a list that doesn't hold. A signature of
- * version 2 is `unchecked`: `signer` has no pairs to check it with, and nothing may be said against the list for that.
+ * The statement's digest of a list by whoever may sign it, null for a list that doesn't hold. Its version is the one
+ * its signature is in, whatever `list` says. One that came after this app is `unchecked`, as one of version 2 is for
+ * somebody of whom no pair is known: nothing may be said against a list for that.
  */
 export async function historyListBy(
     list: HistoryList,
@@ -319,8 +360,14 @@ export async function historyListBy(
     signer: ListSigner,
 ): Promise<Uint8Array | 'unchecked' | null> {
     if (signer === null || signer === 'unchecked') return signer;
-    if (signature.length === SIZES.writerSignature[2]) return 'unchecked';
-    const [named, bytes, given] = [listCopy(list), copyOf(listed), copyOf(signature)];
+    const signed = signedAs(signature, list.signer.keyVersion);
+    if (signed === 'newer') return 'unchecked';
+    if (signed && signed.version === 2) {
+        const named = { ...listCopy(list), version: 2 };
+        return signer.inVersion2?.(named, copyOf(listed), copyOf(signed.signature)) ?? 'unchecked';
+    }
+    const named = { ...listCopy(list), version: 1 };
+    const [bytes, given] = [copyOf(listed), copyOf(signature)];
     const { linksLoaded } = signer;
     for (const key of signer.keys.map(copyOf)) {
         const held = await checkedHistoryList(named, bytes, given, key);

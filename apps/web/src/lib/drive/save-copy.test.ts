@@ -397,11 +397,11 @@ test('no folder is made for a copy stopped while it is sealed', async () => {
     driveClient.createFolderPath = async (
         _into: DriveNode,
         [name]: string[],
-        { onMinted }: { onMinted: () => void },
+        { stillWanted }: { stillWanted: () => void },
     ) => {
         // Stopped while this one is sealed: it is asked last before it is sent.
         if (name === 'Inner') stop.abort(new Error('Stopped.'));
-        onMinted();
+        stillWanted();
         made.push(name!);
         return [{ id: 'made', name } as DriveNode];
     };

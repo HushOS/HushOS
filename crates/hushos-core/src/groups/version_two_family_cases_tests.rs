@@ -6,12 +6,14 @@
 use super::group_trust::{
     accept_rosters, AcceptedRosters, GroupAnchor, GroupReading, GroupVerdict, RosterChain, WriterPin,
 };
-use super::group_verdicts::{GroupWriter, Judge, NoKeptKeys, RecordReader, RecordStatement, ServedRecord};
+use super::group_verdicts::{
+    copy_prior, GroupWriter, Judge, NoKeptKeys, RecordReader, RecordStatement, RecordVerdict, ServedRecord,
+};
 use super::groups::tests::{reader, GROUP};
 use super::groups::{GroupPublicKey, GroupSignature, SignedGroupStatement};
 use super::rotation_records::ServedRekey;
 use crate::account::identity::ServedKeys;
-use crate::drive::record_verdicts::{family_copy_prior, key_change_prior};
+use crate::drive::record_verdicts::{asked_prior, family_copy_prior, key_change_prior};
 use crate::drive::signature_halves::{signature_half_ids, SignatureHalves};
 use crate::primitives::bytes::decode;
 use crate::primitives::signatures::{
@@ -219,6 +221,7 @@ fn word(verdict: GroupVerdict) -> &'static str {
         GroupVerdict::FormerMember => "former-member",
         GroupVerdict::NewerApp => "newer-app",
         GroupVerdict::Untold => "untold",
+        GroupVerdict::Unasked => "unasked",
     }
 }
 
@@ -250,15 +253,26 @@ fn check_signing(
     assert_eq!(json!(form), *copy, "a copy of {}", case["name"]);
 }
 
+/* Nothing a person asks for signs by what nobody asked about, and a key change signs it as nobody's. */
+fn not_signed_again(said: &str, record: &ServedRecord, verdict: &RecordVerdict, halves: &SignatureHalves) {
+    if said != "unasked" {
+        return;
+    }
+    assert!(copy_prior(verdict.writer()).is_err());
+    assert!(family_copy_prior(record, verdict, Some(halves)).is_err());
+    assert!(asked_prior(record, verdict, Some(halves)).is_err());
+    assert_eq!(key_change_prior(record, verdict, Some(halves)), Integrity::Resealed);
+}
+
 #[test]
 fn a_record_is_judged_and_copied_as_the_shared_answer() {
     let cases = Cases::new();
     for case in all(&cases.cases["cases"]) {
         let signature = b(&cases.cases["rows"][s(&case["row"])]["signature"]);
         let halves = SignatureHalves::new();
-        if let Some(whose) = case["half"].as_str() {
-            cases.give(&halves, &signature, &cases.cases["rows"][whose]["half"]);
-        }
+        // None: asked for, and left out.
+        let half = case["half"].as_str().map_or(&Value::Null, |whose| &cases.cases["rows"][whose]["half"]);
+        cases.give(&halves, &signature, half);
         let mut record = cases.record(&cases.cases["envelope"], &case["signer"]);
         record.signature = Some(signature.clone());
         let judge = cases.judge(case, &halves);
@@ -266,6 +280,13 @@ fn a_record_is_judged_and_copied_as_the_shared_answer() {
             judge.signed(&record.statement, &record.envelope, record.signer.as_deref(), Some(&signature));
         let expected = (case["expected"].as_str().unwrap(), case["byFamily"] == json!(true));
         assert_eq!((word(found.verdict), found.via.is_some()), expected, "{}", case["name"]);
+        // As a list shows it: nobody asked for its half.
+        if let Some(unasked) = case["unasked"].as_str() {
+            let none = SignatureHalves::new();
+            let verdict = cases.judge(case, &none).record(&record, None);
+            assert_eq!(word(verdict.writer()), unasked, "without asking, {}", case["name"]);
+            not_signed_again(unasked, &record, &verdict, &none);
+        }
         check_signing(case, judge, &halves, record, None);
     }
 }
@@ -305,6 +326,58 @@ fn a_record_locked_again_is_judged_and_copied_as_the_shared_answer() {
         );
         let said = json!([word(found.origin.verdict), word(found.rekeyer.verdict), found.bound]);
         assert_eq!(said, case["expected"], "{}", case["name"]);
+        if let Some(unasked) = case.get("unasked") {
+            let none = SignatureHalves::new();
+            let node_key = Some(Zeroizing::new(node_key.clone()));
+            let verdict = cases.judge(case, &none).record(&record, node_key);
+            let RecordVerdict::Rekeyed { verdict: found } = &verdict else { panic!("by its key change") };
+            let said = json!([word(found.origin.verdict), word(found.rekeyer.verdict), found.bound]);
+            assert_eq!(said, *unasked, "without asking, {}", case["name"]);
+            not_signed_again(unasked[0].as_str().unwrap(), &record, &verdict, &none);
+        }
         check_signing(case, judge, &halves, record, Some(Zeroizing::new(node_key.clone())));
+    }
+}
+
+/* A half the server left out of its answer isn't one nobody asked for, whichever of the two it is. */
+#[test]
+fn a_half_left_out_is_never_one_nobody_asked_for() {
+    let cases = Cases::new();
+    let case =
+        all(&cases.cases["keptCases"]).iter().find(|one| one["name"] == "its writer’s, whoever locked it");
+    let case = case.unwrap();
+    let locked = &cases.cases["locked"][s(&case["record"])];
+    let (origin, change) = (&locked["origin"], &locked["change"]);
+    let rekey = ServedRekey {
+        origin: ServedOrigin {
+            envelope: b(&origin["envelope"]),
+            signer_id: origin["signerId"].as_str().map(str::to_string),
+            signature: Some(b(&origin["signature"])),
+            key_envelope: b(&origin["keyEnvelope"]),
+        },
+        signature: b(&change["signature"]),
+    };
+    let mut record = cases.record(&locked["envelope"], &case["rekeyer"]);
+    (record.key_epoch, record.rekey) = (Some(2), Some(rekey));
+    // None: nobody asked. Some(false): left out. Some(true): here.
+    for (writers, changes, expected) in [
+        (None, Some(true), ["unasked", "verified"]),
+        (Some(true), None, ["verified", "unasked"]),
+        (Some(false), None, ["unchecked", "unasked"]),
+        (None, Some(false), ["unchecked", "unchecked"]),
+        (Some(false), Some(true), ["unchecked", "verified"]),
+    ] {
+        let halves = SignatureHalves::new();
+        for (signed, given) in [(origin, writers), (change, changes)] {
+            let Some(is_here) = given else { continue };
+            let half = if is_here { &signed["half"] } else { &Value::Null };
+            cases.give(&halves, &b(&signed["signature"]), half);
+        }
+        let node_key = Some(Zeroizing::new(b(&cases.cases["nodeKey"])));
+        let RecordVerdict::Rekeyed { verdict } = cases.judge(case, &halves).record(&record, node_key) else {
+            panic!("by its key change")
+        };
+        let said = [word(verdict.origin.verdict), word(verdict.rekeyer.verdict)];
+        assert_eq!(said, expected, "the writer's {writers:?}, the change's {changes:?}");
     }
 }

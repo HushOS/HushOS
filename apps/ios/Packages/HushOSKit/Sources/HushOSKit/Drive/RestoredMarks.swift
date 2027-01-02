@@ -64,6 +64,14 @@ public struct RestoredMarks: Sendable {
         save()
     }
 
+    /*
+     * The Trash was emptied: of those it `listed` before, only what is gone for good, which is what neither stands anywhere by now nor is
+     * in the Trash as read since. What was put back or changed meanwhile was spared, and still says what it did.
+     */
+    public mutating func emptied(_ listed: [NodeRef], still: Set<NodeRef>, standings: [NodeRef: RowStanding]) {
+        remove(Set(listed.filter { !still.contains($0) && standings[$0] == .removed }))
+    }
+
     private func save() { session.whileOpen { _ = Unbacked.write(marks.isEmpty ? nil : marks, Self.file, in: folder) } }
 
     /*

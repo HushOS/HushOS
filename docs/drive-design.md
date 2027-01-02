@@ -971,7 +971,7 @@ What people see:
 Then it assigns `change_seq` and enqueues `drive.purge-subtree`, which walks the descendants in batches of 1,000 doing the same to each.
 
 - Between the request and the end of the fan-out the descendants are unreachable through the purged ancestor, so the tree is consistent throughout.
-- The worker also purges anything trashed for more than 30 days.
+- The worker also purges anything trashed for more than 30 days. It passes over an item that has, itself or in it, something a manager’s device has still to compare, or files sent through links that wait to be taken in (`docs/editable-links-design.md` 3). That stays until it is settled, or until somebody who may deletes it.
 
 A person does not have to wait.
 
