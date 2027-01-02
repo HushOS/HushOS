@@ -3302,7 +3302,7 @@ describe('departures', () => {
             const commit = await removalHoldingArea(group, stayer.userId);
             let emptying: Promise<unknown> | null = null;
             try {
-                emptying = drive.emptyTrash(group.areaId, 100, stayer.userId).then(
+                emptying = drive.emptyTrash(group.areaId, { writer: stayer.userId }).then(
                     (result) => result,
                     (error: unknown) => error,
                 );
@@ -3474,12 +3474,12 @@ describe('departures', () => {
                 [trips.id, photo.node.id, old.node.id, attic.id].sort(),
             );
             // The removed member empties the trash: refused under the area's lock, nothing purged.
-            await expect(drive.emptyTrash(group.areaId, 100, stayer.userId)).rejects.toBeInstanceOf(
-                drive.AccessEndedError,
-            );
+            await expect(
+                drive.emptyTrash(group.areaId, { writer: stayer.userId }),
+            ).rejects.toBeInstanceOf(drive.AccessEndedError);
             expect((await nodeRow(old.node.id)).purgedAt).toBeNull();
             // A member empties it between the walk's read and its send.
-            expect(await drive.emptyTrash(group.areaId, 100, creator.userId)).toEqual({
+            expect(await drive.emptyTrash(group.areaId, { writer: creator.userId })).toEqual({
                 status: 'ok',
                 purged: 2,
                 remaining: 0,

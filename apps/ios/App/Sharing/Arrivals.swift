@@ -329,7 +329,8 @@ extension DriveStore {
     /* Of these rows of the Trash; nil for the whole of one's own, which the server empties with what the list doesn't show. */
     func waitingLoss(trash rows: [TrashRow]?) async -> WaitingLoss {
         guard let rows else {
-            guard let mine = myWorkspace?.lowercased() else { return .failed }
+            // Of the vault: `myWorkspace` is known only once My files were opened, and an unlock can come back to Settings.
+            guard let mine = try? await vault.displayWorkspaceId().lowercased() else { return .failed }
             return await waitingLoss { $0.workspaceId == mine && !$0.trashed.isEmpty }
         }
         let folders = Set(rows.filter(\.item.isFolder).map { $0.id.lowercased() })
