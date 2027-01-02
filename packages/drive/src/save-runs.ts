@@ -2107,7 +2107,10 @@ async function lookAgain(
         if (!signedIn(deps)) return;
         if (!there) continue;
         const { chosen: _answer, ...rest } = row;
-        await swapRow(deps, row, rest);
+        // It is there, so waited for no more: an answer given to an older read isn't one to this.
+        // Still named, so the question says where it goes (interrupted-runs.tsx).
+        const uncertain = row.uncertain?.map((held) => (held.id === id ? { id, at: 0 } : held));
+        await swapRow(deps, row, { ...rest, ...(uncertain ? { uncertain } : {}) });
         return;
     }
     const settled = (row.uncertain ?? []).every((held) => now - held.at >= CREATION_SETTLE_MS);
