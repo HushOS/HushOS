@@ -2142,9 +2142,21 @@ export async function shorterVersionTime(
     const goes = await versionTimeRepository.goneByShorter(workspaceId, keep);
     return { goes: goes && { versions: goes.versions, bytes: goes.bytes.toString() } };
 }
-export async function chooseVersionTime(userId: string, workspaceId: string, keep: VersionTime) {
+/* `shown`: the time that was chosen as they were asked. Left out by an app from before it, which is held to nothing. */
+export async function chooseVersionTime(
+    userId: string,
+    workspaceId: string,
+    keep: VersionTime,
+    shown?: VersionTime,
+) {
     await requireHolder(userId, workspaceId, notYoursToChoose);
-    switch (await versionTimeRepository.chooseVersionTime(workspaceId, userId, keep)) {
+    switch (await versionTimeRepository.chooseVersionTime(workspaceId, userId, keep, shown)) {
+        case 'stale':
+            throw new DriveError(
+                'stale',
+                'How long versions are kept has changed. Choose again.',
+                409,
+            );
         case 'forbidden':
             throw notYoursToChoose();
         case 'no-plan':

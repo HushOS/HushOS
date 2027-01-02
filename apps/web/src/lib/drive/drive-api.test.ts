@@ -84,7 +84,7 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     storageBreakdown: ['w'],
     versionTime: ['w'],
     shorterVersionTime: ['w', '30 days'],
-    chooseVersionTime: ['w', '30 days'],
+    chooseVersionTime: ['w', '30 days', '1 year'],
     discardSupersededVersions: ['w'],
     copy: ['w', 'n', { node } as never],
     versions: ['w', 'n'],

@@ -659,9 +659,16 @@ export async function driveTime(tx: Tx, workspaceId: string) {
 
 /*
  * The time chosen for a drive's monthly versions, for all of a family's folders at once where it is one of them.
- * Whoever may choose is asked by the caller (version-time.ts). Null where the drive is nobody's.
+ * Whoever may choose is asked by the caller (version-time.ts). Null where the drive is nobody's. `shown`: what was
+ * chosen as they were asked, beside which the versions that go were counted (goneByShorter); `stale`, and nothing
+ * changed, where it is another by now.
  */
-export async function setVersionTime(tx: Tx, workspaceId: string, keep: VersionTime) {
+export async function setVersionTime(
+    tx: Tx,
+    workspaceId: string,
+    keep: VersionTime,
+    shown?: VersionTime,
+) {
     const setting = await settingOf(tx, workspaceId);
     if (!setting) return null;
     await lockSetting(tx, setting.owner, true);
@@ -670,11 +677,12 @@ export async function setVersionTime(tx: Tx, workspaceId: string, keep: VersionT
     const now = await clock(tx);
     const is = { ...row!, changedAt: row!.changedAt?.getTime() ?? null };
     // The same again changes nothing, or it would put off a shorter time that is on its way.
-    if (row!.keep !== keep)
-        await tx
-            .update(driveVersionSettings)
-            .set({ keep, before: settingNow(is, now.getTime()), changedAt: now })
-            .where(setting.its);
+    if (row!.keep === keep) return { keep };
+    if (shown && shown !== row!.keep) return 'stale' as const;
+    await tx
+        .update(driveVersionSettings)
+        .set({ keep, before: settingNow(is, now.getTime()), changedAt: now })
+        .where(setting.its);
     return { keep };
 }
 

@@ -659,7 +659,10 @@ describe('a record in version 2 that is written again', () => {
         await drive.save(file, drive.owner, 2);
         drive.leaveOut(second.signature);
         await unsure(drive.client.restoreVersion(await drive.listed(file.id), second.id));
-        const back = await drive.client.restoreVersion(await drive.listed(file.id), first.id);
+        const { node: back } = await drive.client.restoreVersion(
+            await drive.listed(file.id),
+            first.id,
+        );
         expect((read(back) as string[])[1]).toBe('verified');
         expect(drive.asked('signatureHalves')).toEqual([
             [drive.ws, [halfId(second.signature)]],

@@ -45,14 +45,19 @@ export async function readVersionTime(workspaceId: string, userId: string) {
  * Only on a plan, as nothing else would come of it. What was chosen stays when the plan ends, and counts again with the
  * next one. All of it is asked under the drive's lock: they may have stopped managing the family since.
  */
-export async function chooseVersionTime(workspaceId: string, userId: string, keep: VersionTime) {
+export async function chooseVersionTime(
+    workspaceId: string,
+    userId: string,
+    keep: VersionTime,
+    shown?: VersionTime,
+) {
     return db.transaction(async (tx) => {
         await lockWorkspace(tx, workspaceId, userId);
         if (!(await isHolder(tx, workspaceId, userId))) return 'forbidden' as const;
         const drive = (await drivePlans(tx, [workspaceId])).get(workspaceId);
         if (!drive?.known) return 'unknown' as const;
         if (!drive.live) return 'no-plan' as const;
-        await setVersionTime(tx, workspaceId, keep);
-        return 'ok' as const;
+        const set = await setVersionTime(tx, workspaceId, keep, shown);
+        return set === 'stale' ? set : ('ok' as const);
     });
 }

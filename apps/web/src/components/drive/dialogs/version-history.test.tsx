@@ -8,7 +8,22 @@ import { Dialog, DialogContent } from '@/components/ui/dialog';
  * Who a row says wrote a version. The server may word a record differently at the next read, under the same version
  * and signature: the name it had was for the old words.
  */
-const world = vi.hoisted(() => ({ checkedOf: 'as it was', answer: true }));
+const world = vi.hoisted(() => ({
+    checkedOf: 'as it was',
+    answer: true,
+    /* With an earlier version in the list, and the rows' menus. */
+    earlier: false,
+    restoreVersion: vi.fn(),
+    undo: null as (() => void) | null,
+}));
+vi.mock('@/components/ui/toast', () => ({
+    toast: {
+        add: ({ actionProps }: { actionProps?: { onClick: () => void } }) => {
+            if (actionProps) world.undo = actionProps.onClick;
+        },
+        close: () => {},
+    },
+}));
 vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => true }));
 vi.mock('@/lib/auth/auth-view', () => ({ useAuthView: () => 'me' }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
@@ -27,7 +42,15 @@ vi.mock('@/components/drive/viewers/preview', () => ({
             </output>
         ),
 }));
-vi.mock('@/components/drive/node-actions', () => ({ NodeMoreMenu: () => null }));
+vi.mock('@/components/drive/node-actions', () => ({
+    NodeMoreMenu: ({ entries }: { entries: { label: string; onSelect: () => void }[][] }) =>
+        world.earlier &&
+        entries.flat().map(({ label, onSelect }) => (
+            <button key={label} type="button" onClick={onSelect}>
+                {label}
+            </button>
+        )),
+}));
 vi.mock('@/components/drive/sharing/add-someone', () => ({ firstName: (name: string) => name }));
 vi.mock('@/components/drive/sharing/unverified-mark', () => ({
     UnverifiedMark: () => null,
@@ -57,7 +80,17 @@ vi.mock('@/lib/drive/drive', async () => {
         keyEpoch: 2,
     });
     const client = {
-        versionsPage: async () => ({ versions: [version()], nextCursor: null, whole: true }),
+        versionsPage: async () => ({
+            versions: [
+                version(),
+                ...(world.earlier
+                    ? [{ ...version(), id: 'v0', checkedOf: 'v0', current: false }]
+                    : []),
+            ],
+            earlier: { versions: world.earlier ? 1 : 0, mayDelete: false, currentVersionId: 'v1' },
+            nextCursor: null,
+            whole: true,
+        }),
         checkVersions: async () => {
             if (!world.answer) await new Promise(() => {});
             return new Map([['v1', { integrity: 'verified', rekeyed: null }]]);
@@ -65,6 +98,11 @@ vi.mock('@/lib/drive/drive', async () => {
     };
     return {
         clientFor: () => client,
+        writableClientFor: () => ({ restoreVersion: world.restoreVersion }),
+        stillWanted: () => undefined,
+        settleAfterWrite: () => {},
+        invalidateFolders: async () => {},
+        folderQueryOptions: () => ({ queryKey: ['folder'] }),
         lookedAt: createLookedAt(() => {
             throw new Error('No version here is looked at.');
         }),
@@ -131,4 +169,17 @@ test('the viewer closes, and says why, once its version has another record: noth
     await queryClient.invalidateQueries({ queryKey: ['versions', 'f'] });
     await screen.findByText('This version changed. Open it again.');
     expect(screen.queryByText(/^open:/)).toBeNull();
+});
+
+test('Undo takes back the version the restore made, never one saved by somebody before its answer came', async () => {
+    Object.assign(world, { checkedOf: 'as it was', answer: true, earlier: true });
+    const file = { id: 'f', parentId: 'p', workspaceId: 'w', currentVersion: { id: 'theirs' } };
+    world.restoreVersion.mockResolvedValue({ node: file, versionId: 'made' });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Restore' }));
+    await waitFor(() => expect(world.undo).not.toBeNull());
+    expect(world.restoreVersion.mock.lastCall!.slice(1, 3)).toEqual(['v0', 'v1']);
+    world.undo!();
+    await waitFor(() => expect(world.restoreVersion).toHaveBeenCalledTimes(2));
+    expect(world.restoreVersion.mock.lastCall!.slice(0, 3)).toEqual([file, 'v1', 'made']);
 });

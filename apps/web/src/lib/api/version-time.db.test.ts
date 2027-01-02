@@ -65,6 +65,11 @@ describe('on', () => {
         expect(await ask('PUT', path, { keep: '10 years' })).toEqual(longer);
         for (const keep of ['5 years', '', null, 30])
             expect((await ask('PUT', path, { keep })).status, String(keep)).toBe(400);
+        // Chosen by a year, which doesn't count any more.
+        expect(await ask('PUT', path, { keep: '30 days', shown: '1 year' })).toMatchObject({
+            status: 409,
+            said: { code: 'stale' },
+        });
         expect(await ask('GET', path)).toEqual(longer);
         const shorter = (keep: string) =>
             ask('GET', `${path}/shorter?keep=${encodeURIComponent(keep)}`);

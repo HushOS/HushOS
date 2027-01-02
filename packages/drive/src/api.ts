@@ -1949,7 +1949,12 @@ export interface DriveApi {
     /* These three only where the server keeps more versions (`keepVersions` in its capabilities). */
     versionTime(workspaceId: string): Promise<VersionTimeView>;
     shorterVersionTime(workspaceId: string, keep: VersionTime): Promise<ShorterTimeView>;
-    chooseVersionTime(workspaceId: string, keep: VersionTime): Promise<VersionTimeView>;
+    /* `shown`: the time that was chosen as they were asked (`chosen`). `stale` where it is another by now. */
+    chooseVersionTime(
+        workspaceId: string,
+        keep: VersionTime,
+        shown: VersionTime,
+    ): Promise<VersionTimeView>;
     copy(
         workspaceId: string,
         sourceNodeId: string,

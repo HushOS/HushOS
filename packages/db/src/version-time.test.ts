@@ -215,6 +215,27 @@ test('without a plan nothing can be chosen, and what was counts again with the n
     });
 });
 
+test('a choice made beside another than is chosen by now changes nothing, and one that names none is as before', async () => {
+    const ana = await person(GIB);
+    await personPays(ana.userId, plan(100));
+    type Time = '30 days' | '1 year' | '10 years';
+    const choose = (keep: Time, shown?: Time) =>
+        chooseVersionTime(ana.workspaceId, ana.userId, keep, shown);
+    expect(await choose('10 years', '1 year')).toBe('ok');
+    const longer = await settings();
+    expect(await choose('30 days', '1 year')).toBe('stale');
+    expect(await settings()).toEqual(longer);
+    // What is chosen already is no change, whatever they were shown.
+    expect(await choose('10 years', '1 year')).toBe('ok');
+    // Ten years go on counting for a day after 30 days were chosen, and a year deletes nothing beside that.
+    expect(await choose('30 days', '10 years')).toBe('ok');
+    // Back at ten years before that day is over, it does, and nobody was asked.
+    expect(await choose('10 years', '30 days')).toBe('ok');
+    expect(await choose('1 year', '30 days')).toBe('stale');
+    expect(await settings()).toMatchObject([{ keep: '10 years' }]);
+    expect(await choose('30 days')).toBe('ok');
+});
+
 test('somebody who came to manage a family since may choose too', async () => {
     const { ben, folder, groupId } = await familyWith(10n * GIB);
     await setTestMember({ groupId, userId: ben.userId, state: 'active', roles: ['members'] });
