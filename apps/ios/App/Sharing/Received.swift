@@ -588,10 +588,11 @@ struct LinkBrowserView: View {
     enum Problem { case gone, incomplete, failed, damaged }
 
     /* What is on screen: one opening of the link, replaced whole. */
-    private struct Shown {
+    private struct Shown: Identifiable {
         let vault: LinkVault
         let item: Opened
         let contents: FolderContents
+        var id: String { item.id }
     }
 
     @State private var shown: Shown?
@@ -605,7 +606,8 @@ struct LinkBrowserView: View {
     @State private var problem: Problem?
     @State private var preview: URL?
     @State private var downloading: String?
-    @State private var reporting = false
+    /* What a report is being written about: as it was when it was started, whatever the page reads meanwhile. */
+    @State private var reporting: Shown?
     @State private var retyped = ""
     /* The whole link pasted on "This link is incomplete", which replaces the one that came in. */
     @State private var replaced: String?
@@ -680,17 +682,15 @@ struct LinkBrowserView: View {
                     Group {
                         Button("Save a copy to My files", systemImage: "plus.square.on.square") { save() }
                         Divider()
-                        Button("Report", systemImage: "flag") { reporting = true }
+                        Button("Report", systemImage: "flag") { reporting = shown }
                     }.menuItems()
                 } label: { HeaderIcon(symbol: "ellipsis") }
                 .accessibilityLabel("More")
             }
         }
-        .sheet(isPresented: $reporting) {
-            if let shown {
-                ReportSheet(item: shown.item, from: nil) { category, reason, email in
-                    try await shown.vault.report(shown.item, category: category, reason: reason, email: email)
-                }
+        .sheet(item: $reporting) { what in
+            ReportSheet(item: what.item, from: nil) { category, reason, email in
+                try await what.vault.report(what.item, category: category, reason: reason, email: email)
             }
         }
         // Let go as Quick Look itself closes: in a tab that isn't shown (a link opened over it) no onChange runs.
@@ -698,7 +698,10 @@ struct LinkBrowserView: View {
             preview = url
             if url == nil { copies.page(level).closed() }
         })
-        .onDisappear { TemporaryCopies.brokeOff(nil) }
+        .onDisappear {
+            reading?.cancel()
+            TemporaryCopies.brokeOff(nil)
+        }
         .task { await start() }
     }
 
@@ -848,10 +851,15 @@ struct LinkBrowserView: View {
         guard !unlocking else { return }
         unlocking = true
         defer { unlocking = false }
-        // Checked against the link as it is now: back on this page, it may have another password.
-        await reading?.value
-        guard let vault = asking else { return }
-        let root: Opened
+        reading?.cancel()
+        guard let old = asking else { return }
+        // Checked against the link as it is now, which may have another password than when it was asked for, or none.
+        let vault: LinkVault, root: Opened
+        do {
+            let now = try await old.anew()
+            if let root = now.root { return try await show(folder ?? root, of: now.vault) }
+            vault = now.vault
+        } catch { return fail(error) }
         do { root = try await vault.open(password: password) } catch is LinkItemUnreadable {
             (asking, problem) = (nil, .damaged)
             return
