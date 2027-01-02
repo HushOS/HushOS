@@ -21,7 +21,8 @@ struct SharedView: View {
     @State private var mineLoaded = false
     @State private var mineError: String?
     @State private var pasting = false
-    @State private var openingLink: String?
+    /* The link open over the list. Set by `open` alone. */
+    @State private var link: OpenLink?
     /* The folders open over the list. */
     @State private var path = NavigationPath()
     /* Shared has finished appearing: a link may push onto its stack. */
@@ -58,7 +59,7 @@ struct SharedView: View {
         switch link {
         case .shared(let mine):
             store.route = nil
-            openingLink = nil
+            open(nil)
             // The list itself, not the folder left open over it.
             path = NavigationPath()
             byMe = mine
@@ -100,7 +101,9 @@ struct SharedView: View {
             .sheet(isPresented: $showingPeople) { PeopleView().environment(store) }
             .contactSheet($step, store: store) { Task { await store.refreshMounts() } }
             .navigationDestination(for: Opened.self) { folder in FolderView(folderId: folder.id, title: folder.name, opened: folder).environment(store) }
-            .navigationDestination(item: $openingLink) { url in LinkBrowserView(url: url).environment(store).environment(model) }
+            .navigationDestination(item: Binding { link } set: { open($0) }) { link in
+                LinkBrowserView(url: link.url, copy: link.copy).environment(store).environment(model)
+            }
             .nodeActionSheets(action: $action, store: store)
             .fileViewer($viewing, among: store.mounts.compactMap(\.root), store: store)
             .alert(stopTitle, isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } })) {
@@ -126,12 +129,18 @@ struct SharedView: View {
 
     /* A link from outside replaces one already open: back out of it first, then push the new one. */
     private func show(link: String) {
-        guard openingLink != nil else { openingLink = link; return }
-        openingLink = nil
+        guard self.link != nil else { return open(OpenLink(link)) }
+        open(nil)
         Task {
             try? await Task.sleep(for: .milliseconds(450))
-            openingLink = link
+            open(OpenLink(link))
         }
+    }
+
+    /* Whoever takes a link's page away ends the copy it shows. */
+    private func open(_ next: OpenLink?) {
+        if link != next { link?.copy.end() }
+        link = next
     }
 
     private var peopleButton: some View {
@@ -153,11 +162,11 @@ struct SharedView: View {
 
     /* A pasted link opens here only if it is this server's; another server's says so plainly. */
     private func openPasted(_ text: String) {
-        guard let url = URL(string: text) else { openingLink = text; return }
+        guard let url = URL(string: text) else { return open(OpenLink(text)) }
         switch AppLinks.parse(url, server: model.origin) {
-        case .success(.share(let rebuilt)): openingLink = rebuilt
+        case .success(.share(let rebuilt)): open(OpenLink(rebuilt))
         case .failure(.otherServer(let host)): store.notify("That link is for another HushOS server (\(host)).")
-        default: openingLink = text
+        default: open(OpenLink(text))
         }
     }
 
@@ -553,6 +562,8 @@ struct LinkBrowserView: View {
     @Environment(DriveStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let url: String
+    /* The copy `preview` shows, the same for the folders inside the link. */
+    let copy: PageCopy
     var folder: Opened? = nil
     var vault: LinkVault? = nil
 
@@ -568,8 +579,6 @@ struct LinkBrowserView: View {
     @State private var password = ""
     @State private var problem: Problem?
     @State private var preview: URL?
-    /* The copy `preview` shows. */
-    @State private var shown: CopyUse?
     @State private var downloading: String?
     @State private var reporting = false
     @State private var retyped = ""
@@ -652,7 +661,7 @@ struct LinkBrowserView: View {
             }
         }
         .navigationDestination(for: LinkTarget.self) { target in
-            LinkBrowserView(url: target.url, folder: target.folder, vault: linkVault).environment(store).environment(model)
+            LinkBrowserView(url: target.url, copy: copy, folder: target.folder, vault: linkVault).environment(store).environment(model)
         }
         .sheet(isPresented: $reporting) {
             if let report = current, let linkVault {
@@ -664,7 +673,7 @@ struct LinkBrowserView: View {
         // Let go as Quick Look itself closes: in a tab that isn't shown (a link opened over it) no onChange runs.
         .quickLookPreview(Binding { preview } set: { url in
             preview = url
-            if url == nil { show(nil) }
+            if url == nil { copy.closed() }
         })
         .onDisappear { TemporaryCopies.brokeOff(nil) }
         .task { await start() }
@@ -830,14 +839,8 @@ struct LinkBrowserView: View {
         let tap = store.tapped.tap(item.ref)
         defer { store.tapped.ended(item.ref, tap) }
         // Another was tapped since, which is shown; or the app locked.
-        guard let copy = await linkFile(item), copy.stands, store.tapped.isLast(tap) else { return }
-        show(copy)
-        preview = copy.file
-    }
-
-    private func show(_ copy: CopyUse?) {
-        shown?.letGo()
-        shown = copy
+        guard let file = await linkFile(item), file.stands, store.tapped.isLast(tap), copy.show(file) else { return }
+        preview = file.file
     }
 
     /* The plain file behind a link's row, fetched once per version. */
@@ -859,6 +862,16 @@ struct LinkBrowserView: View {
             return nil
         }
     }
+}
+
+/* A link opened over Shared. Opened again, it is another page. */
+struct OpenLink: Hashable {
+    let url: String
+    let copy = PageCopy()
+
+    init(_ url: String) { self.url = url }
+    static func == (one: OpenLink, other: OpenLink) -> Bool { one.copy === other.copy }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(copy)) }
 }
 
 struct LinkTarget: Hashable {

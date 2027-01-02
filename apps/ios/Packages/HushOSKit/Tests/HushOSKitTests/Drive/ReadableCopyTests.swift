@@ -274,6 +274,25 @@ import Testing
         withExtendedLifetime((page, other)) {}
     }
 
+    /*
+     * A file is open on a page, closed, another opened, and the page is taken away, one file still on its way to it. Fails if any of them
+     * is there after its end, or if the page can't show another once one was closed.
+     */
+    @MainActor @Test func aPageTakenAwayLeavesNoCopyAndTakesNone() async throws {
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let page = PageCopy()
+        let first = try await opened(), second = try await opened("v2"), third = try await opened("v3"), late = try await opened("v4")
+        #expect(page.show(first) && has(first.file))
+        page.closed()
+        #expect(!has(first.file))
+        #expect(page.show(second) && page.show(third))
+        #expect(!has(second.file) && has(third.file), "the one shown in its place ends the one before")
+        page.end()
+        #expect(!has(third.file))
+        #expect(!page.show(late) && !has(late.file))
+        withExtendedLifetime((first, second, third, late)) {}
+    }
+
     /* Whoever named it. Fails if a copy is written, or takes something with it, outside its own folder. */
     @Test func aNameIsNeverAPathOutOfTheCopysFolder() async throws {
         defer { try? FileManager.default.removeItem(at: temporary) }
