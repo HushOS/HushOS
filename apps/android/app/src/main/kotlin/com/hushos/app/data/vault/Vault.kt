@@ -2154,7 +2154,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val failures = ArrayList<Exception>()
             val listed = listedNow(source.id, source.node.workspaceId)
             // One that doesn't open here has nothing to move by: it stays with the folder, and the rest go.
-            repeat(listed.unread.size) { failures.add(Refused(MOVE_REFUSED_TITLE, folderStayed(source.name, 1))) }
+            for (shut in listed.unread) failures.add(folderStayed(source.name, 1).let { if (begun.knows(shut.id)) Refused(MOVE_REFUSED_TITLE, it) else AddedSince(it) })
             for (child in listed.rows) {
                 try {
                     moveTree(child, made.id, child.name, taken, begun, progress)

@@ -5023,7 +5023,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // What is already here stays as it is; only the rest comes over.
         val items = all.filter { it.node.parentId != folder }
         val from = vault
-        val drive = io { it.item(folder)?.node?.workspaceId } ?: items.firstOrNull()?.node?.workspaceId ?: return@launch
+        // What is on screen says which drive this is, also once a key change dropped the folder's row.
+        val drive = drawnDrive(folder) ?: items.firstOrNull()?.node?.workspaceId ?: return@launch
         pasting { room -> pasteInto(folder, items.map { Unpasted(it, folder, drive, cut, from) }, room) }
     }
 
@@ -6472,7 +6473,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun moveAll(items: List<Opened>, folder: String, folderName: String) = viewModelScope.launch {
         val moving = items.filter { it.node.parentId != folder && it.id != folder }
         if (moving.isEmpty()) return@launch
-        val targetWorkspace = io { it.item(folder)?.node?.workspaceId } ?: moving.first().node.workspaceId
+        val targetWorkspace = drawnDrive(folder) ?: moving.first().node.workspaceId
         val back = ArrayList<Pair<Opened, String>>()
         var failed = 0
         for (item in moving) {

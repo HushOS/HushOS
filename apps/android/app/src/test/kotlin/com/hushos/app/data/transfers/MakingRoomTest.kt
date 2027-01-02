@@ -817,11 +817,14 @@ class MakingRoomTest {
             assertEquals(402, assertThrows(ApiError::class.java) { vault.moveAcross(own, family.rootId, begun = begun) }.status)
             val added = if (folder) server.folder(into, "Diary").also { server.file(it, "Page.txt", "page".toByteArray()) } else server.file(into, "Diary", "diary".toByteArray())
             if (within) server.file(into, "Notes", "notes".toByteArray())
+            // One that doesn't open here takes nothing from the rest either.
+            val shut = if (folder) server.file(into, "Shut", "shut".toByteArray()).also { server.damage(it) } else null
             vault.list(own, fresh = true)
             // The folder in it comes first: what didn't fit of that goes, what was added to it stays, and the rest still doesn't fit.
             if (within) answers(null, null, full(), full()) else answers(*Array(4) { full() })
             assertEquals("$at: still no room", 402, assertThrows(ApiError::class.java) { vault.moveAcross(own, family.rootId, begun = begun) }.status)
-            assertEquals(if (within) folderStayed("Sub", 2) else addedMeanwhile("Diary"), assertThrows(Refused::class.java) { vault.moveAcross(own, family.rootId, begun = begun) }.message)
+            assertEquals(if (within) folderStayed("Sub", 2) else if (folder) folderStayed(at, 2) else addedMeanwhile("Diary"), assertThrows(Refused::class.java) { vault.moveAcross(own, family.rootId, begun = begun) }.message)
+            if (shut != null) { assertEquals(at, into to null, server.node(shut).let { it.parentId to it.trashedAt }); server.drop(shut) }
             assertEquals(at, into to null, server.node(added).let { it.parentId to it.trashedAt })
             assertNull(at, server.node(own).trashedAt)
             val made = server.child(family.rootId, at).id

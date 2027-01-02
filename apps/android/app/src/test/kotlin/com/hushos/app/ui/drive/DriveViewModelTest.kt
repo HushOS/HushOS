@@ -3537,6 +3537,10 @@ class DriveViewModelTest {
         for ((at, source) in listOf(from, trips).withIndex()) {
             full = true
             model.copy(model.state.value.folders[source]!!)
+            // The folder is on screen as a key change drops its row: it is still somebody else's.
+            model.refresh(into)
+            eventually("$at: open") { model.state.value.folders[into] != null }
+            model.currentVault!!.nodes.forgetRows()
             model.paste(into)
             eventually("$at: it doesn't fit") { model.state.value.transfers.singleOrNull()?.failed == true }
             val row = model.state.value.transfers.single()
