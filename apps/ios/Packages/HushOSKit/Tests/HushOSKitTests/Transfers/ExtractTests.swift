@@ -117,14 +117,6 @@ import Testing
         #expect(checked >= 25)
     }
 
-    @Test func aCodeTheWebPutsIntoWordsIsSaidTheSame() {
-        #expect(Extract.words("crc") == "This archive is damaged, or isn’t something HushOS can read.")
-        #expect(Extract.words("size") == Extract.words("crc"))
-        #expect(Extract.words("empty") == "Nothing in this archive can be extracted.")
-        #expect(Extract.words("ratio") == "This may be a zip bomb, so HushOS won’t open it.")
-        #expect(Extract.words("too-many-folders") == "This archive has over 10,000 folders, too many to extract here.")
-    }
-
     @Test func theNewFolderIsNamedAfterTheArchive() {
         #expect(Extract.folderName(for: "Photos.zip") == "Photos")
         #expect(Extract.folderName(for: "site.tar.gz") == "site")

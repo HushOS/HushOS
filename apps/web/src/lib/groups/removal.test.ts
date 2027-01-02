@@ -722,19 +722,25 @@ describe('a removal kept on this device', () => {
     });
 
     /* Each on its own makes it a membership nobody confirmed: other roles, let in again, or other keys. */
-    test.each([
-        ['roles', { roles: ['members'] as FamilyEntry['roles'] }],
-        ['since', { sinceVersion: 9 }],
-        ['key version', { keyVersion: 9 }],
-        ['encryption key', { encryptionPublicKey: 'other' }],
-        ['signing key', { signingPublicKey: 'other' }],
-        ['ML-DSA key', { mlDsaPublicKeyDigest: 'other' }],
-        ['ML-KEM key', { kemPublicKeyDigest: 'other' }],
-    ])('it is held to every part of the entry confirmed: %s', async (_, change) => {
+    test('it is held to every part of the entry confirmed', async () => {
         const { ctx, groupId } = await family();
-        const confirmed = { ...(await entryOf(ctx, groupId, BOB)), ...change };
-        expect(await removeMember(ctx, groupId, { confirmed })).toEqual({ status: 'moved' });
-        expect(await stateOf(ctx, groupId, BOB)).toBe('active');
+        const entry = await entryOf(ctx, groupId, BOB);
+        for (const [part, change] of [
+            ['roles', { roles: ['members'] as FamilyEntry['roles'] }],
+            ['since', { sinceVersion: 9 }],
+            ['key version', { keyVersion: 9 }],
+            ['encryption key', { encryptionPublicKey: 'other' }],
+            ['signing key', { signingPublicKey: 'other' }],
+            ['ML-DSA key', { mlDsaPublicKeyDigest: 'other' }],
+            ['ML-KEM key', { kemPublicKeyDigest: 'other' }],
+        ] as const) {
+            const confirmed = { ...entry, ...change };
+            expect([part, await removeMember(ctx, groupId, { confirmed })]).toEqual([
+                part,
+                { status: 'moved' },
+            ]);
+            expect([part, await stateOf(ctx, groupId, BOB)]).toEqual([part, 'active']);
+        }
     });
 
     test('somebody else’s leaving without an answer: finished, then the removal goes on by itself', async () => {

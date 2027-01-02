@@ -35,7 +35,7 @@ import {
     replacementUnseen,
 } from '@hushos/drive/trust';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { account } from '@/lib/groups/worker-testkit';
+import { firstAccount } from '@/lib/groups/account-testkit';
 import { createIndexedDbContactGuard, type GuardSealer } from './contact-guard';
 
 /*
@@ -125,7 +125,7 @@ const asContact = (keys: object, identityVersion: number, upgrade?: Upgrade) =>
 /* This account, its worker, its guard, and the server: the settings, Maya's keys and her links. */
 async function world() {
     kept.clear();
-    const me = await account(ME);
+    const me = await firstAccount(ME);
     const device = await me.device();
     const server = {
         version: me.stored.version,
@@ -188,10 +188,14 @@ async function world() {
     return { server, serve, stored, replace, pin };
 }
 
-/* Maya's device: her identity with its private halves, and what the upgrade makes of it. */
-async function herDevice(userId = MAYA) {
+async function newKeys(userId: string) {
     const root = crypto.getRandomValues(new Uint8Array(32));
-    let identity = (await createIdentity(root, userId)) as IdentityEnvelopeV2;
+    return { root, first: (await createIdentity(root, userId)) as IdentityEnvelopeV2 };
+}
+/* Maya's device: her identity with its private halves, and what the upgrade makes of it. */
+async function herDevice(userId = MAYA, keys = newKeys(userId)) {
+    const { root, first } = await keys;
+    let identity = first;
     const secrets = async () => ({
         signingKey: await openIdentitySigningKey(root, userId, identity),
         mlDsaSecretKey: (await openIdentityMlDsaKey(root, userId, identity))!.secretKey,
@@ -238,10 +242,12 @@ async function herDevice(userId = MAYA) {
     };
 }
 
+/* Maya's first keys, made once: no test is about them being new. */
+let mayas: ReturnType<typeof newKeys> | undefined;
 /* Maya added, and with `words` her words compared: a Verified pin as the app makes it. */
 async function known({ words = true } = {}) {
     const w = await world();
-    const her = await herDevice();
+    const her = await herDevice(MAYA, (mayas ??= newKeys(MAYA)));
     w.serve(her.served());
     await addContact(query, ME, MAYA_EMAIL);
     if (words) await pinContact(query, ME, await lookupContact(query, ME, MAYA_EMAIL));

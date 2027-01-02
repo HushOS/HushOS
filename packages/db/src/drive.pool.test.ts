@@ -1073,7 +1073,9 @@ describe('races', () => {
         const { groupId, areaIds } = await family({ organizer, members: [one], quota: 1n << 40n });
         await holdArea(areaIds[0]!, organizer.userId);
         const areaRoot = await rootOf(areaIds[0]!, organizer.userId);
-        for (let round = 0; round < 200; round++) {
+        // 200 every night (long-tests.yml).
+        const ROUNDS = process.env.LONG_TESTS === '1' ? 200 : 40;
+        for (let round = 0; round < ROUNDS; round++) {
             const [leaver, newcomer] = round % 2 === 0 ? [one, two] : [two, one];
             // Each round starts from one leaver in and one newcomer waiting, departures marked.
             await db.delete(groupDepartures).where(eq(groupDepartures.groupId, groupId));

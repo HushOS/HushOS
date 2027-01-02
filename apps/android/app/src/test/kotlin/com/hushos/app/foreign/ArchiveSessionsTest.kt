@@ -298,7 +298,7 @@ class ArchiveSessionsTest {
         assertEquals(1, sibling.live)
         release.countDown()
         download.await()
-        assertTrue(out.toString(Charsets.UTF_8).contains("AES-256, AE-1."))
+        assertEquals("AES-256, AE-1.\nHUSHOS-CANARY-ZIP-5b1e9c\n", out.toString(Charsets.UTF_8))
         // A sign-out reaches the sibling too.
         assertEquals(2, sessions.count)
         sessions.closeAll()
@@ -321,18 +321,6 @@ class ArchiveSessionsTest {
         } catch (error: ArchiveException.Failed) {
             assertEquals("The kept copy couldn't be read.", error.reason)
         }
-    }
-
-    @Test fun aDownloadStreamsTheEntryAndNothingMore() = runBlocking {
-        val (content, stored) = sealed(File(fixtures, "basic.zip").readBytes())
-        val archive = ArchiveSessions().open(store(stored), content)
-        val readme = archive.entries.indexOfFirst { it.path == "docs/readme.txt" }.toUInt()
-        val out = java.io.ByteArrayOutputStream()
-        archive.download(readme, object : EntrySink {
-            override fun write(chunk: ByteArray) = out.write(chunk)
-        })
-        assertEquals("Read me. This entry is deflated.\nHUSHOS-CANARY-ZIP-5b1e9c\n", out.toString(Charsets.UTF_8))
-        archive.close()
     }
 
     @Test fun aCancelledCallEndsAtOnceAndTheNextWaitsForItsThread() = runBlocking {

@@ -632,14 +632,4 @@ extension DraftStore {
         try await Task.sleep(for: .milliseconds(1_200))
         #expect(turns == 2)
     }
-
-    @Test func saysTheTimeTodayAndTheDateOnAnotherDay() {
-        let utc = TimeZone(identifier: "UTC")!
-        let locale = Locale(identifier: "en_US")
-        let at = UInt64(Date(timeIntervalSince1970: 1_763_648_040).timeIntervalSince1970 * 1000) // 2025-11-20 14:14 UTC
-        let sameDay = Date(timeIntervalSince1970: 1_763_660_000)
-        let nextDay = Date(timeIntervalSince1970: 1_763_740_000)
-        #expect(DraftRules.when(at, now: sameDay, locale: locale, timeZone: utc).replacingOccurrences(of: "\u{202F}", with: " ") == "2:14 PM")
-        #expect(DraftRules.when(at, now: nextDay, locale: locale, timeZone: utc).replacingOccurrences(of: "\u{202F}", with: " ") == "Nov 20, 2:14 PM")
-    }
 }

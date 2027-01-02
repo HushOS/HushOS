@@ -620,14 +620,9 @@ extension OnFakeDrive {
 final class Flag: @unchecked Sendable {
     private let lock = NSLock()
     private var held = false
-    private var early = false
     var set: Bool {
         get { lock.withLock { held } }
         set { lock.withLock { held = newValue } }
-    }
-    var arrivedEarly: Bool {
-        get { lock.withLock { early } }
-        set { lock.withLock { early = newValue } }
     }
 }
 

@@ -8,18 +8,18 @@ import {
     earlierVersions,
     editingAccount,
     editor,
+    holdListings,
     openEditor,
     retype,
     row,
-    slowListings,
 } from './editing';
-import { e2eDatabase, grip, PASSWORD } from './helpers';
+import { e2eDatabase, grip } from './helpers';
 
 /*
  * Editing on the web, when the file moves on under the editor: saves in one editing session leave
  * one version, its replaced objects queued for deletion at once; a save after someone else's offers
- * Save on top, Save as a copy and Open theirs, and each does what it says; a lock drops the
- * editor's text, and its draft offers it back after the unlock. The other editing specs:
+ * Save on top, Save as a copy and Open theirs, and each does what it says. A lock that drops the
+ * editor's text is drafts' own. The other editing specs:
  * editing-files (open, save, encodings, leaving), editing-preview (Markdown, diagrams, what the
  * editor loads) and editing-access (who may edit, signing out).
  */
@@ -166,15 +166,15 @@ test.describe('when someone else saved first', () => {
     test('closing while a copy is on its way never offers Discard: it waits, then closes', async () => {
         const choices = await race('mine, copied as it closed', 'theirs once more');
         // Every listing the copy asks for (its folder, the next free name, the copy's row) held back.
-        const restore = await slowListings(page, 3_000);
+        const release = await holdListings(page);
         await choices.getByRole('button', { name: 'Save as a copy' }).click();
         await dialog(page).getByRole('button', { name: 'Close preview' }).click();
         await expect(dialog(page)).toContainText('Finishing your save, then closing');
         await expect(page.getByRole('alertdialog')).toHaveCount(0);
+        expect(await release()).toBeGreaterThan(0);
         await expect(page.locator('[data-slot=dialog-content]')).toHaveCount(0, {
             timeout: 60_000,
         });
-        await restore();
         expect((await downloaded(page, 'notes (3).txt')).toString()).toBe(
             'mine, copied as it closed',
         );
@@ -190,86 +190,18 @@ test.describe('when someone else saved first', () => {
         // Cancelled: back to the three choices, nothing discarded.
         await expect(choices.getByRole('button', { name: 'Save on top' })).toBeVisible();
         await choices.getByRole('button', { name: 'Open theirs' }).click();
-        const restore = await slowListings(page, 3_000);
+        const release = await holdListings(page);
         await confirm.getByRole('button', { name: 'Discard changes' }).click();
         // While their version is looked up: nothing can be typed or saved into the text on its way out.
         await expect(editor(page)).toHaveAttribute('contenteditable', 'false');
         await expect(
             dialog(page).getByRole('button', { name: 'Save', exact: true }),
         ).toBeDisabled();
+        expect(await release()).toBeGreaterThan(0);
         await expect(editor(page)).toContainText('theirs to open', { timeout: 60_000 });
-        await restore();
         await expect(editor(page)).not.toContainText('mine, discarded');
         await close(page);
         expect((await downloaded(page, 'notes.txt')).toString()).toBe('theirs to open');
         await other.close();
     });
-});
-
-test('locking drops the editor’s text, and its draft offers it back after the unlock', async () => {
-    await openEditor(page, 'notes.txt');
-    await retype(page, 'typed before the lock');
-    // Its draft is kept before the lock comes (e2e/drafts.spec.ts covers drafts themselves).
-    await expect
-        .poll(
-            () =>
-                page.evaluate(async () => {
-                    const names = (await indexedDB.databases()).map(({ name }) => name);
-                    if (!names.includes('hushos-drafts')) return 0;
-                    return new Promise<number>((resolve, reject) => {
-                        const request = indexedDB.open('hushos-drafts');
-                        request.onsuccess = () => {
-                            const db = request.result;
-                            const count = db.transaction('drafts').objectStore('drafts').count();
-                            count.onsuccess = () => {
-                                db.close();
-                                resolve(count.result);
-                            };
-                        };
-                        request.onerror = () => reject(request.error);
-                    });
-                }),
-            { timeout: 15_000 },
-        )
-        .toBeGreaterThanOrEqual(1);
-    // Locked from another tab while this one holds unsaved changes.
-    const locker = await page.context().newPage();
-    await locker.goto('/app/drive');
-    await expect(row(locker, 'notes.txt')).toBeVisible({ timeout: 60_000 });
-    await locker.getByRole('button', { name: 'Account menu' }).click();
-    await locker.getByRole('menuitem', { name: 'Lock on this browser' }).click();
-    await locker
-        .getByRole('alertdialog')
-        .getByRole('button', { name: 'Lock', exact: true })
-        .click();
-    await expect(
-        locker.getByRole('heading', { level: 1, name: 'HushOS is locked here' }),
-    ).toBeVisible();
-    await locker.close();
-    await page.bringToFront();
-    await expect(
-        page.getByRole('heading', { level: 1, name: 'HushOS is locked here' }),
-    ).toBeVisible({
-        timeout: 90_000,
-    });
-    // The lock isn't held up by the unsaved changes, and nothing of them is left on the page.
-    await expect(page.getByText('typed before the lock')).toHaveCount(0);
-    await expect(page.locator('.cm-editor')).toHaveCount(0);
-    await page.locator('input[autocomplete=current-password]').fill(PASSWORD);
-    await page.locator('input[autocomplete=current-password]').press('Enter');
-    // The viewer comes back over the folder (the address still names the file), not the editor.
-    await expect(dialog(page).getByRole('heading', { name: 'notes.txt' })).toBeVisible({
-        timeout: 60_000,
-    });
-    await expect(page.locator('.cm-editor')).toHaveCount(0);
-    await dialog(page).getByRole('button', { name: 'Edit', exact: true }).click();
-    await expect(editor(page)).toContainText('theirs to open', { timeout: 60_000 });
-    await expect(editor(page)).not.toContainText('typed before the lock');
-    // The draft is offered; discarded, it goes and the file's text stays.
-    const offer = page.locator('[data-draft-offer]');
-    await expect(offer).toContainText('Restore your unsaved changes from');
-    await offer.getByRole('button', { name: 'Discard', exact: true }).click();
-    await expect(offer).toHaveCount(0);
-    await expect(editor(page)).not.toContainText('typed before the lock');
-    await close(page);
 });

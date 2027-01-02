@@ -5874,19 +5874,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         let removed = false;
         let change: ListChange;
         try {
-            change = await endOnServer(node.workspaceId, ends, () =>
-                sendAdmitted(
-                    node.workspaceId,
-                    async () => {
-                        if (familyGrant(share)) return;
-                        await options.ledger?.removeShare(node.id, person);
-                        removed = true;
-                        await ready(node.workspaceId);
-                    },
-                    () => server.revokeShare(node.workspaceId, share.id),
-                    // Once off the ledger, sent: the stop the person asked for.
-                    { commits: true, waits: true },
-                ),
+            change = await endOnServer(
+                node.workspaceId,
+                ends,
+                () => server.revokeShare(node.workspaceId, share.id),
+                async () => {
+                    if (familyGrant(share)) return;
+                    await options.ledger?.removeShare(node.id, person);
+                    removed = true;
+                    await ready(node.workspaceId);
+                },
+                // Once off the ledger, sent: the stop the person asked for.
+                { commits: true, waits: true },
             );
         } catch (error) {
             // Never sent (refused before it went): the share stands, and so does its ledger entry.
@@ -5980,16 +5979,23 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * try whose answer was lost), so it is done. What it takes off a family folder's list is owed
      * from here, before the list is asked, so a page closed in between still takes it off later.
      * With no definite answer (the network, a server error) it may have landed, and the row may
-     * never be shown again to end it once more: owed too, before the failure is said. Any other
-     * refusal ended nothing and leaves the list alone.
+     * never be shown again to end it once more: owed too, before the failure is said. One that
+     * never went out ended nothing, whatever kept it back, nor did one that was refused: both leave
+     * the list alone. `end`, `beforeSend` and `how` as for `sendAdmitted`.
      */
-    async function endOnServer(ws: string, off: FamilyEnd[], end: () => Promise<unknown>) {
+    async function endOnServer(
+        ws: string,
+        off: FamilyEnd[],
+        end: () => Promise<unknown>,
+        beforeSend?: () => Promise<void>,
+        how: { commits?: boolean; waits?: boolean } = {},
+    ) {
+        let went = false;
         try {
-            await end();
+            await sendAdmitted(ws, beforeSend, end, { ...how, check: () => void (went = true) });
         } catch (error) {
             if (!(error instanceof DriveApiError && error.code === 'ended')) {
-                // Kept back by the write gate, or answered with a refusal: nothing ended, nothing owed.
-                if (!refusedOutright(error)) owing(ws, off);
+                if (went && !refusedOutright(error)) owing(ws, off);
                 throw error;
             }
         }
@@ -6018,7 +6024,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const grantee = grant.kind === 'link' ? `link:${grant.id}` : (grant.granteeUserId ?? '');
         const ends = grantee ? await endOf(ws, { nodeId: grant.nodeId, grantee }, grant) : [];
         const change = await endOnServer(ws, ends, () =>
-            grant.kind === 'share' ? api.revokeShare(ws, grant.id) : api.revokeLink(ws, grant.id),
+            grant.kind === 'share'
+                ? server.revokeShare(ws, grant.id)
+                : server.revokeLink(ws, grant.id),
         );
         const off = await unlist(ws, change);
         // New keys for the item, as Stop sharing gives in My files (design 4, as built).
@@ -6730,18 +6738,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         let removed = false;
         let change: ListChange;
         try {
-            change = await endOnServer(node.workspaceId, ends, () =>
-                sendAdmitted(
-                    node.workspaceId,
-                    async () => {
-                        if (familyGrant(link)) return;
-                        await options.ledger?.removeLink(link.id);
-                        removed = true;
-                        await ready(node.workspaceId);
-                    },
-                    () => server.revokeLink(node.workspaceId, link.id),
-                    { commits: true, waits: true },
-                ),
+            change = await endOnServer(
+                node.workspaceId,
+                ends,
+                () => server.revokeLink(node.workspaceId, link.id),
+                async () => {
+                    if (familyGrant(link)) return;
+                    await options.ledger?.removeLink(link.id);
+                    removed = true;
+                    await ready(node.workspaceId);
+                },
+                { commits: true, waits: true },
             );
         } catch (error) {
             if (held && removed && isUnsent(error)) await options.ledger?.addLink(link.id, node.id);

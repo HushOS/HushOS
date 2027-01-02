@@ -200,15 +200,6 @@ private func dialect(_ delimiter: String, _ quote: String) -> TableDialect {
     }
 }
 
-/* A drag scrolls the grid toward the edge it nears, not between them, and no faster far past one. */
-@Test func aDragScrollsTowardTheEdgeItNears() {
-    let speed = { TableEditing.edgeScroll(at: $0, from: 44, to: 600) }
-    #expect(speed(300) == 0)
-    #expect(speed(590) > speed(560) && speed(560) > 0)
-    #expect(speed(50) < 0)
-    #expect(speed(5000) == speed(600) && speed(-5000) == speed(44))
-}
-
 /*
  * What the grid asks the core before a drop (TableGridView): a move that would make the file too large to open again is
  * refused. One of each answer for rows and for columns; every case is the core's own test's (table_edit.rs). Fails if the

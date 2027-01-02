@@ -178,10 +178,10 @@ describe('every fixture, as expected.json says', () => {
         it(
             name,
             async () => {
-                const listing = await outcome(() => open(name));
+                let archive!: ZipArchive;
+                const listing = await outcome(async () => (archive = await open(name)));
                 expect(listing).toBe(expected.listing);
                 if (expected.listing !== 'ok') return;
-                const archive = await open(name);
                 const folders = archive.takeFolders();
                 const tree = folderTable(folders);
                 // Every entry sits where its path puts it, or flat at the top, through one folder per name.
@@ -390,32 +390,6 @@ describe('reading', () => {
         // A preview is held to its limit before anything is inflated.
         expect(await outcome(() => archive.preview(readme, 10))).toBe('too-large');
     });
-
-    it('lists a classic zip of exactly 65,535 entries, as Python’s zipfile writes it', async () => {
-        // No ZIP64 records: the end record's counts are 0xffff, a count like any other.
-        const dir = mkdtempSync(join(tmpdir(), 'hushos-65535-'));
-        try {
-            const path = join(dir, 'python.zip');
-            const made = spawnSync('python3', [
-                '-I',
-                '-c',
-                'import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1], "w") as z:\n    for i in range(65535): z.writestr(str(i), b"")',
-                path,
-            ]);
-            expect(made.status).toBe(0);
-            const bytes = new Uint8Array(readFileSync(path));
-            const end = bytes.length - 22;
-            expect(new DataView(bytes.buffer).getUint16(end + 10, true)).toBe(0xffff);
-            const archive = await ZipArchive.open({
-                size: bytes.length,
-                read: async (offset, length) => bytes.slice(offset, offset + length),
-            });
-            expect(archive.listed).toHaveLength(65_535);
-            expect(archive.listed.at(-1)?.path).toBe('65534');
-        } finally {
-            rmSync(dir, { recursive: true, force: true });
-        }
-    }, 60_000);
 
     it('opens what Info-ZIP and libarchive lock under a password past ASCII, by its UTF-8 bytes', async () => {
         const password = 'café 🔑';

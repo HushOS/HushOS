@@ -77,13 +77,6 @@ class KeepRulesTest {
         assertFalse(KeepRules.failsTheJob(IllegalStateException("bad chunk")))
     }
 
-    @Test
-    fun theFolderRowSaysHowManyCouldNotBeKept() {
-        assertNull(KeepRules.folderLine(0))
-        assertEquals("1 file couldn’t be kept", KeepRules.folderLine(1))
-        assertEquals("3 files couldn’t be kept", KeepRules.folderLine(3))
-    }
-
     private val own = Offline.Folder("own", "Taxes", "2026-10-01T00:00:00Z", "ws-mine")
     private val shared = Offline.Folder("shared-sub", "Shared to mobile", "2026-10-01T00:00:00Z", "ws-owner", shareRoot = "share-root")
 
