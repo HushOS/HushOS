@@ -300,6 +300,7 @@ export type DriveErrorCode =
      * link for adding files can't be kept, since its files would open for nobody.
      */
     | 'choice-owed'
+    | 'link-changed'
     /*
      * More files wait in what was to be deleted for good than its person was told of (409, WaitingNow), from every
      * route that deletes such a folder, a family or an account. Nothing was deleted: they are asked again.

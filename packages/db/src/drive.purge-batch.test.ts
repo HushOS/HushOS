@@ -648,7 +648,7 @@ describe('deleting what was made, and nothing else', () => {
                 const begun = await startReceiving(sent.visit, sent.id, sent.object.id, sent.box);
                 if (begun.status !== 'ok') throw new Error(begun.status);
                 await finishReceiving(begun.row, begun.row.ciphertextSize);
-                expect(await stopAddLink(owner.workspaceId, on.id, owner.userId)).toBe('ok');
+                expect(await stopAddLink(owner.workspaceId, on.id, owner.userId, null)).toBe('ok');
             },
         ],
         [

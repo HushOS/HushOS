@@ -61,9 +61,11 @@ describe('what a link’s row says', () => {
     const since = '2027-01-02T12:00:00.000Z';
     it('says of one that waits for a manager that nothing can be sent, and not of one that goes on', () => {
         for (const after of ['removed', 'lost'] as const)
-            expect(describeAddLink({ ...link, choice: { after, since } }, false)).toMatch(
-                /^Not taking files/,
-            );
+            for (const titled of [true, false]) {
+                const line = describeAddLink({ ...link, choice: { after, since } }, titled);
+                expect(line).toMatch(/^Not taking files/);
+                expect(line).not.toMatch(/can add files/i);
+            }
         for (const other of [link, { ...link, choice: { after: 'left' as const, since } }])
             expect(describeAddLink(other, false)).not.toMatch(/not taking/i);
     });
@@ -74,6 +76,7 @@ describe('what undoing a link does, in words', () => {
         linkId: 'l',
         madeById: 'm',
         endedAt: null,
+        since: null,
         waitingUntil: null,
     };
     it('names what goes to the Trash, what is deleted and what stays', () => {

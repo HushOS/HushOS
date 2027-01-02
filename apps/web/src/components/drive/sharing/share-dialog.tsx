@@ -17,6 +17,7 @@ import {
     Link2OffIcon,
     DownloadIcon,
     QrCodeIcon,
+    RefreshCwIcon,
     UserPlusIcon,
     XIcon,
 } from 'lucide-react';
@@ -30,6 +31,7 @@ import {
     TurnOffAddLink,
     useEndedRows,
     useTurnOffAddLink,
+    type ShownAddLink,
 } from '@/components/drive/sharing/add-link-off';
 import {
     AddLinkOptionsForm,
@@ -49,6 +51,8 @@ import {
     tellApart,
     type TitledAddLink,
 } from '@/components/drive/sharing/add-link-words';
+import { useKeepLink } from '@/components/drive/sharing/keep-link';
+import { NewAddressForm } from '@/components/drive/sharing/new-address';
 import { describeLink, LinkOptionsForm } from '@/components/drive/sharing/link-row';
 import { PersonAvatar } from '@/components/shared/person-avatar';
 import { QrCode, shareQrImage } from '@/components/marks/qr-code';
@@ -232,11 +236,12 @@ type Over =
     /* Links that let people add files (add-link.tsx); `ended` for one that is off already. */
     | { kind: 'new-link' }
     | { kind: 'add-link-options'; entry: TitledAddLink }
+    | { kind: 'new-address'; entry: TitledAddLink }
     | {
           kind: 'add-link-off';
-          linkId: string;
-          entry?: TitledAddLink;
-          from: 'sheet' | 'options';
+          shown: ShownAddLink;
+          /* Asked from its options, where Cancel goes back to. */
+          from?: TitledAddLink;
       }
     /* `opening`: asked again, it is another question, with answers of its own. */
     | { kind: 'replace'; act: ReplaceAct; opening: number }
@@ -244,7 +249,12 @@ type Over =
     | { kind: 'backup'; act: Extract<ReplaceAct, { kind: 'new' | 'link' }> };
 
 /* The steps there are only while the server offers links that let people add files. */
-const ADDING: readonly Over['kind'][] = ['new-link', 'add-link-options', 'add-link-off'];
+const ADDING: readonly Over['kind'][] = [
+    'new-link',
+    'add-link-options',
+    'new-address',
+    'add-link-off',
+];
 
 /* Counts the openings of the sheet and of its Replace question, each with its own answers (ShareForm, ReplaceQuestion). */
 let openings = 0;
@@ -896,9 +906,10 @@ function ShareForm({
     }
 
     /* One that lets people add files. Nothing it did opens anything, so no key changes with it. */
-    async function addLinkOff(linkId: string, undo: AddLinkUndo | null, ended: boolean) {
+    async function addLinkOff(shown: ShownAddLink, undo: AddLinkUndo | null) {
+        const linkId = 'linkId' in shown ? shown.linkId : shown.id;
         setPending(linkId);
-        await turnOffAddLink(linkId, undo, ended);
+        await turnOffAddLink(shown, undo);
         setPending((now) => (now === linkId ? null : now));
     }
 
@@ -917,6 +928,15 @@ function ShareForm({
                 }}
             />
         );
+    if (over?.kind === 'new-address')
+        return (
+            <NewAddressForm
+                workspaceId={node.workspaceId}
+                entry={over.entry}
+                onCancel={() => setOver(null)}
+                onMade={(linkId, address) => setMade((all) => ({ ...all, [linkId]: address }))}
+            />
+        );
     if (over?.kind === 'add-link-options') {
         const { entry } = over;
         return (
@@ -927,29 +947,23 @@ function ShareForm({
                 onTurnOff={(now) =>
                     setOver({
                         kind: 'add-link-off',
-                        linkId: now.link.id,
-                        entry: now,
-                        from: 'options',
+                        shown: now.link,
+                        from: now,
                     })
                 }
             />
         );
     }
     if (over?.kind === 'add-link-off') {
-        const { linkId, entry, from } = over;
+        const { shown, from } = over;
         return (
             <TurnOffAddLink
                 node={node}
-                linkId={linkId}
-                ended={!entry}
-                onCancel={() =>
-                    setOver(
-                        from === 'options' && entry ? { kind: 'add-link-options', entry } : null,
-                    )
-                }
+                shown={shown}
+                onCancel={() => setOver(from ? { kind: 'add-link-options', entry: from } : null)}
                 onOff={(undo) => {
                     setOver(null);
-                    void addLinkOff(linkId, undo, !entry);
+                    void addLinkOff(shown, undo);
                 }}
             />
         );
@@ -1981,12 +1995,11 @@ function LinksSection({
                             url={made[entry.link.id] ?? null}
                             turningOff={turningOff === entry.link.id}
                             onOptions={() => setOver({ kind: 'add-link-options', entry })}
+                            onNewAddress={() => setOver({ kind: 'new-address', entry })}
                             onTurnOff={() =>
                                 setOver({
                                     kind: 'add-link-off',
-                                    linkId: entry.link.id,
-                                    entry,
-                                    from: 'sheet',
+                                    shown: entry.link,
                                 })
                             }
                         />
@@ -1999,8 +2012,7 @@ function LinksSection({
                             onUndo={() =>
                                 setOver({
                                     kind: 'add-link-off',
-                                    linkId: row.undo.linkId,
-                                    from: 'sheet',
+                                    shown: row.undo,
                                 })
                             }
                         />
@@ -2022,6 +2034,7 @@ function AddLinkCard({
     url,
     turningOff,
     onOptions,
+    onNewAddress,
     onTurnOff,
 }: {
     node: DriveNode;
@@ -2031,10 +2044,14 @@ function AddLinkCard({
     url: string | null;
     turningOff: boolean;
     onOptions: () => void;
+    onNewAddress: () => void;
     onTurnOff: () => void;
 }) {
     const { link, title } = entry;
-    const { manager, nameOf } = useLinkFamily(node);
+    const { inFamily, manager, nameOf } = useLinkFamily(node);
+    const keeping = useKeepLink(node.workspaceId);
+    const decides = inFamily && Boolean(manager);
+    const shut = takesNothing(link);
     return (
         <LinkCard
             node={node}
@@ -2050,14 +2067,24 @@ function AddLinkCard({
             heading={title || 'Anyone with the link can add files'}
             detail={describeAddLink(link, Boolean(title), {
                 by: link.maker ? null : nameOf(link.madeById),
+                decides,
                 ...tellApart(entry, among),
             })}
             does="add files to"
             optionsLabel="Change link"
             turningOff={turningOff}
-            onOptions={link.maker ? onOptions : null}
+            onOptions={link.maker || link.manage ? onOptions : null}
             onTurnOff={link.maker || manager ? onTurnOff : null}
-            shown={(link.maker !== null || Boolean(manager)) && !takesNothing(link)}
+            onNewAddress={decides ? onNewAddress : null}
+            // One nobody can open any more can only have a new address.
+            onKeep={
+                decides && shut && link.choice?.after !== 'lost'
+                    ? () => void keeping.keep(link)
+                    : null
+            }
+            shut={decides && shut}
+            working={keeping.working}
+            shown={(link.maker !== null || Boolean(manager)) && !shut}
         />
     );
 }
@@ -2075,6 +2102,10 @@ function LinkCard({
     turningOff,
     onOptions,
     onTurnOff,
+    onNewAddress = null,
+    onKeep = null,
+    shut = false,
+    working: answering = false,
     shown = true,
 }: {
     node: DriveNode;
@@ -2092,11 +2123,19 @@ function LinkCard({
     /* Each null where this person may not. */
     onOptions: (() => void) | null;
     onTurnOff: (() => void) | null;
+    onNewAddress?: (() => void) | null;
+    /* It takes nothing until this person has chosen: Keep, or where that can't be a new address, in Copy link's place. */
+    shut?: boolean;
+    onKeep?: (() => void) | null;
+    working?: boolean;
     /* Its address can be shown. */
     shown?: boolean;
 }) {
     const [working, setWorking] = useState(false);
-    const busy = working || turningOff;
+    const busy = working || turningOff || answering;
+    const first = onKeep
+        ? { label: 'Keep', act: onKeep }
+        : onNewAddress && { label: 'New address', act: onNewAddress };
     const [copied, setCopied] = useState(false);
     const [qr, setQr] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
@@ -2215,6 +2254,11 @@ function LinkCard({
                         <span className="max-sm:sr-only">{copied ? 'Copied' : 'Copy link'}</span>
                     </Button>
                 )}
+                {shut && first && (
+                    <Button variant="outline" size="sm" disabled={busy} onClick={first.act}>
+                        {first.label}
+                    </Button>
+                )}
                 {(shown || onOptions || onTurnOff) && (
                     <DropdownMenu>
                         <DropdownMenuTrigger
@@ -2241,6 +2285,12 @@ function LinkCard({
                                 <DropdownMenuItem onClick={() => void toggleQr()}>
                                     <QrCodeIcon aria-hidden="true" />
                                     {qr ? 'Hide QR code' : 'Show as QR code'}
+                                </DropdownMenuItem>
+                            )}
+                            {onNewAddress && !(shut && !onKeep) && (
+                                <DropdownMenuItem onClick={onNewAddress}>
+                                    <RefreshCwIcon aria-hidden="true" />
+                                    New address
                                 </DropdownMenuItem>
                             )}
                             {(shown || onOptions) && onTurnOff && <DropdownMenuSeparator />}

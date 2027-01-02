@@ -1435,11 +1435,11 @@ describe('a link that lets people add files to a family folder', () => {
         expect(await change(f, f.member, managers.id)).toEqual({ status: 'forbidden' });
         for (const who of [f.creator, f.member])
             expect((await change(f, who, members.id)).status).toBe('ok');
-        expect(await stopAddLink(f.areaId, managers.id, f.member.userId)).toBe('forbidden');
-        expect(await stopAddLink(f.areaId, managers.id, f.outsider.userId)).toBe('forbidden');
+        expect(await stopAddLink(f.areaId, managers.id, f.member.userId, null)).toBe('forbidden');
+        expect(await stopAddLink(f.areaId, managers.id, f.outsider.userId, null)).toBe('forbidden');
         expect(await liveIds(f)).toEqual([members.id, managers.id].sort());
-        expect(await stopAddLink(f.areaId, members.id, f.creator.userId)).toBe('ok');
-        expect(await stopAddLink(f.areaId, managers.id, f.creator.userId)).toBe('ok');
+        expect(await stopAddLink(f.areaId, members.id, f.creator.userId, null)).toBe('ok');
+        expect(await stopAddLink(f.areaId, managers.id, f.creator.userId, null)).toBe('ok');
         for (const { id } of [members, managers]) expect(await heldByAddLink(id)).toEqual([]);
     });
 
@@ -1453,7 +1453,7 @@ describe('a link that lets people add files to a family folder', () => {
         });
         await expect(make(f, f.member)).rejects.toThrow(drive.AccessEndedError);
         await expect(change(f, f.member, link.id)).rejects.toThrow(drive.AccessEndedError);
-        expect(await stopAddLink(f.areaId, link.id, f.member.userId)).toBe('ok');
+        expect(await stopAddLink(f.areaId, link.id, f.member.userId, null)).toBe('ok');
     });
 
     /* `who`'s device takes in what a link brought. */
@@ -1560,7 +1560,7 @@ describe('a link that lets people add files to a family folder', () => {
             (await listUndo(f.areaId, f.root.id, who.userId)).map(({ linkId }) => linkId).sort();
         expect(await offered(f.member)).toEqual([members.id]);
         expect(await offered(f.creator)).toEqual([members.id, managers.id].sort());
-        expect(await undoLink(f.areaId, managers.id, f.member.userId, null)).toEqual({
+        expect(await undoLink(f.areaId, managers.id, f.member.userId, null, null)).toEqual({
             status: 'forbidden',
         });
         await db.insert(groupHolds).values({
@@ -1569,21 +1569,23 @@ describe('a link that lets people add files to a family folder', () => {
             heldBy: f.creator.userId,
             expiresAt: new Date(Date.now() + 60_000),
         });
-        await expect(undoLink(f.areaId, members.id, f.member.userId, null)).rejects.toThrow(
+        await expect(undoLink(f.areaId, members.id, f.member.userId, null, null)).rejects.toThrow(
             drive.AccessEndedError,
         );
         await db.delete(groupHolds).where(eq(groupHolds.groupId, f.groupId));
         expect(await liveIds(f)).toEqual([members.id, managers.id].sort());
 
         expect((await groups.leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
-        await expect(undoLink(f.areaId, members.id, f.member.userId, null)).rejects.toThrow(
+        await expect(undoLink(f.areaId, members.id, f.member.userId, null, null)).rejects.toThrow(
             drive.AccessEndedError,
         );
         expect(await offered(f.creator)).toEqual([members.id, managers.id].sort());
-        expect(await undoLink(f.areaId, members.id, f.creator.userId, null)).toMatchObject({
-            status: 'ok',
-            trashed: 1,
-        });
+        const row = (await listUndo(f.areaId, f.root.id, f.creator.userId)).find(
+            ({ linkId }) => linkId === members.id,
+        )!;
+        expect(
+            await undoLink(f.areaId, members.id, f.creator.userId, null, row.since),
+        ).toMatchObject({ status: 'ok', trashed: 1 });
         expect(await offered(f.creator)).toEqual([managers.id]);
     });
 

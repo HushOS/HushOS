@@ -1124,7 +1124,7 @@ export async function syncLocked(
                 await wiped(ctx, groupId, began);
                 return { status: 'waiting' };
             }
-            if (synced.status === 'accepted') await sayRemoved(ctx, removed, synced.view);
+            if (synced.status === 'accepted') await sayRemoved(ctx, groupId, removed, synced.view);
             if (synced.status === 'accepted' && full) await fillTheRest(ctx, groupId);
             return synced;
         }

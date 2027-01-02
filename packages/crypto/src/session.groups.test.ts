@@ -7959,6 +7959,33 @@ describe('a link that lets people add files, on a family folder', () => {
         ])
             expect(await check({ ...row, ...shut })).toBe('shut');
 
+        // Under a past key that isn't there, or whose entry is for another of the file's keys than this row's:
+        // it can't say either. One for this very key that doesn't open is damaged.
+        const past = {
+            keyId: 'k',
+            ofEpoch: null,
+            listed: '',
+            signerId: ALICE,
+            signerKeyVersion: 1,
+        };
+        const under = (
+            keyEnvelope: string | null,
+            keyEpoch: number,
+            contentKeyEnvelope: string,
+        ) => ({
+            ...row,
+            version: {
+                ...version,
+                contentKeyEnvelope,
+                pastKey: { ...past, keyEnvelope, keyEpoch, signature: '' },
+            },
+        });
+        const not = broken(version.contentKeyEnvelope);
+        expect(await check(under(null, 4, not))).toBe('unknown');
+        expect(await check(under('AAAA', 3, not))).toBe('unknown');
+        expect(await check(under('AAAA', 4, not))).toBe('shut');
+        expect(await check(under(null, 4, version.contentKeyEnvelope))).toBe('same');
+
         // Under a key of the folder that this device hasn't got: it can't say, so nothing is done by it.
         expect(await check({ ...row, parentKeyEpoch: 2 })).toBe('unknown');
         // Saved again since: the version that was made of it is another one of the file's.
@@ -8212,6 +8239,68 @@ describe('a link that lets people add files, on a family folder', () => {
         ).rejects.toThrow(/aren’t in the family’s folder/);
     });
 
+    /* What whoever has the address sees of a link, with this password. */
+    const opened = (f: Family, link: Link, seal: object, password: string | null) => {
+        const { secret, salt, box, title } = { ...link, ...seal };
+        const at = { workspaceId: f.ws, linkId: LINK, secret, salt, box, title, password };
+        return f.bob.call('driveAddPageOpen', at);
+    };
+    test('another member’s device names a link and changes it at its address, by the list alone', async () => {
+        const f = await family();
+        const { alice, bob } = f;
+        const link = await make(f, at(f));
+        const list = at(f, link.links);
+        const { salt, title } = link;
+        const asked = { linkId: LINK, nodeId: f.area.root.id, generation: 1, salt };
+        const titles = (links: (typeof asked & { title: string })[]) =>
+            bob.call('driveAddLinkTitlesByList', { ...list, links });
+        expect(
+            await titles([
+                { ...asked, title },
+                // In no list, and it keeps nothing from the ones beside it.
+                { ...asked, title, linkId: SECOND },
+                { ...asked, title },
+            ]),
+        ).toEqual({ titles: ['Holiday photos', null, 'Holiday photos'] });
+
+        const change = { ...list, ...asked, sealedTitle: title };
+        const renamed = await bob.call('driveAddLinkChangeByList', { ...change, title: 'Class' });
+        expect((await opened(f, link, renamed, null)).title).toBe('Class');
+        const locked = await bob.call('driveAddLinkChangeByList', {
+            ...change,
+            password: 'a new password',
+        });
+        if (!('seal' in locked)) throw new Error('No seal.');
+        // Only whoever made it can seal what their record says.
+        expect(locked.seal.makerRecord).toBeUndefined();
+        expect((await opened(f, link, locked.seal, 'a new password')).title).toBe('Holiday photos');
+        await expect(opened(f, link, locked.seal, null)).rejects.toThrow();
+
+        // With a password on it nobody here knows its title, nor can seal one that its visitors open.
+        const now = { ...change, generation: 2, salt: locked.seal.salt };
+        const under = { ...now, sealedTitle: locked.seal.title };
+        expect(await titles([{ ...under, title: locked.seal.title }])).toEqual({ titles: [null] });
+        for (const typed of [{ title: 'Class' }, { password: 'another password' }])
+            await expect(
+                bob.call('driveAddLinkChangeByList', { ...under, ...typed }),
+            ).rejects.toThrow('Type a password too.');
+        // Its maker goes on with a record of their own, by the password they give it.
+        const mine = await alice.call('driveAddLinkChangeByList', {
+            ...under,
+            userId: ALICE,
+            password: null,
+            title: 'Mine',
+        });
+        if (!('seal' in mine)) throw new Error('No seal.');
+        const record = { ...recordOf(f, link), generation: 3, record: mine.seal.makerRecord! };
+        expect(
+            await alice.call('driveAddLinkTitles', {
+                userId: ALICE,
+                links: [{ ...record, title: mine.seal.title }],
+            }),
+        ).toEqual({ titles: ['Mine'] });
+    });
+
     test('a key change carries it on, opens under the new key only, and is stopped by nothing in its place', async () => {
         const f = await family();
         const { alice, bob, groupId, ws, area, server, marks, sync } = f;
@@ -8266,7 +8355,11 @@ describe('a link that lets people add files, on a family folder', () => {
     test('a key change carries the list’s text untouched, and none older than was read here', async () => {
         const f = await family();
         const { alice, bob, groupId, ws, area } = f;
-        const carried = async (row: At['row'], linksSeen?: number) => {
+        const carried = async (
+            row: At['row'],
+            linksSeen?: number,
+            beside: { kind: string; version: number; envelope: string }[] = [],
+        ) => {
             const { version, envelope } = row!;
             const staged = await alice.call('groupStage', {
                 groupId,
@@ -8277,7 +8370,7 @@ describe('a link that lets people add files, on a family folder', () => {
                         workspaceId: ws,
                         targetEpoch: 5,
                         root: f.rootInput(),
-                        documents: [{ kind: 'add-links', version, envelope }],
+                        documents: [{ kind: 'add-links', version, envelope }, ...beside],
                         linksSeen,
                     },
                 },
@@ -8293,20 +8386,22 @@ describe('a link that lets people add files, on a family folder', () => {
                 kind: 'add-links',
                 version: version + 1,
             });
-            return { text, replaced: staged.replaced.length, read: staged.linksRead };
+            return { text, replaced: staged.replaced.length };
         };
+        const read = async () => (await alice.call('driveAddLinksSeen', {})).lists;
         // Nothing was read since the unlock: what the app kept from before counts.
         const first = await planted(f, { format: 1, links: {}, of: 'first' }, 1);
         const none = '{"format":1,"links":{}}';
-        expect(await carried(first.row, 2)).toEqual({ text: none, replaced: 1, read: [] });
+        expect(await carried(first.row, 2)).toEqual({ text: none, replaced: 1 });
         // A key twice, which no device reads: parsed and written again, it would read as the last one.
         const twice = `{"format": 1, "links":{"${LINK}":["${area.root.id}"], "${LINK}":[]}}`;
         const odd = await plantedText(f, twice, 3);
-        expect(await carried(odd.row)).toEqual({
-            text: twice,
-            replaced: 0,
-            read: [{ workspaceId: ws, version: 3 }],
-        });
+        // It opens, and a document beside it stops the change: read here all the same.
+        const stopped = odd.row!;
+        const junk = { kind: 'of a later version', version: 1, envelope: stopped.envelope };
+        await expect(carried(stopped, 0, [junk])).rejects.toThrow();
+        expect(await read()).toEqual([{ workspaceId: ws, version: 3 }]);
+        expect(await carried(odd.row)).toEqual({ text: twice, replaced: 0 });
         // It opened, so it was read here, though nothing came of the change.
         const before = await planted(f, { format: 1, links: {} }, 2);
         await expect(alice.call('driveAddLinksRead', before)).rejects.toThrow(
@@ -8318,7 +8413,7 @@ describe('a link that lets people add files, on a family folder', () => {
             /older list of links/,
         );
         const empty = '{"format":1,"links":{}}';
-        expect(await carried(older.row)).toEqual({ text: empty, replaced: 1, read: [] });
+        expect(await carried(older.row)).toEqual({ text: empty, replaced: 1 });
     });
 
     test('no page is handed it, and a list goes with its own folder’s link', async () => {

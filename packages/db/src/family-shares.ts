@@ -426,7 +426,8 @@ export async function oweLinkChoices(
  *
  * `when`: they go by themself, and their links are tied to that departure (`departed_user_id`) until the
  * member list has it (settleDepartures); they are removed; or they had gone before their removal landed.
- * Their links are then those tied to them, account or not, and only what nobody has answered yet is shut.
+ * Their links are then those tied to them, account or not, and only what nobody has answered yet is shut,
+ * turned off or kept.
  */
 export async function oweAddLinkChoices(
     tx: Tx,
@@ -448,7 +449,15 @@ export async function oweAddLinkChoices(
         eq(late ? driveAddLinks.departedUserId : driveAddLinks.makerUserId, userId),
     )!;
     if (stop.length)
-        await endAddLinks(tx, and(theirs, sql`${driveAddLinks.id} = any(${uuids(stop)})`)!);
+        await endAddLinks(
+            tx,
+            and(
+                theirs,
+                sql`${driveAddLinks.id} = any(${uuids(stop)})`,
+                // One that a manager has kept since they went stays on: this was chosen before that.
+                late ? isNotNull(choice) : undefined,
+            )!,
+        );
     if (keep.length)
         await tx
             .update(driveAddLinks)

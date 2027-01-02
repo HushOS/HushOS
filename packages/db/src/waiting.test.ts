@@ -474,7 +474,7 @@ test('a drive takes links while fewer than 500 are on or have files that wait, s
     // One that ended, with a file that waits, and one that ended with none.
     const full = await d.link();
     const file = await d.waiting(full);
-    for (const { id } of [full, await d.link()]) await stopAddLink(workspaceId, id, userId);
+    for (const { id } of [full, await d.link()]) await stopAddLink(workspaceId, id, userId, null);
     // 498 that are on, over other folders.
     const rows = [];
     for (let left = MAX_ADD_LINKS_PER_DRIVE - 2; left > 0; left -= 90) {
@@ -487,13 +487,16 @@ test('a drive takes links while fewer than 500 are on or have files that wait, s
     const another = () => createAddLink(at(d.inbox.id));
     expect(await another()).toEqual({ status: 'too-many-in-drive' });
     // A new address takes the old one's place, but not that of the files that wait for it.
-    const moved = await d.link({ replaces: last.id });
+    const over = ({ id, title, spaceLimit, expiresAt }: typeof last) => ({
+        replaces: { id, generation: 1, title, spaceLimit, expiresAt, since: null },
+    });
+    const moved = await d.link(over(last));
     await d.waiting(moved);
-    const anew = { ...at(d.inbox.id), replaces: moved.id };
+    const anew = { ...at(d.inbox.id), ...over(moved) };
     expect(await createAddLink(anew)).toEqual({ status: 'too-many-in-drive' });
     // It is still on, and can be turned off whatever the number.
     await d.waiting(moved);
-    expect(await stopAddLink(workspaceId, rows[0]!.id, userId)).toBe('ok');
+    expect(await stopAddLink(workspaceId, rows[0]!.id, userId, null)).toBe('ok');
     expect((await createAddLink(anew)).status).toBe('ok');
     expect(await another()).toEqual({ status: 'too-many-in-drive' });
     // The last file of an ended one taken in makes room for one, and somebody else's drive never had less.
