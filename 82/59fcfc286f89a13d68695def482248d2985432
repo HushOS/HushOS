@@ -1,0 +1,73 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_4677cab5ae2f49::t_0c040b5dd0bfc5 601
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyTakeover.kt
+  s_4677cab5ae2f49::t_6d1ba3c6451684 18,23,27,31,46,60-61,99-100,104-113
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/TakeOver.kt
+  s_4677cab5ae2f49::t_46814bbd610912 40-45,61
+apps/android/app/src/test/kotlin/com/hushos/app/data/FamilyFixture.kt
+  s_190bdbf4f6bacf::t_0b6c3c388ca0ef 185-186,329
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyTakeoverTest.kt
+  s_190bdbf4f6bacf::t_2299c6c49ebc41 90-102,122,129,181,191-192
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/TakeOverTest.kt
+  s_4677cab5ae2f49::t_7f2791650ee567 121-125
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_ca4f93277d93a5 1457-1458,1492,1514
+apps/ios/App/Families/FamilyTakeOver.swift
+  s_4677cab5ae2f49::t_3f718f644f450c 31,35,38-44,60-62,64-65
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_4677cab5ae2f49::t_ddcbe55fb1ce07 515-516,564
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyTakingOver.swift
+  s_4677cab5ae2f49::t_74b17709423a4f 11,16,20,24,46,95-100,106-107
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_2f914eaf1089d5 2090-2091
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/TakingOverTests.swift
+  s_4677cab5ae2f49::t_24f4bf372c91f4 77-94,114,121,175,185-186
+apps/web/src/components/families/take-over.test.tsx
+  s_4677cab5ae2f49::t_a04fcf71af8af5 153-154,167-173,195,199,205,207-208,213
+apps/web/src/components/families/take-over.tsx
+  s_4677cab5ae2f49::t_a4b9eb865e6b65 33-41,59,181,183
+apps/web/src/lib/families/taking-over.db.test.ts
+  s_e187b8e5e1953c::t_5accef9fa538d9 93-94,120,125-160,176
+apps/web/src/lib/families/taking-over.ts
+  s_e187b8e5e1953c::t_9759ed83473562 36-37,44,139,153,166-167,169,171-172
+apps/web/src/lib/groups/context.ts
+  s_4677cab5ae2f49::t_47cff494cf32e6 258-262
+apps/web/src/lib/groups/copy.ts
+  s_4677cab5ae2f49::t_6962dd0952dbc1 247,254,256
+apps/web/src/lib/groups/outbox.ts
+  s_4677cab5ae2f49::t_5a66f12256ef9e 679-684,688-698
+docs/families-clients.md
+  s_4677cab5ae2f49::t_b4e095e93cfb0a 151,154
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8259fcfc286f89a13d68695def482248d2985432",
+  "prompts": {},
+  "sessions": {
+    "s_190bdbf4f6bacf": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d5b3-a1a7-75e1-bcb1-b91eb89a379d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_e187b8e5e1953c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d5b3-fa32-73a3-8e70-7404f1ab7813",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
