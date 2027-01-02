@@ -599,7 +599,7 @@ struct LinkBrowserView: View {
     /* The link, while it wants its password. */
     @State private var asking: LinkVault?
     @State private var unlocking = false
-    /* The link being read, one at a time: the next one ends it. */
+    /* The link being read, one at a time: the next one ends it, and so does leaving the page. */
     @State private var reading: Task<Void, Never>?
     @State private var wrongPassword = false
     @State private var password = ""
@@ -816,9 +816,18 @@ struct LinkBrowserView: View {
         return .failed
     }
 
-    private func start() async {
-        // With the password somebody just gave, it is being read already.
+    private func start() async { await next { await read() } }
+
+    /* With the password as it is now, once at a time. */
+    private func unlock() async {
         guard !unlocking else { return }
+        unlocking = true
+        let typed = password
+        await next { await unlock(with: typed) }
+        unlocking = false
+    }
+
+    private func next(_ read: @escaping @MainActor () async -> Void) async {
         reading?.cancel()
         let now = Task { await read() }
         reading = now
@@ -844,14 +853,10 @@ struct LinkBrowserView: View {
             }
             if let root { return try await show(folder ?? root, of: vault) }
             if !Task.isCancelled { (asking, shown, problem) = (vault, nil, nil) }
-        } catch where classify(error) != .failed || (asking == nil && shown == nil) { fail(error) } catch {}
+        } catch DriveAPIError.transport where asking != nil || shown != nil {} catch { fail(error) }
     }
 
-    private func unlock() async {
-        guard !unlocking else { return }
-        unlocking = true
-        defer { unlocking = false }
-        reading?.cancel()
+    private func unlock(with typed: String) async {
         guard let old = asking else { return }
         // Checked against the link as it is now, which may have another password than when it was asked for, or none.
         let vault: LinkVault, root: Opened
@@ -860,11 +865,13 @@ struct LinkBrowserView: View {
             if let root = now.root { return try await show(folder ?? root, of: now.vault) }
             vault = now.vault
         } catch { return fail(error) }
-        do { root = try await vault.open(password: password) } catch is LinkItemUnreadable {
-            (asking, problem) = (nil, .damaged)
+        do { root = try await vault.open(password: typed) } catch is LinkItemUnreadable {
+            if !Task.isCancelled { (asking, problem) = (nil, .damaged) }
             return
         } catch {
-            (wrongPassword, password) = (true, "")
+            guard !Task.isCancelled else { return }
+            wrongPassword = true
+            if password == typed { password = "" }
             return
         }
         do { try await show(folder ?? root, of: vault) } catch { fail(error) }
