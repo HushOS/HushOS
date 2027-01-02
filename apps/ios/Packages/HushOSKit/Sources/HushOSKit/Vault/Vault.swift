@@ -192,6 +192,8 @@ public actor Vault {
     var backupPause: @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     /* Each family folder route 25 named this session, lowercased, to its family. */
     var familyAreaGroup: [String: String] = [:]
+    /* The turns to edit each family folder's list of shares (Vault.editList), by workspace id. */
+    var familyListTurns: [String: Turns] = [:]
     /*
      * Folders an accepted member list named, held for the write barrier only (holdAsFamilyWorkspaces):
      * never how a node opens or writes, which only folders proven a family's decide (familyWorkspaces).

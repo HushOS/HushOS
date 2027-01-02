@@ -78,6 +78,8 @@ final class ManageStub: @unchecked Sendable {
     var startAnswers: [String: (Int, Any)] = [:]
     /* Document PUTs answered 503 before anything is stored, counted down. */
     var failDocumentPuts = 0
+    /* Document PUTs stored whose answer is lost, counted down. */
+    var losePutAnswers = 0
     /* Document reads answered 503, counted down. */
     var failDocumentGets = 0
     /* The item's change number each share and link named, in order: nil for one that named none. */
@@ -89,6 +91,9 @@ final class ManageStub: @unchecked Sendable {
     var beforeVersionGrant: (@Sendable () -> Void)?
     /* Items a link was made for. */
     var linkedNodes: Set<String> = []
+    /* Links by node with their records, as GET /nodes/:id/links serves them until they end; and an answer instead. */
+    var nodeLinks: [String: [[String: Any]]] = [:]
+    var linksAnswer: (Int, Any)?
     /* What every document PUT is answered with instead. */
     var documentPutRefusal: (Int, Any)?
     /* Document PUTs refused 409 `key-changed`, counted down; and the key version each PUT named. */
@@ -524,15 +529,20 @@ extension FamilyServer {
             if stale { return (409, ["code": "stale", "message": "This item changed since you last saw it."]) }
         }
         // /api/drive/nodes/:id/links
-        if method == "GET", parts.count == 5, parts[0] == "api", parts[2] == "nodes", parts[4] == "links" { return (200, ["links": [Any]()]) }
+        if method == "GET", parts.count == 5, parts[0] == "api", parts[2] == "nodes", parts[4] == "links" {
+            return lock.withLock { manage.linksAnswer ?? (200, ["links": manage.nodeLinks[parts[3]] ?? []]) }
+        }
         if method == "POST", parts.count == 5, parts[0] == "api", parts[2] == "nodes", parts[4] == "links" {
             return lock.withLock {
                 manage.linkPosts.append(sent)
                 manage.linkedNodes.insert(parts[3])
-                return (201, ["link": ["id": sent["linkId"] as? String ?? "", "keyEpoch": sent["keyEpoch"] ?? 1, "secretEnvelope": sent["secretEnvelope"] ?? NSNull(),
-                                       "hasPassword": sent["hasPassword"] ?? false, "expiresAt": sent["expiresAt"] ?? NSNull(), "useCount": 0,
-                                       "lastUsedAt": NSNull(), "createdAt": "2026-12-01T10:00:00.000Z", "kdfVersion": Int(linkKdfVersion())],
-                              "changeSeq": tree[parts[3]]?.changeSeq ?? NSNull()] as [String: Any])
+                var link: [String: Any] = ["id": sent["linkId"] as? String ?? "", "keyEpoch": sent["keyEpoch"] ?? 1, "secretEnvelope": sent["secretEnvelope"] ?? NSNull(),
+                                           "hasPassword": sent["hasPassword"] ?? false, "expiresAt": sent["expiresAt"] ?? NSNull(), "useCount": 0,
+                                           "lastUsedAt": NSNull(), "createdAt": "2026-12-01T10:00:00.000Z", "kdfVersion": Int(linkKdfVersion())]
+                let made = link
+                link["record"] = sent["record"] ?? NSNull()
+                manage.nodeLinks[parts[3], default: []].append(link)
+                return (201, ["link": made, "changeSeq": tree[parts[3]]?.changeSeq ?? NSNull()] as [String: Any])
             }
         }
         // GET /api/drive/workspaces/:id/rekeys: what is due and has no finished key change.
@@ -605,6 +615,7 @@ extension FamilyServer {
                 // Ended already: what the server tells someone who may end it.
                 if manage.ended.contains(where: { $0.path == path }) { return (404, ["code": "ended", "message": "This was already stopped."]) }
                 for node in manage.nodeShares.keys { manage.nodeShares[node]?.removeAll { $0["id"] as? String == parts[3] } }
+                for node in manage.nodeLinks.keys { manage.nodeLinks[node]?.removeAll { $0["id"] as? String == parts[3] } }
                 manage.ended.append((path, sent["workspaceId"] as? String))
                 if manage.loseEndAnswers > 0 {
                     manage.loseEndAnswers -= 1
