@@ -81,6 +81,8 @@ seed(name, length) = HKDF-SHA-256(
 - **What the new keys rest on:** all four old seeds. They stay secret as long as one of the four was never learned. X25519 alone wouldn't do, since a quantum computer gets its private key from the public one. From a broken Ed25519, ML-KEM-768 or ML-DSA-65 it gets a key that works, but not the seed, which key generation hashes first.
 - **It is not a cure for a stolen identity.** Whoever copied the four old seeds can make the new ones too. Somebody who fears that uses "Replace your keys", which goes on using fresh random ones. The old seeds stay in the account's history as after any replacement, so there is no new place to steal them from.
 - **Every account has all four.** The database refuses a version 2 identity without them, and every app opens each seed and compares it with its public key. **An account still on version 1** has no ML-DSA key, and the oldest have no ML-KEM key either. It goes to version 2 first, as today, but from this release the missing seeds are made from the ones it has, in the same way with `hushos/identity/missing-seeds` in place of `hushos/identity/upgrade-seeds` and the names `"ml-kem-768"` and `"ml-dsa-65"`, and no longer at random. Otherwise two devices would again end up with different keys. Nobody has such an account as Verified, since pins from that time don't count.
+- **An app does it by itself,** once an unlock, as it opens its identity and where the server says it takes such keys. Later in a session it only opens what another device stored, so that keys don't change in the middle of work. Whatever the server answers, or if its answer is lost, the app reads its identity again and opens what is stored. If nothing was, it goes on with the keys it has, which do all it needs.
+- **The server takes it only under the account key there is.** The request names the version of the account key the new seeds are sealed under, and any other is refused.
 - **Nothing stored on a device changes.** Every app opens the seeds from the account's own record, and recovery and a master key change wrap the same bytes again.
 
 The key version isn't in there. It is the one input the seeds don't fix, and two accounts never share seeds.
@@ -138,7 +140,7 @@ What a pin gains by it is three fields, which every app since 1.12 keeps when it
 
 Contacts may be so full that a followed upgrade can't be saved. Then it is used and not saved, and the link is checked again each time. Saving is tried again once the settings have changed.
 
-And one that needs care: **the words themselves change**, since they stand for all the keys. Two people comparing in the middle of it must first both follow, or the words differ and look like an attack. The compare screen follows the link before it shows words, on both ends, and says "Maya's app has to finish updating" when only one side has.
+And one that needs care: **the words themselves change**, since they stand for all the keys. Two people comparing in the middle of it must first both follow, or the words differ and look like an attack. The compare screen follows the link before it shows words, on both ends. Where somebody says they don't match, it looks the other person up once more, and if their words are others by now it shows those to compare again.
 
 The prototype made random keys. The real build adds two devices that upgrade at once, and a new device shown the old identity: same keys, one link.
 
@@ -250,7 +252,7 @@ An answer that got lost is no third case, and the device keeps nothing of the ch
 
 - **The person invited upgrades before accepting:** nothing to do. An invitation names an address and no keys.
 - **They upgrade between accepting and being let in:** the manager's device reads their keys when it lets them in, and a pin from before follows the link. If the change that lets them in was already under way (above), the manager lets them in again.
-- **The inviter upgrades before the person is let in.** An invitation that makes somebody a manager counts only under the key version the list has for the inviter. The person comes in as a plain member then, and a manager can give them the role. An invitation made after the start isn't affected.
+- **The inviter upgrades before the person is let in.** An invitation that makes somebody a manager counts under the keys the list has for the inviter, and along the link of their upgrade: the keys before it and after it count alike, whichever of the two the list names, if the link's signatures hold and it leads to the key served now. The inviter still has to be an active manager on that list. Keys they replaced themselves don't count: the person comes in as a plain member, Let them in says so first, and a manager can give them the role. The web passes the link; the phones don't yet, and there only the keys on the list count.
 - **The inviter upgrades and invites at once:** their device puts its own new keys in the list first, and signs with those.
 - **The manager who lets them in upgrades right after:** the list stays signed by the old key and holds.
 
@@ -260,7 +262,7 @@ An answer that got lost is no third case, and the device keeps nothing of the ch
 - A list signed by the new key while the entry has the old one, and the reverse: both refused. A link by somebody else, or one the server made up, moves nobody's entry.
 - Each pair of seals, and a folder key from before the upgrade opened after it, by its giver's signature and by the list alone. The folder key through a whole session, with the reader's identity upgraded in between: no test does that today.
 - A list, a mark and a guard kept by 1.16.0 that stopped at an upgraded manager's list: the new app goes on from them to the newest list.
-- The two changes refused above: neither gets stuck, and both say what to do. An invitation by a key the inviter has replaced gives no role.
+- The two changes refused above: neither gets stuck, and both say what to do. An invitation by a key the inviter has replaced themselves gives no role.
 - A key change with 50 folders and eight members who all upgraded fits its calls, each full of the largest grants there are.
 - The family key's own change: it runs once the first manager is on 3 and not before, also with another still on 2, not with somebody's leaving unmarked or a folder's key change running. Two managers' devices at once, and one manager's two: one lands, the other takes it and makes none of its own. The answer lost, and the app closed halfway. A manager who was on 2 all along opens the family afterwards.
 
@@ -359,7 +361,7 @@ history   "hushos/drive/sig/history"    close, count, sha256(listed)
 | origin   | Only with `rekeyed`: `[writer, sha256(envelope), sha256(signature), keyEpoch, sha256(wrappedKey), held]`                                                                    |
 
 - **Today's eight domains for names and versions become two.** The form is a field, so `metadata-resealed`, `-saved`, `-rekeyed` and #686's `-link` have no version 2.
-- **`keyVersion` says which of that person's keys must hold:** their present ones, or a pair they have replaced, by the pin. Neither half is tried under any other. A record under a replaced pair reads "Signed with keys Maya has since replaced", as today, and now for both halves.
+- **`keyVersion` says which of that person's keys must hold:** their present ones, or a pair they have replaced, by the pin. Neither half is tried under any other. A record under a replaced pair reads "Signed with keys Maya has since replaced", as today, and now for both halves. A version 1 signature doesn't name a version. When a key change locks its record again, the change names the newest version whose Ed25519 key it holds under: an upgrade keeps that key, and whoever met the writer after it knows them by the later version alone.
 - **`held`** is true if the device that locks a record again found the writer's signature good, by its own pins or the member list. A key change also carries records it can't confirm, and once version 1 is over nobody else can tell the two apart (see "Files from before").
 - **A record locked again never reads as "Verified" by itself.** Its signature says who locked it, and that alone is no answer to who wrote it. So it has a word of its own, and one function gives a reader the three answers together: who wrote it, who locked it, and whether both hold the same thing.
 - **History has only `written`,** and only an account signs it.

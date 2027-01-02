@@ -70,7 +70,10 @@ export async function keptWriter(
     return { writer: as(version), version, held: at !== null && !isClaimed(keys, at) };
 }
 
-/* The present one first: an upgrade keeps the Ed25519 key, and that is the version most readers know. */
+/*
+ * The newest version whose key it holds under: an upgrade keeps the Ed25519 key, and whoever met them after it knows
+ * them by the later version alone.
+ */
 export async function versionItHolds(
     given: SignedRecord,
     by: Uint8Array,
@@ -79,7 +82,8 @@ export async function versionItHolds(
 ): Promise<number | null> {
     const [signed, signature] = [recordCopy(given), copyOf(by)];
     const onlyVersion2 = signer.onlyVersion2?.map(copyOf);
-    const all = [current, ...retired].map(({ keyVersion, signingPublicKey }) => ({
+    const newestFirst = [...retired].sort((one, other) => other.keyVersion - one.keyVersion);
+    const all = [current, ...newestFirst].map(({ keyVersion, signingPublicKey }) => ({
         keyVersion,
         key: { current: decode(signingPublicKey, 32), retired: [], onlyVersion2 },
     }));

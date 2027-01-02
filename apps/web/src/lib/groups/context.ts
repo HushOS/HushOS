@@ -11,7 +11,7 @@ import type { AnyIdentityEnvelope } from '@hushos/crypto/identity-v3';
 import { askPersistentStorage, type FamilyGuardStore } from '@/lib/trust/contact-guard';
 import type { EndsRead } from '@/lib/editor/draft-ends';
 import type { LoadedSettings } from '@/lib/trust/contacts';
-import type { GroupsApi } from './api';
+import type { AddLinkAnswers, GroupsApi } from './api';
 import type { FailedSync } from './refused';
 import type { GroupStore } from './store';
 import type { AreaState, SyncResult } from './sync';
@@ -67,6 +67,8 @@ export type GroupOperation =
     | 'groupStoreSeal'
     | 'groupStoreOpen'
     | 'identityConsent'
+    /* The folders' lists of links that a key change opened, which are kept whatever comes of it. */
+    | 'driveAddLinksSeen'
     | 'driveOpenNodes';
 export type GroupRpc = <K extends GroupOperation>(
     operation: K,
@@ -252,6 +254,11 @@ export type GroupContext = {
      * person is. `removed`: they're out; else it stopped for good, and only a new press removes them.
      */
     removalEnded?(words: string, removed: boolean): void;
+    /*
+     * What a manager chose for links in these folders, once whoever made them is out and the server
+     * hasn't been told with their removal. The folders where it isn't done, to be asked again.
+     */
+    settleLinks?(workspaceIds: readonly string[], answers: AddLinkAnswers): Promise<string[]>;
     /*
      * Members no signed link leads to the new keys of, whom a change asked for here waits for: the
      * family's page offers Continue for them, before that change says so.

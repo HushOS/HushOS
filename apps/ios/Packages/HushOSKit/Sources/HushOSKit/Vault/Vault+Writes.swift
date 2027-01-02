@@ -1006,8 +1006,10 @@ extension Vault {
      * path, SaveRuns.swift), or an extracted file too large to hold, streamed as it is inflated
      * (EntryStream). The last two never touch the disk as plaintext.
      */
-    enum PlainSource {
+    enum PlainSource: Sendable {
         case file(URL)
+        /* A copy the caller made, which nobody else can open any more. */
+        case nameless(NamelessFile)
         case memory(Data, modified: Date)
         case stream(EntryStream, modified: Date)
 
@@ -1016,6 +1018,8 @@ extension Vault {
             case .file(let url):
                 let onDisk = try FileManager.default.attributesOfItem(atPath: url.path)
                 return ((onDisk[.size] as? NSNumber)?.uint64Value ?? 0, (onDisk[.modificationDate] as? Date) ?? Date())
+            case .nameless(let file):
+                return (file.size(), file.modified)
             case .memory(let data, let modified):
                 return (UInt64(data.count), modified)
             case .stream(let stream, let modified):
@@ -1030,6 +1034,7 @@ extension Vault {
      */
     final class PlainReader: @unchecked Sendable {
         private let handle: FileHandle?
+        private var nameless: NamelessFile?
         private let data: Data?
         private let stream: EntryStream?
         private var hash = SHA256()
@@ -1037,6 +1042,7 @@ extension Vault {
         init(_ source: PlainSource) throws {
             switch source {
             case .file(let url): handle = try FileHandle(forReadingFrom: url); data = nil; stream = nil
+            case .nameless(let file): handle = nil; data = nil; stream = nil; nameless = file
             case .memory(let bytes, _): handle = nil; data = bytes; stream = nil
             case .stream(let entry, _): handle = nil; data = nil; stream = entry
             }
@@ -1073,6 +1079,7 @@ extension Vault {
                 let end = Int(min(offset + length, UInt64(data.count)))
                 return data.subdata(in: data.startIndex + start ..< data.startIndex + end)
             }
+            if let nameless { return try nameless.readAt(offset: offset, length: length) }
             guard let handle else { return Data() }
             try handle.seek(toOffset: offset)
             // In its own pool: FileHandle hands back autoreleased data, which would otherwise pile up until the async
@@ -1265,9 +1272,11 @@ extension Vault {
     /*
      * One part, sealed into `url`: the chunk's ciphertext, and on the last the thumbnail trailer. In pieces, for a Files extension
      * can't hold a chunk (SealedChunk). A part is sealed once and sent from its file, however often: sealed again from a source that
-     * changed meanwhile, two plaintexts would share a nonce. One that couldn't be sealed whole leaves nothing at `url`.
+     * changed meanwhile, two plaintexts would share a nonce. One that couldn't be sealed whole leaves nothing at `url`. `asking`:
+     * thrown where it may no longer be, before anything is read and between what is read and its sealing (`BackupMay`).
      */
-    func sealPart(_ content: Content, of chunks: (count: UInt64, bytes: UInt64), index: UInt64, from reader: PlainReader, thumbnail: Data?, into url: URL) async throws {
+    func sealPart(_ content: Content, of chunks: (count: UInt64, bytes: UInt64), index: UInt64, from reader: PlainReader, thumbnail: Data?, into url: URL, asking: @Sendable () throws -> Void) async throws {
+        try asking()
         let length = chunkLength(plaintextSize: content.plaintextSize, index: index)
         let sealer = try ChunkSealer(content: content, index: index)
         try Data().write(to: url)
@@ -1281,11 +1290,13 @@ extension Vault {
                 let count = min(UInt64(SealedChunk.piece), length - at)
                 let piece = try await reader.read(at: index * chunks.bytes + at, length: count)
                 if UInt64(piece.count) != count { throw DriveAPIError.server(500, "The file changed while uploading.") }
+                try asking()
                 try file.write(contentsOf: try sealer.seal(piece: piece))
                 at += count
             } while at < length
             while case let more = try sealer.rest(), !more.isEmpty { try file.write(contentsOf: more) }
             if index == chunks.count - 1, let thumbnail, content.thumbnailBytes > 0 {
+                try asking()
                 try file.write(contentsOf: try thumbnailEncrypt(content: content, thumbnail: thumbnail))
             }
             // Here it can say that something wasn't written after all.
@@ -1297,20 +1308,19 @@ extension Vault {
     }
 
     /*
-     * Seals the file at `url` into `directory`, a `part-N` each, and answers the address of every one. `fingerprint`: the hash of
+     * Seals the file `source` is into `directory`, a `part-N` each, and answers the address of every one. `fingerprint`: the hash of
      * the bytes its record speaks of; others are SourceChanged. Outside the write's turn, for it is long.
      */
-    func sealParts(of url: URL, fingerprint: String?, as content: Content, chunks: (count: UInt64, bytes: UInt64), thumbnail: Data?, into directory: URL,
-                   uploadId: String, urls begun: [Int: String]) async throws -> [Int: String] {
+    func sealParts(of source: PlainSource, fingerprint: String?, as content: Content, chunks: (count: UInt64, bytes: UInt64), thumbnail: Data?, into directory: URL,
+                   uploadId: String, urls begun: [Int: String], asking: @Sendable () throws -> Void) async throws -> [Int: String] {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let handle = try PlainReader(.file(url))
+        let handle = try PlainReader(source)
         defer { handle.close() }
         var urls = begun
         try await outsideWriteTurn {
             for index in 0 ..< chunks.count {
                 try Task.checkCancellation()
-                try BackupTurn.current?.mayWork()
-                try await sealPart(content, of: chunks, index: index, from: handle, thumbnail: thumbnail, into: directory.appendingPathComponent("part-\(index + 1)"))
+                try await sealPart(content, of: chunks, index: index, from: handle, thumbnail: thumbnail, into: directory.appendingPathComponent("part-\(index + 1)"), asking: asking)
             }
             if let fingerprint, handle.fingerprint != fingerprint { throw SourceChanged() }
             var from = urls.count + 1
@@ -1496,7 +1506,7 @@ extension Vault {
                 }
                 let sealed = AppGroup.temporary.appendingPathComponent("\(TemporaryCopies.partPrefix)\(UUID().uuidString)")
                 defer { try? FileManager.default.removeItem(at: sealed) }
-                try await sealPart(begun.content, of: (begun.chunkCount, begun.chunkBytes), index: index, from: handle, thumbnail: thumbnail, into: sealed)
+                try await sealPart(begun.content, of: (begun.chunkCount, begun.chunkBytes), index: index, from: handle, thumbnail: thumbnail, into: sealed, asking: {})
                 // A part the network dropped is sent again; an expired address is fetched fresh first.
                 var partURL = url
                 let etag = try await Resumable.run(sleep: retryPause, onExpired: {
@@ -1865,8 +1875,8 @@ extension Vault {
             // Sealed to disk under the upload's own content key, with the parts' addresses.
             // It has all it needs by now, so the app locking meanwhile doesn't stop it.
             let urls = try await SessionCalls.$outlasts.withValue(true) {
-                try await sealParts(of: fileURL, fingerprint: photo.fingerprint, as: begun.content, chunks: (begun.chunkCount, begun.chunkBytes),
-                                    thumbnail: thumbnail, into: directory, uploadId: begun.uploadId, urls: begun.urls.mapValues(\.url))
+                try await sealParts(of: .file(fileURL), fingerprint: photo.fingerprint, as: begun.content, chunks: (begun.chunkCount, begun.chunkBytes),
+                                    thumbnail: thumbnail, into: directory, uploadId: begun.uploadId, urls: begun.urls.mapValues(\.url), asking: {})
             }
             return SealedUpload(
                 uploadId: begun.uploadId, workspaceId: begun.workspaceId, nodeId: begun.nodeId, parentId: begun.parentId,

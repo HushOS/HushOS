@@ -420,7 +420,8 @@ describe('suite 3', () => {
         const fresh = await fixtures.uploadInput(who, who, folder);
         expect(await ask('/uploads', fresh)).toMatchObject({
             status: 409,
-            body: { code: 'unsupported' },
+            // An app that was open before the account got its keys hears that it did.
+            body: { code: 'unsupported', data: { identity: 'upgraded' } },
         });
         expect((await ask('/uploads', file)).body.upload).toMatchObject({ id, objectId });
         store.parts = new Map([[1, body.parts[0].length]]);

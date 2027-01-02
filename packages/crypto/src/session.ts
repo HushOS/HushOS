@@ -18,19 +18,22 @@ import {
     openIdentityKemKey,
     openIdentitySigningKey,
     verifyIdentityKeys,
-    upgradeIdentity,
     openIdentityMlDsaKey,
     publicIdentity,
     type IdentityEnvelope,
 } from './account/identity';
 import {
+    completeIdentity,
+    createIdentityV3,
     followIdentityLinks,
     openIdentityV3,
     openOwnIdentityKeys,
     publicIdentityV3,
     replaceIdentityV3,
+    upgradeToV3,
     verifyServedContact,
     type AnyIdentityEnvelope,
+    type IdentityEnvelopeV3,
     type MemberLink,
 } from './account/identity-v3';
 import {
@@ -325,6 +328,8 @@ type BaseRequests = {
         userId: string;
         recovery: boolean;
         identity: boolean;
+        /* Made with version 3 keys, where the server takes them (docs/identity-v3-design.md 8). */
+        identityV3?: boolean;
         workspace?: { id: string };
     };
     remember: {
@@ -353,7 +358,13 @@ type BaseRequests = {
     recoveredPhrase: Record<string, never>;
     /* A phrase being typed, word by word, against the list (`readPhrase`). Touches nothing held here. */
     phraseRead: { words: string[] };
-    registerFinish: { registrationResponse: string; userId: string; profileVersion: number };
+    registerFinish: {
+        registrationResponse: string;
+        userId: string;
+        profileVersion: number;
+        /* As for `initialize`. */
+        identityV3?: boolean;
+    };
     loginStart: { password: string };
     loginFinish: { loginResponse: string; profileVersion: number };
     /*
@@ -416,6 +427,12 @@ type BaseRequests = {
      * open whatever the server answers with (refresh).
      */
     identityUpgrade: { userId: string; identity: IdentityEnvelope };
+    /*
+     * The upgrade of a version 2 identity to version 3 (docs/identity-v3-design.md 2), for POST
+     * /api/auth/identity/upgrade/v3. Nothing is installed, and one that fails is refused, so the
+     * session goes on with the keys it has; then open whatever the server serves (refresh).
+     */
+    identityUpgradeV3: { userId: string; identity: IdentityEnvelope };
     /* Whether the keys statement of a served identity of version 2 or 3 holds; pure, needs no unlock. Not a reason to trust. */
     identityVerifyKeys: {
         userId: string;
@@ -1345,7 +1362,7 @@ type BaseResults = {
     securityFinish: SecurityUpdate;
     initialize: {
         recovery?: RecoveryEnvelope;
-        identity?: IdentityEnvelope;
+        identity?: AnyIdentityEnvelope;
         workspace?: WorkspaceSetup;
     };
     backup: { phrase: string };
@@ -1364,7 +1381,7 @@ type BaseResults = {
         registrationRecord: string;
         envelope: AccountKeyEnvelope;
         recovery: RecoveryEnvelope;
-        identity: IdentityEnvelope;
+        identity: AnyIdentityEnvelope;
         workspace: WorkspaceSetup;
     };
     loginStart: { startLoginRequest: string };
@@ -1394,6 +1411,12 @@ type BaseResults = {
     };
     identityVerifyChain: { valid: boolean; replaced: boolean };
     identityUpgrade: { identity: IdentityEnvelope };
+    /* `accountKeyVersion`: of the account key it is sealed under, which the server holds it to. */
+    identityUpgradeV3: {
+        identity: IdentityEnvelopeV3;
+        signature: string;
+        accountKeyVersion: number;
+    };
     identityVerifyKeys: { valid: boolean };
     /* As for `identitySucceed`. */
     settingsKeyCreate: { settingsKey: SettingsKeyEnvelope; accountKeyVersion: number };
@@ -1701,6 +1724,10 @@ const versionToJudge = (
     statements: async () => versionStatements(statement, decode(envelope)),
     signed: () => recordOfRow('version', statement, decode(envelope), contentRoot),
 });
+
+/* A new account's identity, in the version the request asks for. */
+const newIdentity = ({ identityV3 }: { identityV3?: boolean }) =>
+    identityV3 ? createIdentityV3 : createIdentity;
 
 /* An item's key envelope as a row has it (DriveNodeEnvelopes). */
 export type SeenRow = { parentId: string; parentKeyEpoch: number; keyEnvelope: string };
@@ -3125,7 +3152,18 @@ export function createCryptoSession() {
                 ...at,
                 metadataVersion: node.metadataVersion,
             });
-            const opened = await openVersionUnder(key, workspaceId, node.id, version);
+            // Under a past key that whoever changed the file's keys didn't have, which a device that does may
+            // put there; or one whose entry is for another key of the file than this row's, read before or
+            // after it. That it doesn't open says nothing of the file then.
+            const { pastKey } = version;
+            const unsure = pastKey && (!pastKey.keyEnvelope || pastKey.keyEpoch !== node.keyEpoch);
+            const opened = await openVersionUnder(key, workspaceId, node.id, version).catch(
+                (error: unknown) => {
+                    if (unsure && error instanceof CryptoError) return null;
+                    throw error;
+                },
+            );
+            if (!opened) return 'unknown';
             wipe.push(opened.contentKey);
             const same =
                 opened.suite === sent.suite &&
@@ -3547,7 +3585,7 @@ export function createCryptoSession() {
                             ? (await createRecovery(root, userId, 1, keyVersion)).recovery
                             : undefined,
                         identity: message.input.identity
-                            ? await createIdentity(root, userId, keyVersion)
+                            ? await newIdentity(message.input)(root, userId, keyVersion)
                             : undefined,
                         workspace: message.input.workspace
                             ? {
@@ -3690,7 +3728,9 @@ export function createCryptoSession() {
                     const workspaceId = crypto.randomUUID();
                     return {
                         ...output,
-                        identity: await createIdentity(root, message.input.userId),
+                        identity: await newIdentity(
+                            message.operation === 'registerFinish' ? message.input : {},
+                        )(root, message.input.userId),
                         workspace: {
                             id: workspaceId,
                             grant: await createWorkspaceGrant(
@@ -3966,7 +4006,32 @@ export function createCryptoSession() {
                     throw new CryptoError('Unlock your account first.');
                 const root = accountKey.slice();
                 try {
-                    return { identity: await upgradeIdentity(root, userId, identity) };
+                    if (identity.version !== 1)
+                        throw new RefusedError('This identity is already upgraded.');
+                    return { identity: await completeIdentity(root, userId, identity) };
+                } finally {
+                    root.fill(0);
+                }
+            }
+            case 'identityUpgradeV3': {
+                const { userId, identity } = message.input;
+                if (!accountKey || unlockedUserId !== userId)
+                    throw new CryptoError('Unlock your account first.');
+                const root = accountKey.slice();
+                const sealedUnder = accountKeyVersion;
+                try {
+                    if (identity.version !== 2)
+                        throw new CryptoError('Only version 2 keys are upgraded.');
+                    const { identity: made, link } = await upgradeToV3(root, userId, identity);
+                    return {
+                        identity: made,
+                        signature: link.signature,
+                        accountKeyVersion: sealedUnder,
+                    };
+                } catch {
+                    // Whatever it was, nothing here changed. Any other error would start the session
+                    // over, and lock the account at every unlock for keys it can do without.
+                    throw new RefusedError('Your keys could not be upgraded. Try again.');
                 } finally {
                     root.fill(0);
                 }
@@ -5686,8 +5751,14 @@ export function createCryptoSession() {
                 return addLinks.change(message.input);
             case 'driveAddLinksRead':
                 return addLinks.listLinks(message.input);
+            case 'driveAddLinksSeen':
+                return addLinks.listsSeen();
             case 'driveAddLinksWrite':
                 return addLinks.changeLinks(message.input);
+            case 'driveAddLinkTitlesByList':
+                return addLinks.listedTitles(message.input);
+            case 'driveAddLinkChangeByList':
+                return addLinks.changeListed(message.input);
             case 'driveAddLinkAddress':
                 return addLinks.addressOf(message.input);
             case 'driveAddPageOpen':

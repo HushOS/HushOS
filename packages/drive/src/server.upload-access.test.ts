@@ -9,12 +9,14 @@ import {
     createTestIdentity,
     holdOwnWorkspace,
     resetDatabase,
+    setTestMember,
 } from '../../db/test/helpers';
 import * as signed from '../../db/test/signed';
 import { onSigningVersion3 } from '../../db/test/writing';
 import { file, folder, member, root, share, uploadInput, type Account } from '../test/fixtures';
 import { finishUploads } from './finish-uploads';
 import { expireUploads } from './jobs';
+import { MAX_MOVE_OUT_CHECK } from './protocol';
 import * as server from './server';
 import type { ObjectStore } from './storage';
 
@@ -547,6 +549,70 @@ test('a move the store refused to finish, a part of it replaced: the worker does
     expect(children).toEqual([]);
     expect(await files()).toBe(1);
     expect((await driveRepository.getStorage(area.workspaceId))!.reserved).toBe(0n);
+});
+
+/*
+ * What a member may not delete for good they may not move out of the family's folder. The released apps go by this very
+ * answer: with a word in `data.move` they show the sentence, try no more and keep the folder the file is in.
+ */
+test('a file that isn’t the mover’s alone stays in the family’s folder: told beforehand, at begin and at the end', async () => {
+    const friend = await member();
+    const { areaIds, groupId } = await createTestFamily({
+        organizerId: owner.userId,
+        members: [{ userId: guest.userId }, { userId: friend.userId }],
+    });
+    const area = areaIds[0]!;
+    const inArea = (person: Account) => ({ ...person, workspaceId: area });
+    await holdOwnWorkspace(guest);
+    for (const person of [owner, guest, friend]) await holdOwnWorkspace(inArea(person));
+    const top = await root(inArea(owner));
+    const hers = await file(inArea(friend), top);
+    const his = await file(inArea(guest), top);
+
+    const asked = [hers.id, his.id];
+    const stays = async (by: Account, ids = asked) =>
+        (await server.checkMoveOut(by.userId, area, ids)).stays;
+    expect(await stays(guest)).toEqual([hers.id]);
+    expect(await stays(owner)).toEqual([]);
+    await expect(stays(await member())).rejects.toMatchObject({ code: 'not-found', status: 404 });
+    const tooMany = Array.from({ length: MAX_MOVE_OUT_CHECK + 1 }, () => randomUUID());
+    await expect(stays(guest, tooMany)).rejects.toMatchObject({ code: 'invalid' });
+
+    const into = new Map([
+        [guest, await root(guest)],
+        [owner, project],
+    ]);
+    const move = async (by: Account, item: typeof hers) =>
+        server.beginUpload(by.userId, by.workspaceId, {
+            ...(await uploadInput(by, by, into.get(by)!)),
+            moveOf: {
+                workspaceId: area,
+                nodeId: item.id,
+                versionId: item.currentVersionId!,
+                changeSeq: item.changeSeq!,
+            },
+        });
+    const refusal = {
+        code: 'stale',
+        status: 409,
+        message: 'Only a family manager can move this out. Copy it, then move the copy.',
+        data: { move: 'manager' },
+    };
+    await expect(move(guest, hers)).rejects.toMatchObject(refusal);
+    expect(store.dropped).toHaveLength(1);
+    await move(guest, his);
+
+    // A manager when it began, and no longer.
+    const { upload } = await move(owner, hers);
+    await setTestMember({ groupId, userId: owner.userId, state: 'active', roles: [] });
+    await setTestMember({ groupId, userId: guest.userId, state: 'active', roles: ['members'] });
+    const parts = [{ partNumber: 1, etag: 'e' }];
+    await expect(
+        server.completeUpload(owner.userId, owner.workspaceId, upload.id, parts),
+    ).rejects.toMatchObject(refusal);
+    expect(await storage()).toEqual(NOTHING);
+    const { children } = await server.listChildren(owner.userId, area, top.id);
+    expect(children.map(({ id }) => id).sort()).toEqual([...asked].sort());
 });
 
 /*

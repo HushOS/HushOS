@@ -26,9 +26,11 @@ import {
     type RecordForm,
     type SignedRecord,
 } from '../drive/signed-records';
+import { digest } from '../primitives/signatures';
 import { signBatch, type BatchProof } from '../primitives/signature-batch';
 import { servedKeyDigest } from '../trust/pins';
 import { judgeWith, recordVerdicts } from './group-verdicts';
+import { LATER_KIND } from '../protocol';
 import type { MemberLink } from '../account/identity-v3';
 import type { GroupWriter } from './session-groups';
 import { signIdentity } from '../primitives/identity-signatures';
@@ -149,6 +151,81 @@ describe('a list', () => {
         await expect(acceptRosters(inputOf(late, people))).rejects.toThrow(
             'not signed by the member it names',
         );
+    });
+
+    test('asks for an update when a kind of key signed it that came after this app', async () => {
+        const at = async () => inputOf(h, people);
+        /* A change of the family key with `bytes` at one place of its statement. */
+        const changeTo = (
+            input: Awaited<ReturnType<typeof at>>,
+            version: number,
+            place: number,
+            bytes: number,
+        ) => {
+            const parts: unknown[] = Array.from({ length: 14 }, () => 'AAAA');
+            parts.splice(0, 2, 'hushos/group/key-succession', version);
+            parts[place] = encode(new Uint8Array(bytes));
+            const statement = new TextEncoder().encode(JSON.stringify(parts));
+            input.successions = [{ ...input.rosters[0]!, statement }];
+        };
+        const later: Record<string, (input: Awaited<ReturnType<typeof at>>) => void> = {
+            'the member’s signature': ({ rosters }) => {
+                rosters[1] = { ...rosters[1]!, signerSignature: new Uint8Array(5000) };
+            },
+            'the family’s signature': ({ rosters }) => {
+                const { signature } = rosters[1]!;
+                rosters[1] = {
+                    ...rosters[1]!,
+                    signature: { ...signature, mlDsa: new Uint8Array(5000) },
+                };
+            },
+            'a member’s key': ({ mlDsaKeys }) => {
+                for (const digest of Object.keys(mlDsaKeys))
+                    mlDsaKeys[digest] = encode(new Uint8Array(3000));
+            },
+            'the family’s next key': (input) => changeTo(input, 2, 10, 3000),
+            'a statement of a version to come': (input) => changeTo(input, 3, 10, 1952),
+        };
+        for (const [what, change] of Object.entries(later)) {
+            const input = await at();
+            input.rosters = [...input.rosters];
+            input.mlDsaKeys = { ...input.mlDsaKeys };
+            change(input);
+            await expect(acceptRosters(input), what).rejects.toMatchObject({
+                message: LATER_KIND,
+                refusedChain: true,
+            });
+        }
+        // One nothing is checked by changes no other refusal.
+        const unused = await at();
+        unused.mlDsaKeys = { ...unused.mlDsaKeys, unused: encode(new Uint8Array(3000)) };
+        unused.rosters = unused.rosters.map((roster, index) =>
+            index === 1 ? { ...roster, signerSignature: new Uint8Array(10) } : roster,
+        );
+        await expect(acceptRosters(unused)).rejects.toThrow('not signed by the member it names');
+        // The family's first keys, of a later kind: the ones that were checked, or others.
+        const first = await at();
+        const key = new Uint8Array(3000);
+        const pin = await pinAfter([], await upTo(1), CHECKED);
+        first.firstKeys = { ...first.firstKeys, mlDsaPublicKey: encode(key) };
+        first.pins = [{ ...pin, firstMlDsaPublicKeyDigest: await digest(key) }];
+        await expect(acceptRosters(first)).rejects.toThrow(LATER_KIND);
+        first.pins = [pin];
+        await expect(acceptRosters(first)).rejects.toThrow(
+            'not the group keys this person checked',
+        );
+        // As long a value elsewhere in it is no key.
+        const input = await at();
+        changeTo(input, 2, 12, 3000);
+        await expect(acceptRosters(input)).rejects.not.toThrow(LATER_KIND);
+        // One of a length it knows that doesn't hold, or a shorter one, is a list it refuses: no update helps.
+        for (const length of [4691, 4690, 3373, 10]) {
+            const input = await at();
+            input.rosters = input.rosters.map((roster, index) =>
+                index === 1 ? { ...roster, signerSignature: new Uint8Array(length) } : roster,
+            );
+            await expect(acceptRosters(input)).rejects.toThrow('not signed by the member it names');
+        }
     });
 
     test('keeps the mark a device had, through the lists of an upgraded manager', async () => {
@@ -1934,6 +2011,65 @@ describe('an invitation', () => {
         // Signed by somebody else at the same version.
         const forged = { ...maya, signer: sam.signer } as Person;
         expect(await roles(2, forged, maya3, mayaLink)).toBeNull();
+    });
+
+    test('counts by the keys on either side of the upgrade, while the list names the ones before', async () => {
+        for (const by of [maya, maya3]) {
+            expect(await roles(1, by, maya3, mayaLink)).toEqual(['members']);
+            // Without a link, or by one that doesn't hold, only the key on the list counts.
+            expect(await roles(1, by, maya3, null)).toBeNull();
+            expect(await roles(1, by, maya3, samLink)).toBeNull();
+            for (const at of [0, 64, 64 + 3309]) {
+                const signature = decode(mayaLink.signature);
+                signature[at]! ^= 1;
+                const changed = { ...mayaLink, signature: encode(signature) };
+                expect(await roles(1, by, maya3, changed), `byte ${at}`).toBeNull();
+            }
+            const forged = { ...by, signer: sam.signer } as Person;
+            expect(await roles(1, forged, maya3, mayaLink)).toBeNull();
+        }
+        // The list's entry is whole: with one key of somebody else's it is not hers.
+        const roster = h.statements[0]!;
+        const other = sam.entry([]);
+        for (const name of [
+            'encryptionPublicKey',
+            'signingPublicKey',
+            'mlDsaPublicKeyDigest',
+        ] as const) {
+            const members = roster.members.map((entry) =>
+                entry.userId === maya.userId ? { ...entry, [name]: other[name] } : entry,
+            );
+            const link = mayaLink as Extract<MemberLink, { kind: 'upgrade' }>;
+            const key = maya3.mlDsaPublicKey;
+            expect(
+                await invitedRolesOn(
+                    { ...roster, members },
+                    await invited(maya),
+                    key,
+                    expected,
+                    link,
+                ),
+                name,
+            ).toBeNull();
+        }
+    });
+
+    test('gives nothing once the inviter replaced the keys of the upgrade, or stopped managing', async () => {
+        const { next } = await replaceKeys(maya3);
+        const link = mayaLink as Extract<MemberLink, { kind: 'upgrade' }>;
+        for (const roster of h.statements.slice(0, 2)) {
+            const members = roster.members.map((entry) =>
+                entry.userId === maya.userId ? { ...entry, roles: [] } : entry,
+            );
+            const key = maya3.mlDsaPublicKey;
+            for (const by of [maya, maya3]) {
+                const signed = await invited(by);
+                const now = next.mlDsaPublicKey;
+                expect(await invitedRolesOn(roster, signed, now, expected, link)).toBeNull();
+                const demoted = { ...roster, members };
+                expect(await invitedRolesOn(demoted, signed, key, expected, link)).toBeNull();
+            }
+        }
     });
 
     test('counts by a replaced key only if its link has every key and version of the entry', async () => {

@@ -138,6 +138,8 @@ export const OLDER_CHAIN =
  * chain as a mark reports it as a fork (the hard warning) before this.
  */
 export const SPLIT_CHAIN = 'This family’s member list was shown differently to this device.';
+/* What acceptance answers for a list signed by a kind of key that came after this app. */
+export const LATER_KIND = 'Update HushOS to open this family.';
 
 /*
  * An acceptance whose session was forgotten (a lock, a sign-out) or whose

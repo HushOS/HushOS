@@ -253,17 +253,18 @@ extension DraftStore {
      */
     @Test func aGenerationReadWhileAWipeWaitsNeverCountsEndsOfTheOneBefore() throws {
         for _ in 1...3 { #expect(store().removeWorkspace(place.workspaceId, userId: place.userId, files: { [] }, key: key)) }
-        let before = store().generation, wiped = DispatchSemaphore(value: 0)
+        let before = store().generation, named = DispatchSemaphore(value: 0), wiped = DispatchSemaphore(value: 0)
         var asked = before
         FileLock.withLock(folder.path + ".lock") {
-            DispatchQueue.global().async { [folder] in
-                DraftStore(folder: folder).wipe()
+            // A thread of its own: the shared ones may all be taken where many tests run.
+            Thread.detachNewThread { [folder] in
+                var wiping = DraftStore(folder: folder)
+                wiping.meanwhile = { named.signal() }
+                wiping.wipe()
                 wiped.signal()
             }
-            for _ in 0..<1000 where asked.wipe == before.wipe {
-                usleep(5000)
-                asked = store().generation
-            }
+            #expect(named.wait(timeout: .now() + 60) == .success)
+            asked = store().generation
         }
         wiped.wait()
         #expect(asked.wipe != before.wipe && store().write(draft("theirs"), at: elsewhere, key: key, asked: asked))

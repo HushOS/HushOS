@@ -205,6 +205,8 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit
             "words" -> land(Page.PHRASE)
             // A tapped security notice: who is signed in where.
             "devices" -> land(Page.DEVICES)
+            // A notice of photo backup.
+            "photo-backup" -> if (BackupPages.OPEN) land(Page.PHOTOS) else model.clearRequest()
         }
     }
     LaunchedEffect(Unit) { model.refreshStorage(); model.refreshAccount(); model.refreshUser(); model.refreshTwoStep() }

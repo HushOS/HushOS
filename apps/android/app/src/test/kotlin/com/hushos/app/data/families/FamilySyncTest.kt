@@ -279,9 +279,6 @@ class FamilySyncTest {
         "mine", null, null), kept, phone.vault.unlockAccount()))
     private fun held(phone: FamilyFixture.Phone) = DraftStore.of(phone.vault.context).holds(kept, phone.vault.unlockAccount())
 
-    /* HushOS starts again: what only the process held of an end that isn't finished is gone. */
-    private fun startAgain() = (FamilyRecords::class.java.getDeclaredField("LEFT").apply { isAccessible = true }.get(null) as MutableMap<*, *>).clear()
-
     /*
      * HushOS is stopped before one step of a family's end, and starts again over the same disk. Fails if the family's record goes before
      * what it names, so that nothing finds the rest any more: the next check has to finish the end.
@@ -302,7 +299,6 @@ class FamilySyncTest {
             assertNotNull(at, phone.records.read(family.member.id, family.groupId))
             assertEquals(at, at in listOf("end", "drafts", "fork"), held(phone))
             phone.vault.close()
-            startAgain()
             val next = family.phone(phone.folder)
             val state = next.sync.sync(family.summary)
             assertTrue("$at: $state", if (at == "fork") state is FamilyState.Fork else state == FamilyState.Wiped)
@@ -424,7 +420,6 @@ class FamilySyncTest {
             if (!stopped) assertTrue(phone.sync.sync(family.summary).let { it is FamilyState.Failed && it.removal })
             family.notMember = false
             phone.vault.close()
-            startAgain()
             val next = family.phone(phone.folder)
             assertTrue(next.sync.sync(family.summary) is FamilyState.Failed)
             assertTrue(held(next))
@@ -438,28 +433,99 @@ class FamilySyncTest {
         }
     }
 
-    /* Fails if a note of an unfinished end that can't be read just now counts as none: the family would open with what is unsaved still there. */
+    private fun note(phone: FamilyFixture.Phone) = phone.folder.listFiles()!!.single { it.extension == "end" }
+
+    /*
+     * This phone can't say whether the family ended before: the note of an end is there and isn't given, or nothing of its records can
+     * be reached. The server, asked, says they are in the family, and once more that they aren't. Fails if anything is deleted on no
+     * answer, if the family opens before there is one, or if the server's own word deletes nothing.
+     */
     @Test
-    fun anUnfinishedEndThatCantBeReadIsNoAnswer() {
+    fun whatThePhoneCantSayIsNoEnd() {
         family.storePin(family.pin(listOf(family.r1, family.r2)))
-        val phone = family.phone()
-        accepted(phone)
-        keep(phone)
-        family.notMember = true
-        phone.sync.step = { if (it == "drafts") throw Stopped() }
-        assertThrows(Stopped::class.java) { phone.sync.sync(family.summary) }
-        family.notMember = false
-        phone.vault.close()
-        startAgain()
-        val next = family.phone(phone.folder)
-        val note = phone.folder.walkTopDown().single { it.isFile && it.extension == "end" }
-        assertTrue(note.setReadable(false))
-        assertTrue(next.sync.sync(family.summary) is FamilyState.Failed)
-        assertTrue(held(next))
-        assertTrue(note.setReadable(true))
-        accepted(next)
-        assertFalse(held(next))
-        assertFalse(note.exists())
+        for (way in listOf("the note", "the records")) for (ended in listOf(false, true)) {
+            val case = "$way, $ended"
+            family.notMember = false
+            val phone = family.phone()
+            accepted(phone)
+            keep(phone)
+            if (way == "the note") phone.records.putEnd(family.member.id, family.groupId, listOf(family.workspaceId))
+            val shut = if (way == "the note") note(phone) else phone.folder
+            fun open(yes: Boolean) { shut.setReadable(yes); if (shut.isDirectory) shut.setExecutable(yes) }
+            val steps = mutableListOf<String>()
+            phone.sync.step = { steps.add(it) }
+            open(false)
+            family.notMember = ended
+            val state = phone.sync.sync(family.summary)
+            open(true)
+            assertEquals(case, !ended, held(phone))
+            assertTrue("$case: $state", state is FamilyState.Failed && state.removal == ended)
+            assertFalse(case, phone.sync.stands(family.groupId))
+            assertEquals("$case: $steps", ended, "end" in steps)
+            family.notMember = false
+            accepted(phone)
+            // The note reads now, and is an end; the records name none.
+            assertEquals(case, way == "the records" && !ended, held(phone))
+            assertTrue(DraftStore.deleteAll(phone.vault.context.noBackupFilesDir))
+        }
+    }
+
+    /*
+     * The note of an end can't be read, and the server's one answer, to whoever asks, is that they aren't in the family; then it is out
+     * of reach. Fails if a join or a list leaves what is unsaved in the family's folders for another answer.
+     */
+    @Test
+    fun theFirstNotMemberIsActedOnByWhoeverAsked() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        for (by in listOf("a join", "a list")) {
+            val phone = family.phone()
+            accepted(phone)
+            keep(phone)
+            phone.records.putEnd(family.member.id, family.groupId, listOf(family.workspaceId))
+            val note = note(phone)
+            assertTrue(note.setReadable(false))
+            var asked = 0
+            server.falseReply = { _, path ->
+                if (!path.endsWith("/rosters")) null
+                else org.json.JSONObject().put("code", "not-member").put("message", "Not now.").let { if (asked++ == 0) 404 to it else 503 to it }
+            }
+            family.listed = by == "a join"
+            if (by == "a join") assertTrue(runCatching { phone.sync.joinStatus(family.groupId) }.isFailure) else phone.sync.listReconciling()
+            assertFalse(by, held(phone))
+            assertFalse(by, phone.sync.stands(family.groupId))
+            server.falseReply = null
+            family.listed = true
+            assertTrue(note.setReadable(true))
+            accepted(phone)
+            phone.vault.close()
+        }
+    }
+
+    /*
+     * The member list names a folder that was never proven the family's: a share from somebody else, say, with somebody's work in it. An
+     * end was noted before and can't be read, says nothing, or knows no folder, and the server says they are in the family. Fails if the
+     * list's word deletes that work, or if a note that says nothing shuts the family for ever.
+     */
+    @Test
+    fun aFolderOnlyTheMemberListNamesIsNotTheFamilysToClear() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        family.areaListed = false
+        for (says in listOf("can't be read", "nothing", "no folder")) {
+            val phone = family.phone()
+            accepted(phone)
+            keep(phone)
+            phone.records.putEnd(family.member.id, family.groupId, emptyList())
+            val note = note(phone)
+            if (says == "nothing") note.writeText("{") else if (says == "can't be read") assertTrue(note.setReadable(false))
+            val state = phone.sync.sync(family.summary)
+            assertTrue(says, held(phone))
+            assertTrue("$says: $state", if (says == "can't be read") state is FamilyState.Failed && !state.removal else state is FamilyState.Accepted)
+            assertEquals(says, says == "can't be read", note.exists())
+            note.setReadable(true)
+            accepted(phone)
+            assertTrue(says, held(phone))
+            assertFalse(says, note.exists())
+        }
     }
 
     /*
@@ -533,41 +599,98 @@ class FamilySyncTest {
     }
 
     /*
-     * The phone deletes nothing of what is unsaved and won't write that it is still to go either, and by the next check they were let in
-     * again. Fails if the family opens over it while HushOS still runs, if it is never noted once the phone writes again, or if it is
-     * remembered into the next session, which would lose what is written there.
+     * The phone deletes nothing of what is unsaved and won't write that it is still to go either. Fails if the next check doesn't finish
+     * it while the server still says they aren't in the family, or if anything is deleted once it says they are: nothing here says more.
      */
     @Test
-    fun anEndThePhoneCantNoteIsRememberedWhileHushOSRuns() {
+    fun anEndThePhoneCantNoteGoesByTheServersNextWord() {
         family.storePin(family.pin(listOf(family.r1, family.r2)))
-        for (signedOut in listOf(false, true)) {
+        for (letIn in listOf(false, true)) {
+            family.notMember = false
             val phone = family.phone()
             accepted(phone)
             keep(phone)
             val folder = draftsFolder(phone)
-            fun noted() = phone.folder.walkTopDown().any { it.isFile && it.extension == "end" }
             family.notMember = true
             assertTrue(folder.setWritable(false) && phone.folder.setWritable(false))
             assertTrue(phone.sync.sync(family.summary).let { it is FamilyState.Failed && it.removal })
-            assertTrue(phone.folder.setWritable(true))
-            assertFalse(noted())
+            assertTrue(phone.folder.setWritable(true) && folder.setWritable(true))
+            assertTrue(phone.folder.walkTopDown().none { it.extension == "end" })
+            family.notMember = !letIn
+            if (letIn) accepted(phone) else assertEquals(FamilyState.Wiped, phone.sync.sync(family.summary))
+            assertEquals(letIn, held(phone))
+            assertTrue(DraftStore.deleteAll(phone.vault.context.noBackupFilesDir))
+        }
+    }
+
+    /*
+     * The family's record can't be opened and goes, HushOS starts again, and then the family ends. Fails unless the end finds what is
+     * unsaved in its folders, which knows only its folder.
+     */
+    @Test
+    fun whatIsUnsavedIsFoundThoughTheRecordWentFirst() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val phone = family.phone()
+        accepted(phone)
+        keep(phone)
+        phone.sync.dropRecord(family.groupId)
+        phone.vault.close()
+        family.listed = false
+        val next = family.phone(phone.folder)
+        assertEquals(emptyList<FamilySync.Revised>(), next.sync.listReconciling().second)
+        assertTrue(held(next))
+        family.notMember = true
+        assertEquals(listOf(FamilyState.Wiped), next.sync.listReconciling().second.map { it.state })
+        assertFalse(held(next))
+        assertEquals(emptyList<String>(), next.sync.unsettled(emptyList()))
+    }
+
+    /*
+     * The family ends while the note of its folders, the one thing that still names them, can't be read (or nothing can be written
+     * either). Then the server's list leaves the family out for good, or they are let in again, the note readable by then or not. Fails
+     * if the end counts as finished, if it isn't asked about again, if the family opens while an end is noted and not finished, or if
+     * anything is deleted for an end nothing says any more.
+     */
+    @Test
+    fun anEndThatCantReadEverythingIsFinishedLater() {
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        for (then in listOf("left out", "let in", "let in, still unreadable", "let in, was never written")) {
             family.notMember = false
+            family.listed = true
+            val phone = family.phone()
+            accepted(phone)
+            keep(phone)
+            phone.sync.dropRecord(family.groupId)
             phone.vault.close()
-            if (signedOut) {
-                // The records' folder as every sign-out leaves it, another than this phone's: only what the process held is asked for.
-                FamilyRecords.deleteAll(java.io.File(phone.folder, "none"))
-                assertTrue(folder.setWritable(true))
-            }
             val next = family.phone(phone.folder)
-            if (!signedOut) {
-                assertTrue(next.sync.sync(family.summary) is FamilyState.Failed)
-                assertTrue(held(next) && noted())
-                assertTrue(folder.setWritable(true))
+            fun notes() = phone.folder.listFiles()!!.filter { it.extension == "end" || it.extension == "areas" }
+            val areas = notes().single()
+            assertTrue(areas.setReadable(false))
+            if (then.endsWith("written")) assertTrue(phone.folder.setWritable(false))
+            family.listed = false
+            family.notMember = true
+            assertTrue(then, next.sync.listReconciling().second.single().state.let { it is FamilyState.Failed && it.removal })
+            assertTrue(then, held(next))
+            assertTrue(phone.folder.setWritable(true))
+            assertEquals(then, !then.endsWith("written"), notes().any { it.extension == "end" })
+            if (!then.endsWith("unreadable")) assertTrue(areas.setReadable(true))
+            if (then == "left out") {
+                assertEquals(listOf(FamilyState.Wiped), next.sync.listReconciling().second.map { it.state })
+            } else {
+                family.notMember = false
+                family.listed = true
+                if (then.endsWith("unreadable")) {
+                    assertTrue(then, next.sync.sync(family.summary) is FamilyState.Failed && held(next))
+                    assertTrue(areas.setReadable(true))
+                }
+                accepted(next)
             }
-            accepted(next)
-            assertEquals(signedOut, held(next))
-            assertFalse(noted())
+            val unsaid = then.endsWith("written")
+            assertEquals(then, unsaid, held(next))
+            assertEquals(then, if (unsaid) listOf("areas") else emptyList(), notes().map { it.extension })
+            assertEquals(then, emptyList<String>(), if (then == "left out") next.sync.unsettled(emptyList()) else emptyList())
             assertTrue(DraftStore.deleteAll(next.vault.context.noBackupFilesDir))
+            next.vault.close()
         }
     }
 
@@ -611,7 +734,6 @@ class FamilySyncTest {
             keep(phone)
             phone.records.putEnd(family.member.id, family.groupId, listOf(family.workspaceId))
             phone.vault.close()
-            startAgain()
             val next = family.phone(phone.folder)
             val since = FamilyEnds.count.value
             server.extraRoutes = { method, segments, query, body ->

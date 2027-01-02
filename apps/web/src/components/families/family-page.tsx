@@ -16,6 +16,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { useDrive } from '@/components/drive/drive-shell';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import {
+    CheckAgain,
     CheckingLine,
     ForkAlert,
     NotInFamily,
@@ -26,6 +27,7 @@ import { FamilyVersions } from '@/components/account/remove-versions';
 import { VersionTimeSetting } from '@/components/drive/version-time';
 import { FamilyPlan, FamilyStorage, useFamilyPlanGate } from '@/components/families/family-billing';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
+import { FamilyLinkLines } from '@/components/families/family-links';
 import { CarriedShares, FamilySharing } from '@/components/families/family-sharing';
 import { KEY_CHANGE_POLL_MS } from '@/components/families/family-space';
 import { InviteDialog } from '@/components/families/invite-dialog';
@@ -369,9 +371,7 @@ export function FamilyPage({
                             <AlertTitle>Couldn’t check {family}</AlertTitle>
                             <AlertDescription>{errorCopy(sync.error, { family })}</AlertDescription>
                             <AlertAction>
-                                <Button variant="outline" onClick={() => void sync.refetch()}>
-                                    Try again
-                                </Button>
+                                <CheckAgain error={sync.error} again={sync.refetch} />
                             </AlertAction>
                         </Alert>
                     )}
@@ -435,6 +435,12 @@ export function FamilyPage({
                             const waiting = pending.data?.find((at) => at.userId === id);
                             return waiting ? firstName(waiting.name) : names[id];
                         }}
+                    />
+                    <FamilyLinkLines
+                        userId={userId}
+                        groupId={groupId}
+                        manager={manager}
+                        names={names}
                     />
                 </div>
                 {/* The sidebar's count, said as it changes: a status, so it never cuts into what is being read. */}

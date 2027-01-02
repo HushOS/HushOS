@@ -170,6 +170,8 @@ public struct TrustedSigners: Sendable, Equatable {
         var retired: [Data]
         /* A first-seen pin's: its records read `seen`, never verified. */
         var seen = false
+        /* Those of them that never signed in version 1. */
+        var onlyVersion2: [Data] = []
     }
 
     /* Account id (lowercase) to its current signing key and the ones it replaced. */
@@ -190,7 +192,8 @@ public struct TrustedSigners: Sendable, Equatable {
             // Verified pins verify; first-seen ones read `seen` (no mark, "Not verified" in Info); anything else vouches for nobody.
             let trust = pin.trust
             guard trust == .verified || trust == .seen else { continue }
-            try self.trust(pin.userId, current: pin.signingPublicKey, retired: pin.previousSigningKeys ?? [], as: .contact(shownName(name: pin.name) ?? shownAddress(address: pin.email) ?? "Someone"), seen: trust == .seen)
+            try self.trust(pin.userId, current: pin.signingPublicKey, retired: pin.previousSigningKeys ?? [], as: .contact(shownName(name: pin.name) ?? shownAddress(address: pin.email) ?? "Someone"), seen: trust == .seen,
+                           onlyVersion2: pin.onlyVersion2 ?? [])
         }
         if let current = identities.first {
             try trust(userId, current: current.signingPublicKey, retired: identities.dropFirst().map(\.signingPublicKey), as: .you)
@@ -198,7 +201,7 @@ public struct TrustedSigners: Sendable, Equatable {
     }
 
     /* Trusts `current` (base64url, 32 bytes) for `userId`, and `retired` as keys it replaced. */
-    public mutating func trust(_ userId: String, current: String, retired: [String] = [], as writer: Writer, seen: Bool = false) throws {
+    public mutating func trust(_ userId: String, current: String, retired: [String] = [], as writer: Writer, seen: Bool = false, onlyVersion2: [String] = []) throws {
         func key(_ value: String) throws -> Data {
             guard let bytes = try? base64urlDecode(value: value), bytes.count == 32 else { throw SignersError.unreadableKey }
             return bytes
@@ -210,13 +213,13 @@ public struct TrustedSigners: Sendable, Equatable {
             if bytes != now && !earlier.contains(bytes) { earlier.append(bytes) }
         }
         let id = userId.lowercased()
-        keys[id] = Keys(current: now, retired: earlier, seen: seen)
+        keys[id] = Keys(current: now, retired: earlier, seen: seen, onlyVersion2: onlyVersion2Noted(lists: [onlyVersion2]))
         writers[id] = writer
     }
 
     func trusted(_ signer: Signer?) -> TrustedKeys? {
         guard let signer, let keys = keys[signer.id.lowercased()] else { return nil }
-        return TrustedKeys(current: keys.current, retired: keys.retired, seen: keys.seen)
+        return TrustedKeys(current: keys.current, retired: keys.retired, seen: keys.seen, onlyVersion2: keys.onlyVersion2)
     }
 
     /* How a verdict names the account the server says signed: only from this person's own pins. */

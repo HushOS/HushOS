@@ -104,10 +104,9 @@ public final class FamilyWorkHook: Sendable {
 }
 
 extension FamilySync {
-    /* Families this device holds a record of, or something kept from, that route 2 doesn't list: their removal isn't settled until a not-member wipes them. */
-    func unsettled(_ listed: [GroupSummary]) -> [String] {
-        let shown = Set(listed.map { $0.id.lowercased() })
-        return Set(records.groups(userId: userId)).union(Offline.keptFamilies()).filter { !shown.contains($0.lowercased()) }.sorted()
+    /* Families this device may still hold something of (`StillHere`) that route 2 doesn't list: their removal isn't settled until a not-member wipes them. */
+    func unsettled(_ listed: [GroupSummary]) async -> [String] {
+        await stillHere().subtracting(listed.map { $0.id.lowercased() }).sorted()
     }
 
     /*
@@ -124,7 +123,7 @@ extension FamilySync {
         do {
             let (listed, _, failed) = try await listReconciling()
             guard current() else { return .signedOut }
-            var again = !unsettled(listed).isEmpty || !failed.isEmpty
+            var again = await !unsettled(listed).isEmpty || !failed.isEmpty
             for summary in listed where summary.state == "active" {
                 try checkStop()
                 guard current() else { return .signedOut }
@@ -170,7 +169,7 @@ extension FamilySync {
             }
             // Ended after the last step: nothing of it is rescheduled or let go of for the next session.
             guard current() else { return .signedOut }
-            if listed.isEmpty, unsettled(listed).isEmpty, !again { wantWork(false) }
+            if listed.isEmpty, await unsettled(listed).isEmpty, !again { wantWork(false) }
             return again ? .retry : .done
         } catch is SessionEndedMidPass {
             return .signedOut
@@ -178,14 +177,15 @@ extension FamilySync {
             return .stopped
         } catch let error as DriveAPIError {
             if case .notAuthenticated = error { return .signedOut }
-            return listFailed(error)
+            return await listFailed(error)
         } catch {
-            return listFailed(error)
+            return await listFailed(error)
         }
     }
 
     /* A list that failed. Refused, it says nothing of the families this phone holds: they wait, as for one whose own check is refused. */
-    private func listFailed(_ error: Error) -> FamilyWalkPass {
-        Self.transient(error) || !unsettled([]).isEmpty ? .retry : .done
+    private func listFailed(_ error: Error) async -> FamilyWalkPass {
+        if Self.transient(error) { return .retry }
+        return await unsettled([]).isEmpty ? .done : .retry
     }
 }

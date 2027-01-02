@@ -117,6 +117,9 @@ export const BATCH_PART_URLS = 4;
  */
 export const MAX_COPIES_CHECK = 200;
 export const COPIES_CHECKS_PER_MINUTE = 120;
+/* The same of move-out/check. */
+export const MAX_MOVE_OUT_CHECK = 200;
+export const MOVE_OUT_CHECKS_PER_MINUTE = 120;
 /* The most lattice halves one signature-halves request asks for. */
 export const MAX_HALVES_ASKED = 64;
 /* The most records one writers or former-writers request asks about, and how many of each an account makes a minute. */
@@ -297,6 +300,7 @@ export type DriveErrorCode =
      * link for adding files can't be kept, since its files would open for nobody.
      */
     | 'choice-owed'
+    | 'link-changed'
     /*
      * More files wait in what was to be deleted for good than its person was told of (409, WaitingNow), from every
      * route that deletes such a folder, a family or an account. Nothing was deleted: they are asked again.

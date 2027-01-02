@@ -96,6 +96,10 @@ export type AddLinkSeal = {
     passHash: string;
     hasPassword: boolean;
 };
+/* The same of a link that isn't this account's own: its maker's record is theirs alone to seal. */
+export type AddLinkSealBy = Omit<AddLinkSeal, 'makerRecord'> & { makerRecord?: string };
+/* A link of a family's folder as the server says it is: what opens it is the folder's list. */
+type ListedLink = { linkId: string; nodeId: string; generation: number; salt: string };
 /* A file that waits, as the server lists it (WaitingFileView). */
 export type SentFile = {
     linkId: string;
@@ -150,6 +154,26 @@ export type AddLinkRequests = {
         over: string[];
         own?: { userId: string; links: MakersLink[] };
     };
+    /*
+     * The folders' lists of links that opened since the unlock, each at its highest version: one that a key
+     * change opened too, though nothing came of that. What the app keeps of them it gives back as `seen`.
+     */
+    driveAddLinksSeen: object;
+    /* The titles of links in it that have no password, whoever made them: nothing here knows another's. */
+    driveAddLinkTitlesByList: AddLinksAt & { links: (ListedLink & { title: string })[] };
+    /*
+     * As driveAddLinkChange, for a link that only the list opens: somebody else's, or one's own that a
+     * manager gave another password since, whose record is then made anew (`userId`, its maker here). Of a
+     * link with a password neither that nor its title is known: the title alone is sealed only for one
+     * without, and a new password goes with the title it is to have.
+     */
+    driveAddLinkChangeByList: AddLinksAt &
+        ListedLink & {
+            userId?: string;
+            password?: string | null;
+            title?: string;
+            sealedTitle: string;
+        };
     /* The address of any link in it, for whoever may give it out. */
     driveAddLinkAddress: AddLinksAt & { linkId: string; nodeId: string };
     /*
@@ -213,6 +237,10 @@ export type AddLinkResults = {
     };
     /* Null where nothing changes. */
     driveAddLinksWrite: { write: AddLinksWrite | null };
+    /* '' for none; null for a link that has a password, or isn't in the list. */
+    driveAddLinkTitlesByList: { titles: (string | null)[] };
+    driveAddLinksSeen: { lists: { workspaceId: string; version: number }[] };
+    driveAddLinkChangeByList: { seal: AddLinkSealBy } | { title: string };
     driveAddLinkAddress: { token: string; secret: string };
     driveAddPageOpen: { title: string; pass: string };
     driveSentPrepare: {
@@ -252,6 +280,7 @@ export type HeldFile = {
 const NOT_OPEN = 'Open the link again.';
 const OLDER_LINKS = 'The server answered with an older list of links. Try again.';
 const NOT_IN_LIST = 'This link’s keys aren’t in the family’s folder.';
+const NEEDS_PASSWORD = 'Type a password too.';
 
 export function createAddLinksSession(session: {
     /* The settings key of the account unlocked here; throws where it isn't open for `userId`. */
@@ -377,17 +406,115 @@ export function createAddLinksSession(session: {
         });
         return { write };
     }
+    /* A link by its entry in the list: what its maker's record would say of it, and its address. */
+    async function withListed<T>(
+        links: AddLinks,
+        workspaceId: string,
+        { linkId, nodeId }: Pick<ListedLink, 'linkId' | 'nodeId'>,
+        work: (
+            own: Omit<MakerRecord, 'fromPassword'>,
+            secret: Uint8Array,
+            publicKeys: Uint8Array,
+        ) => Promise<T>,
+    ) {
+        const { seed, blind, token, pin } = entryAt(links, linkId, nodeId);
+        const own = {
+            seed: decode(seed),
+            blind: decode(blind),
+            token: decode(token),
+            pin: decode(pin),
+        };
+        let secret: Uint8Array | undefined;
+        try {
+            // From before there were pins: its address is of a form that no page opens any more.
+            if (own.pin.every((byte) => byte === 0)) throw new CryptoError(NOT_IN_LIST);
+            const { publicKeys, ...keys } = await addFilesKeys(own.seed, linkId);
+            wipeAll(keys);
+            secret = await addFilesSecret(own, publicKeys, { workspaceId, linkId });
+            return await work(own, secret, publicKeys);
+        } finally {
+            wipeAll(own);
+            secret?.fill(0);
+        }
+    }
     async function addressOf({ linkId, nodeId, ...at }: AddLinkRequests['driveAddLinkAddress']) {
         const { links } = await readLinks(at);
-        const { seed, blind, token, pin } = entryAt(links, linkId, nodeId);
-        const parts = { blind: decode(blind), pin: decode(pin) };
-        // From before there were pins: its address is of a form that no page opens any more.
-        if (parts.pin.every((byte) => byte === 0)) throw new CryptoError(NOT_IN_LIST);
-        const own = decode(seed);
-        const { publicKeys, ...keys } = await addFilesKeys(own, linkId);
-        wipeAll({ own, ...keys });
-        const secret = await addFilesSecret(parts, publicKeys, { ...at, linkId });
-        return { token, secret: encode(secret) };
+        return withListed(links, at.workspaceId, { linkId, nodeId }, async ({ token }, secret) => ({
+            token: encode(token),
+            secret: encode(secret),
+        }));
+    }
+    /* The key a link's title is under while it has no password. */
+    async function openKey(secret: Uint8Array, salt: string) {
+        const fromPassword = await passwordKey(null, decode(salt));
+        try {
+            return await linkKeyFrom(secret, fromPassword);
+        } finally {
+            fromPassword.fill(0);
+        }
+    }
+    async function listedTitles({
+        links: theirs,
+        ...at
+    }: AddLinkRequests['driveAddLinkTitlesByList']) {
+        const asked = theirs.map((link) => ({ ...link }));
+        const { links } = await readLinks(at);
+        const titles: (string | null)[] = [];
+        for (const { title, ...link } of asked)
+            try {
+                titles.push(
+                    await withListed(links, at.workspaceId, link, async (_, secret) => {
+                        const linkKey = await openKey(secret, link.salt);
+                        try {
+                            return await openLinkTitle(decode(title), linkKey, { ...at, ...link });
+                        } finally {
+                            linkKey.fill(0);
+                        }
+                    }),
+                );
+            } catch (error) {
+                if (!(error instanceof CryptoError)) throw error;
+                titles.push(null);
+            }
+        return { titles };
+    }
+    async function changeListed(input: AddLinkRequests['driveAddLinkChangeByList']) {
+        const { userId, password, title, sealedTitle, linkId, nodeId, generation, salt, ...at } =
+            input;
+        // Refused before anything is opened.
+        if (userId) session.settingsKey(userId);
+        if (password === undefined && title === undefined)
+            throw new CryptoError('Nothing was changed.');
+        const link = { workspaceId: at.workspaceId, linkId, nodeId, generation };
+        const { links } = await readLinks(at);
+        return withListed(links, at.workspaceId, link, async (own, secret, publicKeys) => {
+            const linkKey = await openKey(secret, salt);
+            try {
+                // Opened by no password: it has none, whatever the server says of it.
+                const now =
+                    password !== undefined && title !== undefined
+                        ? title
+                        : await openLinkTitle(decode(sealedTitle), linkKey, link).catch(
+                              (error: unknown) => {
+                                  if (error instanceof UnopenedError)
+                                      throw new CryptoError(NEEDS_PASSWORD);
+                                  throw error;
+                              },
+                          );
+                if (password === undefined)
+                    return { title: encode(await sealLinkTitle(title!, linkKey, link)) };
+                const { seal } = await sealAll(
+                    own,
+                    publicKeys,
+                    { ...link, userId, generation: generation + 1 },
+                    password,
+                    title ?? now,
+                );
+                return { seal };
+            } finally {
+                linkKey.fill(0);
+            }
+        });
     }
 
     /* ------------------------------------------------------------------------- */
@@ -430,11 +557,24 @@ export function createAddLinksSession(session: {
         }
     }
 
-    /* Seals a link's box, title and record under a password, for `generation`. */
-    async function sealAll(
+    /*
+     * Seals a link's box and title under a password, for `generation`, and its maker's record where they
+     * are here (`userId`): nobody else can make one.
+     */
+    type SealedAt = Omit<MakersLink, 'record'>;
+    type Sealing<U, S> = (
         own: Omit<MakerRecord, 'fromPassword'>,
         publicKeys: Uint8Array,
-        at: { userId: string; generation: number } & Omit<MakersLink, 'record' | 'generation'>,
+        at: SealedAt & { userId: U },
+        password: string | null,
+        title: string,
+    ) => Promise<{ secret: Uint8Array<ArrayBuffer>; seal: S }>;
+    const sealAll = sealFor as Sealing<string, AddLinkSeal> &
+        Sealing<string | undefined, AddLinkSealBy>;
+    async function sealFor(
+        own: Omit<MakerRecord, 'fromPassword'>,
+        publicKeys: Uint8Array,
+        { userId, ...at }: SealedAt & { userId?: string },
         password: string | null,
         title: string,
     ) {
@@ -445,17 +585,21 @@ export function createAddLinksSession(session: {
         const linkKey = await linkKeyFrom(secret, fromPassword);
         const pass = await addFilesPass(linkKey, at.linkId);
         try {
-            const seal: AddLinkSeal = {
+            const seal: AddLinkSealBy = {
                 salt: encode(salt),
                 box: encode(await sealAddFilesBox(own, publicKeys, linkKey, at)),
                 title: encode(await sealLinkTitle(title, linkKey, at)),
-                makerRecord: encode(
-                    await sealMakerRecord(
-                        { ...own, fromPassword },
-                        session.settingsKey(at.userId),
-                        at,
-                    ),
-                ),
+                ...(userId === undefined
+                    ? {}
+                    : {
+                          makerRecord: encode(
+                              await sealMakerRecord(
+                                  { ...own, fromPassword },
+                                  session.settingsKey(userId),
+                                  { ...at, userId },
+                              ),
+                          ),
+                      }),
                 passHash: encode(new Uint8Array(await crypto.subtle.digest('SHA-256', pass))),
                 hasPassword: password !== null,
             };
@@ -776,12 +920,17 @@ export function createAddLinksSession(session: {
         listLinks,
         changeLinks,
         addressOf,
+        listedTitles,
+        changeListed,
         openPage,
         pageOf,
         sealSent,
         report,
         openSent,
         linksSeen,
+        listsSeen: () => ({
+            lists: [...seenHere].map(([workspaceId, version]) => ({ workspaceId, version })),
+        }),
         heldFile,
         sentRecord,
         proved,

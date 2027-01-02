@@ -2,6 +2,9 @@ import CryptoKit
 import Foundation
 import HushOSCore
 
+/* The end of a whole look, thrown by whoever is asked whether a photo may be read: it says nothing of that photo. */
+protocol EndsPhotoLook: Error {}
+
 /* What is to be done about one photo now. */
 public enum PhotoFound: Sendable, Equatable {
     /* Backed up, or deleted in HushOS by the person. */
@@ -639,7 +642,7 @@ public actor PhotoFinder {
 
     /*
      * The file, if its bytes are the photo's: read from HushOS once, and what they are is kept. One in the Trash too, or a photo
-     * she threw away would come back. NoAnswer where that can't be told now.
+     * they threw away would come back. NoAnswer where that can't be told now.
      */
     private func sameBytes(_ file: Opened, _ reading: Reading, _ reads: inout Reads) async throws -> PhotoCopy? {
         guard let copy = file.photoCopy else { return nil }
@@ -835,7 +838,7 @@ extension Vault {
     /* The session is over, or the server asks for a newer app: no look gets further, and the person has to hear of it. */
     static func endsPhotoLook(_ error: any Error) -> Bool {
         switch error {
-        case DriveAPIError.notAuthenticated, DriveAPIError.server(426, _), is SessionOver: true
+        case DriveAPIError.notAuthenticated, DriveAPIError.server(426, _), is SessionOver, is EndsPhotoLook: true
         default: false
         }
     }

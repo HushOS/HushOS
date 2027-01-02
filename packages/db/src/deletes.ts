@@ -28,13 +28,15 @@ async function theirsAlone(
     userId: string,
     nodeIds: string[],
     most: number,
+    /* Which of a file's versions count: all that are there, or not those still on their way. */
+    counted = sql`v.status <> 'purged'`,
 ) {
     const alone = new Set(nodeIds);
     // The asked items each folder of this level is in: one asked for may be inside another.
     let level = new Map<string, string[]>();
     let looked = 0;
     const theirs = sql`(n.created_by is not distinct from ${userId}::uuid and not exists (
-        select 1 from file_versions v where v.node_id = n.id and v.status <> 'purged'
+        select 1 from file_versions v where v.node_id = n.id and ${counted}
           and v.written_by is distinct from ${userId}::uuid
     )) as theirs`;
     while (alone.size) {
@@ -98,4 +100,15 @@ export async function mayDelete(
 ) {
     if (!nodeIds.length || (await isHolder(tx, workspaceId, userId))) return new Set(nodeIds);
     return theirsAlone(tx, workspaceId, userId, nodeIds, most);
+}
+
+/*
+ * Which of these files this person may move out of the drive, which deletes each of them here for good: those they may
+ * delete. A version still on its way doesn't count: a move never ends while there is one, and goes through if it is
+ * given up; if it lands, the file changed and the move is over.
+ */
+export async function mayMoveOut(tx: Tx, workspaceId: string, userId: string, nodeIds: string[]) {
+    if (!nodeIds.length || (await isHolder(tx, workspaceId, userId))) return new Set(nodeIds);
+    const finished = sql`v.status = 'ready'`;
+    return theirsAlone(tx, workspaceId, userId, nodeIds, MAX_LOOKED_THROUGH, finished);
 }

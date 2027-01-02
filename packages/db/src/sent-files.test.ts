@@ -122,7 +122,7 @@ const retired = async () =>
     (await db.select().from(driveObjectDeletions)).map(({ objectId }) => objectId).sort();
 const taken = (input: sent.BeginSentFile) =>
     db.transaction((tx) => dropSentFiles(tx, eq(driveSentFiles.id, input.id)));
-const stop = (on: Link) => links.stopAddLink(owner.workspaceId, on.id, owner.userId);
+const stop = (on: Link) => links.stopAddLink(owner.workspaceId, on.id, owner.userId, null);
 const own = () => ({ workspaceId: owner.workspaceId, nodeId: inbox.id });
 
 describe('a file sent', () => {

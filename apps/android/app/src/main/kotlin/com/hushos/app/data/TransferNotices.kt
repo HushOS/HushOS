@@ -15,6 +15,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.hushos.app.data.transfers.FailedTransfer
 import com.hushos.app.data.transfers.FailedTransfers
+import com.hushos.app.data.transfers.Reservations
 import java.io.File
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -220,10 +221,11 @@ object TransferNotices {
 
     /*
      * Not for a file that's gone, an account out of room, or a session that ended: Retry can't fix those. Nor one without a folder:
-     * the app knows yours; nor one for somebody else's, which the app sends itself.
+     * the app knows yours; nor one for somebody else's, which the app sends itself; nor one that may have uploaded already, which its
+     * row says and this notification doesn't.
      */
     fun canRetry(failed: FailedTransfer): Boolean =
-        !failed.intoShare && !failed.sourceGone() && !failed.cancelled && !TransferQueue.savesInFiles(failed.reason) && !TransferQueue.isNoRoom(failed.reason) && !failed.reason.contains("Sign in", ignoreCase = true)
+        !failed.intoShare && !failed.sourceGone() && !failed.cancelled && !TransferQueue.savesInFiles(failed.reason) && !TransferQueue.isNoRoom(failed.reason) && Reservations.UNSURE !in failed.reason && !failed.reason.contains("Sign in", ignoreCase = true)
 
     /* Sign-out and account wipe: the gathered names, and any summary still showing them. */
     fun clear(context: Context) {

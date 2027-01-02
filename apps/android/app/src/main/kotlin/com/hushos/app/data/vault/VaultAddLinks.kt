@@ -6,6 +6,7 @@ import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.IdField
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotFound
+import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.drive.addLinks
 import com.hushos.app.data.drive.addLinksOn
 import com.hushos.app.data.drive.createAddLink
@@ -64,7 +65,30 @@ fun Vault.addLinks(folder: Opened): FolderAddLinks = api.addLinks(folder.id, fol
 
 fun Vault.myAddLinks(): List<MyAddLinkEntry> {
     val rows = api.myAddLinks()
-    return rows.zip(titled(rows.map { (link, node) -> link to node.workspaceId })) { (_, node), titled -> MyAddLinkEntry(titled, node, item(node.workspaceId, node.id)) }
+    openInPlace(rows.map { it.second })
+    return rows.zip(titled(rows.map { (link, node) -> link to node.workspaceId })) { (_, node), titled ->
+        MyAddLinkEntry(titled, node, item(node.workspaceId, node.id))
+    }
+}
+
+/* Rows not opened yet since the app started: in their drive, under the folders above them, which are asked for only where they aren't open either. */
+private fun Vault.openInPlace(rows: List<NodeView>) {
+    // Once the server doesn't answer, nothing more is asked for the other rows: the list waits once.
+    var asks = true
+    for (node in rows) {
+        if (item(node.workspaceId, node.id) != null || runCatching { open(node) }.isSuccess || !asks) continue
+        try {
+            // This account's own drive, which its top folder opens under.
+            asks = false
+            loadWorkspace()
+            asks = true
+            node.parentId?.let { openChain(it, node.workspaceId) }
+            open(node)
+        } catch (error: Exception) {
+            error.rethrowIfCancelled()
+            if (error is Unreachable) asks = false
+        }
+    }
 }
 
 /* Titles that can't be opened leave the links all the same: they are there. */

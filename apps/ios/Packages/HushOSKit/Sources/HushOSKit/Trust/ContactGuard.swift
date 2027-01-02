@@ -67,6 +67,10 @@ struct PendingAct: Codable, Equatable, Sendable {
     var revision: UInt64
     var at: String
     var base: UInt64?
+    /* Whether what was shared with them is sealed again once it is done; nil on one from before this was kept, which does as the pin says. */
+    var reseals: Bool? = nil
+    /* What the act notes of their keys (a pin's `onlyVersion2`): the settings may have had no room for it. */
+    var onlyVersion2: [String]? = nil
 }
 
 /* A guard entry as stored: the core's `GuardEntry`, which isn't Codable. */
@@ -79,6 +83,8 @@ struct StoredGuardEntry: Codable, Equatable {
     let kemPublicKeyHash: String
     let previousSigningKeys: [String]
     let verified: Bool
+    /* As a pin's. An app from before it drops it from every entry it writes; the settings' come back to it (`guardedView`). */
+    let onlyVersion2: [String]?
 
     init(_ entry: GuardEntry) {
         revision = entry.revision
@@ -89,6 +95,7 @@ struct StoredGuardEntry: Codable, Equatable {
         kemPublicKeyHash = entry.kemPublicKeyHash
         previousSigningKeys = entry.previousSigningKeys
         verified = entry.verified
+        onlyVersion2 = entry.onlyVersion2.isEmpty ? nil : entry.onlyVersion2
     }
 
     /* The entry, or nil when it is not one the guard could have written: read as unreadable. */
@@ -97,7 +104,7 @@ struct StoredGuardEntry: Codable, Equatable {
               !kemPublicKeyHash.isEmpty, !previousSigningKeys.contains(where: \.isEmpty) else { return nil }
         let entry = GuardEntry(revision: revision, keyVersion: keyVersion, encryptionPublicKey: encryptionPublicKey, signingPublicKey: signingPublicKey,
                                mlDsaPublicKeyHash: mlDsaPublicKeyHash, kemPublicKeyHash: kemPublicKeyHash, previousSigningKeys: previousSigningKeys,
-                               verified: verified)
+                               verified: verified, onlyVersion2: onlyVersion2With(held: onlyVersion2 ?? [], more: []))
         // Keys that make no commitment would match nothing: a damaged entry, never one to judge by.
         return keyCommitment(pin: entry.keys) == nil ? nil : entry
     }
@@ -107,7 +114,7 @@ extension GuardEntry {
     /* The entry's keys as a pin's: what its key commitment is worked out over. */
     var keys: PinKeys {
         PinKeys(keyVersion: keyVersion, encryptionPublicKey: encryptionPublicKey, signingPublicKey: signingPublicKey,
-                mlDsaPublicKeyHash: mlDsaPublicKeyHash, kemPublicKeyHash: kemPublicKeyHash, fingerprint: "")
+                mlDsaPublicKeyHash: mlDsaPublicKeyHash, kemPublicKeyHash: kemPublicKeyHash, fingerprint: "", onlyVersion2: onlyVersion2)
     }
 }
 

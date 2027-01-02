@@ -112,7 +112,7 @@ private fun readWhole(plain: Plain, name: String, mime: String?, unread: PhotoDe
         is Plain.OnDisk -> FileLocalSource(plain.file)
         is Plain.InMemory -> HeldBytes(plain.bytes)
         is Plain.Streamed -> return unread
-        is Plain.Elsewhere -> ReadBytes(plain)
+        is Plain.Elsewhere, is Plain.Nameless -> ReadBytes(plain)
     }
     val hash = known ?: try {
         HashingReader(plain.open()).use { it.readThrough(plain.size); it.fingerprint() }
@@ -134,6 +134,9 @@ private fun readWhole(plain: Plain, name: String, mime: String?, unread: PhotoDe
  */
 internal fun Vault.photoValue(details: PhotoDetails, contentKey: ByteArray, workspaceId: String, objectId: String): String =
     photoSeal(details, contentKey, PhotoContext(workspaceId, objectId), photoOwner())
+
+/* The same under the key of `upload`'s file, which stays in the core. */
+internal fun Vault.photoValue(details: PhotoDetails, upload: com.hushos.core.UploadSealer): String = upload.photoValue(details, photoOwner())
 
 /* What the record of a photo on its way says of it, of this account's own (`waitingPhotoOpen`). */
 internal fun Vault.saidOf(photo: WaitingPhoto): PhotoDetails? = photo.metadata.attributes[PHOTO]?.let { value ->

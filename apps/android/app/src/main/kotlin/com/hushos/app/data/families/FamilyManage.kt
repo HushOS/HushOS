@@ -1615,7 +1615,7 @@ private const val RESEND_DELAY_MS = 500L
  * A manager's read or call outside the outbox whose not-member answer is let go of as every removal is (removedNow: the
  * family's keys, copies and outbox wiped, published to the screens), then thrown as it came, so the screen says it.
  */
-private fun <T> FamilySync.notMemberWipes(groupId: String, body: () -> T): T = try {
+internal fun <T> FamilySync.notMemberWipes(groupId: String, body: () -> T): T = try {
     body()
 } catch (error: GroupsApiError) {
     if (error.isNotMember) removedNow(groupId)

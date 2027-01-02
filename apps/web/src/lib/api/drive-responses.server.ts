@@ -513,6 +513,9 @@ export const lookResponse = t.Object({
     left: t.Array(t.String()),
 });
 
+/* POST /drive/workspaces/:id/move-out/check: those that may not go. */
+export const moveOutCheckedResponse = t.Object({ stays: t.Array(t.String()) });
+
 /* POST /drive/workspaces/:id/copies/check: each file's answer, in order. */
 export const copiesCheckedResponse = t.Object({
     results: t.Array(
@@ -1071,6 +1074,7 @@ const uploadRefused = t.Object({
             keptUntil: t.Optional(t.String()),
             conflicted: t.Optional(t.Boolean()),
             currentVersionId: t.Optional(t.Nullable(t.String())),
+            status: t.Optional(t.String()),
             freeBytes: t.Optional(t.String()),
             retryInSeconds: t.Optional(t.Integer()),
             identity: t.Optional(t.Literal('upgraded')),
@@ -1270,6 +1274,7 @@ export const addLinksResponse = t.Object({
             linkId: t.String(),
             madeById: t.String(),
             endedAt: t.Nullable(t.String()),
+            since: t.Nullable(t.String()),
             files: t.Integer(),
             changed: t.Integer(),
             waiting: t.Integer(),

@@ -871,6 +871,10 @@ A move between two workspaces (a person's own files and their family's folders) 
 - The device reads the file, encrypts it again under the destination's keys, and uploads it with `moveOf` naming the source and the version it read.
 - It also names the source's change sequence as the device listed it. Begin refuses it `stale` if the source was renamed, moved or changed at all since, because both keep its version and completion would delete it from its new place. A client that sends none (phones released before) is held only to the version. The web ends a move refused this way for good, with no Retry: the person moves the file again from where it is.
 - Its completion deletes the source in the same transaction, unless the source changed: then it fails `move-stale` and releases the copy. A source that is as it was but has a new version uploading on it is `move-busy` (the same `stale` on the wire, with `data.move: 'busy'`): the copy is released too, but the web keeps the bytes, and Retry makes the same move once that upload has ended. A mover whom a manager paused in the source's family is refused `held` (403) in the same way.
+- Out of a family folder, to My files or to another family folder, a file goes only if the mover may delete it for good ("Who may delete for good"): a manager any, anyone else what is theirs alone. It is asked at begin, before anything is reserved, and again at the end under both drives' locks, whoever finishes it (the route, an attach, the worker). A version still on its way doesn't count, since that only makes the move wait (`move-busy`). No is `move-not-theirs`: `stale` on the wire with `data.move: 'manager'`, the copy released and the source as it was. It has the shape of `busy` so that released phones show the server's sentence, don't try again, and leave the folder it is in where it is.
+- `workspaces/:id/move-out/check` says beforehand which of up to 200 files may not go, so that an app needn't read them first. Only a hint: where it gives no answer the move goes on, and begin decides.
+    - The web asks it for somebody who doesn't manage the family, about everything in what they picked, before Move can be pressed. A folder with one file that may not go stays whole. What stays is said there; the rest goes.
+    - Where nothing may go it offers a copy: the same upload without `moveOf`. The source and its folder stay.
 - Where both draw from one storage pool, the upload reserves only what the copy adds beyond what the source's versions free.
 - Across two pools it reserves the whole copy, as any upload does.
 
@@ -948,7 +952,7 @@ What it asks about:
 - `nodes.created_by`: who added it.
 - `file_versions.written_by`: who uploaded that version. A key change signs versions again and leaves this alone, so the signer doesn't answer the question.
 - **When in doubt it is null, "not known", and then only a manager may delete it.** Every version from before the column is, since neither its signer (a key change signs again) nor anything else says for certain who wrote it. In a personal drive that costs the owner nothing.
-- **A file moved in from a place where the mover couldn't have deleted it** has no known writer either, so a move doesn't make someone else's file theirs to delete. That is asked as the move finishes, not as it starts. The move itself does take the original away.
+- **Moving a file out of a drive** ends in deleting it there, every version of it, so it asks the same ("Moves across workspaces"). A copy of it made in the family's folder is the copier's own, and theirs to move.
 - **A folder is looked through** up to 25,000 items a request; past that, what isn't settled counts as not theirs.
 
 What people see:
@@ -1998,7 +2002,8 @@ Under `/api/drive/`:
     - `workspaces/:id/trash-batch`, `workspaces/:id/restore-batch`, `workspaces/:id/purge-batch`;
     - `workspaces/:id/documents/:kind`;
     - `workspaces/:id/kept` (cursor-paginated, or `?item=` for one alone), `workspaces/:id/kept/confirm`;
-    - `workspaces/:id/copies/check`: whether up to 200 files, each at a version the device names, are really here and in the right place (`docs/photos-design.md` 3.5). For members, and for an editor of a shared folder about what is in the folder they name. 120 requests a minute. It changes nothing.
+    - `workspaces/:id/copies/check`: whether up to 200 files, each at a version the device names, are really here and in the right place (`docs/photos-design.md` 3.5). For members, and for an editor of a shared folder about what is in the folder they name. 120 requests a minute. It changes nothing;
+    - `workspaces/:id/move-out/check`: which of up to 200 files the person asking may not move out of the drive ("Moves across workspaces"). For members. 120 requests a minute. It changes nothing.
 - Nodes:
     - `nodes/:id/children` (cursor-paginated), `nodes` (create);
     - `nodes/:id/metadata`, `nodes/:id/parent`, `nodes/:id/copy`;
