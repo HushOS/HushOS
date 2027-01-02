@@ -852,12 +852,12 @@ extension Vault {
         }
     }
 
-    /* One batch of this account's own Trash; `allowed` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
-    public func emptyTrash(allowed: @escaping @Sendable () async -> Bool) async throws -> EmptyTrashResult {
+    /* One batch of what was `shown` of this account's own Trash; `allowed` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
+    public func emptyTrash(_ shown: TrashShown, allowed: @escaping @Sendable () async -> Bool) async throws -> EmptyTrashResult {
         return try await writing {
             let own = try await workspaceId()
             defer { emptyings += 1 }
-            return try await SendPermit.$current.withValue(allowed) { try await api.emptyTrash(workspaceId: own) }
+            return try await SendPermit.$current.withValue(allowed) { try await api.emptyTrash(workspaceId: own, shown) }
         }
     }
 

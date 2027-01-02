@@ -1185,17 +1185,27 @@ extension OnFakeDrive {
 
     /*
      * The server emptied the Trash, and the feed hasn't said so yet. Fails if what went is listed again from the catalogue, to
-     * be restored or counted; or if the catalogue never answers again once a pull has brought it.
+     * be restored or counted; if the catalogue never answers again once a pull has brought it; or if the mark its question was
+     * asked with isn't sent as the server wrote it, or something is sent in its place where there was none.
      */
     @Test func whatTheServerEmptiedIsNotListedFromTheCatalogue() async throws {
         let feed = try FeedServer()
         let server = feed.drive
         feed.trash(server.g, at: 7)
-        server.intercept = { method, parts, _ in method == "POST" && parts.suffix(2) == ["trash", "empty"] ? (200, ["purged": 1, "remaining": 0]) : nil }
+        let sent = HookLog<String>()
+        server.intercept = { method, parts, body in
+            guard method == "POST", parts.suffix(2) == ["trash", "empty"] else { return nil }
+            sent.add(body.filter { $0.key == "upTo" }.map { "\($0.value)" }.first ?? "everything")
+            return (200, ["purged": 1, "remaining": 0])
+        }
         let vault = try await vault(feed, at: Self.newMirror())
         #expect(await vault.buildCatalogue())
         #expect(await vault.catalogueTrash()?.map(\.item.id) == [server.g])
-        #expect(try await vault.emptyTrash(allowed: { true }).remaining == 0)
+        let mark = "0004711"
+        let figures = try JSONDecoder().decode(StorageBreakdown.self, from: Data(
+            #"{"trashBytes":"9","trashItems":1,"supersededBytes":"0","supersededVersions":0,"trashUpTo":"\#(mark)"}"#.utf8))
+        for shown in [TrashShown.of(figures), .of(nil)] { #expect(try await vault.emptyTrash(shown, allowed: { true }).remaining == 0) }
+        #expect(sent.all == [mark, "everything"])
         #expect(await vault.catalogueTrash() == nil)
         feed.bury(server.g, at: 8)
         _ = try await vault.sync()
