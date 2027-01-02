@@ -1,0 +1,33 @@
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_c845b2ac41b12a 99-101,221,855
+apps/web/src/lib/groups/context.ts
+  s_4677cab5ae2f49::t_393a86c518267b 159-160
+apps/web/src/lib/groups/outbox.test.ts
+  s_4677cab5ae2f49::t_e3878af408b70a 1214-1255
+apps/web/src/lib/groups/outbox.ts
+  s_4677cab5ae2f49::t_8d162a0e21c17e 6,460,468-484,524,1143-1147
+apps/web/src/lib/groups/rotations.test.ts
+  s_4677cab5ae2f49::t_d9135a773fe688 35-45
+apps/web/src/lib/groups/rotations.ts
+  s_4677cab5ae2f49::t_9509a1d95238c8 7,41-42,155,173
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_1fdfe2767abd63 445-446,2710-2711
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_e42ed0aa64d952 7842-7846,8253,8265,8282-8285
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "91f4803b99d135ce308c700b92faab45ba356be0",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
