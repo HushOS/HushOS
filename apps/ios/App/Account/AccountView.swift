@@ -420,10 +420,10 @@ struct PlansView: View {
     /* No part of the meter once they make room. */
     private var versionsColour: Color? { makeRoom ? nil : Alpine.primary.opacity(0.45) }
 
-    /* A row with the colour its part has in the meter. */
+    /* A row with the colour its part has in the meter; one with no part there keeps the place, in line with the others. */
     private func part(_ colour: Color?, _ row: SettingsRow) -> some View {
         HStack(spacing: Alpine.Space.s2) {
-            if let colour { Circle().fill(colour).frame(width: 10, height: 10).accessibilityHidden(true) }
+            Circle().fill(colour ?? .clear).frame(width: 10, height: 10).accessibilityHidden(true)
             row
         }
     }

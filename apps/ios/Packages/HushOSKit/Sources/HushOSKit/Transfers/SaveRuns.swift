@@ -1227,8 +1227,8 @@ public enum SaveRuns {
 
     static func noAnswer(_ error: Error) -> Bool {
         switch error {
-        // Refused before anything was sent (Vault.catchUpBeforeWriting): it can't have landed.
-        case is CatchingUp, is SaveUnchecked: return false
+        // Refused before anything was sent (Vault.catchUpBeforeWriting), or answered with nothing made: it can't have landed.
+        case is CatchingUp, is SaveUnchecked, is MakingRoom: return false
         case DriveAPIError.server(let status, _): return status == 0 || status >= 500 || status == 409
         case DriveAPIError.notAuthenticated, DriveAPIError.notFound, DriveAPIError.trashed, DriveAPIError.rotating, DriveAPIError.stale,
              DriveAPIError.conflicted, DriveAPIError.forbidden, DriveAPIError.held: return false

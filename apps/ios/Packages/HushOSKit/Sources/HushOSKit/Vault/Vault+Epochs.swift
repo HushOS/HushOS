@@ -15,4 +15,11 @@ extension Vault {
         if !family, workspaceId.lowercased() == (try await loadWorkspace()).workspaceId.lowercased() { return 1 }
         return try await api.allocateEpochs(workspaceId: workspaceId, count: 1).from
     }
+
+    /* The same for a file made in `folder`, unless the last ask for it, refused for want of room alone, left one that still serves. */
+    func newNumber(in folder: Opened, family: Bool, unused: UnusedNumber?) async throws -> UnusedNumber {
+        let standing = folderStanding(folder.node.workspaceId)
+        if let unused, unused.number(for: folder, standing: standing) != nil { return unused }
+        return UnusedNumber(try await newNodeEpoch(in: folder.node.workspaceId, family: family), for: folder, standing: standing)
+    }
 }

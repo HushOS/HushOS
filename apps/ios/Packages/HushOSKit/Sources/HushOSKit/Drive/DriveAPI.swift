@@ -293,8 +293,8 @@ public final class DriveAPI: Sendable {
         }
     }
 
-    private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil, certain: Bool = false, worded: Bool = false, sent: Dispatch? = nil) async throws -> T {
-        let data = try await performData(request, kept: kept, certain: certain, worded: worded, sent: sent)
+    private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil, certain: Bool = false, worded: Bool = false, room: Bool = false, sent: Dispatch? = nil) async throws -> T {
+        let data = try await performData(request, kept: kept, certain: certain, worded: worded, room: room, sent: sent)
         do {
             return try JSONDecoder().decode(type, from: data)
         } catch is DecodingError where (try? JSONSerialization.jsonObject(with: data)) == nil {
@@ -364,8 +364,8 @@ public final class DriveAPI: Sendable {
         return status == 401 || status == 426 || (try? JSONSerialization.jsonObject(with: body)) != nil
     }
 
-    /* `perform` without the decoding: the body as it came, once the status said it is an answer. */
-    private func performData(_ request: URLRequest, kept: Dispatch? = nil, certain: Bool = false, worded: Bool = false, sent: Dispatch? = nil) async throws -> Data {
+    /* `perform` without the decoding: the body as it came, once the status said it is an answer. `room`: something that takes room begins (MakingRoom). */
+    private func performData(_ request: URLRequest, kept: Dispatch? = nil, certain: Bool = false, worded: Bool = false, room: Bool = false, sent: Dispatch? = nil) async throws -> Data {
         try await gate(request)
         sent?.go()
         let (status, data) = try await exchange(request, kept)
@@ -374,6 +374,7 @@ public final class DriveAPI: Sendable {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let message = body?["message"] as? String
             if let sent, DriveAPI.isItsOwn(status, body) { sent.refuse() }
+            if room, let full = MakingRoom(status: status, body: body) { throw full }
             // Only this server says `ended`.
             if status == 404, request.httpMethod == "DELETE", body?["code"] as? String == "ended" { throw GrantEnded() }
             // `certain`: a no takes something away here (the drive's rows, a kept copy), so only the server's own is one.
@@ -676,7 +677,7 @@ public final class DriveAPI: Sendable {
     public func copy(sourceNodeId: String, workspaceId: String, body: [String: Any]) async throws -> NodeView {
         var full = body
         full["workspaceId"] = workspaceId
-        return try await perform(try mutation("/nodes/\(sourceNodeId)/copy", body: full), as: NodeResponse.self).node
+        return try await perform(try mutation("/nodes/\(sourceNodeId)/copy", body: full), as: NodeResponse.self, room: true).node
     }
 
     /* One request of a selection to the trash, or back in place (Undo): up to TrashBatch.maxBatch ids of one workspace. */
@@ -766,7 +767,7 @@ public final class DriveAPI: Sendable {
     public func beginUpload(workspaceId: String, body: [String: Any]) async throws -> UploadBegun {
         var full = body
         full["workspaceId"] = workspaceId
-        return try await perform(try mutation("/uploads", body: full), as: UploadBegun.self)
+        return try await perform(try mutation("/uploads", body: full), as: UploadBegun.self, room: true)
     }
 
     public func partUrls(uploadId: String, workspaceId: String, from: Int, count: Int, certain: Bool = false) async throws -> PartUrls {
