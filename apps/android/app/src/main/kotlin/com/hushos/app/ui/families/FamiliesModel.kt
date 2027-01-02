@@ -1768,7 +1768,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val place = com.hushos.app.ui.drive.TrashPlace.Mine
         model.updateState { st ->
             val now = st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()
-            if (now.loaded || st.unloaded || session.owner.ownWorkspaceId == null) st else st.copy(trashes = st.trashes + (place to now.copy(kept = held)))
+            if (now.loaded || now.emptied || st.unloaded || session.owner.ownWorkspaceId == null) st else st.copy(trashes = st.trashes + (place to now.copy(kept = held)))
         }
     }
 
@@ -1776,11 +1776,18 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     private var ownTrashReads = 0L
     private var ownTrashShown = 0L
 
-    /* The server said that nothing is left in My files' Trash: read, and empty, over any list asked for before now. */
-    fun ownTrashEmptied() {
+    /*
+     * The server said that nothing is left of what was `shown` of My files' Trash: no list asked for before now is shown any more. All
+     * of it read, and empty, where that was everything; held to a question, it may hold something newer, which only a read can tell, as
+     * it does what is left where only some of it went (null).
+     */
+    fun ownTrashEmptied(shown: com.hushos.app.data.drive.TrashShown?) {
         ownTrashShown = ++ownTrashReads
         val place = com.hushos.app.ui.drive.TrashPlace.Mine
-        model.updateState { st -> st.copy(trashes = st.trashes + (place to (st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()).read(com.hushos.app.data.vault.TrashList()))) }
+        model.updateState { st ->
+            val now = st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()
+            st.copy(trashes = st.trashes + (place to if (shown != null && shown.upTo == null) now.read(com.hushos.app.data.vault.TrashList()) else now.emptied()))
+        }
     }
 
     /* My files' Trash read again, for the session it was asked in, never over a later read. Whether what is shown is from this read or a later one. */
@@ -1800,14 +1807,19 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     }
 
     /*
-     * My files' Trash emptied by the server in batches, until nothing is left or nothing moves; whether something is. Each
-     * batch is asked for only while `session` is the one in use, and again as it goes.
+     * What was `shown` of My files' Trash deleted by the server in batches, until nothing is left or nothing moves; whether something is. Each
+     * batch is asked for only while `session` is the one in use, and again as it goes. Cut short once some went, or may have without an
+     * answer, the list from before is over too: nobody picks a row that is gone.
      */
-    suspend fun drainOwnTrash(session: FamilySession, failed: (Throwable) -> Unit): Boolean {
+    suspend fun drainOwnTrash(session: FamilySession, shown: com.hushos.app.data.drive.TrashShown, failed: (Throwable) -> Unit): Boolean {
+        var went = false
+        val unsure = { error: Throwable -> if (com.hushos.app.data.drive.noAnswer(error) || error is Exception && com.hushos.app.data.families.unanswered(error)) went = true; failed(error) }
         while (true) {
-            val step = own(session, failed) { it.emptyTrash(com.hushos.app.data.vault.TrashGate(null) { gate.current(session) }) } ?: return true
-            if (step.remaining <= 0) return false
-            if (step.purged == 0) return true
+            val step = own(session, unsure) { it.emptyTrash(shown, com.hushos.app.data.vault.TrashGate(null) { gate.current(session) }) }
+            if (step != null && step.remaining <= 0) return false
+            if (step != null && step.purged > 0) { went = true; continue }
+            if (went && gate.current(session)) ownTrashEmptied(null)
+            return true
         }
     }
 

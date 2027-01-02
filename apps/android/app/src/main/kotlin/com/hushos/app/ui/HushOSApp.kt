@@ -1000,19 +1000,13 @@ internal fun StorageFull(model: DriveViewModel, state: DriveState, waiting: List
             style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp, vertical = AlpineSpace.S2))
         Row(Modifier.align(Alignment.End).padding(end = 16.dp)) {
             TextButton(onClick = dismiss) { Text("Not now") }
-            // There may be room by now, and nothing here is left to delete for it.
-            if (nothing) TextButton(enabled = busy == null, onClick = { model.sendAgain(ids()) }) { Text("Try again") }
+            // There may be room by now, also by what another device emptied: nobody has to delete earlier versions to find out.
+            if (trash == 0L && state.storage != null && state.allowance != null) TextButton(enabled = busy == null, onClick = { model.sendAgain(ids()) }) { Text("Try again") }
         }
     }
     // Some left: the sheet stays, with what is said of it.
     removing?.let { shown -> com.hushos.app.ui.account.RemoveVersionsQuestion(shown, cancel = { removing = null }) { removing = null; model.removeEarlierVersions(shown, forRoom = ids()) } }
-    if (emptying) {
-        // Both read for this question, each time it opens. What waits from links after the list, so that a folder trashed meanwhile counts too.
-        var counted by remember { mutableStateOf<com.hushos.app.ui.drive.EmptyTrashPlan?>(null) }
-        val loss = com.hushos.app.ui.sharing.rememberLoss(Unit) { counted = model.trashToEmpty(); model.addLinks.lossOfTrash(null) }
-        // Not counted, it says that everything goes, which is so.
-        EmptyTrashQuestion(counted ?: com.hushos.app.ui.drive.EmptyTrashPlan.of(com.hushos.app.data.vault.TrashList()) { null }, com.hushos.app.ui.drive.TrashPlace.Mine, inFamily = model.families.trashFamily != null, loss, cancel = { emptying = false }) { emptying = false; model.makeRoom(ids()) }
-    }
+    if (emptying) EmptyOwnTrashQuestion(model, cancel = { emptying = false }) { asked -> emptying = false; model.emptyOwnTrash(asked, forRoom = ids()) }
 }
 
 @Composable

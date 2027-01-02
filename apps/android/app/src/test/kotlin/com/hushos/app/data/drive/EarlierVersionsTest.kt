@@ -22,7 +22,7 @@ class EarlierVersionsTest {
         var beforeFigures: () -> Unit = {}
 
         fun figures() = StorageBreakdown(0, 0, 0, 0, if (tells) there.size * 10L else null,
-            if (!tells) StorageBreakdown.UpTo.Unsaid else there.lastOrNull()?.let { StorageBreakdown.UpTo.Time(at(it)) } ?: StorageBreakdown.UpTo.None)
+            if (!tells) StorageBreakdown.UpTo.Unsaid else there.lastOrNull()?.let { StorageBreakdown.UpTo.Said(at(it)) } ?: StorageBreakdown.UpTo.None)
 
         private fun at(time: Long) = java.time.Instant.ofEpochSecond(time).toString()
 

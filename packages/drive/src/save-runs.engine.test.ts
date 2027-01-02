@@ -435,7 +435,7 @@ function serverOf(options: { storeMs?: number; editor?: boolean; busy?: number; 
          * member deletes forever (an editor's whole request is 404), and only what is in the
          * Trash (anything else is refused, 409).
          */
-        purge(ids: string[], made: Record<string, Made & { trashedAt: string }> | null) {
+        purge(ids: string[], made: Record<string, Made & { trashedAt: string }>) {
             if (options.editor)
                 throw new DriveApiError('This item no longer exists.', 'not-found', 404);
             const fates = new Map<string, ItemFate>();
@@ -447,10 +447,7 @@ function serverOf(options: { storeMs?: number; editor?: boolean; busy?: number; 
                 if (busy > 0) {
                     busy -= 1;
                     fates.set(id, 'refused');
-                } else if (
-                    held?.state === 'trash' &&
-                    !stillMade(now, id, clock.at(id), made && made[id])
-                )
+                } else if (held?.state === 'trash' && !stillMade(now, id, clock.at(id), made[id]))
                     // Only while it is exactly what was made, as packages/db's purgeNodes.
                     fates.set(id, 'changed');
                 else if (held?.state === 'trash') {
@@ -738,18 +735,8 @@ function processOf(srv: Server, disk: ReturnType<typeof createMemoryRunJournal>,
             }
             return fates;
         },
-        // Only looks: how many items the folder holds, or null when it isn't there.
-        lookFolder: (_ws, id) =>
-            call(
-                'lookup',
-                () =>
-                    srv.gone(id)
-                        ? null
-                        : [...srv.nodes.values()].filter(
-                              (n) => n.parent === id && n.state !== 'purged',
-                          ).length,
-                forbidden,
-            ),
+        // Only looks.
+        isThere: (_ws, id) => call('lookup', () => !srv.gone(id), forbidden),
         mayPurge: () =>
             call(
                 'may-purge',
