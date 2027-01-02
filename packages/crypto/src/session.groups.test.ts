@@ -8293,16 +8293,20 @@ describe('a link that lets people add files, on a family folder', () => {
                 kind: 'add-links',
                 version: version + 1,
             });
-            return { text, replaced: staged.replaced.length };
+            return { text, replaced: staged.replaced.length, read: staged.linksRead };
         };
         // Nothing was read since the unlock: what the app kept from before counts.
         const first = await planted(f, { format: 1, links: {}, of: 'first' }, 1);
         const none = '{"format":1,"links":{}}';
-        expect(await carried(first.row, 2)).toEqual({ text: none, replaced: 1 });
+        expect(await carried(first.row, 2)).toEqual({ text: none, replaced: 1, read: [] });
         // A key twice, which no device reads: parsed and written again, it would read as the last one.
         const twice = `{"format": 1, "links":{"${LINK}":["${area.root.id}"], "${LINK}":[]}}`;
         const odd = await plantedText(f, twice, 3);
-        expect(await carried(odd.row)).toEqual({ text: twice, replaced: 0 });
+        expect(await carried(odd.row)).toEqual({
+            text: twice,
+            replaced: 0,
+            read: [{ workspaceId: ws, version: 3 }],
+        });
         // It opened, so it was read here, though nothing came of the change.
         const before = await planted(f, { format: 1, links: {} }, 2);
         await expect(alice.call('driveAddLinksRead', before)).rejects.toThrow(
@@ -8314,7 +8318,7 @@ describe('a link that lets people add files, on a family folder', () => {
             /older list of links/,
         );
         const empty = '{"format":1,"links":{}}';
-        expect(await carried(older.row)).toEqual({ text: empty, replaced: 1 });
+        expect(await carried(older.row)).toEqual({ text: empty, replaced: 1, read: [] });
     });
 
     test('no page is handed it, and a list goes with its own folder’s link', async () => {

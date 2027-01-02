@@ -3,7 +3,6 @@ import {
     admittedKeys,
     outboxStep,
     readOutboxEntry,
-    type AreaRotationInput,
     type CreateGroupBody,
     type CryptoResults,
     type GroupStageOp,
@@ -465,23 +464,13 @@ async function refetchReplaced(
             rebuild: { rotations, writers },
         }),
     );
-    noteLinks(ctx, rotations, again.replaced);
+    noteLinks(ctx, again.linksRead);
     return again;
 }
 
 /* What the worker opened for a key change counts as read on this device too, whether or not that lands. */
-function noteLinks(
-    { rotations: source }: GroupContext,
-    rotations: readonly AreaRotationInput[],
-    replaced: readonly { workspaceId: string; kind: string }[],
-) {
-    const shut = new Set(
-        replaced.flatMap((one) => (one.kind === ADD_LINKS_DOCUMENT ? [one.workspaceId] : [])),
-    );
-    for (const { workspaceId, documents } of rotations)
-        for (const { kind, version } of documents)
-            if (kind === ADD_LINKS_DOCUMENT && !shut.has(workspaceId))
-                source?.linksRead?.(workspaceId, version);
+function noteLinks(ctx: GroupContext, read: CryptoResults['groupRestage']['linksRead']) {
+    for (const { workspaceId, version } of read) ctx.rotations?.linksRead?.(workspaceId, version);
 }
 
 /* The list of a folder's links comes back by itself (`tidyAddLinks`): nobody has anything to do. */
@@ -521,7 +510,7 @@ async function rebuild(
             rebuild: { rotations, writers },
         }),
     );
-    noteLinks(ctx, rotations, first.replaced);
+    noteLinks(ctx, first.linksRead);
     const restaged = await refetchReplaced(ctx, entry.groupId, entry.stagedEnvelope, first);
     // The roster, the succession, the seals, the grants and the rest are the signed call.
     if (signedPart(restaged.body) !== signedPart(body))
@@ -1140,11 +1129,7 @@ async function stageLocked(
         const blocked = all && needsCheck.length > 0 ? { blocked: true as const } : {};
         return { status: 'nothing', needsCheck, view: sync.view, ...blocked };
     }
-    noteLinks(
-        ctx,
-        'rotations' in op ? (op.rotations ?? []) : 'rotation' in op ? [op.rotation] : [],
-        staged.replaced,
-    );
+    noteLinks(ctx, staged.linksRead);
     const owed = stillOwed(detail, staged.body, op);
     if (owed.size > 0) {
         const taken =

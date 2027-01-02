@@ -219,7 +219,7 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
                 if (!link || link.trashed.length) continue;
                 const linkFolderId = link.nodeId;
                 listed.add(file.file.objectId);
-                // Nothing can be said of it yet.
+                // Nothing can be said of it now: what was asked of it still stands, and answered, it waits for this.
                 if (file.error === 'wait') continue;
                 const at = instead.get(file.file.objectId) ?? {
                     workspaceId: file.workspaceId,

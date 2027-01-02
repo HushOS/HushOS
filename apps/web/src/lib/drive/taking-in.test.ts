@@ -160,6 +160,23 @@ test('one that waits for the settings key is said nothing of, and holds up none 
     expect(now().aside).toEqual([]);
 });
 
+test('a question about it stands meanwhile, and a yes takes it in only once it opens again', async () => {
+    const { server, takingIn, round, aside, now } = drive();
+    server.files = [file('a')];
+    server.openers = [opener('eve', { noted: false })];
+    await round();
+    server.files = [file('a', { opened: undefined, error: 'wait' })];
+    await round();
+    expect(aside()).toEqual([['a', 'seen']]);
+    takingIn.agree(now().aside);
+    await round();
+    expect(server.sent).toEqual([]);
+    server.files = [file('a')];
+    await round();
+    expect(server.sent.map(({ names }) => names)).toEqual([['2-a.pdf']]);
+    expect(aside()).toEqual([]);
+});
+
 test('a damaged file stays out, one that doesn’t open too, and the rest go in', async () => {
     const { server, round, aside } = drive();
     server.files = [
