@@ -2753,15 +2753,18 @@ extension OnFakeDrive {
     @Test func copiesHaveANameThatIsCleared() async throws {
         let here = try await Here()
         defer { here.done() }
-        for day in 1 ... 2 { here.gallery.take("\(day)", "photo \(day)", day) }
+        // Other tests have their own beside them: these bytes are nobody else's.
+        let its = Data("photo \(UUID().uuidString)".utf8)
+        here.gallery.take("1", its, 1)
         nonisolated(unsafe) var seen: Set<String> = []
-        here.gallery.whileRead = {
-            let root = AppGroup.temporary
-            for name in try FileManager.default.contentsOfDirectory(atPath: root.path) where FileManager.default.fileExists(atPath: root.appendingPathComponent("\(name)/1").path) { seen.insert(name) }
+        here.gallery.given = { _, _ in
+            let files = FileManager.default, root = AppGroup.temporary
+            for name in (try? files.contentsOfDirectory(atPath: root.path)) ?? [] {
+                let inside = (try? files.contentsOfDirectory(at: root.appendingPathComponent(name), includingPropertiesForKeys: nil)) ?? []
+                if inside.contains(where: { (try? Data(contentsOf: $0)) == its }) { seen.insert(name) }
+            }
         }
         _ = try await here.run()
-        // Where this library itself hands a photo over isn't the app's.
-        seen.remove(here.gallery.folder.lastPathComponent)
         #expect(!seen.isEmpty && seen.allSatisfy { name in TemporaryCopies.alwaysPrefixes.contains { name.hasPrefix($0) } })
     }
 
