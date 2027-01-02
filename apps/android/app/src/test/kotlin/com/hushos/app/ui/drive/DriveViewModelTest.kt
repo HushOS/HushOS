@@ -679,7 +679,7 @@ class DriveViewModelTest {
             page.press("Cancel")
             waits.set(null)
             page.press(opens)
-            eventually("$opens: what waits isn't known") { page.named("Couldn’t check for files sent through their links.") != null }
+            eventually("$opens: what waits isn't known") { page.named("Couldn’t check for files sent through links to what’s in the Trash.") != null }
             assertEquals("$opens: it can't be answered", true, page.named("Empty Trash")?.config?.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled))
             waits.set(2)
             page.press("Try again")
