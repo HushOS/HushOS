@@ -1,0 +1,21 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Links.swift
+  s_4677cab5ae2f49::t_2a2ad59889f7bc 340-347,374-379
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/VisitedLinkTests.swift
+  s_4677cab5ae2f49::t_ea05639d38bac9 88-89,124-126,130-147
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "adb3e3b6b1b918e06ee1d1d064491485431e6bdb",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
