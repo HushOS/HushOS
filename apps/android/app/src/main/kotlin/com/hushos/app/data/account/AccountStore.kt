@@ -149,6 +149,7 @@ class AccountStore(
         RecoveryWords.keepOnlyFor(keepRecoveryFor)
         // The cache is all account data (opened files, links, the Files app's copies and
         // thumbnails, staged uploads, photos, the recovery kit) except JNA's native library.
+        com.hushos.app.data.drive.DecryptedCopies.endAll()
         cache.listFiles()?.filterNot { it.name.startsWith("jna") }?.forEach { gone = it.deleteRecursively() && gone }
         // The families' device records and joins records after the copies they tie to their families: a stop in between
         // never leaves family copies with nothing that names them. The family guard went with the contact guard's folder.

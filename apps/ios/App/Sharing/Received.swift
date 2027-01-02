@@ -568,6 +568,8 @@ struct LinkBrowserView: View {
     @State private var password = ""
     @State private var problem: Problem?
     @State private var preview: URL?
+    /* The copy `preview` shows. */
+    @State private var shown: CopyUse?
     @State private var downloading: String?
     @State private var reporting = false
     @State private var retyped = ""
@@ -659,7 +661,12 @@ struct LinkBrowserView: View {
                 }
             }
         }
-        .quickLookPreview($preview)
+        // Let go as Quick Look itself closes: in a tab that isn't shown (a link opened over it) no onChange runs.
+        .quickLookPreview(Binding { preview } set: { url in
+            preview = url
+            if url == nil { show(nil) }
+        })
+        .onDisappear { TemporaryCopies.brokeOff(nil) }
         .task { await start() }
     }
 
@@ -743,9 +750,10 @@ struct LinkBrowserView: View {
             .contextMenu {
                 Group {
                     Button("Send a copy", systemImage: "square.and.arrow.up") {
+                        let session = store.beginSession()
                         Task {
-                            guard let file = await linkFile(item) else { return }
-                            TextPrompt.topController()?.present(UIActivityViewController(activityItems: [file], applicationActivities: nil), animated: true)
+                            guard let copy = await linkFile(item), let session, store.stands(session) else { return }
+                            HandedCopy.present(copy)
                         }
                     }
                     Button("Save a copy to My files", systemImage: "plus.square.on.square") {
@@ -819,25 +827,37 @@ struct LinkBrowserView: View {
     }
 
     private func openFile(_ item: Opened) async {
-        if let file = await linkFile(item) { preview = file }
+        let tap = store.tapped.tap(item.ref)
+        defer { store.tapped.ended(item.ref, tap) }
+        // Another was tapped since, which is shown; or the app locked.
+        guard let copy = await linkFile(item), copy.stands, store.tapped.isLast(tap) else { return }
+        show(copy)
+        preview = copy.file
+    }
+
+    private func show(_ copy: CopyUse?) {
+        shown?.letGo()
+        shown = copy
     }
 
     /* The plain file behind a link's row, fetched once per version. */
-    private func linkFile(_ item: Opened) async -> URL? {
+    private func linkFile(_ item: Opened) async -> CopyUse? {
         guard let linkVault else { return nil }
         // Per version: a replaced file is fetched anew, and a resumed partial never mixes two versions.
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("links/\(item.id)/\(item.node.currentVersion?.id ?? "none")", isDirectory: true)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let file = directory.appendingPathComponent(item.name)
-        if !FileManager.default.fileExists(atPath: file.path) {
-            downloading = item.id
-            defer { downloading = nil }
-            do { try await linkVault.download(item, to: file) } catch {
-                if let words = ErrorWords.say(error, otherwise: "Try again.") { store.notify("Couldn’t open “\(item.name)”. " + words) }
-                return nil
-            }
+        let copy = TemporaryCopies.use(TemporaryCopies.linkFolder(itemId: item.id, version: item.node.currentVersion?.id ?? "none"), item.name,
+                                       gate: TemporaryCopies.copyGate(familyWorkspace: nil))
+        downloading = item.id
+        defer { if downloading == item.id { downloading = nil } }
+        do {
+            try await copy.whole { copy in try await linkVault.download(item, to: copy.file, gate: copy.gate) }
+            TemporaryCopies.brokeOff(nil)
+            return copy
+        } catch {
+            // Asked for again, it goes on where it stopped.
+            TemporaryCopies.brokeOff(copy)
+            if let words = ErrorWords.say(error, otherwise: "Try again.") { store.notify("Couldn’t open “\(item.name)”. " + words) }
+            return nil
         }
-        return file
     }
 }
 

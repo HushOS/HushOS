@@ -156,6 +156,8 @@ export type RotationSource = {
         groupId: string,
         areas: { workspaceId: string; kinds: string[] }[],
     ): Promise<AreaRotationInput[]>;
+    /* The worker opened this version of a folder's list of its links, whatever comes of the change. */
+    linksRead?(workspaceId: string, version: number): void;
     /* Who wrote what the rotations re-sign, as group verdicts take them. */
     writers(groupId: string): Promise<GroupWriter[]>;
     /*

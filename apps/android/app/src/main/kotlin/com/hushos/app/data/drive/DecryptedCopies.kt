@@ -3,7 +3,16 @@ package com.hushos.app.data.drive
 import com.hushos.app.data.families.FamilyRecords
 import com.hushos.app.data.transfers.FailedTransfers
 import com.hushos.app.data.transfers.WriteBacks
+import com.hushos.app.data.vault.SessionEnded
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /*
  * Plaintext copies in the cache: files the Files app opened (files/) and edits it is writing back
@@ -11,7 +20,8 @@ import java.io.File
  * (opened/), from links (links/) or sent through the share sheet (share/), photos an earlier
  * version took for upload (camera/), and a copy across drives cut short (copy-*). They don't outlive a day: swept at every
  * process start, which is also when the Files app's provider first runs without the app. Those a file was opened from
- * (opened/, files/) go sooner, once the app itself starts (`atStart`): a kept file is sealed, and a copy of it is not. Kept files
+ * (opened/, links/, files/) go sooner, once the app itself starts (`atStart`), and one HushOS read itself with the last that has it (`CopyUse`):
+ * a kept file is sealed, and a copy of it is not. Kept files
  * are not here. A family file's copy is under opened/family/<workspace>, so a removal
  * deletes every copy of that family folder, those an earlier session opened included; a received share's is under
  * opened/share/<workspace>, so a proof that its folder is a family's deletes them all the same way. Only this account's
@@ -24,6 +34,92 @@ object DecryptedCopies {
     const val MAX_AGE_MS = 86_400_000L
 
     private val started = java.util.concurrent.atomic.AtomicBoolean()
+
+    /*
+     * The copies there are to be had, each a folder of its own (`ReadableCopy`). Joining one and its last end run under this lock: one
+     * whose last use ended is out of here before its folder goes, so nobody joins one that is dying.
+     */
+    private val live = ArrayList<ReadableCopy>()
+    /*
+     * The last download that broke off by itself: the next try of that copy goes on from there. Until that one has its own use, another file
+     * comes down or breaks off, the app lock, or the session's end.
+     */
+    private var unfinished: CopyUse? = null
+    /* A download is its copy's, not whoever's asked first: it ends with the copy. */
+    private val making = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /*
+     * A use of the copy of this version under this name, taken before it is looked for: of the one there is, also while it still comes down,
+     * broke off or was given to another app, or else of a new one. Not of one whose file went with its family's or share's folder.
+     */
+    fun use(version: File, name: String): CopyUse = synchronized(live) {
+        val copy = there { it.version == version && it.file.name == name } ?: ReadableCopy(version, name).also { live.add(it) }
+        useOf(copy)
+    }
+
+    /*
+     * A use of the copy at this address, as shared_paths.xml names it; one that stands for nothing where that copy is gone. Null for
+     * anything else: a kept file still readable is read where it is kept, which is no copy, and nobody's to delete.
+     */
+    fun use(cache: File, at: List<String>): CopyUse? {
+        if (at.firstOrNull() !in listOf("opened", "links")) return null
+        val file = File(cache, at.joinToString("/"))
+        return synchronized(live) { there { it.file == file }?.let(::useOf) ?: CopyUse(file, null, gone = true) }
+    }
+
+    /* The copy asked for, and no other's file is looked at: a batch asks for each of its own. One whose file went with the folder of its family or share is nobody's any more. */
+    private fun there(asked: (ReadableCopy) -> Boolean): ReadableCopy? = live.firstOrNull(asked)?.takeUnless { copy -> copy.lost.also { if (it) { copy.over = true; live.remove(copy) } } }
+
+    private fun useOf(copy: ReadableCopy) = CopyUse(copy.file, copy).also { copy.uses.add(it) }
+
+    internal fun another(use: CopyUse): CopyUse = synchronized(live) { if (stands(use)) useOf(use.copy!!) else CopyUse(use.file, null, gone = true) }
+
+    internal fun stands(use: CopyUse): Boolean = synchronized(live) { use.copy?.let { !it.over && !it.lost && use in it.uses } == true }
+
+    internal fun give(use: CopyUse) { synchronized(live) { if (stands(use)) use.copy!!.given = true } }
+
+    /* `make` runs once for all who wait, and again only after it failed: a download goes on from what it left in the folder. */
+    internal suspend fun whole(use: CopyUse, progress: (Float) -> Unit, make: suspend (ReadableCopy) -> Unit) {
+        val copy = use.copy!!
+        val made = synchronized(live) {
+            if (!stands(use)) throw SessionEnded()
+            // This one has it now: the last try's use would keep the download going once this is cancelled.
+            if (unfinished?.copy === copy) letGoOfBroken()
+            copy.told.add(progress)
+            copy.made?.takeIf { !it.isCancelled } ?: making.async { make(copy) }.also { copy.made = it }
+        }
+        try { made.await() } catch (_: CancellationException) {
+            // Whoever waits was cancelled, or else the copy ended under them.
+            currentCoroutineContext().ensureActive()
+            throw SessionEnded()
+        } finally { synchronized(live) { copy.told.remove(progress) } }
+    }
+
+    /* What `use` waited for broke off by itself, or (null) another file came down. Not where somebody goes on with it already. */
+    fun brokeOff(use: CopyUse?) {
+        synchronized(live) { unfinished.also { unfinished = use?.takeIf { it.copy?.made?.isCancelled == true }?.another() } }?.close()
+    }
+    /* For a caller in the lock, which has a use of it: it isn't the last. */
+    private fun letGoOfBroken() { unfinished?.let { it.copy?.uses?.remove(it) }; unfinished = null }
+
+    internal fun tell(copy: ReadableCopy, fraction: Float) = synchronized(live) { for (each in copy.told) each(fraction) }
+
+    /* The last one that has it is done: it goes, with whatever of it came down, unless another app was given it. */
+    internal fun end(use: CopyUse) {
+        val copy = use.copy ?: return
+        synchronized(live) {
+            if (!copy.uses.remove(use) || copy.uses.isNotEmpty() || copy.given || copy.over) return
+            live.remove(copy)
+            copy.over = true
+        }
+        copy.go()
+    }
+
+    /* Nobody has a copy any more, nor joins one from before this: the app lock, and the session's end. */
+    fun endAll() {
+        val all = synchronized(live) { ArrayList(live).also { live.clear(); unfinished = null; for (copy in it) copy.over = true } }
+        for (copy in all) copy.go()
+    }
 
     /*
      * The app was opened, for the first time in this process: what an earlier one left to open a file from goes. Not at every
@@ -41,6 +137,8 @@ object DecryptedCopies {
      * beside the saves, not here. A folder of the camera's goes too, since nothing is on its way from there while the app is locked.
      */
     fun dropAll(cache: File) {
+        // Whoever has a copy now has none after this, and can't give it to anybody.
+        endAll()
         // What another app shares is on its way in, and stays for the sheet that holds it (SaveToHushOS).
         for (name in FOLDERS - "share") File(cache, name).listFiles()?.forEach { it.deleteRecursively() }
         // The 24 words, where another app was given them to save.
@@ -53,7 +151,7 @@ object DecryptedCopies {
      * written, since this process may be making one meanwhile.
      */
     fun dropOpened(cache: File, since: Long, now: () -> Long = System::currentTimeMillis) {
-        for (name in listOf("opened", "files")) for (copy in File(cache, name).walkBottomUp())
+        for (name in listOf("opened", "links", "files")) for (copy in File(cache, name).walkBottomUp())
             if (copy.isFile && copy.lastModified().let { it < since || it > now() }) copy.delete()
     }
 
@@ -76,6 +174,55 @@ object DecryptedCopies {
             }
         }
     }
+}
+
+/*
+ * One readable copy: a folder nobody else writes to, `version`/<its own>/<name>, its one download and whoever has it. The key is the
+ * version and the name: another of either is another copy. "Given" is said of the copy, so of whoever joins it later too, until the app
+ * locks or starts again: when the app that was given it is done isn't said.
+ */
+class ReadableCopy internal constructor(internal val version: File, name: String) {
+    private val folder = File(version, java.util.UUID.randomUUID().toString())
+    val file = File(folder, name)
+
+    // All of these under the lock of the list it is in (DecryptedCopies).
+    internal val uses = HashSet<CopyUse>()
+    internal val told = ArrayList<(Float) -> Unit>()
+    internal var given = false
+    internal var made: Deferred<Unit>? = null
+    @Volatile internal var over = false
+
+    /* It was whole, and its file went with the folder of its family or share. */
+    internal val lost: Boolean get() = made?.let { it.isCompleted && !it.isCancelled } == true && !file.exists()
+
+    /* Everything written here goes through this, and nothing once it is over: no folder is made again under whoever took it away. Asks for no other lock. */
+    fun write(step: () -> Unit) = synchronized(this) { if (over) throw SessionEnded(); step() }
+
+    fun tell(fraction: Float) = DecryptedCopies.tell(this, fraction)
+
+    internal fun go() {
+        made?.cancel()
+        synchronized(this) { folder.deleteRecursively() }
+    }
+}
+
+/*
+ * One user of a readable copy: a fetch, the reader, a batch, a notice, a way out to another app. Taken before the file is looked
+ * for, and ended once by the one that took it, however that ends. Nobody hands theirs on: the next one takes its own first, then the
+ * last one ends. The app lock ends them all (`stands`). Of a file that is no copy (`copy` null, a kept one read where it is) nothing ends.
+ */
+class CopyUse internal constructor(val file: File, internal val copy: ReadableCopy?, private val gone: Boolean = false) : AutoCloseable {
+    val stands: Boolean get() = if (copy == null) !gone else DecryptedCopies.stands(this)
+
+    /* Waits until all of it is there, by `make` unless somebody's already runs or ran. Cancelled, only this one stops waiting. */
+    suspend fun whole(progress: (Float) -> Unit = {}, make: suspend (ReadableCopy) -> Unit) { if (copy != null) DecryptedCopies.whole(this, progress, make) else if (gone) throw SessionEnded() }
+
+    fun another(): CopyUse = if (copy == null) this else DecryptedCopies.another(this)
+
+    /* Another app was started with it. */
+    fun given() = DecryptedCopies.give(this)
+
+    override fun close() = DecryptedCopies.end(this)
 }
 
 /*

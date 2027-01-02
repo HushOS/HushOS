@@ -111,7 +111,7 @@ export type SignedAs =
  * What a caller handed over, as it was then. Everything here is checked across awaits, so it is copied
  * before the first: what was checked is what the answer is about, whatever the caller does meanwhile.
  */
-function recordCopy(signed: SignedRecord): SignedRecord {
+export function recordCopy(signed: SignedRecord): SignedRecord {
     const envelope = copyOf(signed.envelope);
     if (signed.record === 'metadata')
         return { ...signed, statement: { ...signed.statement }, envelope };

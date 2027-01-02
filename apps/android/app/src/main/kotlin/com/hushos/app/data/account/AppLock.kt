@@ -200,6 +200,7 @@ object AppLock {
         // What waited for this goes on.
         if (opened) goOn {
             runCatching { TransferQueue.goOn(context) }
+            runCatching { TransferQueue.askForRoom(context) }
             runCatching { com.hushos.app.data.photos.PhotoBackup.goOn(context) }
         }
         return opened

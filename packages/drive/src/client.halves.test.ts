@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { CryptoRequests } from '@hushos/crypto';
 import { halfId } from '@hushos/crypto/half-id';
-import { KEY_UNOPENED } from '@hushos/crypto/protocol';
+import { KEY_CHANGE_PENDING, KEY_UNOPENED } from '@hushos/crypto/protocol';
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { driveInVersionTwo, person } from '../test/version-two';
 import type { NodeView, ReplacedPage } from './api';
@@ -9,6 +9,7 @@ import { newWait } from './act-wait';
 import type { DriveNode } from './client';
 import { createMemoryMirror } from './mirror';
 import { integrityIssues, PENDING, RECORD_UNSURE } from './trust';
+import { isUnsent } from './write-gate';
 
 /*
  * What a person does with records signed in version 2, whose lattice halves the server keeps apart: it waits for them
@@ -68,7 +69,7 @@ const onTheClock = () => vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clea
 
 describe('records signed in version 1', () => {
     test('are listed, renamed, copied, put back and given new keys with nothing asked of the server', async () => {
-        const drive = await driveInVersionTwo();
+        const drive = await driveInVersionTwo(undefined, { before: true });
         const { client, put, save, top, owner, friend } = drive;
         const folder = await put('folder', 'Trip', top, owner, 1);
         const file = await put('file', 'plan.txt', folder, friend, 1);
@@ -86,6 +87,37 @@ describe('records signed in version 1', () => {
         await client.rotate(await drive.listed(file.id));
         expect(drive.sent).toHaveLength(1);
         expect(askedFor(drive)).toEqual(NOTHING);
+    });
+});
+
+/*
+ * Signed as it leaves, a request takes a moment that it didn't before: what ended meanwhile is asked about after that.
+ * Fails where a copy goes out that was cancelled, or is of a session that is over.
+ */
+describe('a copy that ends while it is signed', () => {
+    test.each([
+        ['a file’s, cancelled', 'file', 'cancel'],
+        ['a folder’s, cancelled', 'folder', 'cancel'],
+        ['a file’s, at a lock', 'file', 'lock'],
+        ['a folder’s, at a lock', 'folder', 'lock'],
+    ] as const)('%s, isn’t sent', async (_, kind, how) => {
+        const drive = await driveInVersionTwo();
+        const { client, server, call } = drive;
+        const item = await drive.put(kind, 'Trip', drive.top, drive.owner, 2);
+        const [row, into] = [await drive.listed(item.id), await rootOf(drive)];
+        const cancelled = new AbortController();
+        server.worker.driveSignatures = async (input) => {
+            const signed = await call('driveSignatures', input);
+            if (how === 'cancel') cancelled.abort();
+            else client.close();
+            return signed;
+        };
+        const wait = { making: () => {}, signal: cancelled.signal };
+        const error = await client
+            .copyTree(row, into, 'Trip 2', undefined, undefined, wait)
+            .catch((reason: unknown) => reason);
+        expect(isUnsent(error)).toBe(true);
+        expect([...drive.asked('createFolders'), ...drive.asked('copy')]).toEqual([]);
     });
 });
 
@@ -871,64 +903,152 @@ describe('the wait', () => {
 });
 
 describe('a key change', () => {
-    test('vouches for what its halves bear out, and for the rest goes on without', async () => {
+    test('takes every record along as it was signed, whatever its half says, and asks for none of theirs', async () => {
         const drive = await driveInVersionTwo();
-        const { client, top, friend, put } = drive;
-        const [good, held] = [
-            await drive.put('file', 'good.txt', top, friend, 2),
-            await drive.put('file', 'held.txt', top, friend, 2),
+        const { client, put, top, friend, server } = drive;
+        /* Each with its own signature and its writer’s, as the server was handed it. */
+        const walk = async (...rows: NodeView[]) => {
+            await client.rotate(await drive.listed(rows[0]!.id));
+            const sent = drive.sent.slice(-rows.length);
+            expect(sent.map(({ id }) => id)).toEqual(rows.map(({ id }) => id));
+            for (const { rotated } of sent)
+                expect(rotated).toMatchObject({
+                    metadataSignature: null,
+                    metadataRekey: { signature: expect.any(String) },
+                });
+        };
+        const [good, held, wrong] = [
+            await put('file', 'good.txt', top, friend, 2),
+            await put('file', 'held.txt', top, friend, 2),
+            await put('file', 'wrong.txt', top, friend, 2),
         ];
         drive.leaveOut(held.metadataSignature);
-        /* What the worker was told, and in which form it signed. */
-        const walk = async (id: string) => {
-            await client.rotate(await drive.listed(id));
-            const { rotated } = drive.sent.filter((node) => node.id === id).at(-1)!;
-            const node = drive.rows.get(id)!;
-            const { nodes } = await drive.call('driveVerify', {
-                workspaceId: drive.ws,
-                signers: {},
-                nodes: [
-                    {
-                        id,
-                        kind: node.kind,
-                        metadataVersion: node.metadataVersion,
-                        metadataEnvelope: rotated!.metadataEnvelope!,
-                        metadataSigner: drive.owner.userId,
-                        metadataSignature: rotated!.metadataSignature!,
-                    },
-                ],
-            });
-            return nodes[0]!.metadata;
-        };
-        expect(await walk(good.id)).toBe('verified');
-        expect(await walk(held.id)).toBe('resealed');
-        onTheClock();
-        drive.server.halves = drive.server.writers = () => new Promise(() => {});
-        const other = await drive.put('file', 'other.txt', top, friend, 2);
-        const late = await byTheClock(walk(other.id));
-        expect(late.value).toBe('resealed');
-        expect(late.took).toBeLessThan(19_000);
+        drive.rows.set(wrong.id, {
+            ...drive.rows.get(wrong.id)!,
+            metadataSignature: anotherOf(wrong.metadataSignature),
+        });
+        for (const each of [good, held, wrong]) await walk(each);
+        // Nor is it held up by a server that doesn't say whose keys are whose: waited for once, in all its batches.
         const folder = await put('folder', 'Trip', top, friend, 2);
         const inside = [
             await put('file', 'a.txt', folder, friend, 2),
             await put('file', 'b.txt', folder, friend, 2),
         ];
-        // One that answers slowly has its time for each batch, and one that doesn't is waited for once.
-        drive.server.writers = async () => {};
-        drive.server.halves = () => new Promise((resolve) => setTimeout(resolve, 6000));
-        const slow = await byTheClock(walk(folder.id));
-        expect(slow.value).toBe('verified');
-        expect(slow.took).toBeGreaterThanOrEqual(18_000);
-        expect(drive.sent.slice(-3).map(({ id }) => id)).toEqual([
-            folder.id,
-            ...inside.map(({ id }) => id),
-        ]);
-        const next = await put('folder', 'Next', top, friend, 2);
-        for (const name of ['c.txt', 'd.txt']) await put('file', name, next, friend, 2);
-        drive.server.halves = () => new Promise(() => {});
-        const never = await byTheClock(walk(next.id));
-        expect(never.value).toBe('resealed');
+        onTheClock();
+        server.halves = server.writers = () => new Promise(() => {});
+        const never = await byTheClock(walk(folder, ...inside));
+        expect(never).not.toHaveProperty('error');
         expect(never.took).toBeLessThan(19_000);
+        expect(askedFor(drive).halves).toBe(0);
+    });
+
+    test.each([
+        ['one’s own drive', false],
+        ['a family folder', true],
+    ])('in %s asks for the halves of the lists its past keys were closed by', async (_, family) => {
+        const drive = await driveInVersionTwo(() =>
+            family
+                ? {
+                      rotationTrust: async () => ({ groupId: 'family', staged: null, writers: [] }),
+                  }
+                : {},
+        );
+        const { top, owner, rows } = drive;
+        const file = await drive.put('file', 'a.txt', top, owner, 1);
+        // Any two signatures that have a half: the worker is asked no further than what it is handed.
+        const lists = [
+            (await drive.put('folder', 'One', top, owner, 2)).metadataSignature!,
+            (await drive.put('folder', 'Two', top, owner, 2)).metadataSignature!,
+        ];
+        const [now, before] = lists.map((signature) => ({
+            entries: [{ keyEnvelope: null, closed: { signature } }, { closed: null }],
+            open: [],
+        }));
+        const history = { ...now, unnamed: [], before: { ...before, keyEpoch: 1 } };
+        rows.set(file.id, { ...rows.get(file.id)!, history } as never);
+        const handed: string[][] = [];
+        drive.server.worker.driveRotateNodes = (input: CryptoRequests['driveRotateNodes']) => {
+            const { halves } = family ? input.group! : input;
+            handed.push((halves?.records ?? []).map(({ id }) => id));
+            throw new Error('Far enough.');
+        };
+        await expect(drive.client.rotate(await drive.listed(file.id))).rejects.toThrow(
+            'Far enough.',
+        );
+        expect(handed).toHaveLength(1);
+        expect(new Set(handed[0])).toEqual(new Set(lists.map((each) => halfId(each))));
+    });
+
+    test.each([
+        ['with the keys the server has of whoever wrote its records', true],
+        ['by the member list alone where those can’t be had', false],
+    ])('in a family folder goes on %s', async (_, answers) => {
+        const [list, known] = [[{ userId: 'here' }], [{ userId: 'here' }, { userId: 'gone' }]];
+        const about: unknown[] = [];
+        const drive = await driveInVersionTwo(() => ({
+            signsVersion2: () => true,
+            rotationTrust: async (_sure, records) => {
+                if (records) about.push(...records);
+                if (records && !answers) throw new Error(RECORD_UNSURE);
+                return {
+                    groupId: 'family',
+                    staged: null,
+                    writers: records ? known : list,
+                } as never;
+            },
+        }));
+        // In version 1, which says nothing of the keys it was signed with: of those who left, too, they are asked for.
+        const file = await drive.put('file', 'a.txt', drive.top, drive.friend, 1);
+        const handed: unknown[] = [];
+        drive.server.worker.driveRotateNodes = (input: CryptoRequests['driveRotateNodes']) => {
+            handed.push(input.group!.writers);
+            throw new Error('Far enough.');
+        };
+        await expect(drive.client.rotate(await drive.listed(file.id))).rejects.toThrow(
+            'Far enough.',
+        );
+        expect(handed).toEqual([answers ? known : list]);
+        const by = [{ id: drive.friend.userId, longer: true }];
+        expect(about).toEqual([
+            { kind: 'node', id: file.id, people: by },
+            { kind: 'version', id: file.currentVersion!.id, people: by },
+        ]);
+    });
+
+    test('goes out where the drive is up to date, and nothing else does while it is signed', async () => {
+        const drive = await driveInVersionTwo(() => ({ mirror: createMemoryMirror() }));
+        const { client, gated, writeGate, put, top, owner, server, ws } = drive;
+        const [file, other] = [
+            await put('file', 'a.txt', top, owner, 2),
+            await put('file', 'b.txt', top, owner, 2),
+        ];
+        await client.buildCatalogue(ws);
+        await vi.waitFor(() => expect(client.settling()).toBe(false));
+        let signed = 0;
+        server.changing = async () => {
+            if (signed++) return;
+            const another = () => gated.rotateNodes(ws, other.id, []);
+            const held = [
+                gated.rename(ws, other.id, {} as never),
+                // As a key change is sent: nothing but this keeps it back.
+                writeGate.dispatch(undefined, another, { commits: true }),
+            ].map((write) => expect(write).rejects.toThrow(KEY_CHANGE_PENDING));
+            await Promise.all(held);
+        };
+        await client.rotate(await drive.listed(file.id));
+        expect(signed).toBe(1);
+        expect(drive.sent.map(({ id }) => id)).toEqual([file.id]);
+        expect(drive.asked('rotateNodes')).toHaveLength(1);
+        // What another device changed meanwhile keeps it back, and it is made again after that.
+        signed = 0;
+        server.changing = async () => {
+            if (signed++) return;
+            await put('file', 'late.txt', top, owner, 1);
+            await client.listFolder(top.id);
+        };
+        await client.rotate(await drive.listed(other.id));
+        expect(signed).toBe(2);
+        expect(drive.sent.map(({ id }) => id)).toEqual([file.id, other.id]);
     });
 
     test('that goes on after a lock signs nothing as if it couldn’t be checked', async () => {

@@ -22,6 +22,7 @@ use crate::account::identity_v3::IdentityLink;
 use crate::drive::content_reading::JudgedRoot;
 use crate::drive::history::ListSigner;
 use crate::drive::signature_halves::{is_longer, word_on, RecordWord, SignatureHalves};
+use crate::drive::signed_records::Asked;
 use crate::groups::group_trust::{
     group_metadata_integrity, group_metadata_rekeyed_integrity, group_version_integrity,
     group_version_rekeyed_integrity, group_version_two_integrity, writer_word, AcceptedRosters,
@@ -235,7 +236,7 @@ impl Judge {
         }
     }
 
-    /* With the ML-DSA halves at hand. Without, a record in version 2 is unchecked. */
+    /* With the ML-DSA halves at hand. Without, nobody can be told of a record in version 2: `Unasked`. */
     pub(crate) fn with_halves(mut self, halves: Option<Arc<SignatureHalves>>) -> Judge {
         self.halves = halves;
         self
@@ -411,14 +412,11 @@ impl Judge {
         if is_longer(signature) {
             let proof = self.halves.as_ref().and_then(|halves| halves.proof(signature));
             let person = self.named(id.as_deref(), false);
-            return group_version_two_integrity(
-                statement,
-                envelope,
-                id.as_deref(),
-                signature,
-                proof,
-                &person,
-            );
+            let said = |asked| {
+                group_version_two_integrity(statement, envelope, id.as_deref(), signature, asked, &person)
+            };
+            let found = said(Asked::Proof(proof.as_ref()));
+            return found.or_unasked(self.halves.as_deref(), &[signature], || said(Asked::Not).verdict);
         }
         let personal = id.as_ref().and_then(|id| self.trusted.get(id).cloned());
         let signature = Some(signature.to_vec());
@@ -583,7 +581,7 @@ pub(crate) fn copy_prior(verdict: GroupVerdict) -> CoreResult<Integrity> {
         // A first-seen writer's record is copied as the copier's own (docs/optional-verification.md 2.6).
         GroupVerdict::Seen => Ok(Integrity::Seen),
         GroupVerdict::SavedFromLink => Ok(Integrity::SavedFromLink),
-        GroupVerdict::Unchecked | GroupVerdict::NewerApp | GroupVerdict::Untold => {
+        GroupVerdict::Unchecked | GroupVerdict::Unasked | GroupVerdict::NewerApp | GroupVerdict::Untold => {
             Err(input("HushOS couldn't check who wrote this, so it was not locked again."))
         }
         _ => Ok(Integrity::Resealed),

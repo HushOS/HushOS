@@ -308,6 +308,9 @@ internal fun <T> outsideWrite(body: () -> T): T {
     }
 }
 
+/* What the write on this thread decided so far is over: it waited, for hours maybe, and what follows decides again. */
+internal fun decideAfresh() { if (WriteIntent.current.get() != null) WriteIntent.current.set(WriteEntry()) }
+
 /* The same for a write that suspends: its record follows it onto every thread it resumes on. */
 internal suspend fun <T> writingSuspend(body: suspend () -> T): T {
     val entry = WriteIntent.current.get() ?: WriteEntry()

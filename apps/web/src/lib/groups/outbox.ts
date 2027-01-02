@@ -1,3 +1,4 @@
+import { ADD_LINKS_DOCUMENT } from '@hushos/crypto/add-links-document';
 import {
     admittedKeys,
     outboxStep,
@@ -455,7 +456,7 @@ async function refetchReplaced(
     const areas = [...byArea].map(([workspaceId, kinds]) => ({ workspaceId, kinds: [...kinds] }));
     const rotations = await ctx.rotations.read(groupId, areas);
     const writers = await ctx.rotations.writers(groupId);
-    return withCommitted(ctx, groupId, () =>
+    const again = await withCommitted(ctx, groupId, () =>
         ctx.rpc('groupRestage', {
             groupId,
             stagedEnvelope,
@@ -463,14 +464,24 @@ async function refetchReplaced(
             rebuild: { rotations, writers },
         }),
     );
+    noteLinks(ctx, again.linksRead);
+    return again;
 }
 
+/* What the worker opened for a key change counts as read on this device too, whether or not that lands. */
+function noteLinks(ctx: GroupContext, read: CryptoResults['groupRestage']['linksRead']) {
+    for (const { workspaceId, version } of read) ctx.rotations?.linksRead?.(workspaceId, version);
+}
+
+/* The list of a folder's links comes back by itself (`tidyAddLinks`): nobody has anything to do. */
 const cleared = (replaced: { workspaceId: string; kind: string }[]): GroupNotice[] =>
-    replaced.map(({ workspaceId, kind }) => ({
-        kind: 'documents-cleared',
-        workspaceId,
-        document: kind,
-    }));
+    replaced
+        .filter(({ kind }) => kind !== ADD_LINKS_DOCUMENT)
+        .map(({ workspaceId, kind }) => ({
+            kind: 'documents-cleared',
+            workspaceId,
+            document: kind,
+        }));
 
 /*
  * Rebuilds the rotation parts of an entry (same roster, same area and root
@@ -499,6 +510,7 @@ async function rebuild(
             rebuild: { rotations, writers },
         }),
     );
+    noteLinks(ctx, first.linksRead);
     const restaged = await refetchReplaced(ctx, entry.groupId, entry.stagedEnvelope, first);
     // The roster, the succession, the seals, the grants and the rest are the signed call.
     if (signedPart(restaged.body) !== signedPart(body))
@@ -996,6 +1008,8 @@ export type StageBuild = (
  * the server has. `due`: what a family is owed (runDue), never signed beside
  * a removal's call that has no answer yet (`RemovalFirst`, thrown). `waiting`: with a folder's
  * deletion, what its manager was told waits there; kept in the body, so it is what every resend says.
+ * `needed`: asked of the very list it is signed over, before anything is; false makes no call, and it throws
+ * to refuse one.
  */
 export function stageChange(
     ctx: GroupContext,
@@ -1007,6 +1021,7 @@ export function stageChange(
         removal?: RemovalStage;
         due?: boolean;
         waiting?: RosterCallBody['waiting'];
+        needed?: (view: GroupView) => boolean;
     } = {},
 ): Promise<StageOutcome> {
     return ctx.lock(groupId, () => stageLocked(ctx, groupId, op, options));
@@ -1028,11 +1043,14 @@ async function stageLocked(
         overtaken?: number;
         due?: boolean;
         waiting?: RosterCallBody['waiting'];
+        needed?: (view: GroupView) => boolean;
     },
 ): Promise<StageOutcome> {
     const { removal } = options;
     const sync = await syncLocked(ctx, groupId, { own: removal?.userId });
     if (sync.status !== 'accepted') return { status: 'not-synced', sync };
+    if (options.needed?.(sync.view) === false)
+        return { status: 'nothing', needsCheck: [], view: sync.view };
     if (options.due) {
         const waiting = await unanswered(ctx, groupId);
         if (waiting.size > 0) throw new RemovalFirst(waiting);
@@ -1117,6 +1135,7 @@ async function stageLocked(
         const blocked = all && needsCheck.length > 0 ? { blocked: true as const } : {};
         return { status: 'nothing', needsCheck, view: sync.view, ...blocked };
     }
+    noteLinks(ctx, staged.linksRead);
     const owed = stillOwed(detail, staged.body, op);
     if (owed.size > 0) {
         const taken =

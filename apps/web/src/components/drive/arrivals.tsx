@@ -25,7 +25,7 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from '@/components/ui/toast';
 import { useAuthView } from '@/lib/auth/auth-view';
-import { addAside, asideIn, deleteAside, useArrivals, useRefusedIn } from '@/lib/drive/arrivals';
+import { addAside, deleteAside, useArrivals, useRefusedIn } from '@/lib/drive/arrivals';
 import {
     displayName,
     driveError,
@@ -34,8 +34,15 @@ import {
     familySpaceOf,
     folderQueryOptions,
     formatBytes,
+    groupOfSpace,
 } from '@/lib/drive/drive';
-import { asideGroups, sameFiles, type AsideFile } from '@/lib/drive/taking-in';
+import {
+    asideAnywhere,
+    asideGroups,
+    asideIn,
+    sameFiles,
+    type AsideFile,
+} from '@/lib/drive/taking-in';
 import { pinOf } from '@/lib/families/family-pin';
 import { cue } from '@/lib/platform/sounds';
 import { settingsQueryOptions } from '@/lib/trust/contacts';
@@ -51,7 +58,9 @@ export function ArrivalsLine({ folderId }: { folderId: string | null }) {
     const arrivals = useArrivals();
     const [open, setOpen] = useState(false);
     const adding = folderId ? (arrivals.adding.get(folderId) ?? 0) : 0;
-    const aside = folderId ? asideIn(arrivals, folderId) : arrivals.aside;
+    const aside = folderId
+        ? asideIn(arrivals, folderId)
+        : asideAnywhere(arrivals, (workspaceId) => groupOfSpace(workspaceId) !== null);
     // Nothing left to review, by a lock too: what comes later is looked at when asked for.
     if (open && !aside.length) setOpen(false);
     if (!adding && !aside.length) return null;
@@ -204,14 +213,16 @@ function AsideGroup({ files }: { files: AsideFile[] }) {
             {first.why !== 'unopened' && !refused && (
                 <DialogFooter className="pt-0">
                     {busy && <Spinner className="m-auto size-4 sm:mx-0" />}
-                    <Button
-                        variant="outline"
-                        disabled={busy}
-                        onClick={() => setQuestion({ kind: 'delete', files })}
-                    >
-                        Delete
-                    </Button>
-                    {placed && (
+                    {first.decides && (
+                        <Button
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => setQuestion({ kind: 'delete', files })}
+                        >
+                            Delete
+                        </Button>
+                    )}
+                    {placed && first.decides && (
                         <Button
                             variant={first.why === 'folder' ? 'default' : 'outline'}
                             disabled={busy || !top}

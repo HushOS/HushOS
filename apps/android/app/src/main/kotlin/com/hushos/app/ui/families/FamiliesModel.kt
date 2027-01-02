@@ -54,7 +54,10 @@ import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.families.changeRole
 import com.hushos.app.data.families.handOver
 import com.hushos.app.data.families.finishHandingOver
+import com.hushos.app.data.families.StandInChange
+import com.hushos.app.data.families.changeStandIn
 import com.hushos.app.data.families.setSharing
+import com.hushos.app.data.families.standInsOffered
 import com.hushos.app.data.families.seeFamilyShares
 import com.hushos.app.data.families.settleOwedRemovals
 import com.hushos.app.data.families.outsideShares
@@ -222,8 +225,10 @@ fun personalCheck(userId: String, standing: com.hushos.app.data.families.MemberS
         (checkedWith?.equals(userId, ignoreCase = true) == true && standing != com.hushos.app.data.families.MemberStanding.VERIFIED)
 
 /* A role change asked for on a member's row (the web's RoleChange): letting them manage, stopping it, or the handover. */
-enum class RoleKind { MANAGE, STOP, ORGANIZER, FINISH }
-data class RoleAsk(val groupId: String, val member: com.hushos.app.data.families.FamilyMemberRef, val kind: RoleKind)
+enum class RoleKind { MANAGE, STOP, ORGANIZER, FINISH, STAND_IN, NO_STAND_IN }
+/* `replaces`: whom STAND_IN replaces, as the question says. */
+data class RoleAsk(val groupId: String, val member: com.hushos.app.data.families.FamilyMemberRef, val kind: RoleKind,
+                   val replaces: com.hushos.app.data.families.FamilyMemberRef? = null)
 
 /*
  * One waiting person's row: Let them in or Not now under way, its words, and an earlier Let them in kept for other keys, with
@@ -750,6 +755,22 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         confirmRole()
     }
 
+    /* A stand-in let go of, in one tap: it takes nothing from anybody. */
+    fun stopStandIn(groupId: String, member: com.hushos.app.data.families.FamilyMemberRef) {
+        if (roleBusy != null) return
+        roleAsk = RoleAsk(groupId, member, RoleKind.NO_STAND_IN)
+        confirmRole()
+    }
+
+    /* Whether the server lets a family name a stand-in, asked each time a manager opens the family's page; no answer leaves what was known. */
+    var standInsOffered by mutableStateOf(false)
+        private set
+
+    suspend fun noteStandIns(session: FamilySession) {
+        val offered = gate.run(session) { session.owner.families.standInsOffered() }?.getOrNull() ?: return
+        if (gate.current(session)) standInsOffered = offered
+    }
+
     /* A member's first name as route 3 or route 16 last named them, for a sentence about them. */
     internal fun memberName(userId: String): String? =
         (details.values.flatMap { it.members }.firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.name
@@ -801,6 +822,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                     RoleKind.STOP -> sync.changeRole(summary, ask.member.userId, who, com.hushos.core.MembersRole.TAKE)
                     RoleKind.ORGANIZER -> sync.handOver(summary, ask.member.userId, who, ::memberName)
                     RoleKind.FINISH -> sync.finishHandingOver(summary, ask.member.userId, who, ::memberName)
+                    RoleKind.STAND_IN -> sync.changeStandIn(summary, StandInChange.Name(ask.member.userId, ask.replaces?.userId), ::memberName)
+                    RoleKind.NO_STAND_IN -> sync.changeStandIn(summary, StandInChange.Stop(ask.member.userId), ::memberName)
                 }
             }
             offerContinue(summary.id, s)
@@ -825,6 +848,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                         RoleKind.MANAGE -> "$who can manage the family"
                         RoleKind.STOP -> "$who no longer manages the family"
                         RoleKind.ORGANIZER, RoleKind.FINISH -> "$who is the organizer"
+                        RoleKind.STAND_IN -> "$who is the stand-in"
+                        RoleKind.NO_STAND_IN -> "$who is no longer the stand-in"
                     }, untilRead = false)
                     refreshFamily(summary, session = s)
                 }
@@ -1742,7 +1767,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val place = com.hushos.app.ui.drive.TrashPlace.Mine
         model.updateState { st ->
             val now = st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()
-            if (now.loaded || st.unloaded || session.owner.ownWorkspaceId == null) st else st.copy(trashes = st.trashes + (place to now.copy(kept = held)))
+            if (now.loaded || now.emptied || st.unloaded || session.owner.ownWorkspaceId == null) st else st.copy(trashes = st.trashes + (place to now.copy(kept = held)))
         }
     }
 
@@ -1750,11 +1775,18 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     private var ownTrashReads = 0L
     private var ownTrashShown = 0L
 
-    /* The server said that nothing is left in My files' Trash: read, and empty, over any list asked for before now. */
-    fun ownTrashEmptied() {
+    /*
+     * The server said that nothing is left of what was `shown` of My files' Trash: no list asked for before now is shown any more. All
+     * of it read, and empty, where that was everything; held to a question, it may hold something newer, which only a read can tell, as
+     * it does what is left where only some of it went (null).
+     */
+    fun ownTrashEmptied(shown: com.hushos.app.data.drive.TrashShown?) {
         ownTrashShown = ++ownTrashReads
         val place = com.hushos.app.ui.drive.TrashPlace.Mine
-        model.updateState { st -> st.copy(trashes = st.trashes + (place to (st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()).read(com.hushos.app.data.vault.TrashList()))) }
+        model.updateState { st ->
+            val now = st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()
+            st.copy(trashes = st.trashes + (place to if (shown != null && shown.upTo == null) now.read(com.hushos.app.data.vault.TrashList()) else now.emptied()))
+        }
     }
 
     /* My files' Trash read again, for the session it was asked in, never over a later read. Whether what is shown is from this read or a later one. */
@@ -1774,14 +1806,19 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     }
 
     /*
-     * My files' Trash emptied by the server in batches, until nothing is left or nothing moves; whether something is. Each
-     * batch is asked for only while `session` is the one in use, and again as it goes.
+     * What was `shown` of My files' Trash deleted by the server in batches, until nothing is left or nothing moves; whether something is. Each
+     * batch is asked for only while `session` is the one in use, and again as it goes. Cut short once some went, or may have without an
+     * answer, the list from before is over too: nobody picks a row that is gone.
      */
-    suspend fun drainOwnTrash(session: FamilySession, failed: (Throwable) -> Unit): Boolean {
+    suspend fun drainOwnTrash(session: FamilySession, shown: com.hushos.app.data.drive.TrashShown, failed: (Throwable) -> Unit): Boolean {
+        var went = false
+        val unsure = { error: Throwable -> if (com.hushos.app.data.drive.noAnswer(error) || error is Exception && com.hushos.app.data.families.unanswered(error)) went = true; failed(error) }
         while (true) {
-            val step = own(session, failed) { it.emptyTrash(com.hushos.app.data.vault.TrashGate(null) { gate.current(session) }) } ?: return true
-            if (step.remaining <= 0) return false
-            if (step.purged == 0) return true
+            val step = own(session, unsure) { it.emptyTrash(shown, com.hushos.app.data.vault.TrashGate(null) { gate.current(session) }) }
+            if (step != null && step.remaining <= 0) return false
+            if (step != null && step.purged > 0) { went = true; continue }
+            if (went && gate.current(session)) ownTrashEmptied(null)
+            return true
         }
     }
 
@@ -2591,7 +2628,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         walks.clear(); walking.clear(); walkEnded.clear(); leaving = null; leftFamily = null
         carryReports.clear(); sharingAsk = null; sharedOutside.clear(); outsideErrors.clear(); endAsk = null
         waiting.clear(); invitations.clear(); managedErrors.clear(); managedLoads.clear(); waitingRows.clear(); inviting = null; turningDown = null; cancelling = null
-        roleAsk = null; roleBusy = null; lettingIn = null; letInOpening = null
+        roleAsk = null; roleBusy = null; standInsOffered = false; lettingIn = null; letInOpening = null
         // The notices went with the session: what is still kept on disk is said again by the next one.
         saidEnds.clear()
         // A removal or deletion under way belongs to the session that ended: never left running, or asked, into the next one.

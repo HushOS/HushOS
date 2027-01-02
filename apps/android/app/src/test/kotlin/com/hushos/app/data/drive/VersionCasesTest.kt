@@ -41,4 +41,16 @@ class VersionCasesTest {
             case.text("says")?.let { says -> assertEquals(name, says.replace("{size}", formatSpace(case.optLong("size"))), RemovalShown.of(drive, account.own, account.versionsMakeRoom)?.says) }
         }
     }
+
+    /* Which answers mean that the server makes room, and how long it is left alone then. */
+    @Test
+    fun theWaitForRoomIsAsLongAsOnTheOtherDevices() {
+        val listed = cases.getJSONArray("makingRoom").objects()
+        assertTrue(listed.isNotEmpty())
+        for (case in listed) {
+            val wait = com.hushos.app.data.transfers.MakingRoom.of(ApiError(case.getInt("status"), "Not now.", "unavailable", case.getJSONObject("data")))
+            assertEquals("$case", if (case.isNull("waitsMs")) null else case.getLong("waitsMs"), wait?.waitMs)
+            assertTrue("it is an answer", wait?.silent != true)
+        }
+    }
 }

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { rekeyedLines } from './integrity-lines';
 import {
     createLookedAt,
+    isLookedAt,
     shownAs,
     versionIssues,
     versionVerdict,
@@ -94,6 +95,21 @@ function setUp() {
 }
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
+
+test('an earlier version is asked about for the list that closed its key alone', () => {
+    const row = file({ currentVersion: { id: 'now', signature: 'v1', signer } } as never);
+    const version = (signature: string) =>
+        ({
+            id: 'one',
+            keyEpoch: 1,
+            signature: 'v1',
+            signer,
+            pastKey: { signature, signerId: 'maya' },
+        }) as unknown as VersionRow;
+    expect(isLookedAt(row, version(LONG))).toBe(true);
+    expect(isLookedAt(row, version('v1'))).toBe(false);
+    expect(isLookedAt(row)).toBe(false);
+});
 
 describe('an item somebody looks at', () => {
     test('is said to be unchecked after ten seconds, and what comes later still counts', async () => {

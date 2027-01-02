@@ -266,6 +266,7 @@ export function harness(
             outboxId: 'restaged',
             stagedEnvelope: input.stagedEnvelope,
             replaced: [],
+            linksRead: [],
             body: {
                 ...input.body,
                 rotations: input.body.rotations?.map((rotation) => ({
@@ -286,6 +287,7 @@ export function harness(
             joinCode: { rosterVersion: server.head + 1, code: Array(12).fill('word') },
             needsCheck: [],
             replaced: [],
+            linksRead: [],
             // As the worker does: an admission over the contact pin in the settings it opened, kept
             // by the key commitment of that pin.
             admits:

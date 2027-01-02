@@ -385,8 +385,11 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
     { paths: ['packages/crypto/src/account/'], specs: [...SESSION, ...TWO_STEP, ...TRUST] },
 ];
 
-/* Taken on demand, for the site and the stores; CI runs them only to skip them. */
-export const ON_DEMAND = ['screenshots', 'screenshots-two-step'];
+/*
+ * Taken on demand: the pictures for the site and the stores, and what needs DRIVE_ADD_LINKS_ENABLED. CI runs them
+ * only to skip them.
+ */
+export const ON_DEMAND = ['screenshots', 'screenshots-two-step', 'add-links-family'];
 
 export const SPECS = readdirSync(import.meta.dir)
     .filter((name) => name.endsWith('.spec.ts'))

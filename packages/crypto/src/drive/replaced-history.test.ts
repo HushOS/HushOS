@@ -11,10 +11,12 @@ import {
     signHistoryList,
     type HistoryList,
 } from './history';
+import { packRecordSignature } from './record-signature';
 import { judgePast, type PastInput, type ServedPast } from './replaced-history';
 import {
     digestOf,
     lineOf,
+    lineOn,
     listOf,
     listedBytes,
     opensUnder,
@@ -584,4 +586,94 @@ test('an entry kept from between two changes nobody confirmed settles no list: t
     expect([...verdict.repair!.sign.keys()]).toEqual([of.first.id]);
     const { confirms } = await after(of, verdict);
     expect(await confirms(of.versions[0]!, of.first, [of.versions[0]!])).toBe('confirmed');
+});
+
+/*
+ * A manager on version 3 keys signs lists in version 2, with other lines than version 1 has. What it can't tell of its
+ * own, it doesn't sign; what it wrongly waits for holds the file's comparison up until somebody else does it.
+ */
+test('a list of version 1 is signed again in version 2 for the records that are there, and for nothing else', async () => {
+    const of = await file();
+    const [listed, second] = of.versions as [UnnamedVersion, UnnamedVersion];
+    // Named since, and on nobody's list: it is under the key. One that is under another key isn't.
+    const [since, other] = [await version(3, of.first.key), await version(4, of.second.key)];
+    const list = await closed(of.first.id, [listed], MEMBER);
+    // The entry names no list, and whoever signed the one there is has left.
+    of.past.entries[0] = await of.row(of.first, list, of.present, { waits: true }, null);
+    of.past.kept.shift();
+    const signed = async (rest: UnnamedVersion[], records = [listed, second, since, other]) => {
+        const lines = (await Promise.all(rest.map(lineOf))).map((line) => line!);
+        of.past.entries[0]!.rest = encode(listOf(new Uint8Array(0), lines));
+        const { repair, wait } = await judge(of, { here: () => false, signs: 2, records });
+        return wait ?? repair!.sign.get(of.first.id);
+    };
+    const inVersion2 = async (...versions: UnnamedVersion[]) => {
+        const lines = await Promise.all(versions.map((each) => lineOn(each, 2)));
+        const all = listOf(
+            new Uint8Array(0),
+            lines.map((line) => line!),
+        );
+        return { count: versions.length, digest: await digestOf(all) };
+    };
+    expect(await signed([listed])).toEqual(await inVersion2(listed));
+    expect(await signed([listed, since])).toEqual(await inVersion2(listed, since));
+    // A line no record is there for, and one the server gives with somebody else's signature.
+    expect(await signed([listed, since], [listed])).toBe('list');
+    const swapped = { ...listed, signature: encode(random(64)) };
+    expect(await signed([listed], [swapped])).toBe('list');
+    // On nobody's list, and not under this key.
+    expect(await signed([listed, other])).toBe('list');
+    // Of a link's, found under this key: a list of version 1 has no words for it, and only one of version 2 is signed.
+    const ofLink = {
+        ...(await version(5, of.first.key)),
+        signer: null,
+        signature: encode(
+            packRecordSignature({
+                form: 'written',
+                writer: 'link',
+                version: 1,
+                linkId: ids(900),
+                originVersion: null,
+                held: false,
+                signature: random(64),
+            }),
+        ),
+    };
+    of.past.versions = [{ ...ofLink, keyId: of.first.id }];
+    expect(await signed([listed])).toEqual(await inVersion2(listed, ofLink));
+    expect((await judge(of, { here: () => false })).wait).toBe('list');
+    of.past.versions = [];
+    // By whatever bytes the server says it has: nobody's list said so.
+    const stored = { ...listed, contentSuite: 4, contentRoot: encode(random(32)) };
+    const closedOver = await closed(of.first.id, [stored], MEMBER);
+    of.past.entries[0] = await of.row(of.first, closedOver, of.present, { waits: true }, null);
+    expect(await signed([stored], [stored])).toBe('list');
+});
+
+/*
+ * A list somebody on version 3 keys closed a key with, its version's line as such a list has it. Whether its signature
+ * holds is history.test.ts's to say.
+ */
+test('a list of version 2 is compared by its own lines, and never signed again as one of version 1', async () => {
+    const of = await file();
+    const listed = encode((await lineOn(of.versions[0]!, 2))!);
+    const digest = random(32);
+    const list = { listed, signature: encode(random(76)), signer: MEMBER, digest };
+    of.past.entries[0] = await of.row(of.first, list, of.present, { waits: true });
+    of.past.kept.shift();
+    of.past.versions = [{ ...of.versions[0]!, keyId: of.first.id }];
+    const said = {
+        checked: async (row: ServedPast['entries'][number]) =>
+            row.keyId === of.first.id ? digest : checked(row),
+    };
+    expect(await judge(of, said)).toEqual({ repair: null, wait: null });
+    // One that isn't on it would have to go on a list this app doesn't sign: nothing is written.
+    of.past.versions.push({ ...(await version(3, of.first.key)), keyId: of.first.id });
+    expect(await judge(of, said)).toEqual({ repair: null, wait: 'list' });
+    // An entry that names no list yet gets that one.
+    of.past.versions.pop();
+    of.past.entries[0]!.keyEnvelope = await entry(of.first, of.present, null);
+    const verdict = await judge(of, said);
+    expect(encode(verdict.repair!.entries.get(of.first.id)!.list!)).toBe(encode(digest));
+    expect(verdict.repair!.sign.size).toBe(0);
 });

@@ -10,7 +10,6 @@ import {
     roomOf,
     SignedOutError,
     startRun,
-    UNCOUNTED,
     type RunPlan,
     type SaveRunDeps,
 } from '@hushos/drive/save-runs';
@@ -146,7 +145,7 @@ function deps(queryClient: QueryClient): SaveRunDeps {
                 })
             ).children.map((child) => child.name),
         nextName,
-        makeFolder: async (parent, name, signAs, minted) => {
+        makeFolder: async (parent, name, signAs, minted, stillWanted) => {
             const writable = await untilWritable(queryClient, parent);
             // As its uploads do (transfers.ts `writable`): waited for before its id is minted.
             await placeTakesWrites(writable.workspaceId);
@@ -154,7 +153,7 @@ function deps(queryClient: QueryClient): SaveRunDeps {
                 writable,
                 [name],
                 // The run records the folder's id before its creation is sent.
-                { signAs, onMinted: ([id]) => minted(id!) },
+                { signAs, onMinted: ([id]) => minted(id!), stillWanted },
             );
             return made!;
         },
@@ -174,26 +173,18 @@ function deps(queryClient: QueryClient): SaveRunDeps {
                     staleTime: 0,
                 })
             ).children.find((child) => child.id === id) ?? null,
-        // How many items a folder holds now, every page counted; null when it isn't there. Only looks.
-        lookFolder: async (workspaceId, id) => {
-            let items = 0;
-            let after: string | undefined;
+        // Whether a folder is there now, in the Trash included. Only looks.
+        isThere: async (workspaceId, id) => {
+            // Only while this session lasts: a sign-out stops the look, unsettled.
+            if (!stillOn()) throw new SignedOutError();
             try {
-                do {
-                    // Each page only while this session lasts: a sign-out stops the look, unsettled.
-                    if (!stillOn()) throw new SignedOutError();
-                    const page = await driveApi.children(workspaceId, id, after);
-                    items += page.children.length;
-                    after = page.nextCursor ?? undefined;
-                } while (after);
+                await driveApi.children(workspaceId, id);
             } catch (error) {
-                if (error instanceof DriveApiError && error.status === 404) return null;
-                // In the Trash: there, and the person decides what goes. Its items can't be listed,
-                // so how many it holds isn't known (never taken for none).
-                if (error instanceof DriveApiError && error.code === 'trashed') return UNCOUNTED;
+                if (error instanceof DriveApiError && error.status === 404) return false;
+                if (error instanceof DriveApiError && error.code === 'trashed') return true;
                 throw error;
             }
-            return items;
+            return true;
         },
         // Every clean-up request, and each retry, only while this session lasts, and a trash or a
         // delete forever only while a family folder may be changed (lib/drive/runs/save-run-sends.ts).

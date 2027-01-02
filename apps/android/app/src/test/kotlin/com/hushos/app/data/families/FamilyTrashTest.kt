@@ -305,7 +305,7 @@ class FamilyTrashTest {
         refused(1) { phone.vault.purge(list.row(family.fileId).item, held) }
         refused(1) { phone.vault.restore(list.row(family.fileId), gate = held) }
         refused(1) { phone.vault.restore(list.row(beach), family.rootId, held) }
-        refused(0) { phone.vault.emptyTrash(TrashGate(null) { leave }) }
+        refused(0) { phone.vault.emptyTrash(com.hushos.app.data.drive.TrashShown.EVERYTHING, TrashGate(null) { leave }) }
         refused(1) { phone.vault.discardVersion(list.row(family.fileId).item, earlier) { leave } }
         refused(1) { phone.vault.discardHistory(list.row(family.fileId).item, "v", shownChanges(1), null) { leave } }
         refused(1) { phone.vault.discardEarlierVersions(shownRemoval()) { leave } }
@@ -326,7 +326,7 @@ class FamilyTrashTest {
         val deletes = listOf<(Vault, Opened, () -> Boolean) -> Unit>(
             { vault, file, last -> vault.discardVersion(file, earlier, last) }, { vault, file, last -> vault.discardHistory(file, "v", shownChanges(1), null, last) },
             { vault, _, last -> vault.discardEarlierVersions(shownRemoval(), last) }, { vault, file, last -> vault.purge(file, TrashGate(family.groupId, last)) },
-            { vault, _, last -> vault.emptyTrash(TrashGate(null, last)) },
+            { vault, _, last -> vault.emptyTrash(com.hushos.app.data.drive.TrashShown.EVERYTHING, TrashGate(null, last)) },
         )
         for (locks in listOf(true, false)) for ((at, delete) in deletes.withIndex()) {
             val phone = opened()

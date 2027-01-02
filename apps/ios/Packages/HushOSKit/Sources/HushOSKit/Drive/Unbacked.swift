@@ -254,8 +254,9 @@ public enum LastEmail {
  *   text), uploads staged from a picker or the camera (`<uuid>/<name>`, `picked-*`) that a
  *   name prompt or a quit left behind, and the working folders of a copy (`copy-*`) or a
  *   save from a link (`save-*`);
- * - removed at the app's launch (`launched`): files opened (`opened/`). A kept file is sealed, and a copy of it is not;
- * - removed after a day: files opened by an extension, fetched through a link (`links/`), and the
+ * - removed at the app's launch (`launched`): files opened (`opened/`) or fetched through a link (`links/`), which go as they are closed
+ *   (`CopyUse`). A kept file is sealed, and a copy of it is not;
+ * - removed after a day: files opened by an extension, and the
  *   Files extension's decrypted downloads and their partials (`downloads/`), each
  *   `<node>/<version>/<file>`, which a reopen within the day reuses; a family folder's opened
  *   copies are `opened/family/<workspace>/<node>/<version>/<file>` (`openedFolder`). So does a sealed part (`part-`) whose
@@ -284,11 +285,13 @@ public enum TemporaryCopies {
     }
 
     /*
-     * The app was locked: every readable copy a file was opened from goes. What a camera, a picker or a run of the tools has on its way
+     * The app was locked: every readable copy a file was opened from goes, but one another app is being handed just now, which goes
+     * as that ends, and nobody has or joins one from before. What a camera, a picker or a run of the tools has on its way
      * stays: that is theirs to end.
      */
     static func dropCached(in temporary: URL = AppGroup.temporary) {
-        for name in cachedFolders { try? FileManager.default.removeItem(at: temporary.appendingPathComponent(name, isDirectory: true)) }
+        let stopped = forgetLock.withLock { cachedFolders.map { ReadableCopy.drop(temporary.appendingPathComponent($0, isDirectory: true)) } }
+        for stop in stopped { stop() }
     }
 
     public static func sweep(in temporary: URL = AppGroup.temporary, launched: Bool = false, now: Date = Date()) {
@@ -311,7 +314,7 @@ public enum TemporaryCopies {
                 continue
             }
             guard cachedFolders.contains(name) else { continue }
-            if launched, name == "opened" {
+            if launched, ["opened", "links"].contains(name) {
                 try? files.removeItem(at: entry)
                 continue
             }
@@ -634,6 +637,8 @@ public struct FamilyCopyGate: Sendable {
     let epoch: UInt64
     /* The session it is made under (Vault.copyGate): out, or suspended, nothing more of it is written, whoever heard so. */
     var session: SharedKeychain.Session? = nil
+    /* The copy that is written: once it is over nothing more of it is, and its folder never made again. */
+    var copy: ReadableCopy? = nil
 
     /* `body` under the copies' lock, while the session and the family stand; refused when either ended since. */
     public func perform<T>(_ body: () throws -> T) throws -> T {
@@ -650,6 +655,7 @@ public struct FamilyCopyGate: Sendable {
     /* `check()` for a caller holding the copies' lock already (ArchiveSessions' registry): NSLock doesn't nest. `out`: `isOut`, read before it was taken. */
     func checkLocked(out: Bool) throws {
         guard account.value == epoch else { throw CancellationError() }
+        try copy?.checkLocked()
         if out, let session { throw DriveAPIError.notAuthenticated(session: session.tag) }
         if let workspace, TemporaryCopies.forgotten[workspace, default: 0] != generation { throw FamilyFailure(message: FamilyWords.openAgain) }
     }
