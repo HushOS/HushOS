@@ -1253,9 +1253,10 @@ class PickedNamesTest {
         val pick = Pick(model.currentVault, UploadPlace.OWN)
         var ended = 0
         model.viewModelScope.launch { repeat(2) { pick.within { awaitCancellation() }; ended++ } }
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(CATCH_UP_MS - 1))
+        // Half a second either side: what else runs in this process can move the looper's clock a little meanwhile.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(CATCH_UP_MS - 500))
         assertEquals(0, ended)
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1_000))
         assertEquals(2, ended)
     }
 

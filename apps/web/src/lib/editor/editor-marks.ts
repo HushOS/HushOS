@@ -39,19 +39,29 @@ export function nextRead(
  * The row whose checks the marks show: the listing's row of the file being written only while it
  * lists the very version the editor holds (its checks are of that version), else the row read.
  */
-export function markedRow(
+export function markedRow<Row extends DriveNode = DriveNode>(
     listed: DriveNode | null,
     target: DriveNode,
     read: EditorRead,
-): DriveNode {
-    const row = checkedRow(listed, target, read);
+    /* The row with what is found of it (lib/trust/looked-at.ts). */
+    judged: (row: DriveNode) => Row = (row) => row as Row,
+): Row {
+    const row = judged(checkedRow(listed, target, read));
     if (!read.contentUnknown) return row;
-    // Text from another version than this row's: no verdict of this row's version speaks for it.
+    // Text from another version than this row's: no verdict of this row's version speaks for it, nor does anything said
+    // beside that one. The name's stands, with all that is said beside it.
+    const found = shownIntegrity(row.integrity);
+    const nameOnly = <T>(of: { metadata: T } | undefined) =>
+        of && { metadata: of.metadata, version: null };
     return {
         ...row,
         integrity: {
-            metadata: shownIntegrity(row.integrity)?.metadata ?? 'unchecked',
+            ...found,
+            metadata: found?.metadata ?? 'unchecked',
             version: 'unchecked',
+            via: nameOnly(found?.via),
+            waits: nameOnly(found?.waits),
+            rekeyed: nameOnly(found?.rekeyed),
         },
     };
 }
@@ -73,11 +83,12 @@ function checkedRow(listed: DriveNode | null, target: DriveNode, read: EditorRea
  * editor is open, the marked row while one is. A name taken from one row and a mark from another
  * would let a verified old name stand over an unverified new one.
  */
-export function headerRow(
+export function headerRow<Row extends DriveNode = DriveNode>(
     shown: DriveNode | null,
     listed: DriveNode | null,
     editing: { target: DriveNode; read: EditorRead } | null,
-): DriveNode | null {
-    if (!editing || !shown) return shown;
-    return markedRow(listed, editing.target, editing.read);
+    judged: (row: DriveNode) => Row = (row) => row as Row,
+): Row | null {
+    if (!shown) return null;
+    return editing ? markedRow(listed, editing.target, editing.read, judged) : judged(shown);
 }

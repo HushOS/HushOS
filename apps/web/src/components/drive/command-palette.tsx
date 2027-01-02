@@ -86,6 +86,8 @@ import { nodeKind } from '@/lib/viewers/previews';
 import { useBillingEnabled } from '@/lib/billing/queries';
 import { cue } from '@/lib/platform/sounds';
 import { emptyTrashAll } from '@/lib/drive/trash';
+import { emptiedTitle } from '@/lib/drive/trash-place';
+import { useTrashQuestion, useTrashTitle } from '@/lib/drive/trash-question';
 import { useWaitingLoss, waitingInMyTrash } from '@/lib/drive/waiting-loss';
 import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { leaveApp } from '@/lib/auth/sign-out';
@@ -202,16 +204,21 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
     const some = selection.length > 0;
 
     const lost = useWaitingLoss(confirm !== null, undefined, waitingInMyTrash);
+    const question = useTrashQuestion(confirm !== null, () => setConfirm(null));
+    const title = useTrashTitle(user.id, confirm !== null);
     async function emptyTrash() {
         setBusy(true);
         try {
-            if ((await emptyTrashAll(queryClient, user.id)) === null) return;
+            const { upTo, stands } = question;
+            const done = await emptyTrashAll(queryClient, user.id, { upTo, stands });
+            if (done === null) return;
             cue('close');
             toast.add({
                 type: 'success',
-                title: 'Trash emptied',
+                title: emptiedTitle(done.changed),
             });
         } catch (error) {
+            if (!question.stands()) return;
             cue('error');
             toast.add({
                 type: 'error',
@@ -542,16 +549,20 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
                     )}
                     {!chosen && (
                         <>
-                            <CommandSeparator />
-                            <CommandGroup heading="Trash">
-                                <CommandItem
-                                    value="empty trash"
-                                    onSelect={run(() => setConfirm('empty-trash'))}
-                                >
-                                    <Trash2Icon />
-                                    Empty Trash
-                                </CommandItem>
-                            </CommandGroup>
+                            {unlocked && (
+                                <>
+                                    <CommandSeparator />
+                                    <CommandGroup heading="Trash">
+                                        <CommandItem
+                                            value="empty trash"
+                                            onSelect={run(() => setConfirm('empty-trash'))}
+                                        >
+                                            <Trash2Icon />
+                                            Empty Trash
+                                        </CommandItem>
+                                    </CommandGroup>
+                                </>
+                            )}
                             <CommandSeparator />
                             <CommandGroup heading="This device">
                                 {unlocked && (
@@ -629,17 +640,15 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
             >
                 <AlertDialogContent>
                     <AlertDialogHeader>
-                        <AlertDialogTitle>Empty the Trash?</AlertDialogTitle>
-                        <AlertDialogDescription>
-                            Everything in it is deleted for good.
-                        </AlertDialogDescription>
+                        <AlertDialogTitle>{title}</AlertDialogTitle>
+                        <AlertDialogDescription>{question.says}</AlertDialogDescription>
                     </AlertDialogHeader>
                     <WaitingLossLine loss={lost} through="links to what’s in it" />
                     <AlertDialogFooter>
                         <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
                         <AlertDialogAction
                             variant="destructive"
-                            disabled={busy || lost.state !== 'known'}
+                            disabled={busy || !question.ready || lost.state !== 'known'}
                             onClick={() => void emptyTrash()}
                         >
                             {busy ? 'Emptying the Trash…' : 'Empty Trash'}

@@ -9,7 +9,6 @@ import {
     refreshFolders,
     trashQueryOptions,
 } from '@/lib/drive/drive';
-import { sessionNow } from '@/lib/account/device-session';
 import { folderCapabilities } from '@/lib/drive/folder-capabilities';
 import { drainTrash, myTrashWords, type TrashPlace } from '@/lib/drive/trash-place';
 import { KEY_CHANGE_WAIT } from '@/lib/families/key-change-words';
@@ -18,18 +17,27 @@ import { KEY_CHANGE_WAIT } from '@/lib/families/key-change-words';
  * Empties the trash a batch at a time until the server reports nothing left.
  * Opens Drive first, so it works from any page, and refreshes every listing
  * after each batch so the person watches it drain, then the catalogue behind
- * Recent and search. Returns what was purged; null when the session it began in
- * ended first, and then nothing more is sent and nothing is to be said.
+ * Recent and search. Returns whether anything `changed` and stayed (stillInTrash);
+ * null when the session it began in ended first, and then nothing more is sent and
+ * nothing is to be said.
+ * `upTo`: what the question counted (useTrashQuestion); what came in since stays.
  */
 export async function emptyTrashAll(
     queryClient: QueryClient,
     userId: string,
-    onProgress?: (purged: number) => void,
-    stands = sessionNow(),
+    {
+        upTo,
+        stands,
+        onProgress,
+    }: {
+        upTo: string | undefined;
+        stands: () => boolean;
+        onProgress?: (purged: number) => void;
+    },
 ) {
     await queryClient.fetchQuery(driveOpenQueryOptions(userId));
     const purged = await drainTrash(
-        (check) => driveClient.emptyTrash(check),
+        (check) => driveClient.emptyTrash(check, upTo),
         stands,
         (gone) => {
             onProgress?.(gone);
@@ -39,8 +47,19 @@ export async function emptyTrashAll(
     if (purged === null) return null;
     // Recent, search and tags too, now rather than at the next poll (from the palette as from Trash).
     await refreshFolders(queryClient);
-    return purged;
+    const changed = await stillInTrash();
+    return stands() ? { changed } : null;
 }
+
+/*
+ * Whether anything is left once My files' Trash was emptied: what came in or changed since the question. The answer
+ * to the emptying doesn't say. Where it can't be read, no.
+ */
+export const stillInTrash = () =>
+    driveClient.storageBreakdown().then(
+        ({ trashItems }) => trashItems > 0,
+        () => false,
+    );
 
 /* Why a restore or a deletion failed, in the person's words. */
 export function trashError(error: unknown) {
@@ -67,14 +86,13 @@ export function useMyTrash(
         begin: () => beginTrash(null),
         // The server empties it whole, a step at a time: a folder's contents go with it, so it can
         // count more than the rows listed.
-        empty: async (run, going, onGone) => {
-            await emptyTrashAll(
-                queryClient,
-                userId,
-                (purged) => onGone(Math.min(purged, going.length)),
-                run.stands,
-            );
-            return { gone: going.length, error: null };
+        empty: async (run, going, onGone, upTo) => {
+            const done = await emptyTrashAll(queryClient, userId, {
+                upTo,
+                stands: run.stands,
+                onProgress: (purged) => onGone(Math.min(purged, going.length)),
+            });
+            return { gone: going.length, error: null, changed: done?.changed };
         },
         words: myTrashWords(tabs),
     };
