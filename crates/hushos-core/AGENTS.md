@@ -528,6 +528,7 @@ Design: docs/identity-pq-design.md.
 - One hash is kept back until the app says `next(true)`. The request that brings the last one brings the signature, and from then on the server's worker can publish the file without the app.
 - So an upload that is given up or refused is over only once its cancel was answered, and no completion goes out for it unless the server said that it is finishing already. A file that is there after all is said to be there.
 - An upload that was signed is never begun again because of an answer that could also mean that it became a file (`LookForFile`). Nor where no file is found then: it may have been deleted for good since, so the person is asked.
+- A limit: where somebody loses access while the server is finishing their upload, and gets it back before that is done, the file can appear after `LookForFile` found none. Sent again meanwhile, it is there twice.
 - `conflicted` in a state doesn't say why the server kept it: only its completion, asked for again, does.
 - The random test's `Server` answers as `upload-parts.ts`, `server.ts`, `finish-uploads.ts` and `abortRefusal` do. What changes there is changed in it first.
 - Ten answers in a row that bring it no further are `Later`: nothing is lost, and it goes on from its state.
