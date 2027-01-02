@@ -1,7 +1,8 @@
 /*
  * The Content Security Policy every page ships. Scripts run only from this
  * origin and, for the inline scripts the page itself carries (the router's own,
- * and the one in the root route that keeps forms), under a nonce minted per
+ * and two in the root route: one keeps forms, one loads a page again whose files
+ * are missing), under a nonce minted per
  * request; WebAssembly (OPAQUE, libsodium, argon2, pdf.js) needs
  * `wasm-unsafe-eval`, and nothing needs `unsafe-eval`. Previews draw from blob
  * and data URLs the page makes itself and never from another origin; the only
