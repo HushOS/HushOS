@@ -525,6 +525,11 @@ class DriveViewModelTest {
 
     /* A screen whose dialogs open: these tests run without the libraries' own strings, and Material's dialog asks for one. */
     class Wordless : ComponentActivity() {
+        override fun onCreate(savedInstanceState: android.os.Bundle?) {
+            super.onCreate(savedInstanceState)
+            turned?.let { setContent(content = it) }
+        }
+
         private val none by lazy {
             val real = super.getResources()
             @Suppress("DEPRECATION")
@@ -534,6 +539,11 @@ class DriveViewModelTest {
         }
 
         override fun getResources(): android.content.res.Resources = none
+
+        companion object {
+            /* What the next one draws from its start, as after a turn. */
+            var turned: (@androidx.compose.runtime.Composable () -> Unit)? = null
+        }
     }
 
     /* What a page of `activity` and its questions show, each in a window of its own. */
@@ -561,20 +571,21 @@ class DriveViewModelTest {
 
     /*
      * Not enough room. Each way asks before it deletes, and Remove takes what its question showed though the figures moved on while
-     * it was open. Fails if a tap on either deletes at once, if what was replaced since goes with the rest, or if removing is offered
-     * where it is known to free nothing.
+     * it was open. Fails if a tap on either deletes at once, if what was replaced since goes with the rest, if removing is offered
+     * where it is known to free nothing, or if a Trash emptied elsewhere leaves no way but deleting more.
      */
     @Test
     fun makingRoomAsksBeforeItDeletes() {
         val shown = "2026-12-01T00:00:00Z"
         val upTo = java.util.concurrent.atomic.AtomicReference(shown)
         val frees = java.util.concurrent.atomic.AtomicReference("0")
+        val trashed = java.util.concurrent.atomic.AtomicInteger(1)
         val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
         server.extraRoutes = { _, parts, _, body ->
             when {
-                parts.first() == "drive" && parts.last() == "storage" -> 200 to org.json.JSONObject().put("trashBytes", "4096").put("trashItems", 1)
+                parts.first() == "drive" && parts.last() == "storage" -> 200 to org.json.JSONObject().put("trashBytes", "${4096 * trashed.get()}").put("trashItems", trashed.get())
                     .put("supersededBytes", "0").put("supersededVersions", 0).put("removableBytes", frees.get()).put("removableUpTo", upTo.get())
-                parts == listOf("auth", "storage") -> 200 to org.json.JSONObject().put("storage", org.json.JSONObject().put("quotaBytes", "8192").put("usedBytes", "8192").put("availableBytes", "0"))
+                parts == listOf("auth", "storage") -> 200 to org.json.JSONObject().put("storage", org.json.JSONObject().put("quotaBytes", "8192").put("usedBytes", "${4096 + 4096 * trashed.get()}").put("availableBytes", "${4096 - 4096 * trashed.get()}"))
                 parts.last() == "discard-superseded" -> { sent += body.getString("upTo"); 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0).put("removable", 0) }
                 parts.takeLast(2) == listOf("trash", "empty") -> { sent += "trash"; 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0) }
                 else -> null
@@ -607,13 +618,22 @@ class DriveViewModelTest {
         page.press("Empty trash")
         page.press("Empty Trash")
         eventually("emptied") { "trash" in sent }
+        // Another device emptied it since. There may be room now, whatever else could go.
+        assertEquals("with something in the Trash", null, page.named("Try again"))
+        trashed.set(0)
+        page.press("Empty trash")
+        eventually("nothing in it") { page.named("The Trash is empty.") != null }
+        page.press("Cancel")
+        eventually("what is free now") { model.state.value.allowance?.free == 4096L }
+        eventually("tried again without deleting") { page.named("Try again") != null && page.named("Remove earlier versions") != null }
     }
 
     /*
      * Empty Trash for My files, from the Trash and from Not enough room. The question is of the figures as it opens, not as the page's
      * were, and every batch goes up to the time that came with them, though more was trashed since. Fails if either asks by an earlier
      * reading or by the list, if it can be answered before what waits from links is known, if a later mark or none is sent, if rows
-     * are deleted one by one, or if what came since isn't shown and told of once it is over.
+     * are deleted one by one, if what came since isn't shown and told of once it is over, if other numbers than were read stand there
+     * once the phone is turned, or if the list stays as it was where the question finds nothing.
      */
     @Test
     fun emptyingTakesWhatItsQuestionShowed() {
@@ -651,15 +671,15 @@ class DriveViewModelTest {
         }
         val waiting = TransferItem("waiting", "upload", "film.mov", 0f, failed = true, message = com.hushos.app.data.TransferQueue.NO_ROOM)
         val sheet = androidx.compose.runtime.mutableStateOf(false)
-        val activity = Robolectric.buildActivity(Wordless::class.java).setup().get()
+        val phone = Robolectric.buildActivity(Wordless::class.java)
         val every = "Everything in the Trash is deleted for good. This can’t be undone."
         fun all(items: Int) = TrashShown.of(StorageBreakdown(items * 1_000_000L, items, 0, 0, 0, StorageBreakdown.UpTo.None, StorageBreakdown.UpTo.Said(""))).says
         fun left(count: Int) = com.hushos.app.data.drive.AddLinkWords.lost(count, "links to what’s in the Trash")!!
-        val page = Page(activity)
-        activity.setContent {
+        Wordless.turned = {
             val state by model.state.collectAsState()
             com.hushos.app.ui.HushOSTheme { if (sheet.value) com.hushos.app.ui.StorageFull(model, state, listOf(waiting)) {} else com.hushos.app.ui.TrashScreen(model, state) }
         }
+        var page = Page(phone.setup().get())
         fun rows() = model.state.value.trashes[TrashPlace.Mine]?.takeIf { it.loaded }?.rows?.map { it.item.name }
         for ((at, opens) in listOf("Empty Trash", "Empty trash").withIndex()) {
             val old = server.file(server.root, "Old $at.txt", "old".toByteArray()).also(server::trash)
@@ -690,6 +710,13 @@ class DriveViewModelTest {
             figures.set(13 to "4780")
             model.refreshStorage()
             eventually("$opens: the page's figures") { model.state.value.storage?.trashItems == 13 }
+            waits.set(5)
+            phone.recreate()
+            page = Page(phone.get())
+            eventually("$opens: turned") { page.named(all(12)) != null && page.named(left(2)) != null }
+            settle()
+            assertEquals("$opens: as it was read", listOf(true, true), listOf(all(12), left(2)).map { page.named(it) != null })
+            waits.set(2)
             going.set(old)
             page.press("Empty Trash")
             eventually("$opens: over") { sent.size == 2 && model.state.value.trashes[TrashPlace.Mine]?.emptying == null && rows() != null }
@@ -706,10 +733,22 @@ class DriveViewModelTest {
             page.press("Empty Trash")
             eventually("$from: over") { sent.size == 2 && model.state.value.trashes[TrashPlace.Mine]?.emptying == null }
             assertEquals(from, listOf("everything", "everything"), sent.toList())
-            eventually("$from: said") { model.state.value.notice?.text == "Trash emptied" }
+            eventually("$from: said") { model.state.value.notice?.text == "Trash emptied, except for what changed meanwhile" }
             sent.clear()
         }
+        // Emptied on another device since it was listed here.
+        told.set(true)
+        figures.set(1 to "4800")
+        val last = server.file(server.root, "Last.txt", "last".toByteArray()).also(server::trash)
+        model.refreshTrash(pulled = true)
+        eventually("listed") { rows()?.contains("Last.txt") == true }
+        server.bury(last)
+        figures.set(0 to null)
+        page.press("Empty trash")
+        eventually("nothing in it") { page.named("The Trash is empty.") != null && rows()?.contains("Last.txt") == false }
         assertEquals("one by one", emptyList<String>(), server.requests.filter { it.startsWith("DELETE") })
+        Wordless.turned = null
+        phone.destroy()
     }
 
     /*
@@ -740,6 +779,43 @@ class DriveViewModelTest {
             model.refreshTrash(pulled = true)
             eventually("read again") { mine().loaded }
             assertEquals(listOf("New.txt") to false, mine().rows.map { it.item.name } to mine().emptied)
+        } finally {
+            server.beforeAnswer = null
+            server.extraRoutes = null
+        }
+    }
+
+    /*
+     * Emptying stops half way, and nothing answers after that. Fails if rows stay to be picked once some are gone, or may be, or if they
+     * go though the server refused.
+     */
+    @Test
+    fun rowsThatMayBeGoneAreNotShown() {
+        server.trash(photo)
+        val cut = java.util.concurrent.atomic.AtomicBoolean(false)
+        val says = java.util.ArrayDeque<Pair<Int, org.json.JSONObject>?>()
+        server.extraRoutes = { _, parts, _, _ -> if (parts.takeLast(2) == listOf("trash", "empty")) { cut.set(true); says.poll() ?: throw java.io.IOException("cut off") } else null }
+        server.beforeAnswer = { method, _ -> if (method == "GET" && cut.get()) throw java.io.IOException("cut off") }
+        fun mine() = model.state.value.trashes[TrashPlace.Mine]!!
+        val batch = 200 to org.json.JSONObject().put("purged", 1).put("remaining", 1)
+        val refusal = 403 to org.json.JSONObject().put("code", "forbidden").put("message", "No.")
+        try {
+            for ((how, answers, stays) in listOf(
+                Triple("refused", listOf(refusal), true),
+                Triple("a batch, then no answer", listOf(batch), false),
+                Triple("a batch, then refused", listOf(batch, refusal), false),
+                Triple("no answer", emptyList(), false),
+                Triple("a page of something in between", listOf(403 to org.json.JSONObject()), false),
+            )) {
+                cut.set(false)
+                model.refreshTrash(pulled = true)
+                eventually("$how: listed") { mine().loaded && mine().rows.size == 1 }
+                says.addAll(answers)
+                val emptying = model.emptyOwnTrash(TrashShown.of(StorageBreakdown(1, 1, 0, 0, 0, StorageBreakdown.UpTo.None, StorageBreakdown.UpTo.Said("4711"))))
+                eventually("$how: over") { emptying.isCompleted }
+                settle()
+                assertEquals(how, stays to (if (stays) 1 else 0), mine().loaded to mine().rows.size)
+            }
         } finally {
             server.beforeAnswer = null
             server.extraRoutes = null

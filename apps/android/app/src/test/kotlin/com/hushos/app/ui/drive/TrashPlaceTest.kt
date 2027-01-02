@@ -152,14 +152,13 @@ class TrashPlaceTest {
 
     /*
      * My files' Trash emptied, by what takes room right after. Fails if what changed since the question goes untold, if it is told of
-     * where nothing stayed or nobody knows, or if all was asked for and something is said to have been left.
+     * where nothing stayed or nobody knows.
      */
     @Test
     fun emptiedSaysWhatChangedMeanwhile() {
         fun figures(items: Int) = StorageBreakdown(items * 10L, items, 0, 0, 0, StorageBreakdown.UpTo.None, if (items == 0) StorageBreakdown.UpTo.None else StorageBreakdown.UpTo.Said("4712"))
-        val asked = TrashShown.of(figures(3))
-        assertEquals("Trash emptied, except for what changed meanwhile", TrashWords.emptied(asked, figures(1)))
-        assertEquals(List(3) { "Trash emptied" }, listOf(TrashWords.emptied(asked, figures(0)), TrashWords.emptied(asked, null), TrashWords.emptied(TrashShown.EVERYTHING, figures(1))))
+        assertEquals("Trash emptied, except for what changed meanwhile", TrashWords.emptied(figures(1)))
+        assertEquals(List(2) { "Trash emptied" }, listOf(figures(0), null).map { TrashWords.emptied(it) })
     }
 
     /* A folder that didn't open: never "All", never "Trash emptied", and never an empty Trash. */

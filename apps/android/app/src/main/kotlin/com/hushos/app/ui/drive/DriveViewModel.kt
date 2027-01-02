@@ -103,6 +103,7 @@ import com.hushos.app.data.drive.requireAtHead
 import com.hushos.app.data.platform.WriteMarks
 import com.hushos.app.data.UploadOutput
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.distinctUntilChanged
 import com.hushos.app.data.drive.recentFromDevice
 import com.hushos.app.data.photos.PhotoRowNow
@@ -3791,16 +3792,22 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * My files' Trash as it is now, for the question before it is emptied: the server deletes what it holds, whatever is listed here.
-     * The figures beside the question are then these too.
+     * The figures beside the question are then these too, and with nothing in it the list is read again, and how much is free.
      */
     suspend fun trashNow(): TrashShown {
         val session = families.begin() ?: return TrashShown.EVERYTHING
-        return figuresNow(session)?.let(TrashShown::of) ?: TrashShown.EVERYTHING
+        val shown = figuresNow(session)?.let(TrashShown::of) ?: return TrashShown.EVERYTHING
+        if (shown.nothing) { session.owner.trashMoved(); refreshTrash(); refreshAccount() }
+        return shown
     }
 
     /* What takes room, asked for now, and then shown in Settings too; null without an answer, or once `session` is over. */
-    private suspend fun figuresNow(session: com.hushos.app.ui.families.FamilySession): StorageBreakdown? =
-        families.inVault(session) { ofDrive { it.api.storage(it.workspaceId) } }?.getOrNull()?.also { now -> _state.update { it.copy(storage = now) } }
+    private suspend fun figuresNow(session: com.hushos.app.ui.families.FamilySession): StorageBreakdown? = readFigures(session)?.also(::showFigures)
+
+    private suspend fun readFigures(session: com.hushos.app.ui.families.FamilySession): StorageBreakdown? =
+        families.inVault(session) { ofDrive { it.api.storage(it.workspaceId) } }?.getOrNull()
+
+    private fun showFigures(now: StorageBreakdown) = _state.update { it.copy(storage = now) }
 
     /* This account's tags, then each family folder's that this phone can open (`familyTagPlaces`). */
     fun refreshTags() = viewModelScope.launch {
@@ -4765,9 +4772,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * Empties My files' Trash of what was `shown`, in the server's batches: the list here may lack some of it, and hold what came since.
-     * It goes on when its screen or sheet closes. `forRoom`: the uploads that waited for room as it was pressed. They go again as soon
-     * as that is over, as on the iPhone: the server says what fits, so none waits for Settings' figures or the invite, which are only
-     * read again.
+     * It goes on when its screen or sheet closes. `forRoom`: the uploads that waited for room as it was pressed. They go again at once:
+     * the server says what fits, so none waits for the list, Settings' figures or the invite, which are only read again. The next one
+     * can begin once the list and the figures are here, so that neither comes late over what that one says, or after `afterMs`: figures
+     * that take longer are never shown.
      */
     fun emptyOwnTrash(shown: TrashShown, forRoom: Set<String> = emptySet()) = viewModelScope.launch {
         val place = TrashPlace.Mine
@@ -4777,16 +4785,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val left = families.drainOwnTrash(run.session, shown) { requestFailed(it, null) }
         // Said by the server, so it stands before anything is read again, and if that fails.
         if (!left && stands(run)) families.ownTrashEmptied(shown)
-        settleTrash(run)
+        if (stands(run)) { roomMade(forRoom); refreshAccount() }
+        val settled = viewModelScope.launch { settleTrash(run) }
+        // The server leaves what came or, held to the question, changed since, and only newer figures tell of that.
+        val figures = viewModelScope.async { readFigures(run.session) }
+        val now = withTimeoutOrNull(afterMs) { settled.join(); figures.await() }
+        if (stands(run)) now?.let(::showFigures)
         if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(emptying = null) }
         if (!stands(run)) return@launch
-        roomMade(forRoom)
-        refreshAccount()
-        // Held to the question, the server leaves what came or changed since, and only newer figures tell of that.
-        val now = figuresNow(run.session)
-        if (!stands(run)) return@launch
-        if (!left) notify(TrashWords.emptied(shown, now)) else if (!state.value.unreachable) notify("Some items are still in the Trash. Try again.")
+        if (!left || now?.trashItems == 0) notify(TrashWords.emptied(now)) else if (!state.value.unreachable) notify("Some items are still in the Trash. Try again.")
     }
+
+    /* The longest an emptied Trash waits for its list and figures before it can be emptied again. */
+    private val afterMs = 10_000L
 
     /* What didn't fit as room was asked for, and still waits, goes again. Never by itself into somebody else's drive. */
     private fun roomMade(waiting: Set<String>) = noRoom(waiting).filter { !it.intoShare }.forEach { it.retry?.invoke() }

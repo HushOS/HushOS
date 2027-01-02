@@ -232,9 +232,9 @@ object TrashWords {
         ).joinToString(" ")
     }
 
-    /* My files' Trash, emptied of what was `shown`, and what takes room `now` (null: no answer). */
-    fun emptied(shown: com.hushos.app.data.drive.TrashShown, now: com.hushos.app.data.drive.StorageBreakdown?): String =
-        if (shown.upTo != null && now != null && now.trashItems > 0) "Trash emptied, except for what changed meanwhile" else "Trash emptied"
+    /* My files' Trash once it was emptied, by what takes room `now` (null: no answer): something may have come, or changed, since. */
+    fun emptied(now: com.hushos.app.data.drive.StorageBreakdown?): String =
+        if (now != null && now.trashItems > 0) "Trash emptied, except for what changed meanwhile" else "Trash emptied"
 
     /*
      * What is said once Empty Trash has run: "Trash emptied" only when nothing can be left, so never with something this

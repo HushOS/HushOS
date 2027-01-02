@@ -1000,8 +1000,8 @@ internal fun StorageFull(model: DriveViewModel, state: DriveState, waiting: List
             style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp, vertical = AlpineSpace.S2))
         Row(Modifier.align(Alignment.End).padding(end = 16.dp)) {
             TextButton(onClick = dismiss) { Text("Not now") }
-            // There may be room by now, and nothing here is left to delete for it.
-            if (nothing) TextButton(enabled = busy == null, onClick = { model.sendAgain(ids()) }) { Text("Try again") }
+            // There may be room by now, also by what another device emptied: nobody has to delete earlier versions to find out.
+            if (trash == 0L && state.storage != null && state.allowance != null) TextButton(enabled = busy == null, onClick = { model.sendAgain(ids()) }) { Text("Try again") }
         }
     }
     // Some left: the sheet stays, with what is said of it.

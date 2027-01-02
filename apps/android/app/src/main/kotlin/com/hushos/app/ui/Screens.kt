@@ -417,13 +417,31 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
 }
 
 /*
+ * What the question below was opened with. It stays as the phone is turned or folded: nobody presses a number they haven't read. Read
+ * anew for the next question, and for each try at what waits from links.
+ */
+private class OwnTrashAsked {
+    val loss = com.hushos.app.ui.sharing.AskedLoss()
+    var shown by mutableStateOf<com.hushos.app.data.drive.TrashShown?>(null)
+        private set
+    private var readIn: Int? = null
+
+    suspend fun read(model: DriveViewModel) {
+        val now = loss.tries
+        if (readIn != now) { shown = model.trashNow(); readIn = now }
+        if (loss.loss == null) loss.loss = model.addLinks.lossOfTrash(null)
+    }
+}
+
+/*
  * Asked wherever My files' Trash can be emptied. Its figures are read anew each time this opens, and it can't be answered until then:
  * what `empty` is given is what this said. What waits from links is read after them, so that a folder trashed meanwhile counts too.
  */
 @Composable
 internal fun EmptyOwnTrashQuestion(model: DriveViewModel, cancel: () -> Unit, empty: (com.hushos.app.data.drive.TrashShown) -> Unit) {
-    var shown by remember { mutableStateOf<com.hushos.app.data.drive.TrashShown?>(null) }
-    val loss = com.hushos.app.ui.sharing.rememberLoss(Unit) { shown = model.trashNow(); model.addLinks.lossOfTrash(null) }
+    val asked = retain { OwnTrashAsked() }
+    val (loss, shown) = asked.loss to asked.shown
+    LaunchedEffect(asked, loss.tries) { asked.read(model) }
     EmptyTrashQuestion(TrashWords.emptyTitle(TrashPlace.Mine, inFamily = model.families.trashFamily != null), (shown ?: com.hushos.app.data.drive.TrashShown.EVERYTHING).says,
         loss, "links to what’s in the Trash", enabled = loss.known && shown?.nothing == false, cancel) { shown?.let(empty) }
 }
