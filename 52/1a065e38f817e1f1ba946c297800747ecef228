@@ -1,0 +1,14 @@
+apps/ios/App/Sharing/Arrivals.swift
+  h_f7ba60a6997566 329-330
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "521a065e38f817e1f1ba946c297800747ecef228",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
