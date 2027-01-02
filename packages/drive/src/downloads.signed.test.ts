@@ -219,6 +219,34 @@ describe('bytes that aren’t what was saved', () => {
         expect(read).toHaveLength(2);
     });
 
+    test('who saved it is asked once for an open file, whichever pieces are changed, and every one says the same', async () => {
+        const file = await files.make(SIZE);
+        const twice = withAChange(changed(file), 2 * (CHUNK_SIZE + 16) + 9);
+        const address = { ...put(file, 'film', [], twice), hashes: file.hashes };
+        let tells = (_who: string | null) => {};
+        const savedBy = vi.fn(() => new Promise<string | null>((done) => (tells = done)));
+        const reader = engine([address], { savedBy }).manager.openReader(nodeOf(file));
+        const words = (index: number) =>
+            reader.read(index * CHUNK_SIZE, 10).catch((error: Error) => error.message);
+        const both = [words(1), words(2)];
+        await vi.waitFor(() => expect(read).toHaveLength(4));
+        await vi.waitFor(() => expect(savedBy).toHaveBeenCalled());
+        tells(null);
+        const nobody = 'This file is damaged or was changed.';
+        expect(await Promise.all(both)).toEqual([nobody, nobody]);
+        expect(await words(1)).toBe(nobody);
+        expect(savedBy).toHaveBeenCalledOnce();
+
+        // Closed meanwhile, it says nothing of the file any more.
+        const closed = engine([address], { savedBy }).manager.openReader(nodeOf(file));
+        const said = closed.read(CHUNK_SIZE, 10).catch((error: Error) => error.message);
+        await vi.waitFor(() => expect(savedBy).toHaveBeenCalledTimes(2));
+        const over = closed.close();
+        tells('Maya');
+        expect(await said).not.toMatch(/Maya|damaged/);
+        await over;
+    });
+
     test('nobody is named where nobody can be asked who', async () => {
         const file = await files.make(5000);
         const savedBy = async () => Promise.reject(new Error('This device was locked.'));

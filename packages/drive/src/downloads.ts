@@ -558,8 +558,12 @@ export function createDownloadManager(options: DownloadManagerOptions) {
             };
             await Promise.all(Array.from({ length: lookahead + 1 }, some));
         }
-        const damaged = async () =>
-            new Error(damagedWords((await options.savedBy?.(node).catch(() => null)) ?? null));
+        /* Asked once for the file, whichever of its chunks it is about: what came by then is what every one says. */
+        let whoSaved: Promise<string | null> | null = null;
+        const damaged = async () => {
+            whoSaved ??= (options.savedBy?.(node) ?? Promise.resolve(null)).catch(() => null);
+            return new Error(damagedWords(await whoSaved));
+        };
         const fetchChunk = (index: number) => readChunk(index);
         /* `hash`: read for the list alone, which nothing on the screen counts. */
         async function readChunk(index: number, hash?: true): Promise<Uint8Array> {
