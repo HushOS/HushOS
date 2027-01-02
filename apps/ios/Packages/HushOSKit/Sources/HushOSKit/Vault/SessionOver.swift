@@ -22,6 +22,8 @@ final class SessionCalls: NSObject, URLSessionTaskDelegate, @unchecked Sendable 
     private enum Ending { case not, locked, over }
     private var ending = Ending.not
     private let running = NSHashTable<URLSessionTask>.weakObjects()
+    /* Pauses in it (`resting`), each with what ends it. */
+    private var pauses: [UUID: @Sendable () -> Void] = [:]
     /* Those a lock leaves be. */
     private let outlasting = NSHashTable<URLSessionTask>.weakObjects()
 
@@ -56,7 +58,22 @@ final class SessionCalls: NSObject, URLSessionTaskDelegate, @unchecked Sendable 
             return running.allObjects + (locked ? [] : outlasting.allObjects)
         }
         cut?.forEach { $0.cancel() }
+        if cut != nil { lock.withLock { Array(pauses.values) }.forEach { $0() } }
         return cut != nil
+    }
+
+    /* A long pause, cut off as a request is: what waits may hold a plain file meanwhile, which goes with the session. */
+    func resting(_ pause: @escaping @Sendable () async throws -> Void) async throws {
+        try standing()
+        let id = UUID(), task = Task { try await pause() }
+        lock.withLock { pauses[id] = { task.cancel() } }
+        defer { lock.withLock { pauses[id] = nil } }
+        // Ended just before it was written down.
+        if over { task.cancel() }
+        do { try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() } } catch {
+            try standing()
+            throw error
+        }
     }
 
     func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) { begun(task, outlasts: false) }

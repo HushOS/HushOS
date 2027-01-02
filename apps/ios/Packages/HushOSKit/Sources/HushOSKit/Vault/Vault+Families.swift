@@ -486,7 +486,7 @@ extension Vault {
      * mirror may not have taken this one's yet (`refusalsOwed`). Where the phone has a place for the mirror only that file is
      * asked, never one held in memory for want of it.
      */
-    private func folderStanding(_ workspaceId: String) -> FolderStanding {
+    func folderStanding(_ workspaceId: String) -> FolderStanding {
         let shared = mirrorOnDisk == nil ? areaMirror() : diskMirror()
         return FolderStanding(here: letGoCounts[workspaceId.lowercased(), default: 0], anywhere: shared?.letGoes(of: workspaceId.lowercased()))
     }

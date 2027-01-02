@@ -120,6 +120,8 @@ struct TextEditorScreen: View {
      * let go with the reason on screen.
      */
     @State private var closing = false
+    /* The save's wait for room, which Close ends. */
+    @State private var roomPause = RoomPause()
     @State private var attempt = 0
     @State private var loadFrom: Opened?
     /* The save on its way, cancelled when the screen goes or the session changes. */
@@ -620,9 +622,9 @@ struct TextEditorScreen: View {
             .accessibilityAddTraits(.updatesFrequently)
     }
 
-    /* Close: while a save is on its way it waits for it (`closing`); with changes it asks first. */
+    /* Close: while a save is on its way it waits for it (`closing`), but not for room, which may be hours; with changes it asks first. */
     private func requestClose() {
-        if saving { closing = true } else if changed() { confirmLeave = true } else { close() }
+        if saving { closing = true; roomPause.end() } else if changed() { confirmLeave = true } else { close() }
     }
 
     /* Changes to lose or save: typed, and not back to what was last opened or saved (typed, then undone). */
@@ -877,7 +879,10 @@ struct TextEditorScreen: View {
     }
 
     /* While access can't be confirmed the notice says why nothing was saved. */
-    private func failed(_ error: Error) { failure = access == .uncertain ? nil : EditorWords.saveFailure(error) }
+    private func failed(_ error: Error) {
+        if error is RoomWaitEnded { return }
+        failure = access == .uncertain ? nil : EditorWords.saveFailure(error)
+    }
 
     /* Save, and Save on top (`onTopOf`: the version current now). */
     private func save(onTopOf: String? = nil) async {
@@ -891,6 +896,7 @@ struct TextEditorScreen: View {
         let text = editor.text
         guard let state = saveState else { return }
         saving = true
+        roomPause = RoomPause()
         underWay.began(over: true)
         failure = nil
         status = nil
@@ -913,7 +919,7 @@ struct TextEditorScreen: View {
             let from = onTopOf ?? startedFrom
             let (using, send) = saveSession.save(from: from, at: Date())
             let saved = try await TextSave.version(bytes, of: listed, in: folder, startedFrom: from,
-                                                   start: TextSave.runs(vault), session: send,
+                                                   start: TextSave.runs(vault, room: roomPause), session: send,
                                                    stillOn: { @MainActor in goes(token) })
             guard stillOn(token) else { return }
             underWay.known()
@@ -959,6 +965,7 @@ struct TextEditorScreen: View {
         let text = editor.text
         guard let state = saveState else { return }
         saving = true
+        roomPause = RoomPause()
         underWay.began(over: false)
         failure = nil
         defer { saveSettled() }
@@ -976,7 +983,7 @@ struct TextEditorScreen: View {
             }
             let sources = try await vault.copySources(of: from, named: file, contentKnown: textSource.known)
             guard stillOn(token) else { return }
-            let made = try await TextSave.copy(bytes, of: file, in: folder, sources: sources, start: TextSave.runs(vault),
+            let made = try await TextSave.copy(bytes, of: file, in: folder, sources: sources, start: TextSave.runs(vault, room: roomPause),
                                                stillOn: { @MainActor in goes(token, mine: mine) })
             guard stillOn(token) else { return }
             // From here on the editor writes the copy, by the run's own row and version; the file someone else saved

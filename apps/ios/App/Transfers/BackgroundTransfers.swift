@@ -83,6 +83,8 @@ final class BackgroundTransfers {
         typealias Family = FamilyUpload.Family
         var family: Family?
         var keyChangeSince: Date?
+        /* The server makes room for it (MakingRoom): when it is asked again. There is no end to that wait, and it is no failure. */
+        var roomAt: Date?
         /*
          * The version a replacement goes over: the one the person chose, or the one its first look found, saved before anything
          * is sent (`goesOver`) and kept until the upload lands or is dropped, a Retry included. Someone else's newer one is
@@ -164,8 +166,11 @@ final class BackgroundTransfers {
     private var shareSession: URLSession?
     private let relay = SessionRelay()
     private var pumping = false
+    private var passBegan = Date.distantPast
     private var pumpAgain = false
     private var retryScheduled = false
+    /* The next pass for what waits for room. */
+    private var roomPass: Task<Void, Never>?
     /*
      * The server no longer serves this version of the app: nothing runs or is asked for again meanwhile (QueuePause). An
      * update starts the app anew; the app coming on screen, or iOS giving it time, asks once more, in case the server
@@ -547,6 +552,7 @@ final class BackgroundTransfers {
         // One pass at a time; a call during a pass asks for another after it, so a finish reported mid-pass is not left waiting.
         guard !pumping else { pumpAgain = true; return }
         pumping = true
+        passBegan = Date()
         defer {
             pumping = false
             if pumpAgain { pumpAgain = false; Task { await pump() } }
@@ -573,7 +579,7 @@ final class BackgroundTransfers {
             do {
                 switch (record.kind, record.state) {
                 case (.upload, .waiting):
-                    guard NetworkWatch.shared.online else { continue }
+                    guard NetworkWatch.shared.online, record.roomAt.map({ MakingRoom.isDue($0) }) != false else { continue }
                     if record.family != nil {
                         if pauses.holds(id) { continue }
                         sealFamily(record, vault)
@@ -661,11 +667,20 @@ final class BackgroundTransfers {
         sayLeftVideos()
         pause.end()
         pauses.endAll()
+        for id in records.filter({ $0.roomAt != nil }).map(\.id) { update(id) { $0.roomAt = .distantPast } }
         await pump()
     }
 
-    /* Something could not start for a reason that passes (the server or its storage down): look again shortly. */
+    /* Something could not start for a reason that passes (the server or its storage down): look again shortly, and for room when the server said. */
     private func scheduleRetry() {
+        roomPass?.cancel()
+        roomPass = MakingRoom.pause(until: records.filter { $0.state == .waiting }.compactMap(\.roomAt), began: passBegan).map { pause in
+            Task {
+                do { try await Task.sleep(for: .seconds(pause)) } catch { return }
+                roomPass = nil
+                await pump()
+            }
+        }
         if records.contains(where: { $0.waitsForPass && $0.failures > 0 }), !retryScheduled {
             retryScheduled = true
             Task {
@@ -678,20 +693,21 @@ final class BackgroundTransfers {
 
     /*
      * Sealed from the plaintext copy. One a key change holds (`Vault.sealQueued`) stays waiting with its copy, its row saying so
-     * (`keyChangeSince`), and a later pass looks again; the rest of the queue goes on meanwhile.
+     * (`keyChangeSince`), and a later pass looks again; the rest of the queue goes on meanwhile. So does one the server makes room
+     * for (`roomAt`).
      */
     private func seal(_ record: Record, _ vault: Vault) async throws {
         try versionKept(record.id)
         let directory = folder(record.id)
         let content = QueuedFile.url(in: directory)
-        let thumbnail = await Thumbnails.make(for: content, name: record.name, mime: record.mime)
+        let thumbnail = await QueuedFile.preview(of: content) { await Thumbnails.make(for: content, name: record.name, mime: record.mime) }
         // The next pass takes it, if it is still there.
         guard stillWaits(record.id, vault) else { pumpAgain = true; return }
         let look = try await WriteMarks.$upload.withValue(uploadMarks[record.id]) {
             try await vault.sealQueued(
                 fileURL: content, name: record.name, mime: record.mime, in: record.folderId!, replacingId: record.replacingId,
                 replacingVersionId: record.replacingVersionId, goesOver: { try await BackgroundTransfers.shared.goesOver($0, record.id) },
-                thumbnail: thumbnail, half: record.half, into: directory, since: record.keyChangeSince
+                thumbnail: thumbnail, half: record.half, into: directory, since: record.keyChangeSince, again: record.roomAt != nil
             )
         }
         // Cancelled, or stopped with its other half, while it was sealed.
@@ -703,14 +719,23 @@ final class BackgroundTransfers {
         case .waits(let since):
             // Counted, so the next pass comes by itself (`scheduleRetry`). A wait that begins reaches the disk now: the rest of the
             // pass may be long, and the app ended in it would start the wait over.
-            update(record.id) { $0.keyChangeSince = since; $0.failures += 1 }
+            update(record.id) { $0.keyChangeSince = since; $0.roomAt = nil; $0.failures += 1 }
             if record.keyChangeSince != since { save() }
+        case .makingRoom(let full):
+            makesRoom(full, for: record.id)
         case .sealed(let sealed):
             // The looks of a wait are no failures of the parts, which have a limit of their own.
-            update(record.id) { $0.sealed = sealed; $0.state = .sending; $0.keyChangeSince = nil; $0.failures = 0 }
+            update(record.id) { $0.sealed = sealed; $0.state = .sending; $0.keyChangeSince = nil; $0.roomAt = nil; $0.failures = 0 }
             save()
             start(record.id, skipping: [])
         }
+    }
+
+    /* The server answered, and it got past a key change if there was one: no failure, and neither wait has an end from here. */
+    private func makesRoom(_ full: MakingRoom, for id: UUID) {
+        let began = record(id)?.roomAt == nil
+        update(id) { $0.roomAt = full.next(); $0.keyChangeSince = nil; $0.failures = 0 }
+        if began { save() }
     }
 
     /* A video's picture can take half a minute. Asked after it: not cancelled, nor signed out or in again meanwhile. */
@@ -836,14 +861,15 @@ final class BackgroundTransfers {
         let directory = folder(id)
         sealing[id] = Task { @MainActor in
             defer { sealing[id] = nil }
-            let thumbnail = await Thumbnails.make(for: FamilyUpload.content(in: directory), name: upload.name, mime: upload.mime)
+            let content = FamilyUpload.content(in: directory), (name, mime) = (upload.name, upload.mime)
+            let thumbnail = await QueuedFile.preview(of: content) { await Thumbnails.make(for: content, name: name, mime: mime) }
             guard !Task.isCancelled, stillWaits(id, vault) else {
                 Task { await BackgroundTransfers.shared.pump() }
                 return
             }
             let step = await WriteMarks.$upload.withValue(uploadMarks[id]) {
                 await FamilyUploads(vault: vault, families: families)
-                    .seal(&upload, in: directory, thumbnail: thumbnail, goesOver: { try await BackgroundTransfers.shared.goesOver($0, id) }) { began in
+                    .seal(&upload, in: directory, thumbnail: thumbnail, again: record.roomAt != nil, goesOver: { try await BackgroundTransfers.shared.goesOver($0, id) }) { began in
                         Task { @MainActor in
                             guard BackgroundTransfers.shared.record(id)?.keyChangeSince == nil else { return }
                             BackgroundTransfers.shared.update(id) { $0.keyChangeSince = began }
@@ -892,9 +918,12 @@ final class BackgroundTransfers {
         pauses.end(id)
         switch step {
         case .send:
-            update(id) { $0.state = .sending; $0.expired = []; $0.failures = 0 }
+            update(id) { $0.state = .sending; $0.expired = []; $0.roomAt = nil; $0.failures = 0 }
             save()
             start(id, skipping: [])
+        case .makingRoom(let full):
+            makesRoom(full, for: id)
+            scheduleRetry()
         case .landed:
             land(id)
         case .landedUnopened:
@@ -1462,7 +1491,7 @@ final class BackgroundTransfers {
     private func begin(again id: UUID) {
         pauses.end(id)
         update(id) {
-            $0.state = .waiting; $0.sealed = nil; $0.etags = [:]; $0.expired = []; $0.failures = 0; $0.message = nil; $0.noRoom = nil; $0.keyChangeSince = nil; $0.published = nil; $0.restarts = nil; $0.asked = nil
+            $0.state = .waiting; $0.sealed = nil; $0.etags = [:]; $0.expired = []; $0.failures = 0; $0.message = nil; $0.noRoom = nil; $0.keyChangeSince = nil; $0.roomAt = nil; $0.published = nil; $0.restarts = nil; $0.asked = nil
         }
     }
 

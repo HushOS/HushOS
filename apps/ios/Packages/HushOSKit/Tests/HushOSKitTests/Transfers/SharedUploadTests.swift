@@ -290,6 +290,31 @@ extension OnFakeDrive {
             #expect(FileManager.default.fileExists(atPath: file.path) == (what != "neither"))
         }
 
+        /*
+         * The server makes room first. Fails if the file is given up, goes into a folder in the Trash, or goes over a version the
+         * person never saw; or if it leaves the phone without being there.
+         */
+        @Test(arguments: ["nothing", "trashed", "newer"]) func aFileWaitsForRoom(_ meanwhile: String) async throws {
+            let server = try FakeDrive(), vault = try await fixtures.readyVault(server)
+            let version = try #require(await vault.item(server.g)?.node.currentVersion?.id)
+            let over = SharedUpload.Replaced(id: server.g, versionId: version), file = try kept(in: server.b, of: server.workspace, over: over).file
+            var begun = 0
+            server.intercept = { method, path, _ in
+                guard method == "POST", path.last == "uploads" else { return nil }
+                begun += 1
+                return begun > 2 ? nil : (503, ["code": "unavailable", "message": "HushOS is making room.", "data": ["retryInSeconds": 60]])
+            }
+            nonisolated(unsafe) let drive = server
+            let room = RoomWait(rest: { _ in
+                if meanwhile == "trashed" { drive.locked { _ = drive.trashed.insert(drive.b) } }
+                if meanwhile == "newer" { _ = try drive.savedElsewhere(drive.g) }
+            })
+            func send() async throws { try await vault.uploadKept(file, name: "Scan.pdf", mime: nil, in: server.b, of: server.workspace, over: over, room: room) }
+            if meanwhile == "nothing" { try await send() } else { await #expect(throws: (any Error).self) { try await send() } }
+            #expect(begun == (meanwhile == "nothing" ? 3 : 1))
+            #expect(FileManager.default.fileExists(atPath: file.path) == (meanwhile != "nothing"))
+        }
+
         /* The app stops while the video lands: the next start may find the video alone, or the picture would be there twice. */
         @Test func aPicturesFileIsGoneBeforeItsVideoLands() async throws {
             let server = try FakeDrive(), vault = try await fixtures.readyVault(server)

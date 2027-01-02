@@ -60,6 +60,7 @@ extension OnFakeDrive {
                                           goesOver: goesOver, thumbnail: nil, into: content.deletingLastPathComponent(), since: since, now: { now }) {
         case .sealed: nil
         case .waits(let since): since
+        case .makingRoom(let full): throw full
         }
     }
 

@@ -125,6 +125,7 @@ public struct SaveTargets: Sendable {
         switch await FamilyUploads(vault: vault, families: families).seal(&upload, in: directory, thumbnail: thumbnail, goesOver: { _ in }) {
         case .send: try requireStands()
         case let .retry(error), let .failed(error): throw error
+        case let .makingRoom(full): throw full
         case .landed, .landedUnopened, .reseal: throw DriveAPIError.server(409, StagedSave.failed)
         case .left: throw SessionOver()
         }

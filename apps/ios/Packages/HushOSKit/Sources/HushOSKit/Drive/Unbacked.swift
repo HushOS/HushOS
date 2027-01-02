@@ -252,8 +252,8 @@ public enum LastEmail {
  * anything new is written there, so nothing found belongs to work in flight:
  * - always removed: a recovery kit a share sheet never finished with (the phrase in plain
  *   text), uploads staged from a picker or the camera (`<uuid>/<name>`, `picked-*`) that a
- *   name prompt or a quit left behind, and the working folders of a copy (`copy-*`) or a
- *   save from a link (`save-*`);
+ *   name prompt or a quit left behind, and the working folders of a copy (`copy-*`), a
+ *   move into another drive (`move-*`) or a save from a link (`save-*`);
  * - removed at the app's launch (`launched`): files opened (`opened/`) or fetched through a link (`links/`), which go as they are closed
  *   (`CopyUse`). A kept file is sealed, and a copy of it is not;
  * - removed after a day: files opened by an extension, and the
@@ -265,7 +265,7 @@ public enum LastEmail {
 public enum TemporaryCopies {
     static let maxAge: TimeInterval = 24 * 3600
 
-    static let alwaysPrefixes = ["kit-", "picked-", "copy-", "save-"]
+    static let alwaysPrefixes = ["kit-", "picked-", "copy-", "move-", "save-"]
     /* A sealed part on its way to the store (Vault.uploadOnce), which deletes it. */
     static let partPrefix = "part-"
     static let cachedFolders = ["opened", "links", "downloads"]

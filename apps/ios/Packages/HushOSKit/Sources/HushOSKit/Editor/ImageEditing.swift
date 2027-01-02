@@ -724,7 +724,7 @@ public enum ImageSave {
             saved = try await run.version(edited.bytes, of: file, in: folder, startedFrom: startedFrom, sources: .ownWriting,
                                           mime: edited.kind.mime, thumbnail: edited.thumbnail, editSession: session)
         } catch {
-            if error is SaveRunStopped { throw error }
+            if error is SaveRunStopped || error is RoomWaitEnded { throw error }
             let stopped = await run.cancel()
             throw ImageConvert.stopped(error, stopped)
         }
@@ -751,7 +751,7 @@ public enum ImageSave {
             made = try await run.file(edited.bytes, name: name, mime: edited.kind.mime, sources: sources, thumbnail: edited.thumbnail,
                                       in: folder, minted: minted)
         } catch {
-            if error is SaveRunStopped { throw error }
+            if error is SaveRunStopped || error is RoomWaitEnded { throw error }
             let stopped = await run.cancel()
             throw ImageConvert.stopped(error, stopped)
         }

@@ -101,6 +101,8 @@ public actor Vault {
     private var accountKey: Data? { didSet { if emptied { accountKey = nil } } }
     /* What a waiting upload's file was found to say (`sealUpload`), by where the file is; dropped once it is sealed. */
     var photosRead: [URL: PhotoSaid] = [:] { didSet { if emptied { photosRead = [:] } } }
+    /* Key numbers the server had no room for, by what asked for them (UnusedNumber). */
+    var unusedNumbers: [String: UnusedNumber] = [:]
     /* Files sent through a link whose sizes were proven, and those the server was asked to take in without saying what came of it, by object (Vault+TakingIn.swift). */
     var sentProven: Set<String> = [] { didSet { if emptied { sentProven = [] } } }
     var sentAsked: [String: TakenAsk] = [:] { didSet { if emptied { sentAsked = [:] } } }
@@ -491,6 +493,8 @@ public actor Vault {
     var afterListingPage: (@Sendable () async -> Void)?
     /* The family's sync, for the forms family records are signed again with (weak: it holds this vault). */
     weak var familyJudge: (any FamilyJudge)?
+    /* Told when a save begins to wait for room, and when it goes on (`showRoomWaits`). */
+    var roomWaits: (@Sendable (String, Bool) -> Void)?
 
     /*
      * The session of the account this vault was made in (CopySession), taken once, here: every
@@ -740,7 +744,8 @@ public actor Vault {
         (lookedUp, lastPins, trustedSigners, noticedChanges) = ([:], [:], nil, [:])
         (upgradesWithoutRoom, upgradesAsked) = ([:], [:])
         (feedClient, catalogueClosed, areaIndexes) = (nil, [:], [:])
-        (photosRead, keptWalks, replacedWalks, backupHeld) = ([:], [:], [:], nil)
+        (photosRead, unusedNumbers) = ([:], [:])
+        (keptWalks, replacedWalks, backupHeld) = ([:], [:], nil)
         letGoOfPhotos()
         (sentProven, sentAsked, shareRoles, sharesTaken, unopenedIdentities) = ([], [:], [:], nil, [])
     }

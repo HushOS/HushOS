@@ -134,6 +134,22 @@ public enum QueuedFile {
     public static func isKept(in directory: URL) -> Bool { FileManager.default.fileExists(atPath: url(in: directory).path) }
 
     /*
+     * The small picture of a file waiting to be sealed, made once however often it is looked at: a video's takes long. Beside the file,
+     * so that it goes with it; empty where none could be made.
+     */
+    public static func preview(of file: URL, making make: @Sendable () async -> Data?) async -> Data? {
+        if let made = try? Data(contentsOf: picture(of: file)) { return made.isEmpty ? nil : made }
+        let made = await make()
+        // Cancelled meanwhile, its folder is gone and nothing is left behind.
+        try? (made ?? Data()).write(to: picture(of: file), options: .atomic)
+        return made
+    }
+
+    static func dropPreview(of file: URL) { try? FileManager.default.removeItem(at: picture(of: file)) }
+
+    private static func picture(of file: URL) -> URL { file.appendingPathExtension("preview") }
+
+    /*
      * What an attempt left goes, the file stays. A folder without the file has nothing to send again, so all of it goes. Only
      * once the queue's record says so on disk (`saved`): until then the attempt, and the share sheet's note in it (ShareHandoff),
      * may be all that names the file, and one nothing names is swept.

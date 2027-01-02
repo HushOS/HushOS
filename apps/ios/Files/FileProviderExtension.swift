@@ -147,8 +147,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             SignInPrompt.ask(domain)
             return NSFileProviderError(.notAuthenticated)
         // Or of a session that ended under it: Files asks again, under the next one or to be told to sign in.
-        case DriveAPIError.transport, is CatchingUp, is SessionOver:
-            // Out of reach, or catching up with the server before a write: Files tries again, and nothing was lost.
+        case DriveAPIError.transport, is CatchingUp, is SessionOver, is MakingRoom:
+            // Out of reach, catching up with the server before a write, or no room there yet: Files tries again, and nothing was lost.
             return NSFileProviderError(.serverUnreachable)
         case is CancellationError:
             return CocoaError(.userCancelled)
