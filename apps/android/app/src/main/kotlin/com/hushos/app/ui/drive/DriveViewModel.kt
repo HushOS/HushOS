@@ -3811,12 +3811,24 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* What takes room, asked for now, and then shown in Settings too; null without an answer, or once `session` is over. */
-    private suspend fun figuresNow(session: com.hushos.app.ui.families.FamilySession): StorageBreakdown? = readFigures(session)?.also(::showFigures)
+    private suspend fun figuresNow(session: com.hushos.app.ui.families.FamilySession): StorageBreakdown? = readFigures(session)?.also(::showFigures)?.now
 
-    private suspend fun readFigures(session: com.hushos.app.ui.families.FamilySession): StorageBreakdown? =
-        families.inVault(session) { ofDrive { it.api.storage(it.workspaceId) } }?.getOrNull()
+    private suspend fun readFigures(session: com.hushos.app.ui.families.FamilySession): Figures? {
+        val ask = ++figuresAsked
+        return families.inVault(session) { ofDrive { it.api.storage(it.workspaceId) } }?.getOrNull()?.let { Figures(ask, it) }
+    }
 
-    private fun showFigures(now: StorageBreakdown) = _state.update { it.copy(storage = now) }
+    /* What takes room, numbered in the order it was asked for. Several ask at once (a removal, Settings), and answers overtake each other. */
+    private class Figures(val ask: Int, val now: StorageBreakdown)
+    private var figuresAsked = 0
+    private var figuresShown = 0
+
+    /* Never over what was asked for later: nothing would put that right until somebody asks again. */
+    private fun showFigures(figures: Figures) {
+        if (figures.ask < figuresShown) return
+        figuresShown = figures.ask
+        _state.update { it.copy(storage = figures.now) }
+    }
 
     /* This account's tags, then each family folder's that this phone can open (`familyTagPlaces`). */
     fun refreshTags() = viewModelScope.launch {
@@ -4798,8 +4810,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val settled = viewModelScope.launch { settleTrash(run) }
         // The server leaves what came or, held to the question, changed since, and only newer figures tell of that.
         val figures = viewModelScope.async { readFigures(run.session) }
-        val now = withTimeoutOrNull(afterMs) { settled.join(); figures.await() }
-        if (stands(run)) now?.let(::showFigures)
+        val read = withTimeoutOrNull(afterMs) { settled.join(); figures.await() }
+        if (stands(run)) read?.let(::showFigures)
+        val now = read?.now
         if (state.value.trashes.containsKey(place)) updateTrash(place) { it.copy(emptying = null) }
         if (!stands(run)) return@launch
         if (!left || now?.trashItems == 0) notify(TrashWords.emptied(now)) else if (!state.value.unreachable) notify("Some items are still in the Trash. Try again.")
@@ -4817,7 +4830,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun noRoom(ids: Set<String>) = state.value.let { it.queued + it.transfers }.filter { it.noRoom && it.id in ids }
 
     fun refreshStorage() = viewModelScope.launch {
-        load { ofDrive { it.api.storage(it.workspaceId) } }?.let { storage -> _state.update { it.copy(storage = storage) } }
+        val (from, ask) = vault to ++figuresAsked
+        // An account since left has none to show here.
+        load(from) { ofDrive { it.api.storage(it.workspaceId) } }?.let { if (vault === from) showFigures(Figures(ask, it)) }
     }
 
     fun thumbnail(item: Opened) {
