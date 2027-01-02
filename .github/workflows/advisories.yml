@@ -6,7 +6,9 @@ name: Advisories
 # must not hold up an unrelated change. What is known and can't hurt is in osv-scanner.toml, each
 # with a reason and an end date. Android's libraries are not covered: Gradle keeps no lockfile here.
 on:
+    # Not on a draft: marking it ready starts the run.
     pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
         paths:
             - bun.lock
             - '**/Cargo.lock'
@@ -20,13 +22,15 @@ on:
 permissions:
     contents: read
 
+# A draft's run, which does nothing, has a group of its own: one that comes late stops no other.
 concurrency:
-    group: ${{ github.workflow }}-${{ github.ref }}
+    group: ${{ github.workflow }}-${{ github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
     scan:
         name: Lockfiles
+        if: github.event.pull_request.draft != true
         runs-on: ubuntu-latest
         timeout-minutes: 10
         steps:

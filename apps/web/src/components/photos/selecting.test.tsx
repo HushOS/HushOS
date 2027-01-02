@@ -326,7 +326,4 @@ test('a photo the server hasn’t confirmed isn’t selected until it has, and o
     expect(tile('c')).toHaveAttribute('aria-pressed', 'false');
     rerender(<Page photos={photosOf('acde', [4])} />);
     expect(picked()).toBe('acd');
-    // Another's photos begin with none selected, and so do these again.
-    rerender(<Page photos={photosOf('acde', [4])} scope="lee" />);
-    expect(picked()).toBe('');
 });

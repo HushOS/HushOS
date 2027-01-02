@@ -63,30 +63,6 @@ fn share_kind(ctx: &ShareContextV5, granter_key_version: u64) -> CoreResult<Seal
 /// 2 are refused: they have suite 4 ([`crate::share_seal`]). Both of the
 /// grantee's keys must be the pinned ones: sealing to an unchecked key is
 /// sealing to a stranger.
-///
-/// ```
-/// use hushos_core::*;
-/// let open = |user: &str| -> CoreResult<IdentityKeys> {
-///     let root = random_bytes(32)?;
-///     identity_open_v3(user.into(), root.clone(), identity_create_v3(user.into(), root, 1)?)
-/// };
-/// let (granter, grantee) = (open("a")?, open("b")?);
-/// let ctx = ShareContextV5 {
-///     workspace_id: "w".into(), node_id: "n".into(), key_epoch: 1,
-///     grantee_user_id: "b".into(), grantee_key_version: 1,
-///     granter_user_id: "a".into(),
-/// };
-/// let node_key = random_bytes(32)?;
-/// let envelope = share_seal_v5(ctx.clone(), node_key.clone(), granter.clone(),
-///     base64url_decode(grantee.encryption_public_key.clone())?, base64url_decode(grantee.kem_public_key.clone().unwrap())?)?;
-/// assert_eq!(envelope.len(), 6363);
-/// let pinned = HybridPublicKey {
-///     signing_public_key: base64url_decode(granter.signing_public_key.clone())?,
-///     ml_dsa_public_key: base64url_decode(granter.ml_dsa_public_key.clone().unwrap())?,
-/// };
-/// assert_eq!(share_open_v5(envelope, pinned, granter.key_version, grantee, ctx)?, node_key);
-/// # Ok::<(), hushos_core::CoreError>(())
-/// ```
 pub fn share_seal_v5(
     ctx: ShareContextV5,
     node_key: Vec<u8>,

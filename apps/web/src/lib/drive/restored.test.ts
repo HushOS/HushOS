@@ -78,11 +78,16 @@ test('unseen, it goes after thirty days; and only so many are held, the newest',
     vi.setSystemTime(1e12 + 31 * DAY);
     const later = await page();
     expect(later.says('album')).toBe(false);
-    for (let at = 0; at <= 2_000; at++) {
-        vi.setSystemTime(1e12 + 31 * DAY + at);
-        later.note(`item ${at}`);
-    }
-    expect([later.says('item 0'), later.says('item 1'), later.says('item 2000')]).toEqual([
+    // Two thousand, and one more.
+    const full = Array.from({ length: 2_000 }, (_, at) => [
+        `item ${at}`,
+        { by: 'carol', at: 1e12 + 31 * DAY + at, in: 'w' },
+    ]);
+    localStorage.setItem('hushos.restored:maya', JSON.stringify(Object.fromEntries(full)));
+    vi.setSystemTime(1e12 + 31 * DAY + 2_000);
+    const last = await page();
+    last.note('item 2000');
+    expect([last.says('item 0'), last.says('item 1'), last.says('item 2000')]).toEqual([
         false,
         true,
         true,

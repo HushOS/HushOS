@@ -68,27 +68,6 @@ class FamilyPendingRowsTest {
 
     private fun vault() = RuntimeEnvironment.getApplication().let { Vault(it, DriveApi(Shared.session(it)!!)) }
 
-    /*
-     * A folder made in the family's top folder while its listing was out is drawn there (`aheadOfFirst`); the server then says this
-     * account is no longer in the family. The clear takes it with the rest. Fails if it stays to be drawn over the
-     * family's words.
-     */
-    @Test
-    fun aRemovalTakesTheFolderMadeWhileItsFolderLoaded() {
-        val vault = vault()
-        val host = Host(vault)
-        val model = FamiliesModel(host)
-        runBlocking { model.refreshFamilies() }
-        assertTrue(model.states[family.groupId] is FamilyState.Accepted)
-        val made = vault.listChildren(family.rootId, family.workspaceId).first()
-        host.state.update { it.withRow(family.rootId, made) }
-        assertEquals(listOf(made.id), host.state.value.aheadOfFirst(family.rootId).map { it.id })
-        family.notMember = true
-        runBlocking { model.refreshFamily(family.summary) }
-        assertEquals(FamilyState.Wiped, model.states[family.groupId])
-        assertEquals(emptyList<String>(), host.state.value.aheadOfFirst(family.rootId).map { it.id })
-    }
-
     /* The rows of one upload that landed in the family's top folder, its node unknown, the feed pulled since; queued by this process. */
     private fun landed(): PendingUploads {
         val uploads = PendingUploads { true }

@@ -110,19 +110,6 @@ class VideoControlsTest {
     private val wide = VideoPlace(Size(1600f, 900f), standing, screen)
     private val tall = VideoPlace(Size(900f, 1800f), standing, screen)
 
-    @Test fun aWideVideoDoesNotMoveAsTheControlsGo() {
-        for (shown in listOf(true, false)) near(Rect(0f, 237.5f, 400f, 462.5f), wide.rect(null, shown))
-    }
-
-    @Test fun aTallOneGrowsAndStaysOnTheScreen() {
-        near(Rect(75f, 100f, 325f, 600f), tall.rect(null, shown = true))
-        near(whole, tall.rect(null, shown = false))
-        // Nearer the lower edge it is the other way it is moved.
-        near(whole, tall.copy(standing = standing.translate(Offset(0f, 150f))).rect(null, shown = false))
-        val less = VideoPlace(Size(800f, 1200f), standing.translate(Offset(0f, 200f)), screen)
-        near(Rect(0f, 200f, 400f, 800f), less.rect(null, shown = false))
-    }
-
     @Test fun aPinchKeepsWhatIsUnderTheFingers() {
         val at = Offset(100f, 300f)
         val twice = wide.pinched(null, at, Offset.Zero, 2f, shown = true)

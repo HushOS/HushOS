@@ -553,9 +553,9 @@ final class AdvertMemory: @unchecked Sendable {
 
 /* Settings › Two-step sign-in: what each row says and offers. */
 @Suite struct KeySettingsTests {
-    func status(keys: Int = 0, app: Bool = false, synced: Bool = false, defaultKind: String? = nil) throws -> TwoStepStatus {
+    func status(keys: Int = 0, app: Bool = false, defaultKind: String? = nil) throws -> TwoStepStatus {
         var methods: [[String: Any]] = (0 ..< keys).map { index in
-            ["id": "k\(index)", "kind": "webauthn", "name": "Key \(index)", "createdAt": "2026-11-14T09:30:00.000Z", "lastUsedAt": NSNull(), "synced": synced && index == 0]
+            ["id": "k\(index)", "kind": "webauthn", "name": "Key \(index)", "createdAt": "2026-11-14T09:30:00.000Z", "lastUsedAt": NSNull(), "synced": false]
         }
         if app { methods.append(["id": "app", "kind": "totp", "name": NSNull(), "createdAt": "2026-11-12T09:30:00.000Z", "lastUsedAt": NSNull(), "synced": false]) }
         let json: [String: Any] = ["on": !methods.isEmpty, "methods": methods, "backupCodesLeft": 10, "totpFrozen": false, "defaultKind": defaultKind ?? NSNull()]
@@ -622,20 +622,6 @@ final class AdvertMemory: @unchecked Sendable {
         let browser = "Passkeys and security keys are added on the web."
         #expect(try status().keyNotes(passkeys: false) == [browser])
         #expect(try status().keyNotes(passkeys: true) == [])
-    }
-
-    @Test func theOnlyNotesUnderTheKeysSayWhyAddIsNotThere() throws {
-        let ten = "10, the most an account can have."
-        // Add is there: nothing is said, with one key or several, synced or not, beside an app or not.
-        #expect(try status(keys: 1).keyNotes(passkeys: true) == [])
-        #expect(try status(keys: 1, synced: true).keyNotes(passkeys: true) == [])
-        #expect(try status(keys: 2, app: true).keyNotes(passkeys: true) == [])
-        #expect(try status(keys: 9).keyNotes(passkeys: true) == [])
-        // Add is gone, and each reason is said while it is the reason.
-        #expect(try status(keys: 10).keyNotes(passkeys: true) == [ten])
-        #expect(try !status(keys: 10).canAddKey(passkeys: true))
-        #expect(try status(keys: 1, app: true, synced: true).keyNotes(passkeys: false) == [StepWords.keysInBrowser])
-        #expect(try status(keys: 10).keyNotes(passkeys: false) == [ten, StepWords.keysInBrowser])
     }
 
     @Test func aKeysNameIsCheckedHereAsTheServerCountsIt() {

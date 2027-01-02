@@ -9,6 +9,7 @@ import {
     expireUploads,
     makeRoom,
     purgeDue,
+    repairObjects,
     replicateObjects,
     sweepCopies,
     sweepHidden,
@@ -99,6 +100,13 @@ const audit = async (job: Job<unknown>, target: 'primary' | 'replica', signal?: 
 export const driveAuditObjects = (job: Job<unknown>, stop: AbortSignal) =>
     audit(job, 'primary', stop);
 export const driveAuditReplica = (job: Job<unknown>) => audit(job, 'replica');
+export const driveRepairObjects = async (job: Job<unknown>, stop: AbortSignal) => {
+    const signal = AbortSignal.any([job.signal, stop]);
+    const result = await run(job, () => repairObjects(stores(), { signal }));
+    // The event says which and why. They keep their mark, and are tried again.
+    if ('failed' in result && result.failed)
+        throw new Error(`${result.failed} damaged objects could not be repaired.`);
+};
 export const driveOrphanSweep = async (job: Job<unknown>) => {
     const { copies } = await run(job, async () => {
         const pausedUntil = storageEnv.DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL

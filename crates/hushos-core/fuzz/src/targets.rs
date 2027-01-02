@@ -76,7 +76,7 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "record_integrity" => with_json(data, record_integrity),
         "origin_open" => origin_open(data),
         "area_ledger" => with_json(data, area_ledger),
-        "kept" => with_json(data, kept),
+        "kept" => with_digits(data, kept),
         "recovery_phrase" => recovery_phrase(data),
         "photo" => photo(data),
         "photo_index" => photo_index(data),
@@ -84,14 +84,14 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "drop_details" => drop_details(data),
         "sent_box" => sent_box(data),
         "chunk" => chunk(data),
-        "look" => with_json(data, look),
-        "replaced" => with_json(data, replaced),
-        "ring" => with_json(data, ring),
-        "past" => with_json(data, past),
+        "look" => with_digits(data, look),
+        "replaced" => with_digits(data, replaced),
+        "ring" => with_digits(data, ring),
+        "past" => with_digits(data, past),
         "link_writer" => with_json(data, link_writer),
         "signed_v2" => with_json(data, signed_v2),
         "stored_v4" => stored_v4(data),
-        "stored_pieces" => with_json(data, stored_pieces),
+        "stored_pieces" => with_digits(data, stored_pieces),
         // Not in TARGETS: its twin is the web's archive reader, compared by
         // apps/web/src/lib/archives/differential.ts rather than packages/crypto.
         "archive" => archive(data),
@@ -132,8 +132,13 @@ fn either<T>(result: CoreResult<T>, out: impl FnOnce(T) -> Value) -> Value {
 }
 
 /* A JSON target: bytes that are not JSON, or not its shape, are skipped. */
-fn with_json(data: &[u8], target: fn(&Value) -> Option<Value>) -> Value {
+fn with_json(data: &[u8], target: impl Fn(&Value) -> Option<Value>) -> Value {
     serde_json::from_slice::<Value>(data).ok().and_then(|value| target(&value)).unwrap_or_else(skip)
+}
+
+/* The same, its numbers in digits ([`shape::in_digits`]). */
+fn with_digits(data: &[u8], target: fn(&Value) -> Option<Value>) -> Value {
+    with_json(data, |value| target(&shape::in_digits(value)))
 }
 
 /* The statement grammar: what it accepts re-encodes to its own bytes, and the public check agrees. */
@@ -3235,7 +3240,7 @@ fn roster_call_session_kind(value: &Value) -> Option<Value> {
     if steps.len() > 12 {
         return None;
     }
-    let steps = steps.iter().map(session_step).collect::<Option<Vec<_>>>()?;
+    let steps = steps.iter().map(|step| session_step(&shape::in_digits(step))).collect::<Option<Vec<_>>>()?;
     Some(ok(Value::Array(session_run(&steps))))
 }
 
@@ -3496,11 +3501,11 @@ fn joins_record_kind(value: &Value) -> Option<Value> {
         if let Some(first) = first {
             assert!(record.get("joinMark").is_none(), "a record with a join mark and a first use joined");
             assert!(outcome["checked"].is_null(), "a first use reported checked");
-            let at = first["rosterVersion"].as_u64().unwrap();
+            let at = number(first, "rosterVersion").unwrap();
             assert!(outcome["rosterVersion"].as_u64().unwrap() >= at, "a first use joined short of its pin");
             assert_eq!(
-                first["keyVersion"],
-                session_key_version(&base["histories"][&history], at),
+                number(first, "keyVersion"),
+                Some(session_key_version(&base["histories"][&history], at)),
                 "a first use joined under another key than its pin's roster is under"
             );
             let statement =

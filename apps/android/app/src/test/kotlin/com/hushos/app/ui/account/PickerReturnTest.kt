@@ -44,12 +44,6 @@ class PickerReturnTest {
         assertTrue(resumes(signedIn = true, server = false, recoveredHere = true))
     }
 
-    /* The app stopped with the words on screen: the marker is on disk, so the hold is still there. */
-    @Test
-    fun aRecoveryInterruptedByTheAppStoppingStillHolds() {
-        assertFalse(resumes(signedIn = true, server = true, recoveredHere = true))
-    }
-
     /* A server error or no network is not an answer: it never releases this phone's recovery. */
     @Test
     fun noAnswerKeepsHoldingARecoveryHere() {

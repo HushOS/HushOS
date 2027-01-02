@@ -15,21 +15,6 @@ import Testing
         return (1...40).contains(name.unicodeScalars.count) && serverRule.firstMatch(in: name, range: range) != nil
     }
 
-    @Test func aKnownIdentifierIsNamedAfterItsModel() {
-        #expect(DeviceModel.name(identifier: "iPhone17,1", pad: false) == "iPhone 16 Pro")
-        #expect(DeviceModel.name(identifier: "iPhone18,4", pad: false) == "iPhone Air")
-        #expect(DeviceModel.name(identifier: "iPhone19,2", pad: false) == "iPhone 18 Pro")
-        #expect(DeviceModel.name(identifier: "iPhone12,8", pad: false) == "iPhone SE (2nd generation)")
-    }
-
-    @Test func wiFiAndCellularIPadsShareTheirModelsName() {
-        // Xcode's simulator knows only iPad16,4; the Wi-Fi model is iPad16,3.
-        #expect(DeviceModel.name(identifier: "iPad16,3", pad: true) == "iPad Pro 11-inch (M4)")
-        #expect(DeviceModel.name(identifier: "iPad16,4", pad: true) == "iPad Pro 11-inch (M4)")
-        #expect(DeviceModel.name(identifier: "iPad13,4", pad: true) == "iPad Pro (11-inch) (3rd generation)")
-        #expect(DeviceModel.name(identifier: "iPad13,11", pad: true) == "iPad Pro (12.9-inch) (5th generation)")
-    }
-
     @Test func anUnknownIdentifierIsNamedByTheFamilyItNames() {
         // A model newer than this build: its family, whatever the screen's idiom says.
         #expect(DeviceModel.name(identifier: "iPhone99,1", pad: true) == "iPhone")

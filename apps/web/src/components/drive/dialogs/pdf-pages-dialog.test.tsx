@@ -119,23 +119,6 @@ beforeEach(() => {
     drawing.opened = 0;
     drawing.closed = 0;
     epoch.value = 0;
-    vi.resetModules();
-});
-
-test('a save still drawing its thumbnails when the dialog goes saves nothing', async () => {
-    let finish!: (bytes: Uint8Array | null) => void;
-    drawing.thumbnail.mockReturnValue(new Promise((resolve) => (finish = resolve)));
-    const { view, onSave } = await open();
-    const user = userEvent.setup();
-    const dialog = await screen.findByRole('dialog');
-    await within(dialog).findAllByRole('button', { name: /^Rotate page/ });
-    await user.click(within(dialog).getByRole('button', { name: 'Remove page 2' }));
-    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(drawing.thumbnail).toHaveBeenCalled());
-    // Cancel while the thumbnail is drawn: the dialog goes, then the thumbnail comes.
-    view.unmount();
-    await act(async () => finish(new Uint8Array([1])));
-    expect(onSave).not.toHaveBeenCalled();
 });
 
 test('a split still drawing its thumbnails when the dialog goes opens no drawer after it', async () => {

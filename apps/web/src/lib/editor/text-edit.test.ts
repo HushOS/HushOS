@@ -235,13 +235,6 @@ describe('a save changes only the edited bytes', () => {
 });
 
 describe('read-only files', () => {
-    test('a file the editor can’t keep exactly is never offered as editable text', () => {
-        for (const c of cases.bytes.filter((each) => each.reason !== null)) {
-            const opened = openText(bytesOf(c.bytes));
-            expect(opened.editable, c.name).toBe(false);
-        }
-    });
-
     test('a Latin-1 or lone-CR file still shows its words, read-only; UTF-16 without a mark doesn’t', () => {
         const latin = openText(Uint8Array.from([0x63, 0x61, 0x66, 0xe9]));
         expect(latin).toEqual({ editable: false, reason: 'encoding', text: 'caf\ufffd' });

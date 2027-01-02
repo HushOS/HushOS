@@ -623,12 +623,32 @@ const groupKeyOf = (value: unknown): GroupPublicKey | undefined =>
           })
         : undefined;
 
+/*
+ * JSON text serde_json refuses and JSON.parse takes: a number past an f64, half of a surrogate pair,
+ * more than 127 levels. The core skips such a document whole, whatever it says.
+ */
+function pastSerde(text: string) {
+    let depth = 0;
+    for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*|[[\]{}]/g)) {
+        if (token.startsWith('"')) {
+            if (/\p{Surrogate}/u.test(JSON.parse(token) as string)) return true;
+        } else if (token === '[' || token === '{') {
+            if (++depth > 127) return true;
+        } else if (token === ']' || token === '}') depth--;
+        else if (!Number.isFinite(Number(token))) return true;
+    }
+    return false;
+}
+
 /* A JSON target: bytes that are not JSON (or not UTF-8), or not its shape, are skipped. */
 async function withJson(data: Uint8Array, target: (value: Doc) => Promise<Verdict | undefined>) {
     let value: unknown;
     try {
         // A byte-order mark is kept, so JSON.parse refuses it as serde_json does.
-        value = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data));
+        const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
+        // `-0` is 0: JSON.stringify never writes one, and the core's integers have none.
+        value = JSON.parse(text, (_, read: unknown) => (read === 0 ? 0 : read));
+        if (pastSerde(text)) return skip;
     } catch {
         return skip;
     }

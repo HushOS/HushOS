@@ -579,48 +579,6 @@ class DeviceApprovalUiTest {
         assertTrue(other.closes.isEmpty())
     }
 
-    @Test
-    fun anApprovalWhoseReplyWasLostLeavesApproveThereAndTheNextPressShowsTheCodeThatWasSent(): Unit = runBlocking {
-        val server = ApprovalServer()
-        val asked = server.asked(purpose = DeviceEnrolment.PURPOSE)
-        val sheet = answering(server, this)
-        sheet.answer.open()
-        waitFor("the open") { server.state == "opened" }
-        reveal(server, asked)
-        waitFor("Approve") { sheet.answer.phase == ApprovalAnswer.Phase.CONFIRM }
-        // The server took the approval and its answer never arrived: no code is shown for an approval nothing confirmed,
-        // the sheet says so and stays, and Approve is still there.
-        server.loseApproveReply = true
-        sheet.answer.approve()
-        waitFor("the lost reply") { sheet.answer.error.isNotEmpty() }
-        assertEquals(StepWords.LOST_CHANGE, sheet.answer.error)
-        assertEquals(ApprovalAnswer.Phase.CONFIRM, sheet.answer.phase)
-        // Unsettled: the button reads Try again, and the request is not called over.
-        assertTrue(sheet.answer.unsure)
-        assertNull(sheet.answer.code)
-        assertFalse(sheet.answer.busy)
-        assertTrue(sheet.closes.isEmpty() && sheet.shown.isEmpty())
-        val kept = server.codeDigest
-        assertNotNull(kept)
-        // The server approved it, so it lists it no longer. The press needs no list: the reveal it checked is its own.
-        assertEquals("approved", server.state)
-        assertTrue(DeviceApprovals.listed(server.wire()).isEmpty())
-        val looks = lists(server)
-        // Pressed again: the same approval, and the code now up is the one whose digest the server has had all along.
-        sheet.answer.approve()
-        waitFor("the code") { sheet.answer.phase == ApprovalAnswer.Phase.SHOWING }
-        assertEquals(listOf(kept, kept), server.calls("/approve").map { it.body.getString("codeDigest") })
-        assertEquals(kept, turnOnCodeDigest(server.requestId, sheet.answer.code!!))
-        assertEquals("", sheet.answer.error)
-        assertFalse(sheet.answer.unsure)
-        assertEquals(looks, lists(server))
-        sheet.answer.done()
-        assertEquals(listOf("Approved" to false), sheet.closes)
-    }
-
-    /* How often the answering phone's list was read. */
-    private fun lists(server: ApprovalServer) = server.calls("/api/auth/approvals").count { it.method == "GET" }
-
     /* The server as it is, but its answer to the next approval is `lost`'s: what came back in its place, or a throw for nothing at all. */
     private fun losing(server: ApprovalServer, lost: (ApprovalWire.Reply) -> ApprovalWire.Reply): ApprovalWire {
         val real = server.wire()

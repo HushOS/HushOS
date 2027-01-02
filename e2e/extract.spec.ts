@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { S3Client, SQL } from 'bun';
+import { SQL } from 'bun';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import table from './fixtures/archives/extract.json';
 import {
@@ -19,6 +19,7 @@ import {
     newPersistentContext,
     registerAccount,
 } from './helpers';
+import { noPlaintext, workspaceOf } from './plaintext';
 
 /*
  * Extract (docs/file-tools-design.md, section 7 (d)), against e2e/fixtures/archives and their
@@ -142,16 +143,6 @@ async function folderOf(id: string) {
     }
 }
 
-function storage() {
-    return new S3Client({
-        endpoint: process.env.STORAGE_ENDPOINT || 'http://127.0.0.1:9000',
-        region: process.env.STORAGE_REGION || 'us-east-1',
-        accessKeyId: process.env.STORAGE_ACCESS_KEY_ID || 'hushos-drive',
-        secretAccessKey: process.env.STORAGE_SECRET_ACCESS_KEY,
-        bucket: process.env.E2E_STORAGE_BUCKET ?? process.env.STORAGE_BUCKET,
-    });
-}
-
 test.beforeAll(async ({ playwright, browserName, launchOptions }) => {
     test.setTimeout(300_000);
     profile = mkdtempSync(join(tmpdir(), 'hushos-extract-profile-'));
@@ -179,14 +170,7 @@ test.beforeAll(async ({ playwright, browserName, launchOptions }) => {
         await expect(row(page, name)).toBeVisible({ timeout: 120_000 });
     await expect(transfers(page)).toContainText(/uploaded/, { timeout: 120_000 });
     await page.getByRole('button', { name: 'Clear finished' }).click();
-    const id = await row(page, 'extract-tree.zip').getAttribute('data-node-id');
-    const database = new SQL(e2eDatabase().url);
-    try {
-        const [node] = await database`select workspace_id from drive_nodes where id = ${id}`;
-        workspace = node.workspace_id;
-    } finally {
-        await database.close();
-    }
+    workspace = await workspaceOf(page, 'extract-tree.zip');
 });
 
 test.afterAll(async () => {
@@ -499,160 +483,11 @@ test('a cancel once the first file landed leaves nothing, not in the Trash eithe
 });
 
 test('no plaintext reaches storage: not the store, IndexedDB, Cache Storage, the private file system or the profile', async () => {
-    const needle = [...CANARY];
-    const scan = () =>
-        page.evaluate(async (bytes) => {
-            const hits: string[] = [];
-            const holds = (data: ArrayBuffer | ArrayBufferView) => {
-                const view =
-                    data instanceof ArrayBuffer
-                        ? new Uint8Array(data)
-                        : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-                outer: for (let i = 0; i + bytes.length <= view.length; i++) {
-                    for (let j = 0; j < bytes.length; j++)
-                        if (view[i + j] !== bytes[j]) continue outer;
-                    return true;
-                }
-                return false;
-            };
-            const text = String.fromCharCode(...bytes);
-            const visit = async (value: unknown, where: string, depth = 0): Promise<void> => {
-                if (depth > 8 || value === null || value === undefined) return;
-                if (typeof value === 'string') {
-                    if (value.includes(text)) hits.push(where);
-                } else if (value instanceof Blob) {
-                    if (holds(await value.arrayBuffer())) hits.push(where);
-                } else if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
-                    if (holds(value)) hits.push(where);
-                } else if (typeof value === 'object')
-                    for (const inner of Object.values(value as Record<string, unknown>))
-                        await visit(inner, where, depth + 1);
-            };
-            for (const info of await indexedDB.databases()) {
-                if (!info.name) continue;
-                const db = await new Promise<IDBDatabase>((resolve, reject) => {
-                    const request = indexedDB.open(info.name!);
-                    request.onsuccess = () => resolve(request.result);
-                    request.onerror = () => reject(request.error);
-                });
-                for (const store of db.objectStoreNames) {
-                    const values = await new Promise<unknown[]>((resolve, reject) => {
-                        const request = db.transaction(store).objectStore(store).getAll();
-                        request.onsuccess = () => resolve(request.result);
-                        request.onerror = () => reject(request.error);
-                    });
-                    for (const value of values) await visit(value, `idb ${info.name}/${store}`);
-                }
-                db.close();
-            }
-            for (const name of await caches.keys()) {
-                const cache = await caches.open(name);
-                for (const request of await cache.keys()) {
-                    const response = await cache.match(request);
-                    if (response && holds(await response.arrayBuffer()))
-                        hits.push(`cache ${name} ${request.url}`);
-                }
-            }
-            const walk = async (dir: FileSystemDirectoryHandle, path: string) => {
-                for await (const [name, handle] of (
-                    dir as unknown as { entries(): AsyncIterable<[string, FileSystemHandle]> }
-                ).entries()) {
-                    if (handle.kind === 'directory')
-                        await walk(handle as FileSystemDirectoryHandle, `${path}/${name}`);
-                    else if (
-                        holds(
-                            await (await (handle as FileSystemFileHandle).getFile()).arrayBuffer(),
-                        )
-                    )
-                        hits.push(`opfs ${path}/${name}`);
-                }
-            };
-            const root = await navigator.storage.getDirectory().catch(() => null);
-            if (root) await walk(root, '');
-            return hits;
-        }, needle);
-    expect(await scan()).toEqual([]);
-
-    // Every object of the account's workspace (the archives and everything extracted): ciphertext only.
-    const database = new SQL(e2eDatabase().url);
-    let keys: string[];
-    try {
-        const objects = await database`
-            select o.object_key from drive_nodes n
-            join file_versions v on v.node_id = n.id
-            join drive_objects o on o.id = v.object_id
-            where n.workspace_id = ${workspace}`;
-        keys = objects.map((object: { object_key: string }) => object.object_key);
-        expect(keys.length).toBeGreaterThan(FILES.length + 20);
-    } finally {
-        await database.close();
-    }
-    const client = storage();
-    const inspected = new Set<string>();
-    let startAfter: string | undefined;
-    for (;;) {
-        const listing = await client.list({
-            prefix: `ws/${workspace}/`,
-            startAfter,
-            maxKeys: 1000,
-        });
-        const contents = listing.contents ?? [];
-        for (const item of contents) {
-            const bytes = Buffer.from(await client.file(item.key).bytes());
-            expect(bytes.includes(CANARY), item.key).toBe(false);
-            inspected.add(item.key);
-        }
-        if (!listing.isTruncated || contents.length === 0) break;
-        startAfter = contents.at(-1)!.key;
-    }
-    expect(keys.filter((key) => !inspected.has(key))).toEqual([]);
-
-    // The browser's own files on disk (a Blob paged out would land here); downloads are kept apart.
-    const hits: string[] = [];
-    const scanDisk = (dir: string) => {
-        let names: string[] = [];
-        try {
-            names = readdirSync(dir);
-        } catch {
-            return;
-        }
-        for (const name of names) {
-            const path = join(dir, name);
-            try {
-                const info = lstatSync(path);
-                if (info.isDirectory()) scanDisk(path);
-                else if (info.isFile() && readFileSync(path).includes(CANARY)) hits.push(path);
-            } catch {
-                // Gone meanwhile (the browser's own temporary files).
-            }
-        }
-    };
-    scanDisk(profile!);
-    expect(hits).toEqual([]);
-    // Last: the scanners find what they look for, planted once everything was scanned.
-    await page.evaluate(async (bytes) => {
-        await new Promise<void>((resolve, reject) => {
-            const request = indexedDB.open('hushos-canary-probe');
-            request.onupgradeneeded = () => request.result.createObjectStore('probe');
-            request.onsuccess = () => {
-                const tx = request.result.transaction('probe', 'readwrite');
-                tx.objectStore('probe').put({ bytes: new Uint8Array(bytes) }, 'one');
-                tx.oncomplete = () => (request.result.close(), resolve());
-                tx.onerror = () => reject(tx.error);
-            };
-            request.onerror = () => reject(request.error);
-        });
-    }, needle);
-    expect(await scan()).toContain('idb hushos-canary-probe/probe');
-    await page.evaluate(
-        () =>
-            new Promise((resolve) => {
-                const request = indexedDB.deleteDatabase('hushos-canary-probe');
-                request.onsuccess = request.onerror = request.onblocked = resolve;
-            }),
-    );
-    const planted = join(profile!, 'canary-probe.bin');
-    writeFileSync(planted, CANARY);
-    scanDisk(profile!);
-    expect(hits).toContain(planted);
+    await noPlaintext({
+        page,
+        workspace,
+        profile: profile!,
+        canaries: [CANARY],
+        objects: FILES.length + 21,
+    });
 });

@@ -88,22 +88,16 @@ class FamilyTagsModelTest {
 
     private fun names(host: Host) = (host.state.value.familyTags[ws] as? FamilyTags.Ready)?.registry?.tags?.map { it.name }
 
-    /* The family accepted, and its folder's tag list read without anyone asking (item 7). */
+    /*
+     * The family accepted, and its folder's tag list read without anyone asking: the family's check opening its folder is what
+     * reads it. Fails if the lists are read only from a snapshot taken before the family's folders were known.
+     */
     private fun accepted(host: Host): FamiliesModel {
         val model = FamiliesModel(host)
         runBlocking { model.refreshFamilies() }
         assertTrue(model.states[family.groupId] is FamilyState.Accepted)
         eventually("the family folder's tag list was never read") { names(host) == listOf("Holiday") }
         return model
-    }
-
-    /*
-     * Item 7: nobody calls refreshTags; the family's check opening its folder is what reads the folder's tag list. Fails
-     * if the lists are read only from a snapshot taken before the family's folders were known.
-     */
-    @Test
-    fun aFamilyFolderOpeningReadsItsTagList() {
-        accepted(Host(vault()))
     }
 
     /*

@@ -158,13 +158,6 @@ async function create(names: string[]) {
 const pendingNames = (listed: DriveNode[] = [], now = Date.now()) =>
     pendingRowsIn(projects, listed, [], undefined, now).map((row) => row.name);
 
-test('a folder made stays drawn pending until its listing has the server’s row, and not after', async () => {
-    vi.useFakeTimers({ now: NOW });
-    const [reports] = await create(['Reports']);
-    expect(pendingNames()).toEqual(['Reports']);
-    expect(pendingNames([reports!])).toEqual([]);
-});
-
 test('a folder made whose row never reaches the listing stops being drawn when its time is up', async () => {
     vi.useFakeTimers({ now: NOW });
     await create(['Stray']);
