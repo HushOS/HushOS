@@ -1577,6 +1577,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         prevParentKeyEpoch: node.prevParentKeyEpoch,
         version: version ? versionEnvelopeOf(version) : null,
     });
+    /* The same with the form it is sealed in, for what is to tell a later version's from one that doesn't open. */
+    const servedRowOf = (node: NodeView, version: ListedVersion | null) => ({
+        ...envelopesOf(node, version),
+        envelopeSuite: node.envelopeSuite ?? DRIVE_ENVELOPE_SUITE,
+    });
     /*
      * Opens node keys and metadata in the worker. Callers pass parents before children. `defer`:
      * the rows come back as soon as they open, their checks PENDING, for the caller to settle once
@@ -9191,7 +9196,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         ? node.currentVersion
                         : (await listVersions(node)).listed.find(({ id }) => id === versionId);
                 return version
-                    ? { changeSeq: node.changeSeq, row: envelopesOf(node, version) }
+                    ? { changeSeq: node.changeSeq, row: servedRowOf(node, version) }
                     : null;
             };
         },
@@ -9201,7 +9206,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             if (first?.kind !== 'node' || first.changeSeq !== changeSeq || first.node.id !== nodeId)
                 return null;
             const { node } = first;
-            return { parentId: node.parentId, row: envelopesOf(node, node.currentVersion) };
+            return { parentId: node.parentId, row: servedRowOf(node, node.currentVersion) };
         },
         account() {
             if (!currentUserId) throw new Error('Open Drive first.');

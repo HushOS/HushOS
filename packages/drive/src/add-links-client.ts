@@ -85,6 +85,8 @@ export type LinksSeen = {
     raise(workspaceId: string, version: number): void;
 };
 
+/* A file's row as the server has it, with the form it is sealed in. */
+type ServedRow = DriveNodeEnvelopes & { envelopeSuite: number };
 /* A batch's requests, by object: null for one that couldn't be sealed. */
 type Sealed = Map<string, TakeInInput | null>;
 /* One of them. None: whoever sealed them saw it in the drive, which has changed again. */
@@ -139,7 +141,7 @@ export function createMakersLinks(drive: {
             versionId: string,
         ) => Promise<{
             changeSeq: number;
-            row: DriveNodeEnvelopes;
+            row: ServedRow;
         } | null>
     >;
     /*
@@ -150,7 +152,7 @@ export function createMakersLinks(drive: {
         workspaceId: string,
         nodeId: string,
         changeSeq: number,
-    ): Promise<{ parentId: string | null; row: DriveNodeEnvelopes } | null>;
+    ): Promise<{ parentId: string | null; row: ServedRow } | null>;
     /* The account here, without its settings key. */
     account(): string;
     /* This account's own drive, where no list of links is kept. */
@@ -696,7 +698,7 @@ export function createMakersLinks(drive: {
     async function isWhatWasSent(
         workspaceId: string,
         { file, name }: ReadBackFile,
-        node: DriveNodeEnvelopes,
+        node: ServedRow,
     ): Promise<ReadBack> {
         const { is } = await rpc('driveSentCheck', {
             workspaceId,

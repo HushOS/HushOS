@@ -1,11 +1,5 @@
 import { guardRowId, openGuardRow, sealGuardRow, type GuardRowKind } from './trust/contact-guard';
-import {
-    CryptoError,
-    RefusedError,
-    UnknownSuiteError,
-    UnopenedError,
-    wrongPassword,
-} from './primitives/errors';
+import { CryptoError, RefusedError, UnopenedError, wrongPassword } from './primitives/errors';
 import { sameBytes } from './primitives/canonical';
 import { recoveryStepKey, signTwoStepPhrase } from './account/two-step';
 import { checkPassword, normalizePassword } from './primitives/password';
@@ -206,6 +200,8 @@ import {
     CHUNK_SIZE,
     CONTENT_SUITE,
     KEY_ENVELOPE_BYTES,
+    NODE_ENVELOPE_SUITE,
+    READABLE_CONTENT_SUITES,
     chunkCount,
     chunkPlaintextLength,
     contentLength,
@@ -1076,12 +1072,13 @@ type BaseRequests = {
     /*
      * Whether the file made of one held here is what was sent, by `node` alone, its row as the server has it,
      * `version` the one that was made of it: opened under its folder's key, never with a key held for the file.
-     * `name`: what this device called it, where it has that name still. Nothing is kept.
+     * `name`: what this device called it, where it has that name still. `envelopeSuite` is the row's, which is
+     * opened in no form but this version's own. Nothing is kept.
      */
     driveSentCheck: {
         workspaceId: string;
         objectId: string;
-        node: DriveNodeEnvelopes;
+        node: DriveNodeEnvelopes & { envelopeSuite: number };
         name?: string;
     };
     /*
@@ -2847,6 +2844,12 @@ export function createCryptoSession() {
         if (!sent || node.id !== sent.nodeId || version?.id !== sent.versionId) return 'unknown';
         const wipe: Uint8Array[] = [sent.contentKey];
         try {
+            // A later version's: that it doesn't open here says nothing of it.
+            if (
+                node.envelopeSuite !== NODE_ENVELOPE_SUITE ||
+                !READABLE_CONTENT_SUITES.includes(version.contentSuite)
+            )
+                return 'unknown';
             // A copy: let go of meanwhile, it would read as a file that doesn't open.
             let parentKey: Uint8Array;
             try {
@@ -2880,7 +2883,6 @@ export function createCryptoSession() {
                 (name === undefined || metadata.name === name);
             return same ? 'same' : 'other';
         } catch (error) {
-            if (error instanceof UnknownSuiteError) return 'unknown';
             if (error instanceof CryptoError) return 'shut';
             throw error;
         } finally {

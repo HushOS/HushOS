@@ -431,6 +431,17 @@ test('no answer to the reading back leaves the file in the folder and the round 
     expect([server.sent.length, aside()]).toEqual([1, []]);
 });
 
+test('nothing is let go of once the folder can’t be changed any more', async () => {
+    const { server, round } = drive();
+    server.files = [file('a')];
+    server.answer = (id) => {
+        server.writable = false;
+        return made(id);
+    };
+    await round();
+    expect([server.sent.length, server.readBack]).toEqual([1, []]);
+});
+
 test('a family’s other members are told nothing of a file that can’t be added, and answer who may see one', async () => {
     const { server, round, now } = drive();
     server.decides = false;

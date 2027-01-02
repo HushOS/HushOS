@@ -7882,6 +7882,7 @@ describe('a link that lets people add files, on a family folder', () => {
         keyEnvelope: made.keyEnvelope,
         metadataVersion: 1,
         metadataEnvelope: made.metadataEnvelope,
+        envelopeSuite: 1,
         version: {
             id: made.version.id,
             objectId: OBJECT,
@@ -7942,6 +7943,13 @@ describe('a link that lets people add files, on a family folder', () => {
         // Saved again since: the version that was made of it is another one of the file's.
         expect(await check({ ...row, version: { ...version, id: LATER } })).toBe('unknown');
         expect(await check({ ...row, version: null })).toBe('unknown');
+
+        // Sealed in a way that only a later version knows, which reads here as what doesn't open.
+        const garbled = { keyEnvelope: broken(row.keyEnvelope), metadataEnvelope: 'AAAA' };
+        expect(await check({ ...row, ...garbled })).toBe('shut');
+        expect(await check({ ...row, ...garbled, envelopeSuite: 2 })).toBe('unknown');
+        const later = { ...version, contentSuite: 5, contentKeyEnvelope: 'AAAA' };
+        expect(await check({ ...row, version: later })).toBe('unknown');
 
         // It opens, and its bytes don't: the key in it is another drop's of the same object.
         await open(alice.call, ALICE, another.file);

@@ -261,6 +261,19 @@ test('stopped as its request leaves, nothing is sent and it is sealed anew for w
     expect(sealed).toEqual(['a.jpg', 'b.jpg']);
 });
 
+test('a file another device was first with has no name from here, where its own has', async () => {
+    const { takeIn, next } = maker(['a', 'b']);
+    expect(await takeIn('a')).toMatchObject([{ status: 'taken', name: 'a.jpg' }]);
+    next.push(() => ({
+        results: [
+            { id: 'b', status: 'taken', node: { id: 'node-object-b', keyEnvelope: 'theirs' } },
+        ],
+    }));
+    const [said] = await takeIn('b');
+    expect(said).toMatchObject({ status: 'taken' });
+    expect(said).not.toHaveProperty('name');
+});
+
 test('two batches at once ask for a file in one way, and one that is refused spoils no other', async () => {
     const { takeIn, takeBoth, files, sealed, next, slow, sent } = maker(['a', 'b']);
     let release = () => {};
