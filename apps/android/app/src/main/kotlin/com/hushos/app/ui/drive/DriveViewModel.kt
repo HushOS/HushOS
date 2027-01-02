@@ -3814,20 +3814,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun figuresNow(session: com.hushos.app.ui.families.FamilySession): StorageBreakdown? = readFigures(session)?.also(::showFigures)?.now
 
     private suspend fun readFigures(session: com.hushos.app.ui.families.FamilySession): Figures? {
-        val ask = ++figuresAsked
-        return families.inVault(session) { ofDrive { it.api.storage(it.workspaceId) } }?.getOrNull()?.let { Figures(ask, it) }
+        val ask = ++accountAsks
+        return families.inVault(session) { ofDrive { it.api.storage(it.workspaceId) } }?.getOrNull()?.let { Figures(session.owner, ask, it) }
     }
 
-    /* What takes room, numbered in the order it was asked for. Several ask at once (a removal, Settings), and answers overtake each other. */
-    private class Figures(val ask: Int, val now: StorageBreakdown)
-    private var figuresAsked = 0
-    private var figuresShown = 0
+    /* What takes room, as the `ask`th question said: a removal, the Trash and Settings ask at once, and answers overtake each other. */
+    private class Figures(val asked: Vault, val ask: Int, val now: StorageBreakdown)
 
-    /* Never over what was asked for later: nothing would put that right until somebody asks again. */
     private fun showFigures(figures: Figures) {
-        if (figures.ask < figuresShown) return
-        figuresShown = figures.ask
-        _state.update { it.copy(storage = figures.now) }
+        if (answered("figures", figures.ask, figures.asked)) _state.update { it.copy(storage = figures.now) }
     }
 
     /* This account's tags, then each family folder's that this phone can open (`familyTagPlaces`). */
@@ -4830,9 +4825,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun noRoom(ids: Set<String>) = state.value.let { it.queued + it.transfers }.filter { it.noRoom && it.id in ids }
 
     fun refreshStorage() = viewModelScope.launch {
-        val (from, ask) = vault to ++figuresAsked
-        // An account since left has none to show here.
-        load(from) { ofDrive { it.api.storage(it.workspaceId) } }?.let { if (vault === from) showFigures(Figures(ask, it)) }
+        val asked = vault ?: return@launch
+        val ask = ++accountAsks
+        load(asked) { ofDrive { it.api.storage(it.workspaceId) } }?.let { showFigures(Figures(asked, ask, it)) }
     }
 
     fun thumbnail(item: Opened) {
