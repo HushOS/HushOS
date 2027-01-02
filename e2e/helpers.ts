@@ -768,8 +768,8 @@ export async function rightClick(
  * uploading it would fail this (packages/crypto/src/drive/made.ts).
  */
 export async function holdFirstLanded(page: Page) {
-    let land!: (id: string) => void;
-    const landed = new Promise<string>((resolve) => (land = resolve));
+    let land!: (made: { id: string; upload: string }) => void;
+    const landed = new Promise<{ id: string; upload: string }>((resolve) => (land = resolve));
     let release!: () => void;
     const released = new Promise<void>((resolve) => (release = resolve));
     let first = true;
@@ -814,25 +814,26 @@ export async function holdFirstLanded(page: Page) {
         await Promise.all(earlier);
         const response = await route.fetch();
         const answer = (await response.json()) as { node: { id: string } };
-        land(answer.node.id);
+        const upload = new URL(route.request().url()).pathname.split('/').at(-2)!;
+        land({ id: answer.node.id, upload });
         await released;
         await route.fulfill({ response }).catch(() => {});
     });
     return {
         async cancel(name: string) {
             const transfers = page.locator('section[aria-label=Transfers]');
-            const id = await landed;
+            const { id, upload } = await landed;
             await expect
                 .poll(() => polled.some((changes) => changes.includes(id)), { timeout: 30_000 })
                 .toBe(true);
             await holding;
             page.off('response', poll);
-            // That the upload is finished is told twice: to the queue as it cancels, then to the
-            // clean-up, which goes on to the Trash at once.
+            // That this upload is finished is told twice: to the queue as it cancels, then to the
+            // clean-up, which goes on to the Trash at once. Another output's answers don't count.
             let told = 0;
             const cleaning = page.waitForResponse(
                 (response) =>
-                    new URL(response.url()).pathname.endsWith('/abort') &&
+                    new URL(response.url()).pathname.endsWith(`/uploads/${upload}/abort`) &&
                     response.status() === 409 &&
                     ++told === 2,
             );
