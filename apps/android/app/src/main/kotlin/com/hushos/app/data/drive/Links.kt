@@ -7,6 +7,7 @@ import com.hushos.app.data.vault.CopiedInPart
 import com.hushos.app.data.vault.Listed
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.OpenedVersion
+import com.hushos.app.data.vault.PasteBegun
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.openedRow
 import com.hushos.core.ByteRange
@@ -358,25 +359,28 @@ class LinkVault(origin: String, url: String, val api: PublicApi = PublicApi(orig
  * account's keys, folders node by node, each record keeping its attributes. A visitor sees no signatures, so everything
  * saved from a link, every folder the save creates included, is signed with the saved statements: no mark, and Info
  * says who saved it and that the original can't be confirmed. What in a folder doesn't open is left out and said
- * (CopiedInPart), the rest saved.
+ * (CopiedInPart), the rest saved. `begun`: what an earlier try saved of it, which this one goes on from and adds to.
  */
-fun Vault.saveFromLink(link: LinkVault, item: Opened, parent: String, name: String) {
-    val left = saveInside(link, item, parent, name)
+fun Vault.saveFromLink(link: LinkVault, item: Opened, parent: String, name: String, begun: PasteBegun = PasteBegun()) {
+    val left = saveInside(link, item, parent, name, begun)
     if (left > 0) throw CopiedInPart(name, left)
 }
 
 /* How many items in it didn't open, so weren't saved. */
-private fun Vault.saveInside(link: LinkVault, item: Opened, parent: String, name: String): Int {
+private fun Vault.saveInside(link: LinkVault, item: Opened, parent: String, name: String, begun: PasteBegun): Int {
     if (item.isFolder) {
-        val made = createFolder(parent, name, Prior.FROM_LINK, item.metadata.attributes)
+        val made = standing(begun, item.id, parent) ?: createFolder(parent, name, Prior.FROM_LINK, item.metadata.attributes).also { begun.madeFolder(item.id, parent, it.id) }
         val listed = link.list(item.id)
-        return listed.unread.size + listed.rows.sumOf { if (link.contentOpens(it)) saveInside(link, it, made.id, it.name) else 1 }
+        return listed.unread.size + listed.rows.sumOf {
+            if (begun.hasFile(it.id, made.id)) 0 else if (link.contentOpens(it)) saveInside(link, it, made.id, it.name, begun) else 1
+        }
     }
     val directory = File(context.cacheDir, "copy-" + java.util.UUID.randomUUID())
     try {
         val file = File(directory, name)
         link.download(item, file)
         upload(file, name, item.metadata.mime, parent, null, makeThumbnail(file, name, item.metadata.mime), Prior.FROM_LINK, item.metadata.attributes)
+        begun.madeFile(item.id, parent)
         return 0
     } finally {
         directory.deleteRecursively()

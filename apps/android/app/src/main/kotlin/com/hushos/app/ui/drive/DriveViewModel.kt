@@ -235,9 +235,10 @@ data class TransferItem(
 /*
  * One item of a paste, or moved or saved to another drive: as what, where, in which session, and what of it was made by then.
  * `drive`: the one `folder` is in, as it was when this was asked for, since the folder's row may be forgotten by the next try.
+ * `link`: the one the item is read through, for a copy saved out of a link; its drive is somebody's, whatever it is called.
  */
-class Unpasted(val item: Opened, val folder: String, val drive: String, val cut: Boolean, val from: Vault?) {
-    val sameDrive = item.node.workspaceId.equals(drive, ignoreCase = true)
+class Unpasted(val item: Opened, val folder: String, val drive: String, val cut: Boolean, val from: Vault?, val link: com.hushos.app.data.drive.LinkVault? = null) {
+    val sameDrive = link == null && item.node.workspaceId.equals(drive, ignoreCase = true)
     val begun = com.hushos.app.data.vault.PasteBegun()
     /* What it is called there, once that was decided. */
     @Volatile var name: String? = null
@@ -5109,6 +5110,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         var reason: String? = null
         val ok = write(left.folder, { reason = it }, drive = left.drive) { vault ->
             left.tried {
+                if (left.link != null) {
+                    vault.findFolder(left.folder, left.drive); name(vault)
+                    return@tried vault.saveFromLink(left.link, item, left.folder, left.name ?: item.name, left.begun)
+                }
                 vault.findAgain(item, left.folder, left.drive)
                 // Between one's own files and a family folder: one server step per file (`moveOf`), never a copy then a trash.
                 if (left.cut) vault.moveAcross(item.id, left.folder, item.node.workspaceId, left.begun) { fraction -> progress(ticket, fraction) }
@@ -6565,12 +6570,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* The same, from a link someone opened here: read through the link, uploaded under this account's keys. */
     fun saveLinkCopy(link: com.hushos.app.data.drive.LinkVault, item: Opened) = viewModelScope.launch {
         val root = copyRoot() ?: return@launch
+        val own = io { it.workspaceId } ?: return@launch
         val taken = (quietly { it.listChildren(root) } ?: emptyList()).map { it.name }.toSet()
-        val ticket = begin("copy", item.name)
-        var reason: String? = null
         notify("Saving a copy of “${item.name}”")
-        val ok = write(root, { reason = it }) { vault -> vault.saveFromLink(link, item, root, freeName(item.name, taken)) }
-        finish(ticket, failed = !ok, message = reason)
+        across(Unpasted(item, root, own, cut = false, from = vault, link = link).apply { name = freeName(item.name, taken) })
     }
 
     /* A link's password and end date; the address stays the same. */

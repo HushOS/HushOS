@@ -3908,6 +3908,8 @@ class DriveViewModelTest {
             fits = first
             go()
             eventually("$what: it doesn't fit") { model.state.value.transfers.singleOrNull()?.noRoom == true }
+            val kind = if (name.endsWith(".txt")) "file" else "folder"
+            assertEquals("Not enough room for this $kind.", com.hushos.app.ui.transferReason(model.state.value.transfers.single()))
             val row = setOf(model.state.value.transfers.single().id)
             fits = 9
             // As after a key change here: the rows are read again, the folder's own too.
@@ -3924,6 +3926,18 @@ class DriveViewModelTest {
         assertEquals(listOf("Second.txt", "Trip.txt"), server.children(server.child(family.rootId, "Trips").id).map { server.record(it.id).name }.sorted())
         assertTrue("the emptied folder", server.node(trips).trashedAt != null)
         goesOn("Saved", 0, server.root, "Theirs.txt") { model.saveCopy(listOf(shared)) }
+        // Out of a link: to somebody's folder, and to one in the very drive it is saved to.
+        for ((name, parent) in listOf("Sent" to server.graceRoot, "Shown" to server.folder(server.root, "Out"))) {
+            val sent = server.folder(parent, name)
+            val inside = server.folder(sent, "Inside")
+            for (into in listOf(sent, inside)) { server.file(into, "A.txt", "a".toByteArray()); server.file(into, "B.txt", "b".toByteArray()) }
+            val link = com.hushos.app.data.drive.LinkVault(server.origin, server.link(sent))
+            val top = link.open(null)
+            goesOn(name, 2, server.root, name) { model.saveLinkCopy(link, top) }
+            val made = server.child(server.root, name).id
+            assertEquals(name, listOf("A.txt", "B.txt", "Inside"), server.children(made).map { server.record(it.id).name }.sorted())
+            assertEquals(name, listOf("A.txt", "B.txt"), server.children(server.child(made, "Inside").id).map { server.record(it.id).name }.sorted())
+        }
     }
 
     /* A paste is refused in words that speak of room, and for something else. Fails if it is sent again by itself or offered to be. */
