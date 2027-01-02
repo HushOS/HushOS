@@ -1892,9 +1892,10 @@ export interface DriveApi {
         nodeId: string,
         waiting?: WaitingTold[],
     ): Promise<{ purged: boolean }>;
+    /* `upTo`: only what was counted at that reading (StorageBreakdown's `trashUpTo`), `remaining` too. */
     emptyTrash(
         workspaceId: string,
-        waiting?: WaitingTold[],
+        counted: { upTo?: string; waiting?: WaitingTold[] },
     ): Promise<{ purged: number; remaining: number }>;
     storageBreakdown(workspaceId: string): Promise<StorageBreakdown>;
     /*

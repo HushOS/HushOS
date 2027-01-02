@@ -50,14 +50,15 @@ export type TrashPlace = {
     /*
      * Empties what is listed; resolves to how many of `going` went, with why the first that stayed
      * did, and hears how many have gone as they go, which may be more than `going`. `told` as
-     * TrashRun's `purge`.
+     * TrashRun's `purge`; `upTo`: what My files' question counted (useTrashQuestion).
      */
     empty: (
         run: TrashRun,
         going: TrashItem[],
         onGone: (gone: number) => void,
         told: WaitingTold[],
-    ) => Promise<{ gone: number; error: unknown }>;
+        upTo?: string,
+    ) => Promise<{ gone: number; error: unknown; changed?: boolean }>;
     words: TrashWords;
 };
 
@@ -450,9 +451,11 @@ export const othersStay = (n: number) =>
  * What is said once Empty Trash has run: "Trash emptied" only when nothing can be left, so never
  * while some family folders couldn't be opened here. A deletion that failed is an error with why
  * (`why`, as the Trash says it for any other), and what stays is said beside it; what stays on its
- * own is a plain warning.
+ * own is a plain warning. `changed`: as emptiedTitle's.
  */
-export function emptyResult(outcome: Stays & { asked: number; gone: number; why: string }) {
+export function emptyResult(
+    outcome: Stays & { asked: number; gone: number; why: string; changed?: boolean },
+) {
     const failed = outcome.asked - outcome.gone;
     const left = [
         outcome.stays > 0
@@ -478,10 +481,14 @@ export function emptyResult(outcome: Stays & { asked: number; gone: number; why:
         };
     return {
         type: 'success' as const,
-        title: 'Trash emptied',
+        title: emptiedTitle(outcome.changed ?? false),
         description: undefined,
     };
 }
+
+/* `changed`: something came in or changed since the question, and stayed. */
+export const emptiedTitle = (changed: boolean) =>
+    changed ? 'Trash emptied, except for what changed meanwhile' : 'Trash emptied';
 
 export type TrashWords = {
     /* The list, to a screen reader. */
@@ -489,17 +496,15 @@ export type TrashWords = {
     description: string;
     empty: string;
     emptyTitle: string;
-    emptyText: (plan: EmptyPlan) => string;
+    /* What Empty Trash deletes, by the list. Not said of My files', whose question reads the Trash itself. */
+    emptyText?: (plan: EmptyPlan) => string;
     /* What Delete forever says before it deletes `items`. */
     deleteText: (items: TrashItem[]) => string;
 };
 
-/* What emptying My files' Trash deletes: all of it, which is `size` where that is known. */
-export const wholeTrashText = (items: number, size?: string) =>
-    `${allOf(items)}${size ? ` (${size})` : ''} ${items === 1 ? 'is' : 'are'} deleted. This can’t be undone.`;
-
-/* The same where nothing was read for the question itself: an older count could be too small. */
-export const EVERYTHING_GOES = 'Everything in the Trash is deleted for good. This can’t be undone.';
+/* What emptying My files' Trash deletes: all of it, as it was read for the question (trash-question.ts). */
+export const wholeTrashText = (items: number, size: string) =>
+    `${allOf(items)} (${size}) ${items === 1 ? 'is' : 'are'} deleted. This can’t be undone.`;
 
 /* My files' Trash; `tabs` when the family's is beside it, so Empty Trash says which it empties. */
 export const myTrashWords = (tabs: boolean): TrashWords => ({
@@ -507,7 +512,6 @@ export const myTrashWords = (tabs: boolean): TrashWords => ({
     description: `Items are deleted for good after ${TRASH_RETENTION_DAYS} days.`,
     empty: `Items stay here for ${TRASH_RETENTION_DAYS} days.`,
     emptyTitle: tabs ? 'Empty My files’ Trash?' : 'Empty the Trash?',
-    emptyText: ({ going }) => wholeTrashText(going.length),
     deleteText: (items) =>
         items.some((item) => item.node.kind === 'folder')
             ? 'Everything inside goes too. This can’t be undone.'
@@ -515,12 +519,12 @@ export const myTrashWords = (tabs: boolean): TrashWords => ({
 });
 
 /* The family folders' Trash: everyone's in the family, so what is deleted goes for everyone. */
-export const FAMILY_TRASH_WORDS: TrashWords = {
+export const FAMILY_TRASH_WORDS = {
     label: 'Family folders’ Trash',
     description: `Items are deleted for good after ${TRASH_RETENTION_DAYS} days.`,
     empty: `Items stay here for ${TRASH_RETENTION_DAYS} days.`,
     emptyTitle: 'Empty the family folders’ Trash?',
-    emptyText: (plan) => {
+    emptyText: (plan: EmptyPlan) => {
         const goes = plan.going.length;
         return [
             `${plan.stays === 0 && !plan.unopened ? allOf(goes) : count(goes)} ${goes === 1 ? 'is' : 'are'} deleted for everyone in the family.`,
@@ -535,8 +539,8 @@ export const FAMILY_TRASH_WORDS: TrashWords = {
             .filter(Boolean)
             .join(' ');
     },
-    deleteText: (items) =>
+    deleteText: (items: TrashItem[]) =>
         items.some((item) => item.node.kind === 'folder')
             ? 'Everything inside goes too, for everyone in the family. This can’t be undone.'
             : `${items.length === 1 ? 'It’s' : 'They’re'} deleted for everyone in the family. This can’t be undone.`,
-};
+} satisfies TrashWords;

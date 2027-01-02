@@ -9,7 +9,7 @@ import {
     Trash2Icon,
     type LucideIcon,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { RemoveVersionsQuestion, type AskedVersions } from '@/components/account/remove-versions';
 import {
     AlertDialog,
@@ -35,13 +35,10 @@ import { lapsedPlan, livePlan, planStanding } from '@hushos/billing/protocol';
 import { billingQueryOptions, catalogueQueryOptions } from '@/lib/billing/billing';
 import { driveClient, driveError, formatBytes, invalidateFolders } from '@/lib/drive/drive';
 import { useSessionQuestion } from '@/lib/account/session-question';
-import { BREAKDOWN, emptyTrashText, removableVersions, removeWords } from '@/lib/billing/storage';
-import {
-    activeFamily,
-    familiesQueryOptions,
-    useGroupsEnabled,
-} from '@/lib/families/families-shell';
-import { drainTrash, EVERYTHING_GOES, myTrashWords } from '@/lib/drive/trash-place';
+import { BREAKDOWN, removableVersions, removeWords } from '@/lib/billing/storage';
+import { stillInTrash } from '@/lib/drive/trash';
+import { drainTrash, emptiedTitle } from '@/lib/drive/trash-place';
+import { useTrashQuestion, useTrashTitle } from '@/lib/drive/trash-question';
 import { useWaitingLoss, waitingInMyTrash } from '@/lib/drive/waiting-loss';
 import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { formatQuota, storageQueryOptions, useBillingEnabled } from '@/lib/billing/queries';
@@ -66,19 +63,11 @@ export function openStorageFull() {
 export function StorageFullDialog({ userId }: { userId: string }) {
     const [open, setOpen] = useState(false);
     const [asking, setAsking] = useState<'trash' | 'versions' | null>(null);
-    // What the Trash's question says, and whether it still reads what is in there now. The server empties all of it,
-    // so its count is only ever from a reading of its own.
-    const [askedTrash, setAskedTrash] = useState({ reading: false, says: EVERYTHING_GOES });
-    const trashAsked = useRef(0);
     // As it was on screen at the press; kept as the question closes.
     const [askedVersions, setAskedVersions] = useState<AskedVersions | null>(null);
     const [emptying, setEmptying] = useState(false);
     const queryClient = useQueryClient();
-    const stopAsking = () => {
-        // What it still reads is of no use to anything any more.
-        trashAsked.current++;
-        setAsking(null);
-    };
+    const stopAsking = () => setAsking(null);
     const stands = useSessionQuestion(open, () => {
         stopAsking();
         setOpen(false);
@@ -132,9 +121,8 @@ export function StorageFullDialog({ userId }: { userId: string }) {
         undefined,
         waitingInMyTrash,
     );
-    const groups = useGroupsEnabled();
-    const families = useQuery({ ...familiesQueryOptions(userId), enabled: open && groups });
-    const inFamily = groups && activeFamily(families.data) !== undefined;
+    const trashQuestion = useTrashQuestion(asking === 'trash', stopAsking);
+    const trashTitle = useTrashTitle(userId, open);
     const billing = useBillingEnabled();
     const catalogue = useQuery({ ...catalogueQueryOptions, enabled: open && billing });
     const summary = useQuery({ ...billingQueryOptions, enabled: open && billing });
@@ -177,35 +165,24 @@ export function StorageFullDialog({ userId }: { userId: string }) {
         }
     }
 
-    async function askTrash() {
-        const turn = ++trashAsked.current;
-        setAskedTrash({ reading: true, says: EVERYTHING_GOES });
-        setAsking('trash');
-        const now = await driveClient.storageBreakdown().catch(() => null);
-        // Closed meanwhile, or opened again, which has its own reading. Signed out: these are nobody's here.
-        if (turn !== trashAsked.current || !stands()) return;
-        if (now) queryClient.setQueryData(BREAKDOWN, now);
-        // Emptied elsewhere meanwhile: the dialog says so.
-        if (now?.trashItems === 0) stopAsking();
-        setAskedTrash({ reading: false, says: now ? emptyTrashText(now) : EVERYTHING_GOES });
-    }
-
     async function emptyTrash() {
         if (lost.state !== 'known') return;
-        const { told } = lost;
+        const counted = { upTo: trashQuestion.upTo, waiting: lost.told };
         setEmptying(true);
         let gone = 0;
         try {
-            const step = (check: () => void) => driveClient.emptyTrash(check, told);
+            const step = (check: () => void) => driveClient.emptyTrash(check, counted);
             // Signed out or locked meanwhile: nothing more is deleted, and nothing is said.
-            const purged = await drainTrash(step, stands, (sofar) => {
+            const went = await drainTrash(step, stands, (sofar) => {
                 gone = sofar;
             });
-            if (purged === null) return;
+            if (went === null) return;
+            const changed = await stillInTrash();
+            if (!stands()) return;
             cue('close');
             toast.add({
                 type: 'success',
-                title: 'Trash emptied',
+                title: emptiedTitle(changed),
                 description: again,
             });
             await invalidateFolders(queryClient);
@@ -215,12 +192,7 @@ export function StorageFullDialog({ userId }: { userId: string }) {
             await retryRefused();
         } catch (error) {
             if (!stands()) return;
-            if (await moreCame(error, gone)) {
-                // Asked again, of what is in there by now.
-                if (stands()) await askTrash();
-                return;
-            }
-            if (!stands()) return;
+            if ((await moreCame(error, gone)) || !stands()) return;
             stopAsking();
             // Part of it may be gone.
             void queryClient.invalidateQueries({ queryKey: storageQueryOptions.queryKey });
@@ -237,6 +209,17 @@ export function StorageFullDialog({ userId }: { userId: string }) {
     }
 
     const available = storage.data ? BigInt(storage.data.availableBytes) : null;
+    // An editor whose save was refused opens this too, with no upload here.
+    const needs = [
+        refused.length === 0
+            ? null
+            : refused.length === 1
+              ? `“${refused[0]!.name}” needs ${formatBytes(needed)}`
+              : `${refused.length} files need ${formatBytes(needed)} together`,
+        available === null ? null : `${formatBytes(available)} is free`,
+    ]
+        .filter(Boolean)
+        .join(', and ');
     const nothingToFree = breakdown.data && trashBytes === 0n && (makeRoom || !versionsFree);
 
     return (
@@ -245,10 +228,7 @@ export function StorageFullDialog({ userId }: { userId: string }) {
                 <DialogHeader>
                     <DialogTitle>Not enough room</DialogTitle>
                     <DialogDescription>
-                        {refused.length === 1
-                            ? `“${refused[0]!.name}” needs ${formatBytes(needed)}`
-                            : `${refused.length} files need ${formatBytes(needed)} together`}
-                        {available !== null && `, and ${formatBytes(available)} is free`}.{' '}
+                        {needs && `${needs}. `}
                         {makeRoom ? 'Trash counts too.' : 'Trash and earlier versions count too.'}
                     </DialogDescription>
                 </DialogHeader>
@@ -288,7 +268,7 @@ export function StorageFullDialog({ userId }: { userId: string }) {
                                   : `Frees ${formatBytes(trashBytes)}`
                         }
                         disabled={!breakdown.data || trashBytes === 0n}
-                        onClick={() => void askTrash()}
+                        onClick={() => setAsking('trash')}
                     />
                     {storage.data && !makeRoom && breakdown.data && versionsFree && (
                         <Way
@@ -328,15 +308,17 @@ export function StorageFullDialog({ userId }: { userId: string }) {
                 >
                     <AlertDialogContent>
                         <AlertDialogHeader>
-                            <AlertDialogTitle>{myTrashWords(inFamily).emptyTitle}</AlertDialogTitle>
-                            <AlertDialogDescription>{askedTrash.says}</AlertDialogDescription>
+                            <AlertDialogTitle>{trashTitle}</AlertDialogTitle>
+                            <AlertDialogDescription>{trashQuestion.says}</AlertDialogDescription>
                         </AlertDialogHeader>
                         <WaitingLossLine loss={lost} />
                         <AlertDialogFooter>
                             <AlertDialogCancel disabled={emptying}>Cancel</AlertDialogCancel>
                             <AlertDialogAction
                                 variant="destructive"
-                                disabled={emptying || askedTrash.reading || lost.state !== 'known'}
+                                disabled={
+                                    emptying || !trashQuestion.ready || lost.state !== 'known'
+                                }
                                 onClick={() => void emptyTrash()}
                             >
                                 {emptying ? 'Emptying…' : 'Empty Trash'}

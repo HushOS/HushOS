@@ -8,7 +8,7 @@ import type { ReactNode } from 'react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { createSpaceRegistry, FAMILY_NOT_ACCEPTED } from '@/lib/drive/space-registry';
 import { useMyTrash } from '@/lib/drive/trash';
-import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
+import { myTrashWords, trashRun, type TrashPlace } from '@/lib/drive/trash-place';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 
 /*
@@ -27,24 +27,33 @@ vi.mock('@/components/drive/restored-line', () => ({
 vi.mock('@/lib/viewers/thumbnails', () => ({ useThumbnail: () => null }));
 const waits = vi.hoisted(() => ({
     counts: async (): Promise<unknown[]> => [],
+    /* What the server has in My files' Trash. */
+    breakdown: async (): Promise<unknown> => null,
 }));
 const mine = vi.hoisted(() => ({
     emptyTrash: async (): Promise<{ purged: number; remaining: number }> => {
         throw new Error('never emptied here');
     },
 }));
+vi.mock('@/lib/billing/queries', () => ({ storageQueryOptions: { queryKey: ['storage'] } }));
+vi.mock('@/lib/drive/drive-api', () => ({ driveApi: {}, onStaleIdentity: () => () => {} }));
 vi.mock('@/lib/drive/open-node', () => ({ useOpenNode: () => ({ folderLink: () => ({}) }) }));
-vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => true }));
-vi.mock('@/lib/auth/auth-client', () => ({
-    authClient: {
-        store: { getState: () => ({ unlockedUserId: 'me' }), subscribe: () => () => {} },
-    },
-}));
+const session = vi.hoisted(() => ({ unlocked: (_userId: string | null) => {} }));
+vi.mock('@/lib/auth/auth-client', async () => {
+    const { createStore } = await import('zustand/vanilla');
+    const store = createStore(() => ({ unlockedUserId: 'me' as string | null }));
+    session.unlocked = (unlockedUserId) => store.setState({ unlockedUserId });
+    return { authClient: { store } };
+});
 vi.mock('@/lib/drive/kept-items', () => ({ tryAgain: async () => 'shut' }));
 const refetch = vi.hoisted(() => ({ now: async (_client: unknown) => {} }));
 vi.mock('@/lib/drive/drive', () => ({
     driveKeys: { all: ['drive'], trash: ['trash'] },
-    driveClient: { waitingCounts: () => waits.counts(), emptyTrash: () => mine.emptyTrash() },
+    driveClient: {
+        waitingCounts: () => waits.counts(),
+        storageBreakdown: () => waits.breakdown(),
+        emptyTrash: () => mine.emptyTrash(),
+    },
     trashQueryOptions: {},
     beginTrash: () => {},
     refreshFolders: async () => {},
@@ -52,7 +61,7 @@ vi.mock('@/lib/drive/drive', () => ({
         queryKey: ['open'],
         queryFn: async () => ({ workspaceId: 'mine' }),
     }),
-    driveError: (error: Error) => error.message,
+    driveError: (error: Error | null) => error?.message ?? '',
     folderStands: (at: string) => spaces.stands(at),
     onSpacesChanged: (heard: () => void) => spaces.subscribe(heard),
     formatBytes: String,
@@ -436,4 +445,80 @@ test('a question about things of two folders goes with either', async () => {
     act(() => spaces.forget('photos'));
     await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(sent).toEqual([]);
+});
+
+const REPLY = {
+    trashItems: 12,
+    trashBytes: '900',
+    trashUpTo: '41',
+    supersededBytes: '0',
+    removableBytes: '0',
+};
+async function askedToEmptyMine(items = [row('a', 'house', 'Lease.pdf')]) {
+    const emptied: (string | undefined)[] = [];
+    // One is listed; another device put more in since.
+    const user = await show(items, {
+        kind: 'mine',
+        words: myTrashWords(false),
+        empty: async (_run, going, _onGone, _told, upTo) => {
+            emptied.push(upTo);
+            return { gone: going.length, error: null, changed: true };
+        },
+    });
+    const ask = async () => {
+        await user.click(screen.getByRole('button', { name: 'Empty Trash' }));
+        const question = within(await screen.findByRole('alertdialog'));
+        return { question, yes: question.getByRole('button', { name: 'Empty Trash' }) };
+    };
+    return { user, emptied, ask };
+}
+
+test('My files’ Trash is read anew before it is emptied: what was counted goes, and there is no yes until then', async () => {
+    let answer = (_said: object) => {};
+    waits.breakdown = () => new Promise((resolve) => (answer = resolve));
+    const { user, emptied, ask } = await askedToEmptyMine();
+    const { question, yes } = await ask();
+    await question.findByText('Everything in the Trash is deleted for good. This can’t be undone.');
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(yes).toBeDisabled();
+    await act(async () => answer(REPLY));
+    await question.findByText('All 12 items (900) are deleted. This can’t be undone.');
+    await vi.waitFor(() => expect(yes).toBeEnabled());
+    await user.click(yes);
+    await vi.waitFor(() => expect(emptied).toEqual([REPLY.trashUpTo]));
+    await vi.waitFor(() =>
+        expect(toasts.map(({ title }) => title)).toEqual([
+            'Trash emptied, except for what changed meanwhile',
+        ]),
+    );
+});
+
+test('the question goes with its session, and a yes in the same moment empties nothing', async () => {
+    waits.breakdown = async () => REPLY;
+    const { emptied, ask } = await askedToEmptyMine();
+    await ask();
+    act(() => session.unlocked(null));
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    act(() => session.unlocked('me'));
+    const { yes } = await ask();
+    await vi.waitFor(() => expect(yes).toBeEnabled());
+    await act(async () => {
+        session.unlocked(null);
+        session.unlocked('me');
+        yes.click();
+    });
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(emptied).toEqual([]);
+});
+
+test('emptied or restored elsewhere, what was there goes off the list, and the question with it', async () => {
+    const items = [row('a', 'house', 'Lease.pdf')];
+    waits.breakdown = async () => ({ ...REPLY, trashItems: 0, trashBytes: '0', trashUpTo: null });
+    const { user, emptied } = await askedToEmptyMine(items);
+    items.length = 0;
+    await user.click(screen.getByRole('button', { name: 'Empty Trash' }));
+    await screen.findByText('Trash is empty');
+    expect(screen.queryByText('Lease.pdf')).toBeNull();
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(emptied).toEqual([]);
 });
