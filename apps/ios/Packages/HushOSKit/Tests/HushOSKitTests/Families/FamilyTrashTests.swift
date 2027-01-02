@@ -305,7 +305,8 @@ extension OnFakeDrive {
             leave.given = true
             await #expect(throws: FamilyWriteError.notOpen) { _ = try await vault.discardEarlierVersions(upTo: nil, allowed: allowed) }
             leave.given = true
-            #expect(try await vault.purge([file.item.id], as: nil, in: b.family.workspaceId, while: { leave.given }) == [file.item.id: .refused])
+            let made = [file.item.id: MadeAndTrashed(made: try nothingMade(), trashedAt: "then")]
+            await #expect(throws: FamilyWriteError.notOpen) { _ = try await vault.purge([file.item.id], as: made, in: b.family.workspaceId, while: { leave.given }) }
             #expect(b.server.writes.isEmpty, "a write went after leave was taken back: \(b.server.writes)")
             // The same requests with leave still given go.
             await vault.setBeforeGate(nil)

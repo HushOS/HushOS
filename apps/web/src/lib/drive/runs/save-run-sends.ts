@@ -27,11 +27,6 @@ export type CleanUpClient = {
         nodeIds: string[],
         check?: () => void,
     ) => Promise<{ results: TrashBatchItem[] }>;
-    purgeMany: (
-        workspaceId: string,
-        nodeIds: string[],
-        check?: () => void,
-    ) => Promise<{ results: PurgeBatchItem[] }>;
     purgeMade: (
         workspaceId: string,
         made: MadeNode[],
@@ -104,13 +99,11 @@ export function cleanUpSends(
             const refusedWhole = new Set<string>();
             const heldWhole = new Set<string>();
             const send = whileSignedIn(stillOn, (w: string, n: string[]) =>
-                made
-                    ? clientFor(w).purgeMade(
-                          w,
-                          n.map((id) => ({ id, ...made[id]! })),
-                          check(w),
-                      )
-                    : clientFor(w).purgeMany(w, n, check(w)),
+                clientFor(w).purgeMade(
+                    w,
+                    n.map((id) => ({ id, ...made[id]! })),
+                    check(w),
+                ),
             );
             const parts: TrashParts = {
                 trash: () => Promise.reject(new Error('not used')),

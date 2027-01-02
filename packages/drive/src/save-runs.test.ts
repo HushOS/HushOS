@@ -46,7 +46,6 @@ import {
     heldNow,
     interruptedRuns,
     quietlySettled,
-    UNCOUNTED,
     keepInterrupted,
     lockRuns,
     resultEstimate,
@@ -480,12 +479,8 @@ function world(
         /* Every node the server has been given, as it is now (who made it, and what they did to it). */
         nodes: new Map<string, MadeItem>(),
         clock: trashClock(),
-        /* Items in a folder, for lookFolder. */
-        items: new Map<string, number>(),
         /* There, but out of this person's reach (a share that ended): answered not found. */
         unreachable: new Set<string>(),
-        /* Folders found whose items can't be counted (in the Trash). */
-        uncounted: new Set<string>(),
     };
     let session = true;
     const madeFolders: { parent: string; name: string; signAs: string }[] = [];
@@ -572,12 +567,7 @@ function world(
                 if (server.busy.has(id)) fates.set(id, 'refused');
                 else if (
                     server.trash.has(id) &&
-                    !stillMade(
-                        [...server.nodes.values()],
-                        id,
-                        server.clock.at(id),
-                        made && made[id],
-                    )
+                    !stillMade([...server.nodes.values()], id, server.clock.at(id), made[id])
                 )
                     fates.set(id, 'changed');
                 else if (server.trash.delete(id)) {
@@ -589,11 +579,9 @@ function world(
         },
         mayPurge: async () => options.member ?? true,
         findChild: async (_parent, id) => (server.live.has(id) ? folder(id) : null),
-        lookFolder: async (_ws, id) => {
+        isThere: async (_ws, id) => {
             if (server.offline) throw new Error('offline');
-            if (server.unreachable.has(id)) return null;
-            if (server.uncounted.has(id)) return UNCOUNTED;
-            return server.live.has(id) || server.trash.has(id) ? (server.items.get(id) ?? 0) : null;
+            return !server.unreachable.has(id) && (server.live.has(id) || server.trash.has(id));
         },
         current: () => session,
         account: 'me',
@@ -1425,7 +1413,7 @@ describe('a save run', () => {
         expect([...w.server.purged]).toEqual(['made-1']);
     });
 
-    test('a row that doesn’t say what was made deletes nothing forever, unless the person was told all it holds goes', async () => {
+    test('a row that doesn’t say what was made deletes nothing forever, one that says how many items it held neither', async () => {
         const w = world();
         const left: RunRow = {
             id: 'r',
@@ -1443,11 +1431,16 @@ describe('a save run', () => {
         expect([...w.server.purged]).toEqual([]);
         expect([...w.server.trash]).toEqual(['made', 'node-a']);
         expect(w.runs.rows.size).toBe(0);
-        // Told how many items a folder found later holds, the person deletes them all.
-        const told: RunRow = { ...left, nodeIds: ['made'], holds: 1 };
-        await w.runs.put(told);
-        expect(await cleanUpInterrupted(w.deps, told)).toBe('deleted');
-        expect(w.server.purged.has('made')).toBe(true);
+        // As the version before wrote a folder it had found later, and counted.
+        for (const counted of [{ holds: 1 }, { holds: 0, uncounted: true }]) {
+            const old = { ...left, nodeIds: ['made'], ...counted };
+            await w.runs.put(old);
+            w.put('made');
+            expect(await cleanUpInterrupted(w.deps, old)).toBe('kept-in-trash');
+            expect([...w.server.purged]).toEqual([]);
+            expect(w.server.trash.has('made')).toBe(true);
+            expect(w.runs.rows.size).toBe(0);
+        }
     });
 
     test('a result handed in while the run is stopping is refused and never reaches the queue; finish fails too', async () => {
@@ -2344,7 +2337,7 @@ describe('a save run', () => {
         expect(w.server.purged.has('twice')).toBe(true);
     });
 
-    test('a folder whose answer was lost when the app ended keeps its row at the next open until the folder appears, then goes', async () => {
+    test('a folder whose answer was lost when the app ended keeps its row until the folder appears; with something added to it, it stays in the Trash', async () => {
         const w = world();
         let clock = 1_000;
         w.deps.now = () => clock;
@@ -2370,18 +2363,23 @@ describe('a save run', () => {
         await quietlySettled();
         expect(w.runs.rows.size).toBe(1);
         // It lands, and someone fills it: the next open deletes nothing unasked. The answer goes,
-        // and the open after offers the row again with what the folder holds now.
-        w.server.live.add('slow');
-        w.server.items.set('slow', 2);
+        // and the open after offers the row again.
+        w.put('slow');
+        w.put('theirs', 'slow');
         expect(await reopen()).toEqual([]);
         await quietlySettled();
         expect(w.server.trash.has('slow') || w.server.purged.has('slow')).toBe(false);
         const [again] = await reopen();
-        expect(again).toMatchObject({ id: row!.id, nodeIds: ['slow'], holds: 2 });
+        expect(again).toMatchObject({ id: row!.id, nodeIds: ['slow'] });
         expect(again!.chosen).toBeUndefined();
+        // Delete: what someone put in it was never the run's, so it all stays in the Trash.
+        expect(await cleanUpInterrupted(w.deps, again!)).toBe('kept-in-trash');
+        expect(w.server.trash.has('slow')).toBe(true);
+        expect(w.server.purged.size).toBe(0);
+        expect(w.runs.rows.size).toBe(0);
 
         // Not found once CREATION_SETTLE_MS has passed: never made, and the row goes quietly.
-        w.server.live.delete('slow');
+        w.server.trash.delete('slow');
         await w.runs.put({ ...again!, chosen: 'delete' });
         clock += CREATION_SETTLE_MS;
         expect(await reopen()).toEqual([]);
@@ -2395,9 +2393,9 @@ describe('a save run', () => {
         const answered = new Promise<void>((resolve) => {
             answer = resolve;
         });
-        w.deps.lookFolder = async () => {
+        w.deps.isThere = async () => {
             await answered;
-            return null;
+            return false;
         };
         await w.runs.put({
             id: 'asked',
@@ -2486,19 +2484,19 @@ describe('a save run', () => {
         w.server.live.add('slow');
         // Signed out while it looked: the answer and the row stay as they were.
         let looks = 0;
-        const look = w.deps.lookFolder!;
-        w.deps.lookFolder = async (ws, id) => {
+        const look = w.deps.isThere!;
+        w.deps.isThere = async (ws, id) => {
             looks += 1;
-            const items = await look(ws, id);
+            const there = await look(ws, id);
             session = false;
-            return items;
+            return there;
         };
         await interruptedRuns({ ...w.deps, isLive: async () => false });
         await quietlySettled();
         expect(w.runs.rows.get('answered')).toEqual(answered);
         // Signed in again: two opens at once look once; the second finds the row changed and leaves it.
         session = true;
-        w.deps.lookFolder = async (ws, id) => {
+        w.deps.isThere = async (ws, id) => {
             looks += 1;
             return look(ws, id);
         };
@@ -2509,7 +2507,6 @@ describe('a save run', () => {
         ]);
         await quietlySettled();
         expect(looks).toBe(1);
-        expect(w.runs.rows.get('answered')).toMatchObject({ holds: 0 });
         expect(w.runs.rows.get('answered')!.chosen).toBeUndefined();
     });
 
@@ -2868,38 +2865,6 @@ describe('a save run', () => {
         await run.finish();
     });
 
-    test('a waiting folder found in the Trash is never said to hold nothing', async () => {
-        const w = world();
-        const answered: RunRow = {
-            id: 'answered',
-            account: 'me',
-            workspaceId: 'ws-own',
-            nodeIds: ['slow', 'full'],
-            uploadIds: [],
-            at: 1,
-            uncertain: [{ id: 'slow', at: 1 }],
-            chosen: 'delete',
-        };
-        await w.runs.put(answered);
-        w.server.trash.add('slow');
-        w.server.uncounted.add('slow');
-        w.server.live.add('full');
-        w.server.items.set('full', 2);
-        await interruptedRuns(w.deps);
-        await quietlySettled();
-        const again = w.runs.rows.get('answered');
-        expect(again).toMatchObject({ holds: 2, uncounted: true });
-        expect(again?.chosen).toBeUndefined();
-        // Counted alone, a later look says so plainly.
-        w.server.uncounted.delete('slow');
-        w.server.items.set('slow', 1);
-        await w.runs.put({ ...again!, chosen: 'delete' });
-        await interruptedRuns(w.deps);
-        await quietlySettled();
-        expect(w.runs.rows.get('answered')).toMatchObject({ holds: 3 });
-        expect(w.runs.rows.get('answered')?.uncounted).toBeUndefined();
-    });
-
     test('a sign-out while the interrupted rows are read offers none of them, and settles none', async () => {
         const w = world();
         const made: RunRow = {
@@ -2949,7 +2914,6 @@ describe('a save run', () => {
         for (const row of [theirs, nobodys, finished, nodeless, answered]) await w.runs.put(row);
         w.server.live.add('node-t');
         w.server.open.add('up-t');
-        w.server.items.set('node-t', 3);
         expect(await interruptedRuns(w.deps)).toEqual([]);
         await quietlySettled();
         // A Delete or a Keep handed one anyway (an older read): as if it weren't there.
