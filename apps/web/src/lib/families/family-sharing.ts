@@ -278,6 +278,18 @@ export function writePending(
 }
 
 /*
+ * A folder whose family ended here is owed nothing: what was goes, and an answer that comes after it
+ * to a client made before it owes nothing either (`familySharing`). A family that comes back gets new
+ * clients.
+ */
+const endedAt = new Map<string, number>();
+let endings = 0;
+export function endPending(userId: string, workspaceId: string) {
+    endedAt.set(`${userId}:${workspaceId}`, ++endings);
+    writePending(userId, workspaceId, []);
+}
+
+/*
  * What this tab's key changes did with a family's shares, for the manager who ran them. Kept until
  * the sign-out: someone is removed on one tab of the family's page and the shares are listed on
  * another, so whoever shows it may not be on the page when it comes. A removal gives every folder
@@ -394,13 +406,17 @@ export function familySharing(
 ): FamilySharing {
     // The session this folder's client was made in: an answer that comes after it ended writes nothing.
     const session = sessionNow();
+    const madeAt = endings;
     return {
         rosters: () => familyRosters(groupId),
         ...(refresh ? { refresh } : {}),
         readMark: (workspaceId) => readMark(userId, workspaceId),
         writeMark: (workspaceId, mark, seen) => writeMark(userId, workspaceId, mark, seen, session),
         readPending: (workspaceId) => readPending(userId, workspaceId),
-        writePending: (workspaceId, ends) => writePending(userId, workspaceId, ends, session),
+        writePending: (workspaceId, ends) => {
+            if ((endedAt.get(`${userId}:${workspaceId}`) ?? 0) <= madeAt)
+                writePending(userId, workspaceId, ends, session);
+        },
         onCarried: (change) => {
             if (stillOn(session)) keepCarried(groupId, session, change);
         },
