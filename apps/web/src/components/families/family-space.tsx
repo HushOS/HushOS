@@ -4,7 +4,12 @@ import { RotateCcwIcon, UsersIcon } from 'lucide-react';
 import { useCallback, useEffect, useMemo, type ReactNode } from 'react';
 import { EmptyState, SkeletonRows, useSince } from '@/components/drive/file-list';
 import { useDrive } from '@/components/drive/drive-shell';
-import { CheckingLine, ForkAlert, NotInFamily } from '@/components/families/family-alerts';
+import {
+    CheckAgain,
+    CheckingLine,
+    ForkAlert,
+    NotInFamily,
+} from '@/components/families/family-alerts';
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -258,9 +263,7 @@ export function FamilySpaceView({
                 <AlertTitle>Couldn’t check {family}</AlertTitle>
                 <AlertDescription>{errorCopy(unanswered.error, { family })}</AlertDescription>
                 <AlertAction>
-                    <Button variant="outline" onClick={() => void unanswered.refetch()}>
-                        Try again
-                    </Button>
+                    <CheckAgain error={unanswered.error} again={unanswered.refetch} />
                 </AlertAction>
             </Alert>
         </div>

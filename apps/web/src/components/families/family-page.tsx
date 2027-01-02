@@ -16,6 +16,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { useDrive } from '@/components/drive/drive-shell';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import {
+    CheckAgain,
     CheckingLine,
     ForkAlert,
     NotInFamily,
@@ -369,9 +370,7 @@ export function FamilyPage({
                             <AlertTitle>Couldn’t check {family}</AlertTitle>
                             <AlertDescription>{errorCopy(sync.error, { family })}</AlertDescription>
                             <AlertAction>
-                                <Button variant="outline" onClick={() => void sync.refetch()}>
-                                    Try again
-                                </Button>
+                                <CheckAgain error={sync.error} again={sync.refetch} />
                             </AlertAction>
                         </Alert>
                     )}

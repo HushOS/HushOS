@@ -435,6 +435,8 @@ extension Vault {
      * With `create`, an account with none gets one; without, nil.
      */
     func marksKey(kept: SettingsKeyEnvelope?, create: Bool, served: SettingsKeyEnvelope? = nil) async throws -> MarksKey? {
+        // Over, nothing more is asked of the server under it.
+        try standing()
         if let kept, let key = try? settingsKeyOpen(userId: session.userId, accountKey: try unlockAccount(), envelope: kept) {
             return MarksKey(key: key, envelope: kept)
         }
@@ -446,6 +448,17 @@ extension Vault {
         let key = try await ensureSettingsKey(nil)
         guard let settingsKeyEnvelope else { return nil }
         return MarksKey(key: key, envelope: settingsKeyEnvelope)
+    }
+
+    /*
+     * `body` with this phone's marks: one that can't be kept fails it in the marks' words (`RollbackMarkStore.raise`), but
+     * a session that ended meanwhile is thrown as that.
+     */
+    func keepingMarks<T>(_ body: (RollbackMarkStore) async throws -> T) async throws -> T {
+        do { return try await body(RollbackMarkStore.shared(session: session.token)) } catch {
+            try refuseEndedSession()
+            throw error
+        }
     }
 
     /* The marks' key, asked of this vault (`served`: the settings key envelope just read, if any). */
@@ -578,7 +591,7 @@ extension Vault {
         settings.served = reply.envelope
         // Taken only with its mark kept: a later visit could not tell an older copy from it otherwise. No document
         // once this phone has seen one is refused whenever that was: it would drop every pin.
-        let kept = try await marks.raise(userId: session.userId, to: RollbackMarks(settings: reply.version, settingsDocument: document, identity: 0, identityVersion: 0), keys: marksKeys(served: reply.key))
+        let kept = try await keepingMarks { try await $0.raise(userId: session.userId, to: RollbackMarks(settings: reply.version, settingsDocument: document, identity: 0, identityVersion: 0), keys: marksKeys(served: reply.key)) }
         guard document || !kept.settingsDocument else { throw ContactError.message(SettingsMarks.rolledBack) }
         if let latestSettings, latestSettings.version > reply.version { return (latestSettings, latestSettings.version < kept.settings) }
         latestSettings = settings
@@ -615,7 +628,7 @@ extension Vault {
             do {
                 let stored = try await Auth.putSettings(expectedVersion: settings.version, envelope: sealed, as: session)
                 guard stored == sealed.settingsVersion else { throw ContactError.message("Your settings couldn’t be saved. Try again later.") }
-                try await RollbackMarkStore.shared(session: session.token).raise(userId: session.userId, to: RollbackMarks(settings: stored, settingsDocument: true, identity: 0, identityVersion: 0), keys: marksKeys())
+                try await keepingMarks { try await $0.raise(userId: session.userId, to: RollbackMarks(settings: stored, settingsDocument: true, identity: 0, identityVersion: 0), keys: marksKeys()) }
                 settings.version = stored
                 settings.envelopeVersion = sealed.version
                 settings.served = sealed

@@ -29,7 +29,7 @@ sealed interface BackupSays {
  * What the runs to one folder found, for its screens (docs/photos-design.md 3.6). It is kept after every step, so that it can be
  * said while none goes on, and after the app was closed. Only numbers: no name and no photo. `size`: of those that wait.
  * `end`: null while a run goes on, and of one that was cut off. `lost`: of those that were there, how many the phone still has and
- * HushOS no longer as they were sent, as far as it is sure that they are the very bytes, and `unsound` those no run found missing yet. `whole`: every photo was looked at;
+ * HushOS no longer as they were sent, as far as it is sure that they are the very bytes, those the person deleted for good among them, and `unsound` those no run found missing yet. `whole`: every photo was looked at;
  * before that the others only stand where the phone's list has them, and nothing is called backed up. `videos`: how many of the
  * too large ones, and of those the phone has no room for, are videos.
  */
@@ -68,6 +68,9 @@ data class BackupSeen(val counts: Map<BackupStands, Int>, val size: Long, val la
             else -> BackupSays.Stuck(end)
         }
     }
+
+    /* There are more by now than were looked at. */
+    internal fun unfinished() = copy(whole = false, end = end.takeIf { it != BackupEnd.THROUGH })
 
     private operator fun plus(other: BackupSeen) = BackupSeen(
         BackupStands.entries.associateWith { of(it) + other.of(it) }.filterValues { it > 0 }, size + other.size,
@@ -141,10 +144,10 @@ data class BackupFound(val seen: BackupSeen, val asked: List<AskedPhoto>, val lo
 /*
  * Follows one run (`BackupRun.run`: `listed` with the photos of each round, then `told`, then `ended`) and keeps what it found.
  * A photo the run hasn't looked at yet stands where the phone's list has it, or every hour the screen would begin at nothing. As
- * long as it finds nothing new, what the last whole run found stays: that one looked at every photo. `mark`, `has`: the library's own.
+ * long as it finds nothing new, what the last whole run found stays: that one looked at every photo. `mark`, `unlisted`: the library's own.
  */
-internal class BackupWatch(private val list: PhotoList, private val place: PhotoTarget, private val source: String, private val mark: (PickedPhoto) -> String?, private val has: (PhotoRef) -> Boolean = { false }) {
-    constructor(list: PhotoList, place: PhotoTarget, from: PhotoLibrary) : this(list, place, from.source, from::markOf, from::has)
+internal class BackupWatch(private val list: PhotoList, private val place: PhotoTarget, private val source: String, private val mark: (PickedPhoto) -> String?, private val unlisted: () -> List<PhotoRef> = { emptyList() }) {
+    constructor(list: PhotoList, place: PhotoTarget, from: PhotoLibrary) : this(list, place, from.source, from::markOf, from::unlisted)
     /* `looked`: by this run. */
     private class Its(val stands: BackupStands, val size: Long, val looked: Boolean, val video: Boolean)
     private val all = HashMap<PhotoRef, Its>()
@@ -153,16 +156,20 @@ internal class BackupWatch(private val list: PhotoList, private val place: Photo
     private var size = 0L
     private var unlooked = 0
     private var listed = false
-    /* Not listed for now, for their app fetches them anew: the question about them, or the yes, stands. */
+    /* Not listed for now (`PhotoList.apart`), for their app fetches them anew: the question about them, or the yes, stands. */
     private var apart = emptyMap<PhotoRef, BackupStands>()
     /* As the library lists them. Not one a look of this run found another answer for: it may have been edited just now. */
     private val listing = HashMap<PhotoRef, PickedPhoto>()
     private var kept = list.seen(place, source)
+    private var anew = list.anew()
 
+    /* Before the choice is read that they are listed by. */
+    fun lists() { anew = list.anew() }
     fun listed(photos: List<PickedPhoto>) {
         val stood = list.stood(place)
         val here = photos.mapTo(HashSet()) { it.photo }
-        apart = list.askedOf(place, source).filter { it !in here && has(it) }.associateWith { stood[it] ?: BackupStands.WAITS }
+        // Not those that are only not to be backed up, as videos once they are off: nothing ever becomes of them.
+        apart = list.apart(place, source, unlisted().filterTo(HashSet()) { it !in here })
         all.keys.filter { it !in here }.forEach { put(it, null) }
         for ((photo, stands) in apart) put(photo, Its(stands, 0, looked = true, video = false))
         for (one in photos) all[one.photo].let { was -> put(one.photo, Its(was?.stands ?: stood[one.photo] ?: BackupStands.WAITS, one.size ?: 0, was?.looked == true, one.isVideo)) }
@@ -181,7 +188,7 @@ internal class BackupWatch(private val list: PhotoList, private val place: Photo
         keep(null)
     }
 
-    fun ended(ends: BackupEnds) = BackupSeen.end(ends).let { if (it == null) list.keepSeen(place, source, null) else keep(it) }
+    fun ended(ends: BackupEnds) = BackupSeen.end(ends).let { if (it == null) list.keepSeen(place, source, null, anew) else keep(it) }
 
     private fun put(photo: PhotoRef, its: Its?) {
         all.remove(photo)?.let { count(it, -1) }
@@ -201,11 +208,13 @@ internal class BackupWatch(private val list: PhotoList, private val place: Photo
             val lost = list.lostOnes(place).filterKeys { it in all }
             // Under the mark they were read at last: by the row as it is now, for a look may have taken it off.
             val same = if (lost.isEmpty()) emptySet() else list.lostMarks(place).filter { (photo, was) -> listing[photo]?.let(mark) == was }.keys
-            BackupSeen(counts.filterValues { it > 0 }, size, list.lastLanded(place), end, lost.filterKeys { it in same }.values.groupingBy { it }.eachCount(),
-                lost.keys.count { all.getValue(it).stands == BackupStands.IN_HUSHOS }, end == BackupEnd.THROUGH || unlooked == 0, videos.filterValues { it > 0 })
+            // No edit took their place.
+            val there = lost.filterKeys { all.getValue(it).stands == BackupStands.IN_HUSHOS }
+            BackupSeen(counts.filterValues { it > 0 }, size, list.lastLanded(place), end, lost.filter { (photo, why) -> if (why == PhotoLoss.DELETED) photo in there else photo in same }.values.groupingBy { it }.eachCount(),
+                there.size, end == BackupEnd.THROUGH || unlooked == 0, videos.filterValues { it > 0 })
         }
         if (was.settled && now.nothingNew(was) && end in GOES_ON) return
-        list.keepSeen(place, source, now)
+        list.keepSeen(place, source, now, anew)
         kept = now
     }
 

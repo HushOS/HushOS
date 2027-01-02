@@ -308,6 +308,13 @@ export interface AuthApi {
     upgradeIdentity(input: {
         identity: AnyIdentityEnvelope;
     }): Promise<{ identity: AnyIdentityEnvelope }>;
+    /*
+     * The upgrade to version 3, with the link that names the new keys; answers the identity as stored.
+     * 400 where this server doesn't take such keys, 409 once the identity is another one.
+     */
+    upgradeIdentityToV3(
+        input: CryptoResults['identityUpgradeV3'],
+    ): Promise<{ identity: AnyIdentityEnvelope }>;
     lookupContact(email: string): Promise<{ contact: ContactIdentity }>;
     /*
      * `settingsVersion` is the stored sequence whatever is stored (0 for

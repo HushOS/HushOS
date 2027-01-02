@@ -4915,7 +4915,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                                thumbnail: ByteArray?, thumbnailBytes: UInt, size: ULong, modified: String, family: Boolean, job: String,
                                moved: Boolean, progress: (Float) -> Unit, result: Boolean = false, onCompleting: (String) -> Unit = {}): Opened {
         val etags = try {
-            sendParts(plain, fingerprint, ws, begun, layout, content, thumbnail, progress = progress)
+            sendParts(plain, fingerprint, ws, begun, layout, content, thumbnail, before = {}, progress = progress)
         } catch (error: Exception) {
             abortReserved(begun.uploadId, ws)
             madeKey?.let { areaLedger.forgetNodeKey(ws, it) }
@@ -5011,10 +5011,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * Seals `plain` a part at a time and sends each, and answers how the store calls them, in order. `before`: asked before each
-     * try of each part, and throws to stop. `fingerprint`: as `uploadReserved`'s.
+     * part is read, once it is and before it is sealed, and before each try to send it. It throws to stop. `fingerprint`: as `uploadReserved`'s.
      */
     internal fun sendParts(plain: Plain, fingerprint: String?, ws: String, begun: UploadBegun, layout: com.hushos.core.ContentLayout, content: Content,
-                           thumbnail: ByteArray?, before: () -> Unit = {}, progress: (Float) -> Unit = {}): JSONArray {
+                           thumbnail: ByteArray?, before: () -> Unit, progress: (Float) -> Unit = {}): JSONArray {
         val urls = HashMap<Int, String>()
         for (part in begun.parts) urls[part.partNumber] = part.url
         val etags = JSONArray()
@@ -5023,8 +5023,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
             for (index in 0uL until layout.chunkCount) {
                 val partNumber = index.toInt() + 1
                 if (!urls.containsKey(partNumber)) for (part in api.partUrls(begun.uploadId, ws, partNumber)) urls[part.partNumber] = part.url
+                before()
                 // The file's own bytes for this chunk (none in the padding past its end); the core adds the zeros.
                 val plaintext = plain.chunk(raf, (index * layout.chunkBytes).toLong(), chunkLength(size, index).toInt())
+                before()
                 var sealed = chunkEncrypt(content, index, plaintext)
                 if (index == layout.chunkCount - 1uL && thumbnail != null && content.thumbnailBytes > 0u) sealed += thumbnailEncrypt(content, thumbnail)
                 val etag = sendPart(begun.uploadId, ws, partNumber, sealed, urls, before)
@@ -5036,12 +5038,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return etags
     }
 
-    /* A part the network dropped is sent again; an expired address is fetched fresh first. */
+    /* A part the network dropped is sent again; an expired address is fetched fresh first. `before`: once more after that, for the server may have taken its time. */
     internal fun sendPart(uploadId: String, ws: String, partNumber: Int, sealed: ByteArray, urls: MutableMap<Int, String>, before: () -> Unit): String {
         fun fetch() { for (part in api.partUrls(uploadId, ws, partNumber)) urls[part.partNumber] = part.url }
         return Resumable.run(online = { Resumable.online(context) }, onExpired = { urls.remove(partNumber); fetch() }) {
             before()
-            if (!urls.containsKey(partNumber)) fetch()
+            if (!urls.containsKey(partNumber)) { fetch(); before() }
             api.putPart(urls[partNumber] ?: throw ApiError(500, "No URL for part $partNumber"), sealed)
         }
     }
@@ -5211,6 +5213,26 @@ internal sealed interface Plain {
     /* Read where it lies, by whatever can: a video of the phone's library that is too large to be copied first. */
     class Elsewhere(override val size: Long, override val modified: Long, private val reader: () -> Reader) : Plain {
         override fun open() = reader()
+    }
+
+    /*
+     * A copy whose name is gone from the disk (docs/photos-design.md 3.8), taken from `file`, which nobody writes to any more: only
+     * who holds this can read it, and its bytes are gone as it is closed, also where Android stops the app. Readers don't close it.
+     */
+    class Nameless(file: File) : Plain, java.io.Closeable {
+        private val raf = RandomAccessFile(file, "r")
+        override val size = raf.length()
+        override val modified = file.lastModified()
+        init { if (!file.delete()) { raf.close(); throw java.io.IOException("A copy couldn’t be taken from the disk.") } }
+        override fun open(): Reader = object : Reader {
+            override fun read(offset: Long, into: ByteArray) {
+                val piece = java.nio.ByteBuffer.wrap(into)
+                // By its place, so that no reader moves another's.
+                while (piece.hasRemaining()) if (raf.channel.read(piece, offset + piece.position()) < 0) throw java.io.EOFException("Past the end of the copy.")
+            }
+            override fun close() {}
+        }
+        override fun close() = raf.close()
     }
 
     class InMemory(val bytes: ByteArray, override val modified: Long) : Plain {

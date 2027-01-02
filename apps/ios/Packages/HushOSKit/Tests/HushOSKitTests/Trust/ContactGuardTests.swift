@@ -1491,6 +1491,46 @@ extension OnFakeDrive {
             #expect(ResealTo.contains(maya))
         }
 
+        /*
+         * The session ends as this phone's guard is about to be written, whichever write it is, as it is read, and as a settings
+         * save is answered. Fails if one is said as a guard that won't open, or as something that couldn't be saved here.
+         */
+        @Test func whatTheSessionEndsUnderIsNeverSaidAsAGuardThatFailed() async throws {
+            defer { done() }
+            var writes = 0
+            while writes < 20 {
+                // An account of its own each time: this phone keeps marks of every settings document it saw.
+                let one = try Self()
+                let phone = await one.phone(one.server(maya: try makeIdentity(one.maya).envelope))
+                let asked = HookLog<Bool>()
+                var store = phone.guardStore
+                let at = writes + 1
+                // Weakly: the vault holds this store.
+                store.signedIn = { [weak vault = phone.vault] in
+                    asked.add(true)
+                    if asked.all.count >= at { vault?.close() }
+                    return asked.all.count < at
+                }
+                await phone.vault.adopt(guard: store)
+                do { _ = try await phone.vault.addContact(email: "maya@example.com") } catch {
+                    #expect(error is SessionOver, "ended at the guard's question \(at): \(error)")
+                    writes = at
+                    continue
+                }
+                #expect(asked.all.count < at, "it went on past its end")
+                break
+            }
+            #expect((2 ..< 20).contains(writes), "the guard is written twice at least: the act left pending, and its end")
+
+            let one = try Self(), last = one.server(maya: try makeIdentity(one.maya).envelope)
+            let vault = await one.phone(last).vault
+            _ = try await vault.addContact(email: "maya@example.com")
+            last.onSettingsPut = { vault.close() }
+            await #expect(throws: SessionOver.self, "a save") { _ = try await vault.saveShare(node: "a", grantee: "b") }
+            await vault.letGo()
+            await #expect(throws: SessionOver.self, "a read") { _ = try await vault.guardFor(one.maya, pin: nil, at: 0) }
+        }
+
         @Test func aGuardWriteThatFailsStopsTheActAndTheNextOneSettlesIt() async throws {
             defer { done() }
             let server = server(maya: try makeIdentity(maya).envelope)

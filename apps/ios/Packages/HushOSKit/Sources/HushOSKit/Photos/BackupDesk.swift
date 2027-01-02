@@ -66,6 +66,19 @@ public struct BackupTakes: Equatable, Sendable {
     static let photo = UInt64(3) << 20, video = UInt64(60) << 20
 }
 
+/* What the phone itself shows of backup while nobody looks at it (docs/photos-design.md 3.1, 3.3). It names nobody and no folder: anyone may read it. */
+public protocol BackupNotices: Sendable {
+    /*
+     * `account`: whose pass it was. What is shown or taken down is so within `FamilyCopyGate.perform`, which refuses once they
+     * signed out: that took everything down, and nothing may come after it, for nobody or for whoever signs in next.
+     */
+    /* New photos wait for the person's answer. False where that wasn't shown: a later pass says it then. */
+    func asks(for account: FamilyCopyGate) async -> Bool
+    /* Backup got to its end, or was turned on: that it hasn't for a week is said a week from now, unless this comes again. */
+    func wentThrough(for account: FamilyCopyGate) async
+    func off(for account: FamilyCopyGate) async
+}
+
 /*
  * Everything the backup screens ask for and change (docs/photos-design.md 3.2, 3.3), in one place and without a screen, so that
  * they only draw it, and `pass`, which does the sending (`BackupPasses` says when). Android's twins are `BackupDesk.kt` and
@@ -73,27 +86,32 @@ public struct BackupTakes: Equatable, Sendable {
  */
 public struct BackupDesk: Sendable {
     public typealias Phone = @Sendable (_ mobileData: @escaping @Sendable () -> Bool, _ asked: Bool) -> any BackupPhone
+    /* `asking`: asked again and again as it goes through them, for that may take a while. What it throws ends it. */
+    public typealias Photos = @Sendable (_ asking: @escaping @Sendable () throws -> Void) async throws -> [PickedPhoto]
     private let vault: Vault
     private let library: any PhotoLibrary
-    private let photos: @Sendable () async throws -> [PickedPhoto]
+    private let photos: Photos
     private let carrier: any BackupCarrier
     private let phone: Phone
+    private let notices: any BackupNotices
     private let name: @Sendable () async -> String
     /* A test's own, in place of the Keychain's. */
     private let key: Data?
     private let made: @Sendable (Vault, any PhotoLibrary, BackupPlace, any BackupPhone, any BackupCarrier) -> BackupRun
 
     /* `photos`: all the phone has. */
-    public init(_ vault: Vault, _ library: any PhotoLibrary, photos: @escaping @Sendable () async throws -> [PickedPhoto], carrier: any BackupCarrier, phone: @escaping Phone,
+    public init(_ vault: Vault, _ library: any PhotoLibrary, photos: @escaping Photos, carrier: any BackupCarrier, phone: @escaping Phone, notices: any BackupNotices,
                 thumbnail: @escaping @Sendable (URL, String, String?) async -> Data?) {
-        self.init(vault, library, photos: photos, carrier: carrier, phone: phone, name: { await Auth.deviceName() }, key: nil) { BackupRun($0, $1, to: $2, phone: $3, carrier: $4, thumbnail: thumbnail) }
+        self.init(vault, library, photos: photos, carrier: carrier, phone: phone, notices: notices, name: { await Auth.deviceName() }, key: nil) { BackupRun($0, $1, to: $2, phone: $3, carrier: $4, thumbnail: thumbnail) }
     }
-    init(_ vault: Vault, _ library: any PhotoLibrary, photos: @escaping @Sendable () async throws -> [PickedPhoto], carrier: any BackupCarrier, phone: @escaping Phone,
+    init(_ vault: Vault, _ library: any PhotoLibrary, photos: @escaping Photos, carrier: any BackupCarrier, phone: @escaping Phone, notices: any BackupNotices,
          name: @escaping @Sendable () async -> String, key: Data?, made: @escaping @Sendable (Vault, any PhotoLibrary, BackupPlace, any BackupPhone, any BackupCarrier) -> BackupRun) {
-        (self.vault, self.library, self.photos, self.carrier, self.phone, self.name, self.key, self.made) = (vault, library, photos, carrier, phone, name, key, made)
+        (self.vault, self.library, self.photos, self.carrier, self.phone, self.notices, self.name, self.key, self.made) = (vault, library, photos, carrier, phone, notices, name, key, made)
     }
 
     private func list() async throws -> PhotoList { try await PhotoList.open(for: vault, key: key) }
+    /* This session, and the app open: the lock closes it. */
+    private var standing: @Sendable () throws -> Void { { [calls = vault.api.calls] in try calls.standing() } }
     private func target(_ place: BackupPlace) -> PhotoTarget { PhotoTarget(space: place.space, folder: place.folder, open: false) }
 
     // MARK: Looking
@@ -146,7 +164,7 @@ public struct BackupDesk: Sendable {
 
     /* The size of it all, for Turn on: nothing is kept by asking. PhotosClosed where the photos can't be read. */
     public func takes(videos: Bool, at place: BackupPlace? = nil) async throws -> BackupTakes {
-        var all = try await photos().filter { videos || !$0.isVideo }
+        var all = try await photos(standing).filter { videos || !$0.isVideo }
         if let place { all = try await missing(all, at: target(place)) }
         return BackupTakes(photos: all.count, bytes: all.reduce(0) { $0 + ($1.whole ?? ($1.isVideo ? BackupTakes.video : BackupTakes.photo)) }, about: all.contains { $0.size == nil })
     }
@@ -156,6 +174,7 @@ public struct BackupDesk: Sendable {
         let marks = try await list().knownMarks(at: place)
         var all: [PickedPhoto] = []
         for photo in photos {
+            try standing()
             for file in photo.files {
                 if let mark = marks[file] ?? nil, await library.mark(of: file) == mark { continue }
                 all.append(photo)
@@ -225,13 +244,23 @@ public struct BackupDesk: Sendable {
     /*
      * Turned on, or another folder chosen: `fromToday` sends only what comes from now on. The older photos are asked about
      * where HushOS may have had them before, on another phone, before a reinstall or in another folder: they go only once the
-     * person says so. `answering`: what `question` gave, as it was shown. A run comes after (`pass`).
+     * person says so. `answering`: what `question` gave, as it was shown. A run comes after (`pass`). One choice at a time: until
+     * its answer is in, the list of the older photos is its own. Turned off meanwhile, it stays off: that was the person's last word.
      */
     public func choose(_ choice: BackupChoice, at place: BackupPlace, answering question: BackupQuestion?, fromToday: Bool) async throws -> BackupSaved {
+        let offs = try await list().offs()
+        try await Self.choices.take()
+        let saved: Result<BackupSaved, any Error>
+        do { saved = .success(try await chooses(choice, at: place, answering: question, fromToday: fromToday, offs: offs)) } catch { saved = .failure(error) }
+        await Self.choices.give()
+        return try saved.get()
+    }
+    private static let choices = ArchiveTurns()
+    private func chooses(_ choice: BackupChoice, at place: BackupPlace, answering question: BackupQuestion?, fromToday: Bool, offs: Int) async throws -> BackupSaved {
         let list = try await list(), target = target(place), source = await library.source
         let before = try await vault.everBackedUp()
         let last = try await vault.lastBackupPlaces().map(self.target)
-        let all = try await photos()
+        let all = try await photos(standing)
         if try list.chosen() == nil || !last.contains(where: { $0.space == target.space && $0.folder == target.folder }) {
             // One that is edited later has its original beside it from then on, which was here all the same.
             var here = try await missing(all, at: target).flatMap { [$0.photo, $0.original].compactMap(\.self) }
@@ -246,21 +275,38 @@ public struct BackupDesk: Sendable {
         // On before anybody else may write the record: a pass that still tidies up after the last time finds it on (`letGo`).
         let kept = try await KeptChoice(self.list())
         let name = await name()
-        func save() async throws -> BackupSaved { try await vault.chooseBackup(name: name, answering: question, saved: { try kept.choose(choice, at: target) }) { $0 = [place] } }
-        var saved = try await save()
-        // A record that looks broken is read once more before that is believed.
-        if saved == .wait(.again) { saved = try await save() }
+        func save() async throws -> BackupSaved { try await vault.chooseBackup(name: name, answering: question, saved: { try kept.choose(choice, at: target, offs: offs) }) {
+            try kept.stands(offs)
+            $0 = [place]
+        } }
+        var saved: BackupSaved
+        do {
+            saved = try await save()
+            // A record that looks broken is read once more before that is believed.
+            if saved == .wait(.again) { saved = try await save() }
+        } catch is KeptChoice.TurnedOff {
+            // The record hears of it from `turnOff`, whose write of it comes after this one.
+            return .off
+        }
         // What there is to do is said from now on, also where the first run has to wait.
-        if saved == .saved { try BackupWatch(list, at: target, of: source).listed(list.wanted(all, videos: choice.videos, at: target), marks: [:]) }
+        if saved == .saved {
+            try await BackupWatch(list, at: target, of: source).listed(list.wanted(all, videos: choice.videos, at: target), marks: [:],
+                                                                       apart: list.apart(library.unlisted(), but: all, at: target, of: source))
+            await notices.wentThrough(for: list.gate)
+        }
         return saved
     }
 
-    /* Off on this phone. What is in HushOS stays, and what was on its way is let go of by the next `pass`. */
-    public func turnOff() async throws {
+    /*
+     * Off on this phone. What is in HushOS stays, and what was on its way is let go of by the next `pass`. `off`: at once as that is
+     * written down, for the one that goes on now. The record waits for the server, and may wait long.
+     */
+    public func turnOff(_ off: @Sendable () async -> Void) async throws {
         let list = try await list()
-        // Noted first: whatever stops this, a pass tells the record.
-        try list.owes(true)
+        // With it, that the record is owed: whatever stops this, a pass tells it.
         try list.choose(nil)
+        await off()
+        await notices.off(for: list.gate)
         do { _ = try await tellRecord() } catch { try Task.checkCancellation() }
     }
     /* That this phone is off, if it still is by the time the record is written. False where the server hasn't said yes to it. */
@@ -271,9 +317,10 @@ public struct BackupDesk: Sendable {
     /* Mobile data, or videos. */
     public func change(_ to: @Sendable (inout BackupChoice) -> Void) async throws {
         let list = try await list()
-        guard var choice = try list.chosen() else { return }
+        guard let was = try list.chosen() else { return }
+        var choice = was
         to(&choice)
-        try list.choose(choice)
+        try list.choose(choice, more: choice.videos && !was.videos)
         await carrier.use(mobileData: choice.mobileData)
     }
 
@@ -288,11 +335,11 @@ public struct BackupDesk: Sendable {
         try list.answerOlder(all: all, at: target)
         if all {
             // Photos that can't be read now: the next run says so.
-            guard let photos = try? await photos() else { return try Task.checkCancellation() }
+            guard let photos = try? await photos(standing) else { return try Task.checkCancellation() }
             try await BackupWatch(self.list(), at: target, of: source).listed(list.wanted(photos, videos: list.chosen()?.videos != false, at: target), marks: [:])
         } else if var seen = try list.seen(at: target, of: source) {
             seen.older = 0
-            try list.keepSeen(seen, at: target, of: source)
+            try list.keepSeen(seen, at: target, of: source, anew: list.anew())
         }
     }
 
@@ -314,15 +361,43 @@ public struct BackupDesk: Sendable {
         // What the system still has on its way from before this start goes by the word as it is now.
         await carrier.use(mobileData: phone.mobileData)
         if backupHeld(now: phone.now(), mobileData: phone.mobileData) != nil { return false }
-        guard let place = try await vault.backupPlaces().first else { return try await letGo(turn) }
-        let target = target(place), photos = photos
-        try list.follows(target)
+        // Twice at once where it was changed meanwhile; then what comes next begins another pass, as ever.
+        var found: PhotoTarget?, at: BackupPlace?
+        for _ in 0 ..< 3 where found == nil {
+            // Read before the record, and compared after.
+            let was = try list.goesTo()
+            at = try await vault.backupPlaces().first
+            guard let at else { return try await letGo(turn) }
+            if try list.follows(self.target(at), was: was) { found = self.target(at) }
+        }
+        guard let place = at, let target = found else { return false }
+        let photos = photos
         let ran = try await made(vault, library, place, phone, carrier).run({
             guard let now = try kept.now() else { throw CancellationError() }
-            return try await PhotoList.open(for: vault, key: key).wanted(photos(), videos: now.videos, at: target)
-        }, newer: { turn.newer() }, videosToo: { try kept.now()?.videos == true }, turn: turn)
+            return try await PhotoList.open(for: vault, key: key).wanted(photos { try turn.mayWork() }, videos: now.videos, at: target)
+        }, newer: { turn.newer() }, videosToo: {
+            // Turned off altogether: that is no word on videos.
+            guard let now = try kept.now() else { throw CancellationError() }
+            return now.videos
+        }, turn: turn)
         guard let ran else { return true }
-        return [.stopped(.later), .unchecked].contains(ran.ends)
+        try await told(ran.ends, list)
+        // Whatever it waits for starts one as it is over.
+        if case .held = ran.ends { return false }
+        return try [.stopped(.later), .unchecked].contains(ran.ends) || !list.asks().isEmpty
+    }
+
+    /* What nobody would hear of who doesn't open HushOS. Each question once, until it was answered. */
+    private func told(_ ends: BackupEnds, _ list: PhotoList) async throws {
+        switch ends {
+        case .through:
+            try list.notice(nil)
+            await notices.wentThrough(for: list.gate)
+        case .asks(let question?):
+            let its = question.folders.map { "\($0.place.space) \($0.place.folder) " + $0.who.map(\.who).sorted().joined(separator: " ") }.sorted().joined(separator: "\n")
+            if try list.noticed() != its, await notices.asks(for: list.gate) { try list.notice(its) }
+        default: break
+        }
     }
 
     /* Nothing is chosen: what an earlier choice left on its way holds room at the server. */
@@ -343,27 +418,18 @@ public struct BackupDesk: Sendable {
             }
             try list.waited(one.upload.id)
         }
-        // What `turnOff` couldn't tell the record.
-        return try list.owes() ? try await !tellRecord() : false
-    }
-}
-
-/* The choice as the disk has it now, for whoever asks from any thread, over a connection of its own. */
-private final class KeptChoice: @unchecked Sendable {
-    private let lock = NSLock()
-    private let list: PhotoList
-    init(_ list: sending PhotoList) { self.list = list }
-    func now() throws -> BackupChoice? { try lock.withLock { try list.chosen() } }
-    func choose(_ choice: BackupChoice, at place: PhotoTarget) throws {
-        try lock.withLock {
-            // From now on, and not from the first pass: another device may move the folder before one can begin.
-            try list.follows(place)
-            try list.choose(choice)
-            try list.owes(false)
+        var unsettled = false
+        for one in try list.asks() {
+            guard let over = await vault.dropAsked(one, but: []) else {
+                try turn.mayWork()
+                return true
+            }
+            if over { try list.settled(one.id) } else { unsettled = true }
         }
+        // What `turnOff` couldn't tell the record.
+        let owes = try list.owes() ? try await !tellRecord() : false
+        return owes || unsettled
     }
-    /* The record is written. Chosen again meanwhile, it owes nothing either. */
-    func told() throws { try lock.withLock { try list.owes(false) } }
 }
 
 private extension Result where Failure == any Error {

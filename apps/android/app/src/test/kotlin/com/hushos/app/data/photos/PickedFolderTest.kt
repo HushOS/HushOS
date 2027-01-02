@@ -105,7 +105,7 @@ class PickedFolderTest {
     }
     private fun picked(app: String = "photos.test", keyed: (String) -> String = { it.reversed() }) =
         PickedFolder(RuntimeEnvironment.getApplication().contentResolver, DocumentsContract.buildTreeDocumentUri(app, camera), keyed)
-    private fun names() = picked().photos().map { it.name }
+    private fun names() = picked().photos {}.map { it.name }
 
     @Test
     fun photosAndVideosOfTheFolderAndThoseInItAreFoundAndNothingHiddenIs() {
@@ -132,7 +132,7 @@ class PickedFolderTest {
         file("$camera/Anna in hospital.jpg")
         val asked = ArrayList<String>()
         val folder = picked { asked += it; "k${asked.size}" }
-        val photo = folder.photos().single().photo
+        val photo = folder.photos {}.single().photo
         assertEquals(PhotoRef("k1"), photo)
         assertTrue(Uri.decode(asked.single()).endsWith("$camera/Anna in hospital.jpg"))
         assertEquals("bytes of $camera/Anna in hospital.jpg", folder.open(photo).use { String(it.readBytes()) })
@@ -142,7 +142,7 @@ class PickedFolderTest {
     fun theMarkMovesWithTheSizeAndWithTheDateAndIsNoneWithoutBoth() {
         file("$camera/IMG_1.jpg")
         val folder = picked()
-        val photo = folder.photos().single().photo
+        val photo = folder.photos {}.single().photo
         val entry = storage.entries.getValue("$camera/IMG_1.jpg")
         val marks = arrayListOf(folder.mark(photo)!!)
         entry.size = 6
@@ -166,7 +166,7 @@ class PickedFolderTest {
     @Test
     fun aPhotoFromTheListIsKnownAgain() {
         file("$camera/IMG_1.jpg")
-        val photo = picked().photos().single().photo
+        val photo = picked().photos {}.single().photo
         assertEquals("5 7", picked().mark(photo))
         for (gone in listOf(PhotoRef("another"), photo.also { storage.entries.remove("$camera/IMG_1.jpg") })) {
             assertNull(picked().mark(gone))
@@ -180,10 +180,10 @@ class PickedFolderTest {
         file("$camera/IMG_1.jpg")
         file("$camera/IMG_2.jpg")
         val folder = picked()
-        val (first, second) = folder.photos().map { it.photo }
+        val (first, second) = folder.photos {}.map { it.photo }
         storage.entries.getValue("$camera/IMG_1.jpg").partial = true
         storage.entries.remove("$camera/IMG_2.jpg")
-        assertEquals(emptyList<PickedPhoto>(), folder.photos())
+        assertEquals(emptyList<PickedPhoto>(), folder.photos {})
         assertEquals(true to false, folder.has(first) to folder.has(second))
     }
 
@@ -192,11 +192,11 @@ class PickedFolderTest {
     fun aFolderThatCantBeReadIsntAnEmptyOne() {
         file("$camera/IMG_1.jpg")
         val folder = picked()
-        val photo = folder.photos().single().photo
+        val photo = folder.photos {}.single().photo
         val gone = PhotoRef("$camera/IMG_1.jpg")
         for (closed in listOf({ storage.granted = false }, { storage.granted = true; storage.entries.remove(camera); Unit })) {
             closed()
-            assertThrows(PhotosClosed::class.java) { folder.photos() }
+            assertThrows(PhotosClosed::class.java) { folder.photos {} }
             assertThrows(PhotosClosed::class.java) { picked().mark(gone) }
             storage.entries.remove("$camera/IMG_1.jpg")
             assertThrows(PhotosClosed::class.java) { folder.mark(photo) }
@@ -209,7 +209,7 @@ class PickedFolderTest {
         file("$camera/IMG_1.jpg")
         file("$camera/IMG_2.jpg")
         val folder = picked()
-        val (first, second) = folder.photos().map { it.photo }
+        val (first, second) = folder.photos {}.map { it.photo }
         storage.entries.remove("$camera/IMG_1.jpg")
         assertNull(folder.mark(first))
         assertThrows(NoSuchPhoto::class.java) { folder.open(first) }
@@ -222,9 +222,9 @@ class PickedFolderTest {
         folder("$camera/Private", camera)
         file("$camera/Private/IMG_4.jpg")
         val folder = picked()
-        val photo = folder.photos().single().photo
+        val photo = folder.photos {}.single().photo
         file("$camera/Private/.nomedia", "application/octet-stream")
-        assertEquals(emptyList<PickedPhoto>(), folder.photos())
+        assertEquals(emptyList<PickedPhoto>(), folder.photos {})
         for (its in listOf(folder, picked())) {
             assertNull(its.mark(photo))
             assertThrows(NoSuchPhoto::class.java) { its.open(photo) }
@@ -236,9 +236,9 @@ class PickedFolderTest {
     fun aListThatEndsEarlyIsntTheFolder() {
         for (at in 1..3) file("$camera/IMG_$at.jpg")
         storage.stops = 2
-        assertThrows(PhotosClosed::class.java) { picked().photos() }
+        assertThrows(PhotosClosed::class.java) { picked().photos {} }
         storage.stops = 3
-        assertEquals(3, picked().photos().size)
+        assertEquals(3, picked().photos {}.size)
     }
 
     /* Taken for deleted, a photo that is only out of reach would never be backed up, and nobody would be told. */
@@ -246,7 +246,7 @@ class PickedFolderTest {
     fun aPhotoThatCantBeOpenedNowIsntGone() {
         file("$camera/IMG_1.jpg")
         val folder = picked()
-        val photo = folder.photos().single().photo
+        val photo = folder.photos {}.single().photo
         fun waits() = assertFalse(assertThrows(IOException::class.java) { folder.open(photo) } is NoSuchPhoto)
         storage.shut += "$camera/IMG_1.jpg"
         waits()
@@ -264,14 +264,14 @@ class PickedFolderTest {
     fun aFileThatIsntWholeYetWaitsUntilItIs() {
         file("$camera/IMG_1.jpg")
         val folder = picked()
-        val photo = folder.photos().single().photo
+        val photo = folder.photos {}.single().photo
         val entry = storage.entries.getValue("$camera/IMG_1.jpg")
         entry.partial = true
-        assertEquals(emptyList<PickedPhoto>(), folder.photos())
+        assertEquals(emptyList<PickedPhoto>(), folder.photos {})
         assertNull(folder.mark(photo))
         assertFalse(assertThrows(IOException::class.java) { folder.open(photo) } is NoSuchPhoto)
         entry.partial = false
-        assertEquals(photo, folder.photos().single().photo)
+        assertEquals(photo, folder.photos {}.single().photo)
     }
 
     /* Two apps may call their files the same: one photo would pass for the other, and not go up. */
@@ -283,7 +283,7 @@ class PickedFolderTest {
         folder(camera, null)
         file("$camera/IMG_1.jpg")
         assertEquals(1, here.entries.keys.count { it in storage.entries && it != camera })
-        assertEquals(2, listOf(picked(), picked("cloud.test")).map { it.photos().single().photo }.toSet().size)
+        assertEquals(2, listOf(picked(), picked("cloud.test")).map { it.photos {}.single().photo }.toSet().size)
     }
 
     @Test
@@ -309,10 +309,10 @@ class PickedFolderTest {
         for (said in listOf<(Bundle) -> Unit>({ it.putBoolean(DocumentsContract.EXTRA_LOADING, true) }, { it.putString(DocumentsContract.EXTRA_ERROR, "Offline") })) {
             storage.extras.clear()
             said(storage.extras)
-            assertThrows(PhotosClosed::class.java) { folder.photos() }
+            assertThrows(PhotosClosed::class.java) { folder.photos {} }
         }
         storage.extras.clear()
-        assertEquals(1, folder.photos().size)
+        assertEquals(1, folder.photos {}.size)
         assertThrows(PhotosClosed::class.java) { folder.photos { if (++looked == 2) listed.remove("$camera/Burst") } }
     }
 }

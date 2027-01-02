@@ -338,8 +338,14 @@ public actor LinkVault {
     /* The one that opened it last, in memory for as long as somebody looks at the link: one for every opening of it (`anew`). */
     private let typed: Typed
     private actor Typed {
-        private(set) var password: String?
-        func opened(with password: String?) { self.password = password }
+        private var password: String?
+        /* The sealing it did not open, so it isn't tried there again: each try takes its time. */
+        private var refused: String?
+        var last: (password: String?, refused: String?) { (password, refused) }
+        /* Not what was typed on a page that was left before it opened anything. */
+        func opened(with password: String?) { if !Task.isCancelled { (self.password, refused) = (password, nil) } }
+        /* Another may have opened the link meanwhile. */
+        func refused(_ password: String?, by envelope: String) { if self.password == password { refused = envelope } }
     }
     private var nodeKeys: [String: Data] = [:]
     private var opened: [String: Opened] = [:]
@@ -366,9 +372,12 @@ public actor LinkVault {
         if let link, link.node.id == fetched.node.id, link.link.linkEnvelope == fetched.link.linkEnvelope, let key = nodeKeys[fetched.node.id] {
             return (vault, try await vault.open(fetched.node, key: key))
         }
-        let password = await typed.password
-        if locked, password == nil { return (vault, nil) }
-        do { return (vault, try await vault.open(password: locked ? password : nil)) } catch where locked && !(error is LinkItemUnreadable) { return (vault, nil) }
+        let (password, refused) = await typed.last
+        if locked, password == nil || refused == fetched.link.linkEnvelope { return (vault, nil) }
+        do { return (vault, try await vault.open(password: locked ? password : nil)) } catch where locked && !(error is LinkItemUnreadable) {
+            await typed.refused(password, by: fetched.link.linkEnvelope)
+            return (vault, nil)
+        }
     }
 
     public func item(_ id: String) -> Opened? { opened[id] }

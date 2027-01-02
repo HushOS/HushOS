@@ -80,6 +80,18 @@ describe('a record in version 1', () => {
         expect(await said(await inVersion1(before))).toEqual([1, true]);
     });
 
+    test('is under the newest of the replaced ones that have its key, in whichever order they come', async () => {
+        const one = { signer: { current: other.publicKey, retired: [before.publicKey] } };
+        const [now, two, three] = [keys(4, other), keys(2, before), keys(3, before)];
+        for (const retired of [
+            [keys(1, present), two, three],
+            [three, two, keys(1, present)],
+        ])
+            expect(
+                await said(await inVersion1(before), { ...one, keys: { current: now, retired } }),
+            ).toEqual([3, true]);
+    });
+
     test('that isn’t good by keys known here goes along, and nobody vouches for it', async () => {
         const signature = await inVersion1(before);
         expect(await said(await inVersion1(other))).toEqual([4, false]);

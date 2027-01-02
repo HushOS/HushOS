@@ -231,7 +231,7 @@ extension Vault {
     private func lookKey(_ ws: String) async throws -> KeptWorkspaceKey? {
         if isFamilyWorkspace(ws) { return nil }
         let own = try await loadWorkspace()
-        guard own.workspaceId.lowercased() == ws, workspace != nil, let held = workspaceKeyData() else { throw CatchingUp() }
+        guard own.workspaceId.lowercased() == ws, workspace != nil, let held = workspaceKeyData() else { throw notCaughtUp() }
         return KeptWorkspaceKey(version: own.grant?.workspaceKeyVersion ?? own.root?.parentKeyEpoch ?? 1, key: held)
     }
 

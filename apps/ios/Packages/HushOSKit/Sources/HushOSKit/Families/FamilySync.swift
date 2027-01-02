@@ -1201,11 +1201,11 @@ public actor FamilySync: FamilyJudge {
             var committed: (guardPin: GroupPin, history: PinHistory)?
             do {
                 var first = try ledger.acceptServed(me: me, groupId: groupId, record: row?.envelope, served: served,
-                                                    guard: await vault.heldFamilyGuard(groupId), checkedAt: checkedAt)
+                                                    guard: try await vault.heldFamilyGuard(groupId), checkedAt: checkedAt)
                 if case .fetchFromVersionOne = first {
                     served = try await fetchServed(groupId, after: 0)
                     first = try ledger.acceptServed(me: me, groupId: groupId, record: row?.envelope, served: served,
-                                                    guard: await vault.heldFamilyGuard(groupId), checkedAt: checkedAt)
+                                                    guard: try await vault.heldFamilyGuard(groupId), checkedAt: checkedAt)
                 }
                 if case .accepted(let chain, _, _, let guardPin) = first, !chain.ownEntryWrongAt().isEmpty, chain.ownEntryWrongAt() != wrongAsServed[groupId] {
                     if let guardPin { committed = (guardPin, try chain.pinHistory()) }
@@ -1213,7 +1213,7 @@ public actor FamilySync: FamilyJudge {
                     try await vault.prepareLedger()
                     me = try await vault.ownIdentities()
                     first = try ledger.acceptServed(me: me, groupId: groupId, record: row?.envelope, served: served,
-                                                    guard: await vault.heldFamilyGuard(groupId), checkedAt: checkedAt)
+                                                    guard: try await vault.heldFamilyGuard(groupId), checkedAt: checkedAt)
                     if case .accepted(let chain, _, _, _) = first { wrongAsServed[groupId] = chain.ownEntryWrongAt() }
                 }
                 answer = first
@@ -1900,7 +1900,7 @@ public actor FamilySync: FamilyJudge {
     func forgetInCore(_ groupId: String) async throws -> Bool {
         let at = Self.checkTime(now())
         for _ in 0 ..< 4 {
-            let answer = try ledger.forgetGroup(groupId: groupId, guard: await vault.heldFamilyGuard(groupId), checkedAt: at)
+            let answer = try ledger.forgetGroup(groupId: groupId, guard: try await vault.heldFamilyGuard(groupId), checkedAt: at)
             guard let pin = answer.guard else {
                 // Let go of in the core: nothing is written under its chains any more, so no guard it left is owed.
                 await vault.familyGuardsForgotten(groupId)

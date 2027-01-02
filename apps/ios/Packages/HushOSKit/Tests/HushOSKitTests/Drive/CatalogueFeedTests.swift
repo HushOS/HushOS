@@ -1639,6 +1639,22 @@ extension OnFakeDrive {
     }
 
     /*
+     * The session ends just before a write is sent, while the rows are still ahead of the server. Fails if it is said as
+     * catching up, which puts words over the sign-in screen.
+     */
+    @Test func aWriteTheSessionEndsUnderEndsAsThat() async throws {
+        let feed = try FeedServer()
+        let file = Self.newMirror()
+        #expect(try await vault(feed, at: file).buildCatalogue())
+        let vault = try await vault(feed, at: file)
+        feed.failing = [feed.asked.count + 1]
+        #expect(await !vault.buildCatalogue())
+        await #expect(throws: SessionOver.self) {
+            try await SendPermit.$current.withValue({ _ = vault.api.calls.end(); return true }) { try await vault.finalGate(feed.drive.workspace) }
+        }
+    }
+
+    /*
      * The server's answer for the workspace lands between two batches of a launch's rows, with a key other than the saved
      * copy's: the batch already chosen holds rows under folders that failed under the old key. They are tried again once their
      * folders open. Fails if they are taken for unreadable, and stay out of every list.

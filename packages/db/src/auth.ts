@@ -2327,6 +2327,8 @@ export async function upgradeToV3(input: {
     /* Its keys statement already checked. */
     identity: IdentityV3;
     signature: Buffer;
+    /* Of the account key it is sealed under, as the device that made it knows it. */
+    accountKeyVersion: number;
 }): Promise<UpgradeToV3Result> {
     return db.transaction(async (tx) => {
         const [user] = await tx
@@ -2340,6 +2342,8 @@ export async function upgradeToV3(input: {
             .from(accountIdentities)
             .where(eq(accountIdentities.userId, user.id));
         if (!current) return { status: 'no-identity' };
+        if (!(await underAccountKey(tx, user.id, input.accountKeyVersion)))
+            return { status: 'stale' };
         const next = input.identity;
         if (current.version === 3)
             return current.keyVersion === next.keyVersion &&

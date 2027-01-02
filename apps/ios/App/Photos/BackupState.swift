@@ -8,15 +8,18 @@ import HushOSKit
  */
 enum BackupStatus {
     /* Nothing is outstanding: said only then. */
-    case done(last: String?, photos: Int)
-    /* It ended, and some photos aren't in HushOS (`waits`; `videos`: how many of them are), or no longer are. */
-    case partly(done: Int, photos: Int, lost: [BackupLoss], waits: [(why: BackupWait, photos: Int, videos: Int)] = [])
+    case done(last: String?, photos: Int, alone: Int = 0)
+    /*
+     * It ended, and some photos aren't in HushOS (`waits`; `videos`: how many of them are), or no longer are. `deleted`: by the
+     * person, for good. `alone`: Live Photos that went without their video, for the phone has none.
+     */
+    case partly(done: Int, photos: Int, lost: [BackupLoss], waits: [(why: BackupWait, photos: Int, videos: Int)] = [], deleted: Int = 0, alone: Int = 0)
     /* `reopened`: the last run was cut off and has just begun again, that being the day of the one before. */
     case sending(done: Int, photos: Int, reopened: String? = nil, wasClosed: Bool = false, large: BackupLarge? = nil)
     /* The older photos on this phone are compared with HushOS; nothing of them is sent meanwhile. */
     case checking(done: Int, photos: Int)
     /* The older ones that aren't in HushOS, once that is known, and the question about them was put away. What else is wrong is said with it. */
-    case older(photos: Int, lost: [BackupLoss] = [], waits: [(why: BackupWait, photos: Int, videos: Int)] = [])
+    case older(photos: Int, lost: [BackupLoss] = [], waits: [(why: BackupWait, photos: Int, videos: Int)] = [], deleted: Int = 0, alone: Int = 0)
     /* Nothing is sent or compared for now (the core's `backupHeld`). */
     case held(BackupHold, photos: Int, size: String, large: BackupLarge? = nil)
     /* App lock is on, and HushOS is locked. */
@@ -55,15 +58,16 @@ extension BackupStatus {
      * named first, which whoever holds it does.
      */
     init?(_ found: BackupFound, folder: String, day: (Date) -> String) {
+        let (deleted, alone) = (found.seen.deleted, found.withoutVideo)
         switch found.says() {
-        case .done(let photos, let last): self = .done(last: last.map(day), photos: photos)
+        case .done(let photos, let last): self = .done(last: last.map(day), photos: photos, alone: alone)
         case .going(let done, let photos): self = .sending(done: done, photos: photos, large: found.large)
         case .checking(let done, let photos): self = .checking(done: done, photos: photos)
         case .held(let hold, let photos, let size): self = .held(hold, photos: photos, size: formatBytes(Int64(clamping: size)), large: found.large)
         case .full(let photos): self = .full(photos: photos)
-        case .older(let photos): self = .older(photos: photos, lost: Self.losses(found, folder), waits: Self.waits(found))
+        case .older(let photos): self = .older(photos: photos, lost: Self.losses(found, folder), waits: Self.waits(found), deleted: deleted, alone: alone)
         case .partly(let done, let photos):
-            self = .partly(done: done, photos: photos, lost: Self.losses(found, folder), waits: Self.waits(found))
+            self = .partly(done: done, photos: photos, lost: Self.losses(found, folder), waits: Self.waits(found), deleted: deleted, alone: alone)
         case .stuck(.photosClosed): self = .unseen
         case .stuck(let why):
             let matter: BackupMatter? = switch why {
@@ -265,21 +269,16 @@ enum BackupWords {
         each(all, "").map { one, name in BackupPerson(name: one.isFamily ? family ?? "Your family" : capital(name), can: one.isLink ? "Can view" : nil) }
     }
     /*
-     * Everybody who can open it, no two people as one: of the same name they are told apart by their addresses, and those nobody can
-     * name are counted. Links are all the same to whoever reads this.
+     * Everybody who can open it, no two people as one: by their addresses, and those of whom there is none are counted. Links are
+     * all the same to whoever reads this.
      */
     private static func each(_ all: [BackupOpener], _ family: String) -> [(one: BackupOpener, name: String)] {
         var seen: Set<String> = []
         let once = all.filter { seen.insert($0.who).inserted }.map { (one: $0, name: opener($0, family)) }
         func isPerson(_ one: BackupOpener) -> Bool { !one.isFamily && !one.isLink }
-        let names = Dictionary(grouping: once, by: \.name)
-        let apart = once.map { its in
-            let same = isPerson(its.one) && names[its.name]!.count > 1
-            return (one: its.one, name: same ? its.one.email.flatMap { shownAddress(address: $0) } ?? its.name : its.name)
-        }
-        let left = Dictionary(grouping: apart, by: \.name)
+        let left = Dictionary(grouping: once, by: \.name)
         var said: Set<String> = []
-        return apart.filter { said.insert($0.name).inserted }.map { its in
+        return once.filter { said.insert($0.name).inserted }.map { its in
             let count = left[its.name]!.count
             return count == 1 || !isPerson(its.one) ? its : (its.one, its.name == somebody ? "\(count) people" : "\(count) people called \(its.name)")
         }
@@ -288,11 +287,12 @@ enum BackupWords {
     private static func opener(_ one: BackupOpener, _ family: String) -> String {
         if one.isFamily { return "everyone in \(family)" }
         if one.isLink { return "anyone with the link" }
-        // Theirs to choose, and shown as every name is.
-        return one.name.flatMap { shownName(name: $0) } ?? one.email.flatMap { shownAddress(address: $0) } ?? somebody
+        // By the address, never by a name: nobody but they themselves ever gave one.
+        return one.email.flatMap { shownAddress(address: $0) } ?? somebody
     }
     private static func joined(_ all: [String]) -> String { all.count < 2 ? all.joined() : all.dropLast().joined(separator: ", ") + " and " + all.last! }
-    private static func capital(_ words: String) -> String { words.prefix(1).uppercased() + words.dropFirst() }
+    /* As a line begins; an address stays as it is. */
+    private static func capital(_ words: String) -> String { words.prefix { $0 != " " }.contains("@") ? words : words.prefix(1).uppercased() + words.dropFirst() }
 
     private static let waiting = "New photos are waiting."
 
@@ -311,24 +311,32 @@ enum BackupWords {
         return said.isEmpty ? nil : said.joined(separator: "\n")
     }
 
-    private static func reasons(_ lost: [BackupLoss], _ waits: [(why: BackupWait, photos: Int, videos: Int)]) -> [BackupReason] {
+    private static func reasons(_ lost: [BackupLoss], _ waits: [(why: BackupWait, photos: Int, videos: Int)], _ alone: Int) -> [BackupReason] {
         lost.map { BackupReason(words: loss($0)) } + waits.map { BackupReason(words: words($0.why, $0.photos, $0.videos), anyway: $0.why.anyway ? $0.why : nil) }
+            + (alone > 0 ? [BackupReason(words: LivePhoto.withoutVideo(alone))] : [])
     }
+    private static func deleted(_ photos: Int) -> String? { photos == 0 ? nil : "\(photos.formatted()) deleted in HushOS" }
+
+    /* What the phone shows while nobody looks at HushOS: no name, for anyone may read it. */
+    static let asks = (title: "New photos are waiting", body: "Backup needs your answer.")
+    static let week = (title: "Photos haven’t been backed up for a week", body: "Open HushOS.")
 
     static func card(_ status: BackupStatus) -> BackupCard {
         switch status {
-        case .done(let last, let photos): BackupCard(mark: .done, title: "Backed up", line: [last, items(photos)].compactMap(\.self).joined(separator: " · "))
-        case .partly(let done, let photos, let lost, let waits):
-            // Only photos that may be there already: nothing went wrong with them.
-            BackupCard(mark: lost.isEmpty && !waits.isEmpty && waits.allSatisfy { $0.why == .maybe } ? .waiting : .problem, title: "\(done.formatted()) of \(photos.formatted()) backed up",
-                       reasons: reasons(lost, waits))
+        case .done(let last, let photos, let alone):
+            BackupCard(mark: .done, title: "Backed up", line: [last, items(photos)].compactMap(\.self).joined(separator: " · "), reasons: reasons([], [], alone))
+        case .partly(let done, let photos, let lost, let waits, let deleted, let alone):
+            // Only photos the person deleted, or that may be there already: nothing went wrong with them.
+            BackupCard(mark: !lost.isEmpty || waits.contains { $0.why != .maybe } ? .problem : !waits.isEmpty ? .waiting : deleted > 0 ? .done : .problem,
+                       title: "\(done.formatted()) of \(photos.formatted()) backed up", line: Self.deleted(deleted), reasons: reasons(lost, waits, alone))
         case .sending(let done, let photos, let reopened, let wasClosed, let large):
             BackupCard(mark: .sending, title: "Backing up", // None counted yet.
                        line: lines([photos == 0 ? nil : "\(done.formatted()) of \(photos.formatted()) · \(reopened.map { "last backed up \($0)" } ?? "newest first")",
                                     large.map(words), wasClosed ? "HushOS was closed. Open it now and then." : nil]),
                        progress: part(done, photos))
         case .checking(let done, let photos): BackupCard(mark: .sending, title: "Checking older photos", line: "\(done.formatted()) of \(photos.formatted())", progress: part(done, photos))
-        case .older(let photos, let lost, let waits): BackupCard(mark: .waiting, title: older(photos), line: "Some may be photos you deleted there.", reasons: reasons(lost, waits))
+        case .older(let photos, let lost, let waits, let deleted, let alone):
+            BackupCard(mark: .waiting, title: older(photos), line: lines(["Some may be photos you deleted there.", Self.deleted(deleted)]), reasons: reasons(lost, waits, alone))
         case .held(let hold, let photos, let size, let large):
             BackupCard(mark: .waiting, title: held(hold), line: [photos == 0 ? nil : "\(photos.formatted()) waiting, \(size)", large.map(words)].compactMap(\.self).joined(separator: "\n"))
         case .locked: BackupCard(mark: .waiting, title: "Waiting until you unlock HushOS")

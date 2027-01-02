@@ -116,7 +116,7 @@ async function onVersion2() {
 }
 const upgradeOf = async ({ root, userId, old }: Awaited<ReturnType<typeof onVersion2>>) => {
     const { identity, link } = await upgradeToV3(root, userId, old);
-    return { identity, signature: link.signature };
+    return { identity, signature: link.signature, accountKeyVersion: 1 };
 };
 /* The same account once a device upgraded it. */
 async function onVersion3() {

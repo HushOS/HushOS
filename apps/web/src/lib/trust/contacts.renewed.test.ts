@@ -44,8 +44,15 @@ vi.mock('@/lib/auth/auth-client', () => ({
 }));
 vi.mock('@/lib/drive/drive-api', () => ({ onStaleIdentity: () => {} }));
 
-const { identityInUse, openIdentity, ownFingerprintQueryOptions, renewIdentity } =
-    await import('./contacts');
+const {
+    bindContactsToQueries,
+    contactKeys,
+    identityInUse,
+    onGuardMovedElsewhere,
+    openIdentity,
+    ownFingerprintQueryOptions,
+    renewIdentity,
+} = await import('./contacts');
 
 const wordsOf = (envelope: AnyIdentityEnvelope) => {
     const keys = publicIdentityOf(envelope);
@@ -90,6 +97,12 @@ test('a tab open while another device upgrades has the new keys once it asks, an
     const words = () =>
         new QueryClient().fetchQuery({ ...ownFingerprintQueryOptions(USER), retry: false });
 
+    const judgedAgain = vi.fn();
+    const screen = new QueryClient();
+    bindContactsToQueries(screen);
+    screen.setQueryData(contactKeys.own(USER), 'the words on screen');
+    const readAgain = () => screen.getQueryState(contactKeys.own(USER))!.isInvalidated;
+    onGuardMovedElsewhere(judgedAgain);
     serve(first, []);
     expect(await words()).toBe(await wordsOf(first));
     // Nothing moved: nothing is opened again.
@@ -97,6 +110,8 @@ test('a tab open while another device upgrades has the new keys once it asks, an
     expect(opens).toEqual([2]);
     const before = identityInUse(USER);
     expect(before).toBeDefined();
+    expect(judgedAgain).not.toHaveBeenCalled();
+    expect(readAgain()).toBe(false);
 
     serve(upgraded, [first]);
     // A refresh already under way: the one that asks beside it finds no news, and can tell all the same.
@@ -106,6 +121,9 @@ test('a tab open while another device upgrades has the new keys once it asks, an
     expect(identityInUse(USER)).not.toBe(before);
     expect(await renewIdentity(USER)).toBe(false);
     expect(opens).toEqual([2, 3]);
+    // What is on screen was judged by the keys before: once more, and only once.
+    expect(judgedAgain).toHaveBeenCalledOnce();
+    expect(readAgain()).toBe(true);
     expect(await openIdentity(USER)).toMatchObject({
         identityVersion: 3,
         kemPublicKey: upgraded.kem.publicKey,

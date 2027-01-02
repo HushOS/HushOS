@@ -65,6 +65,8 @@ import Testing
         TemporaryCopies.endAccount(account)
         #expect(throws: (any Error).self) { try old.changeState(userId: user, groupId: group) { _ in StoredFamily(envelope: nil, folders: [], keys: []) } }
         #expect(throws: (any Error).self) { try old.deleteState(userId: user, groupId: group) }
+        // A kept call's store is the same one: said as the end, never as a phone with no room.
+        #expect(throws: SessionOver.self) { try old.outboxNoteOperation(userId: user, groupId: group, outboxId: user, "member") }
         #expect(try records.state(userId: user, groupId: group) == row)
     }
 

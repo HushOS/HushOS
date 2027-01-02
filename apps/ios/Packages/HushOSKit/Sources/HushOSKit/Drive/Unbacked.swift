@@ -292,6 +292,8 @@ public enum TemporaryCopies {
     static func dropCached(in temporary: URL = AppGroup.temporary) {
         let stopped = forgetLock.withLock { cachedFolders.map { ReadableCopy.drop(temporary.appendingPathComponent($0, isDirectory: true)) } }
         for stop in stopped { stop() }
+        let under = (try? FileManager.default.contentsOfDirectory(atPath: temporary.path)) ?? []
+        for name in under where name.hasPrefix("copy-") { try? FileManager.default.removeItem(at: temporary.appendingPathComponent(name, isDirectory: true)) }
     }
 
     public static func sweep(in temporary: URL = AppGroup.temporary, launched: Bool = false, now: Date = Date()) {

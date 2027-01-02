@@ -85,7 +85,8 @@ import Testing
 
     /*
      * The link is sealed again while somebody looks at it: under the same password (its item's key changed), then under another.
-     * Fails if the same one is asked for again, if the other one isn't, or if it is asked for on each page somebody goes back to.
+     * Fails if the same one is asked for again, if the other one isn't, if it is asked for on each page somebody goes back to, or if
+     * the first one no longer opens the link once its maker takes it back.
      */
     @Test func aLinkSealedAgainOpensWithTheSamePasswordOnly() async throws {
         let link = try #require(try Self.links().first { $0["password"] is String })
@@ -120,8 +121,29 @@ import Testing
         serve(other.linkEnvelope, other.linkSalt)
         let asked = try await again.anew()
         #expect(asked.root == nil)
+        serve(same.linkEnvelope, same.linkSalt)
+        #expect(try await asked.vault.anew().root?.id == top.id)
+        serve(other.linkEnvelope, other.linkSalt)
         _ = try await asked.vault.open(password: password + "!")
         #expect(try await vault.anew().root?.id == top.id)
+    }
+
+    /* Somebody types a link's password and goes back before it opened. Fails if the page before then opens with it, unasked. */
+    @Test func aPasswordTypedOnAPageThatWasLeftIsNotKept() async throws {
+        let link = try #require(try Self.links().first { $0["password"] is String })
+        let password = try #require(link["password"] as? String)
+        VisitedServer.serve(answers: try #require(link["answers"] as? [String: Any]), objects: [:])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VisitedServer.self]
+        let before = try LinkVault(api: PublicAPI(origin: "https://drive.test", configuration: configuration), url: try #require(link["url"] as? String))
+        let left = try await before.anew().vault
+        _ = try await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await left.open(password: password)
+        }.value
+        #expect(try await before.anew().root == nil)
+        _ = try await left.open(password: password)
+        #expect(try await before.anew().root != nil)
     }
 }
 

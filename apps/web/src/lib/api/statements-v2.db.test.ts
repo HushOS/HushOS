@@ -281,6 +281,30 @@ test('a new name, an upload, a copy and an upload attached beside all bring thei
     expect(attached).toMatchObject({ status: 200, body: { node: { id: beside.id } } });
 });
 
+/* The answer to new keys names the state of an upload that takes none. */
+test('an upload that is still being completed says so to whoever attaches it', async () => {
+    const { uploadId, versionId, objectId } = await begin();
+    await edge.db.$client.query(
+        "update drive_uploads set status = 'completing', completing_at = now() where id = $1",
+        [uploadId],
+    );
+    const pen = writing.penV2(sam.userId);
+    const beside = await made('node');
+    const attach = {
+        mode: 'sibling',
+        node: { ...beside, parentId: top.id, ...(await envelopes(pen, beside.id, 'file')) },
+        ...(await version(pen, beside.id, objectId, versionId)),
+    };
+    const audience = b64(drive.audienceDigest((await drive.audienceOf(ws, top.id))!));
+    const reply = await send('/uploads/attach-batch', pen, {
+        uploads: [{ id: uploadId, audience, attach }],
+    });
+    expect(reply).toMatchObject({
+        status: 200,
+        body: { results: [{ id: uploadId, code: 'conflict', data: { status: 'completing' } }] },
+    });
+});
+
 describe('an app that signs with the keys from before the upgrade', () => {
     const upgraded = { code: 'bad-signature', data: { identity: 'upgraded' } };
 
