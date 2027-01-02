@@ -90,19 +90,24 @@ extension Offline {
      * drive; what is kept from any other is a share's, and nothing is copied out before it is known.
      */
     public static func openedCopy(_ entry: Entry, own: String?, gate: FamilyCopyGate, in temporary: URL = AppGroup.temporary,
-                                  room: @escaping @Sendable () -> Int64? = { nil }) async throws -> URL? {
+                                  room: @escaping @Sendable () -> Int64? = { nil }) async throws -> CopyUse? {
         guard let entry = current(entry), !isGoing(entry.keptID), isHere(entry) else { return nil }
         guard let workspace = entry.workspaceId, entry.groupId != nil || own != nil, let folder = TemporaryCopies.openedFolder(
             itemId: entry.id, version: entry.versionId, familyWorkspace: entry.groupId == nil ? nil : workspace,
-            shareWorkspace: entry.groupId == nil && workspace.lowercased() != own?.lowercased() ? workspace : nil, in: temporary) else { return readable(entry) }
-        let copy = folder.appendingPathComponent(leaf(entry.name))
-        if let made = try? FileManager.default.attributesOfItem(atPath: copy.path)[.size] as? UInt64, case .sealed(_, let content)? = try? keptFile(entry)?.0, made == content.plaintextSize {
-            try gate.check()
-            return copy
-        }
-        if let file = readable(entry), try clone(file, to: copy, gate) { return copy }
-        return try await copySealed(KeptPlace(entry), to: copy, gate: gate, room: room) ? copy : nil
+            shareWorkspace: entry.groupId == nil && workspace.lowercased() != own?.lowercased() ? workspace : nil, in: temporary) else { return readable(entry).map(CopyUse.init(kept:)) }
+        let copy = TemporaryCopies.use(folder, entry.name, gate: gate)
+        do {
+            try await copy.whole { copy in
+                if let file = readable(entry), try clone(file, to: copy.file, copy.gate) { return }
+                guard try await copySealed(KeptPlace(entry), to: copy.file, gate: copy.gate, room: room) else { throw NotKept() }
+            }
+        } catch is NotKept { return nil }
+        try gate.check()
+        return copy
     }
+
+    /* What was asked for isn't kept, or doesn't open: whoever can fetch it does. */
+    public struct NotKept: Error {}
 
     /* `written` (after each piece) and `room`: for a test. */
     static func copySealed(_ place: KeptPlace?, to destination: URL, gate: FamilyCopyGate, written: @escaping @Sendable (UInt64) -> Void = { _ in },

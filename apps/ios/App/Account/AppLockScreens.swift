@@ -89,6 +89,8 @@ enum LockWindow {
 
     static func active() { gate.ask(active: true) }
     static var isUp: Bool { window?.isHidden == false }
+    /* Up, or about to be. */
+    static var covers: Bool { isUp || wanted }
 }
 
 /* The phone's check: asked for once by itself each time the lock screen appears, and after that on a press. */

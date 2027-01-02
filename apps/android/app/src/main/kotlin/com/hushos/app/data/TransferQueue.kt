@@ -11,9 +11,11 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.WorkRequest
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.hushos.app.data.account.AppLock
@@ -43,6 +45,7 @@ import com.hushos.app.data.transfers.JobLocks
 import com.hushos.app.data.transfers.JobNames
 import com.hushos.app.data.transfers.JobStopped
 import com.hushos.app.data.transfers.LandedJobs
+import com.hushos.app.data.transfers.MakingRoom
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.transfers.SaveRecord
@@ -1006,7 +1009,7 @@ object TransferQueue {
      */
     internal fun runUpload(context: Context, vault: Vault, job: String, file: File, name: String, mime: String?, folder: String, replacingId: String?,
                            family: Family?, record: SaveRecord, pause: (Long) -> Unit, waiting: () -> Unit, progress: (Float) -> Unit,
-                           now: () -> Long = System::currentTimeMillis, onBegun: (String) -> Unit = {}, drive: String? = null,
+                           now: () -> Long = System::currentTimeMillis, onBegun: (String) -> Unit = {}, drive: String? = null, moot: () -> Boolean = { false },
                            keeping: (() -> Unit) -> Boolean = { write -> write(); true }): Opened {
         Reservations.settleAll(context, vault::settleUpload)
         if (Reservations.landed(context, job)) throw Reservations.Landed()
@@ -1016,26 +1019,28 @@ object TransferQueue {
         progress(0f)
         keep {}
         val mark = { at: Long -> keep { record.waitsSince(at) } }
+        // There is room for it. A disk that refuses to say so stops nothing.
+        val begun = { node: String -> keep { runCatching { record.roomMade() } }; onBegun(node) }
         // The file as a look found it: refused once it is at another version than the one this goes over.
         val chosen: (Opened) -> Unit = { found ->
             val over = record.replaces
             if (over != null) FamilyUploads.notMoved(found, over) else found.node.currentVersion?.id?.let { keep { record.goesOver(it) } }
         }
-        if (family != null) {
-            return FamilyUploads.waitingOutKeyChanges(since = { record.keyChangeSince }, mark = mark, now = now, pause = pause, waiting = waiting) {
-                FamilyUploads.upload(vault, family.groupId, family.workspaceId, file, name, mime, folder, replacingId, job, chosen, onBegun, thumbnail, progress)
+        if (family != null) return waitingForRoom(record, ::keep, pause, waiting, now, moot) {
+            FamilyUploads.waitingOutKeyChanges(since = { record.keyChangeSince }, mark = mark, now = now, pause = pause, waiting = waiting) {
+                FamilyUploads.upload(vault, family.groupId, family.workspaceId, file, name, mime, folder, replacingId, job, chosen, begun, thumbnail, progress)
             }
         }
         // The account's own: a key change that hasn't reached the folder or the file yet (409 `rotating`, while another device or
         // this one walks it) is waited out the same way, the row saying so, and each try after a pause looks the folder, or the
         // file replaced, up afresh, so it is sealed under the key the change gave it. Nothing refused is sent again.
-        return FamilyUploads.waitingOutKeyChanges(since = { record.keyChangeSince }, mark = mark, now = now, pause = pause, waiting = waiting,
-            gaveUp = { Refused(KEY_CHANGE_TITLE, FamilyUploads.GAVE_UP_OWN) }) {
-            val waited = record.keyChangeSince != null
+        return waitingForRoom(record, ::keep, pause, waiting, now, moot) { FamilyUploads.waitingOutKeyChanges(since = { record.keyChangeSince }, mark = mark, now = now,
+            pause = pause, waiting = waiting, gaveUp = { Refused(KEY_CHANGE_TITLE, FamilyUploads.GAVE_UP_OWN) }) {
+            val waited = record.keyChangeSince != null || record.waitsForRoom
             val into = drive ?: vault.workspaceId
             if (replacingId == null) return@waitingOutKeyChanges try {
                 if (waited) vault.list(folder, into, fresh = true)
-                vault.upload(file, name, mime, folder, null, thumbnail, job = job, progress = progress, onBegun = onBegun, held = vault.resolve(folder, into))
+                vault.upload(file, name, mime, folder, null, thumbnail, job = job, progress = progress, onBegun = begun, held = vault.resolve(folder, into))
             } catch (error: Exception) {
                 throw vault.intoFolder(error, into, folder)
             }
@@ -1051,7 +1056,43 @@ object TransferQueue {
                 if (held != null && !waited && over != null && held.node.currentVersion?.id == over) held
                 else FamilyUploads.served(vault, into, id, within, folder)
             }.also(chosen)
-            vault.upload(file, name, mime, folder, replacing, thumbnail, job = job, progress = progress, onBegun = onBegun)
+            vault.upload(file, name, mime, folder, replacing, thumbnail, job = job, progress = progress, onBegun = begun)
+        } }
+    }
+
+    /* How long one run of a job asks for room before it gives its turn to the others that wait; the job itself goes on (`pace`). */
+    internal const val ROOM_RUN_MS = 5 * 60_000L
+
+    /*
+     * `attempt` until it lands, waiting while the server makes room for it (MakingRoom): each time as long as the server said, for
+     * ROOM_RUN_MS, then the run ends and the next one goes on, without an end and never counted as a failure. What is sent after a
+     * wait is looked up and sealed afresh. A run that begins before the time the server named, which the one before it left, waits for
+     * that first. `moot`: nothing of this is to be sent any more (a slot that holds a newer save).
+     */
+    private fun <T> waitingForRoom(record: SaveRecord, keep: (() -> Unit) -> Unit, pause: (Long) -> Unit, waiting: () -> Unit, now: () -> Long, moot: () -> Boolean,
+                                   attempt: () -> T): T {
+        val until = now() + ROOM_RUN_MS
+        fun rest(full: MakingRoom) {
+            waiting()
+            if (moot() || now() + full.waitMs > until) throw full
+            pause(full.waitMs)
+            if (moot()) throw full
+            // Signed out meanwhile: nothing more is asked for that account.
+            keep {}
+        }
+        // No server names a later one than that: the phone's clock was set back.
+        record.roomAt?.let { it - now() }?.takeIf { it in 1..MakingRoom.LONGEST_MS }?.let { rest(MakingRoom.still(it)) }
+        while (true) {
+            try {
+                return attempt()
+            } catch (full: MakingRoom) {
+                keep { runCatching { record.waitsForRoom(now() + full.waitMs) } }
+                rest(full)
+            } catch (error: Exception) {
+                // Any other answer, or none: it doesn't wait for room now.
+                if (error !is JobStopped) keep { runCatching { record.roomMade() } }
+                throw error
+            }
         }
     }
 
@@ -1344,6 +1385,80 @@ object TransferQueue {
         val tag = { prefix: String -> info.tags.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix) }
         tag(WriteBacks.SLOT)?.let { return WriteBacks.waitsForKeyChange(context, it) }
         return tag("file:")?.let { runCatching { SaveRecord.beside(File(it)).keyChangeSince }.getOrNull() } != null
+    }
+
+    /* The same while the server makes room for it, also between its job's runs. */
+    fun waitsForRoom(context: Context, info: WorkInfo): Boolean = !info.state.isFinished && roomAt(context, info.tags) != null
+
+    private fun roomAt(context: Context, tags: Set<String>): Long? {
+        fun tag(prefix: String) = tags.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix)
+        tag(WriteBacks.SLOT)?.let { return WriteBacks.roomAt(context, it) }
+        return tag("file:")?.let { runCatching { SaveRecord.beside(File(it)).roomAt }.getOrNull() }
+    }
+
+    /* The app is on screen (HushOSApp): what waits for room is asked about at a steady pace then, not at a growing one. */
+    @Volatile internal var onScreen = false
+
+    /* Between two runs, where the server named no later time: the others' turn while the app is on screen, and longer each time up to this while it is closed. */
+    private const val ROOM_REST_MS = 10_000L
+    private const val ROOM_LONGEST_REST_MS = 3_600_000L
+    /* A tag of a job that waited for room: after how many of its runs it last did. It goes with the job. */
+    private const val WAITED = "waited:"
+    /* How many of a job's `runs` were a wait for room, or came before one: those are no tries. */
+    internal fun waited(tags: Set<String>, runs: Int): Int = tags.firstOrNull { it.startsWith(WAITED) }?.removePrefix(WAITED)?.toIntOrNull()?.takeIf { it <= runs } ?: 0
+    private fun doubled(tries: Int, longest: Long) = minOf(30_000L shl (tries - 1).coerceIn(0, 10), longest)
+
+    /*
+     * `ms` from its last run to its next, of `runs` so far. WorkManager multiplies a pause by the runs, and its builder takes none under
+     * ten seconds: after thirty runs even the shortest would be five minutes. So it is given the part that comes to `ms`.
+     */
+    @android.annotation.SuppressLint("RestrictedApi")
+    private fun OneTimeWorkRequest.resting(ms: Long, runs: Int) = apply {
+        workSpec.backoffPolicy = BackoffPolicy.LINEAR
+        workSpec.backoffDelayDuration = (ms / runs.coerceAtLeast(1)).coerceAtLeast(1)
+    }
+
+    /*
+     * The run of `id` after which there were `runs` is to be made again: when that is. One that waits for room rests as said above. One
+     * that did, and failed otherwise since, has the pace every job begins with, counted from its last wait.
+     */
+    internal fun pace(context: Context, id: UUID, input: androidx.work.Data, tags: Set<String>, runs: Int) {
+        val at = roomAt(context, tags)
+        val waited = if (at != null) runs else waited(tags, runs)
+        if (waited == 0) return
+        val rest = if (at == null) doubled(runs - waited, WorkRequest.MAX_BACKOFF_MILLIS) else {
+            val named = (at - System.currentTimeMillis()).takeIf { it <= MakingRoom.LONGEST_MS } ?: 0
+            maxOf(named, if (onScreen) ROOM_REST_MS else doubled(runs, ROOM_LONGEST_REST_MS))
+        }
+        val request = OneTimeWorkRequestBuilder<UploadWorker>().setId(id).setConstraints(constraints()).setInputData(input)
+            .apply { (tags.filterNot { it.startsWith(WAITED) } + "$WAITED$waited").forEach { addTag(it) } }.build()
+        WorkManager.getInstance(context).updateWork(request.resting(rest, runs))
+    }
+
+    /*
+     * The app came to the front, or was unlocked: whatever waits for room between two runs begins its next one now, which asks as soon
+     * as the server said (`waitingForRoom`). Its job stays the one it is. A job no note says the input of (an older version's) keeps
+     * its own pace.
+     */
+    fun askForRoom(context: Context) {
+        val session = Shared.session(context) ?: return
+        if (AppLock.isLocked(context)) return
+        val work = WorkManager.getInstance(context)
+        for (info in work.getWorkInfosByTag("kind:$UPLOAD").get()) {
+            if (info.state != WorkInfo.State.ENQUEUED || info.runAttemptCount == 0 || !sessionCurrent(context, info.tags) || !waitsForRoom(context, info)) continue
+            fun tag(prefix: String) = info.tags.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix)
+            val file = tag("file:")?.let(::File) ?: continue
+            val slot = tag(WriteBacks.SLOT)
+            val request = if (slot != null) slotRequest(info.id, slot, file, tag("family:"), accountTag(session)) else {
+                val note = runCatching { WaitingCopies.note(file.parentFile!!) }.getOrNull() ?: continue
+                // A Retry may have sent it somewhere else than it was first meant to go.
+                if (note.folder == null || note.folder != tag(INTO) || (note.replacing == null) != (ADDING in info.tags)) continue
+                uploadRequest(info.id, file, note.mime, note.folder, note.replacing, note.family, tag("ledger:") ?: info.id.toString(), accountTag(session), tag(AFTER))
+            }
+            val soon = OneTimeWorkRequestBuilder<UploadWorker>().setId(info.id).setConstraints(constraints()).setInputData(request.workSpec.input)
+                .apply { (request.tags + "$WAITED${info.runAttemptCount}").forEach { addTag(it) } }.build()
+            work.updateWork(soon.resting(0, info.runAttemptCount))
+        }
     }
 
     /* Stops a queued or running transfer and drops an upload's copy. */
@@ -1647,7 +1762,7 @@ private fun CoroutineWorker.outcome(error: Exception, inputs: androidx.work.Data
     // A manager's pause (`held`) is said, as on the iPhone: it may last for days, and the person can press Retry.
     Resumable.retryable(error) && error !is NotAuthenticated && !(error is ApiError && error.held) -> androidx.work.ListenableWorker.Result.retry()
     // Whom this person trusts didn't load, so a replaced file's name couldn't be checked: tried again a few times, then said.
-    error is TrustUnavailable && runAttemptCount < TransferQueue.TRUST_RETRIES -> androidx.work.ListenableWorker.Result.retry()
+    error is TrustUnavailable && runAttemptCount - TransferQueue.waited(tags, runAttemptCount) < TransferQueue.TRUST_RETRIES -> androidx.work.ListenableWorker.Result.retry()
     else -> failed(when {
         error is NotAuthenticated -> "Sign in again to finish this."
         error is ApiError && error.status == 402 -> TransferQueue.NO_ROOM
@@ -1702,6 +1817,8 @@ private fun CoroutineWorker.recordFailure(kind: String, message: String, file: S
 /* What an upload job says of the node it made: its progress once begun, its output once landed. */
 object UploadOutput {
     const val NODE = "node"
+    /* In its progress alone, while it waits with nothing sent: two equal reports in a row are heard as one, and its row wouldn't change. */
+    const val WAITS = "waits"
 }
 
 /*
@@ -1712,6 +1829,13 @@ object BegunUploads {
     private val told = kotlinx.coroutines.flow.MutableSharedFlow<Pair<UUID, String>>(extraBufferCapacity = 256)
     val nodes: kotlinx.coroutines.flow.SharedFlow<Pair<UUID, String>> get() = told
     fun began(job: UUID, node: String) { told.tryEmit(job to node) }
+}
+
+/* `ms`, a second at a time, and as they end: nothing goes on that was stopped meanwhile, in the last second either. */
+private fun pauseUnless(checkStop: () -> Unit, ms: Long) {
+    var left = ms
+    while (left > 0) { checkStop(); Thread.sleep(minOf(left, 1_000L)); left -= 1_000L }
+    checkStop()
 }
 
 class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -1725,6 +1849,7 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     override suspend fun doWork(): Result = Reservations.generation.let { generation ->
         withContext(Dispatchers.IO) {
             untilUpdated(try { JobLocks.run(id.toString()) { work() } } catch (_: AppLocked) { waitsAsKept(WAITS_FOR_UNLOCK, generation) ?: Result.retry() }, generation)
+                .also { if (it is Result.Retry) runCatching { TransferQueue.pace(applicationContext, this@UploadWorker.id, inputData, tags, runAttemptCount + 1) } }
         }
     }.also { result ->
         // A queued upload's span (WriteMarks) ends with the job, however it ends; a retry keeps it open. Not a slot's save.
@@ -1835,8 +1960,9 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                         TransferQueue.runUpload(applicationContext, vault, ledger, sending, target.name, target.mime, target.folder, target.nodeId,
                             if (target.family != null && target.familyWorkspace != null) TransferQueue.Family(target.family, target.familyWorkspace) else null,
                             WriteBacks.recordOf(applicationContext, pending),
-                            pause = { ms -> var left = ms; while (left > 0) { checkStop(); Thread.sleep(minOf(left, 1_000L)); left -= 1_000L } },
-                            waiting = { setProgressAsync(workDataOf("fraction" to 0f)) }, progress = progress, drive = target.workspaceId,
+                            pause = { ms -> pauseUnless(checkStop, ms) },
+                            waiting = { setProgressAsync(workDataOf("fraction" to 0f, UploadOutput.WAITS to true)) }, progress = progress, drive = target.workspaceId,
+                            moot = { WriteBacks.pending(applicationContext, slot)?.id.let { it != null && it != pending.id } },
                             keeping = { write -> forItsAccount(generation, write) })
                     }
                 }
@@ -1949,8 +2075,8 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 com.hushos.app.data.platform.WriteMarks.mark(com.hushos.app.data.platform.WriteMarks.UPLOAD, "begin", this@UploadWorker.id.toString())
                 TransferQueue.runUpload(applicationContext, vault, ledger, file, name, mime, folder, inputData.getString("replacing"),
                     if (family != null && familyWorkspace != null) TransferQueue.Family(family, familyWorkspace) else null, SaveRecord.beside(file),
-                    pause = { ms -> var left = ms; while (left > 0) { checkStop(); Thread.sleep(minOf(left, 1_000L)); left -= 1_000L } },
-                    waiting = { setProgressAsync(workDataOf("fraction" to 0f)) }, progress = progress,
+                    pause = { ms -> pauseUnless(checkStop, ms) },
+                    waiting = { setProgressAsync(workDataOf("fraction" to 0f, UploadOutput.WAITS to true)) }, progress = progress,
                     onBegun = { node ->
                         begun = node
                         if (TransferQueue.ADDING in tags) BegunUploads.began(this@UploadWorker.id, node)

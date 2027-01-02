@@ -240,7 +240,7 @@ class SharedTextEditTest {
         return model.state.value.reading!!
     }
     private fun text(reading: Reading) = java.io.File(model.currentVault!!.openedCopyFolder(model.itemIn(reading.workspace!!, reading.node!!)!!)!!,
-        "${reading.node}/${reading.file.version}/${reading.name}").readText()
+        "${reading.node}/${reading.file.version}").walk().single { it.isFile && it.name == reading.name }.readText()
     private fun editable() = editsReading(model, model.state.value, model.state.value.reading!!)
 
     /*
@@ -545,10 +545,13 @@ class SharedTextEditTest {
         val go = kotlinx.coroutines.CompletableDeferred<Unit>()
         editorOpenedAndClosed {
             elsewhere("chosen")
-            // Its copy's place is taken, so its download can't begin.
+            // Somebody else asked for its copy, and that download hasn't begun.
             val row = model.itemIn(server.workspace, file)!!
-            val copy = java.io.File(model.currentVault!!.openedCopyFolder(row)!!, "$file/${row.node.currentVersion!!.id}/${row.name}")
-            model.viewModelScope.launch { com.hushos.app.data.drive.OneCopy.at(copy) { go.await() } }
+            val vault = model.currentVault!!
+            val version = row.node.currentVersion!!.id
+            model.viewModelScope.launch { com.hushos.app.data.drive.DecryptedCopies.use(java.io.File(vault.openedCopyFolder(row)!!, "$file/$version"), row.name).use { use ->
+                runCatching { use.whole { copy -> go.await(); vault.download(file, copy.file, expectedVersionId = version, within = copy::write) } }
+            } }
             main()
         }
         eventually("it is about to come down") { file in model.state.value.opening }

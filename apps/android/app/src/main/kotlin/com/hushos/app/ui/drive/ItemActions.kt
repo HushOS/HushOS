@@ -53,7 +53,6 @@ import androidx.compose.runtime.retain.retain
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -131,6 +130,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -167,6 +167,7 @@ import com.hushos.app.data.drive.VersionListView
 import com.hushos.app.data.vault.Vault
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.temporal.ChronoUnit
@@ -657,23 +658,26 @@ fun SendCopy(model: DriveViewModel, state: DriveState, items: List<Opened>, dism
     var attempt by remember { mutableStateOf(0) }
     var job by remember { mutableStateOf<Job?>(null) }
     var done by remember { mutableStateOf(0) }
+    // Those ready so far: tried again, it goes on with the one that failed. What isn't on its way once this closes goes.
+    val ready = remember { ArrayList<Fetched>() }
+    DisposableEffect(Unit) { onDispose { for (copy in ready) copy.close() } }
     LaunchedEffect(attempt) {
         failed = null
-        done = 0
+        done = ready.size
         job = scope.launch {
             // One that came through a link and can run is asked about before any is fetched.
             if (!model.addLinks.mayLeave(items.map { it.leaving() }, com.hushos.app.ui.sharing.RunAsk.Way.SEND)) { dismiss(); return@launch }
-            // The rows the copies were made from: a file replaced meanwhile is sent as the type and name it is now.
-            val sent = ArrayList<Pair<Uri, Leaving>>()
-            for (item in items) {
+            for (item in items.drop(ready.size)) {
                 // Asked about again where it is another by now.
                 var stays = false
                 val copy = model.downloadOpened(item, quiet = true, way = com.hushos.app.ui.sharing.RunAsk.Way.SEND) { stays = true }
                     ?: run { if (stays) dismiss() else failed = item; return@launch }
-                sent.add(copy.uri to copy.file)
+                if (!isActive) return@launch copy.close()
+                ready.add(copy)
                 done++
             }
-            sendFiles(context, sent, model)
+            // As the rows the copies were made from: a file replaced meanwhile is sent as the type and name it is now.
+            sendFiles(context, ready.map { it.uri to it.file }, model)
             dismiss()
         }
     }
@@ -798,7 +802,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, close:
     }
     sending?.let { v ->
         LaunchedEffect(v.id) {
-            if (model.addLinks.mayLeave(listOf(current.leaving(v.id)), com.hushos.app.ui.sharing.RunAsk.Way.SEND)) model.downloadOpened(current, v)?.let { sendFiles(context, listOf(it.uri to it.file), model) }
+            if (model.addLinks.mayLeave(listOf(current.leaving(v.id)), com.hushos.app.ui.sharing.RunAsk.Way.SEND)) model.downloadOpened(current, v)?.use { sendFiles(context, listOf(it.uri to it.file), model) }
             sending = null
         }
     }

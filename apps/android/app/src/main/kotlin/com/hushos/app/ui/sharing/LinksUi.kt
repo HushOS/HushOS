@@ -152,6 +152,7 @@ import com.hushos.app.ui.Subheader
 import com.hushos.app.ui.account.PasswordField
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
+import com.hushos.app.ui.drive.KeptCopyFile
 import com.hushos.app.ui.drive.Gate
 import com.hushos.app.ui.drive.Mark
 import com.hushos.app.ui.drive.SheetRow
@@ -1602,16 +1603,11 @@ internal fun LinkBrowser(model: DriveViewModel, state: DriveState, session: Link
     fun openFile(item: Opened) {
         val v = vault.getOrNull() ?: return
         scope.launch {
-            // Per version: a replaced file is fetched anew, and a resumed partial never mixes two versions.
-            val file = linkFile(context, item)
-            if (!file.exists()) {
-                opening = item.id to 0f
-                val ok = com.hushos.app.data.transfers.attempt { withContext(Dispatchers.IO) { v.download(item, file) { f -> opening = item.id to f } } }.isSuccess
-                opening = null
-                if (!ok) { model.notify("Couldn’t open “${item.name}”. Check your connection and try again."); return@launch }
-            }
+            opening = item.id to 0f
+            val copy = try { linkCopy(context, v, item) { f -> opening = item.id to f } } finally { opening = null }
+                ?: return@launch model.notify("Couldn’t open “${item.name}”. Check your connection and try again.")
             // Somebody who was given the link isn’t asked: what is behind it is whoever’s it is.
-            openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), item.leaving().copy(id = null, byLink = false), model)
+            copy.use { openWith(context, copy.uri, item.leaving().copy(id = null, byLink = false), model) }
         }
     }
     val top = root
@@ -1626,11 +1622,9 @@ internal fun LinkBrowser(model: DriveViewModel, state: DriveState, session: Link
                     if (shown != null && !shown.isFolder) DropdownMenuItem(text = { Text("Send a copy") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Send, null) }, onClick = {
                         menu = false
                         scope.launch {
-                            val file = linkFile(context, shown)
-                            val ok = file.exists() || com.hushos.app.data.transfers.attempt { withContext(Dispatchers.IO) { vault.getOrThrow().download(shown, file) } }.isSuccess
-                            if (!ok) { model.notify("Couldn’t prepare “${shown.name}”. Check your connection and try again."); return@launch }
-                            val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file)
-                            com.hushos.app.ui.sendFiles(context, listOf(uri to shown.leaving().copy(byLink = false)), model)
+                            val copy = vault.getOrNull()?.let { linkCopy(context, it, shown) }
+                                ?: return@launch model.notify("Couldn’t prepare “${shown.name}”. Check your connection and try again.")
+                            copy.use { com.hushos.app.ui.sendFiles(context, listOf(copy.uri to shown.leaving().copy(byLink = false)), model) }
                         }
                     })
                     DropdownMenuItem(text = { Text("Report") }, leadingIcon = { Icon(Icons.Outlined.Flag, null) }, onClick = { menu = false; reporting = true })
@@ -1698,8 +1692,20 @@ internal fun LinkBrowser(model: DriveViewModel, state: DriveState, session: Link
     }
 }
 
-/* Where a file opened from a link is kept: per version, so a replaced file is fetched anew. */
-private fun linkFile(context: Context, item: Opened) = File(context.cacheDir, "links/${item.id}/${item.node.currentVersion?.id ?: "none"}/${item.name}")
+/*
+ * The copy a file behind a link opens from, or is sent as, for whoever closes it; null when it didn't come down. Per version: a replaced
+ * file is fetched anew, and a resumed partial never mixes two versions.
+ */
+private suspend fun linkCopy(context: Context, vault: LinkVault, item: Opened, progress: (Float) -> Unit = {}): KeptCopyFile? {
+    val use = com.hushos.app.data.drive.DecryptedCopies.use(File(context.cacheDir, "links/${item.id}/${item.node.currentVersion?.id ?: "none"}"), item.name)
+    var ready: KeptCopyFile? = null
+    try {
+        val came = com.hushos.app.data.transfers.attempt { use.whole(progress) { copy -> vault.download(item, copy.file, copy::write, copy::tell) } }.isSuccess && use.stands
+        com.hushos.app.data.drive.DecryptedCopies.brokeOff(if (came) null else use)
+        if (came) ready = KeptCopyFile(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", use.file), use)
+        return ready
+    } finally { if (ready == null) use.close() }
+}
 
 /* A row inside a link: its mark, name, size and date, and the ring while it opens. */
 @Composable
