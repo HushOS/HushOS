@@ -20,6 +20,7 @@ import {
     endedRows,
     endedWhen,
     files,
+    headingOf,
     tellApart,
     type TitledAddLink,
     whichLink,
@@ -371,9 +372,7 @@ function LiveRow({
                 aria-hidden="true"
             />
             <span className="flex min-w-0 flex-1 flex-col">
-                <span className="text-sm font-semibold wrap-anywhere">
-                    {title || 'Anyone with the link can add files'}
-                </span>
+                <span className="text-sm font-semibold wrap-anywhere">{headingOf(entry)}</span>
                 <span className="text-[13px] text-muted-foreground">
                     {describeAddLink(link, Boolean(title), {
                         by: link.maker ? null : nameOf(link.madeById),

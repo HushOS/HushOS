@@ -12,7 +12,8 @@ vi.mock('@/components/drive/drive-shell', () => ({
 }));
 
 const { firstSpace, spaceBytes, spaceChoice } = await import('@/components/drive/sharing/add-link');
-const { describeAddLink, describeUndo } = await import('@/components/drive/sharing/add-link-words');
+const { describeAddLink, describeUndo, headingOf } =
+    await import('@/components/drive/sharing/add-link-words');
 
 const GB = 1024n ** 3n;
 const custom = (typed: string) => spaceBytes({ value: 'custom', custom: typed });
@@ -65,9 +66,18 @@ describe('what a link’s row says', () => {
                 const line = describeAddLink({ ...link, choice: { after, since } }, titled);
                 expect(line).toMatch(/^Not taking files/);
                 expect(line).not.toMatch(/can add files/i);
+                const heading = headingOf({
+                    link: { ...link, choice: { after, since } },
+                    title: titled ? 'Photos' : '',
+                });
+                expect(heading).toBe(titled ? 'Photos' : 'Link for adding files');
             }
-        for (const other of [link, { ...link, choice: { after: 'left' as const, since } }])
+        for (const other of [link, { ...link, choice: { after: 'left' as const, since } }]) {
             expect(describeAddLink(other, false)).not.toMatch(/not taking/i);
+            expect(headingOf({ link: other, title: null })).toBe(
+                'Anyone with the link can add files',
+            );
+        }
     });
 });
 

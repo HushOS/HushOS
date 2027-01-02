@@ -15,6 +15,9 @@ export type TitledAddLink = { link: AddLinkView; title: string | null };
 /* Shut until a manager has chosen: whoever made it was removed, or nobody can open what it would bring. */
 export const takesNothing = ({ choice }: Pick<AddLinkView, 'choice'>) =>
     choice !== undefined && choice.after !== 'left';
+/* What its row is headed. One without a title that takes nothing isn't said to take files. */
+export const headingOf = ({ link, title }: TitledAddLink) =>
+    title || (takesNothing(link) ? 'Link for adding files' : 'Anyone with the link can add files');
 /* Its title opens only with a password this device doesn't know: somebody else gave it that one. */
 export const titleUnknown = ({ link, title }: TitledAddLink) =>
     title === null &&
