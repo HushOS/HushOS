@@ -232,7 +232,7 @@ fn main() {
     // A whole sign-up made here (account_create), which the web must open as the server stores it.
     let signup_user = uuid();
     let signup_export = random_bytes(64).unwrap();
-    let new_account = account_create(signup_user.clone(), signup_export.clone()).unwrap();
+    let new_account = account_create(signup_user.clone(), signup_export.clone(), false).unwrap();
     let signup_root =
         account_unlock(signup_user.clone(), signup_export.clone(), new_account.envelope.clone()).unwrap();
     let (n, r, g) = (&new_account.envelope, &new_account.recovery, &new_account.grant);

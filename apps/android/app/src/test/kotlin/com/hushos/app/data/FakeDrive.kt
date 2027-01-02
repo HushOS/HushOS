@@ -27,7 +27,7 @@ import com.hushos.core.chunkLength
 import com.hushos.core.contentSuite
 import com.hushos.core.identityCreate
 import com.hushos.core.identityOpen
-import com.hushos.core.identityUpgrade
+import com.hushos.core.identityComplete
 import com.hushos.core.linkCreate
 import com.hushos.core.linkKdfVersion
 import com.hushos.core.linkUrl
@@ -85,7 +85,7 @@ class FakeDrive : AutoCloseable {
 
     private fun person(id: String, root: ByteArray): Person {
         var envelope = identityCreate(id, root, 1uL)
-        if (identityOpen(id, root, envelope).identityVersion == 1u) envelope = identityUpgrade(id, root, envelope)
+        if (identityOpen(id, root, envelope).identityVersion == 1u) envelope = identityComplete(id, root, envelope)
         return Person(id, envelope, identityOpen(id, root, envelope))
     }
 

@@ -857,7 +857,7 @@ The iPhone's rules (apps/ios/AGENTS.md, "What doesn't open in a key change"), in
 Design: `docs/identity-pq-design.md`.
 
 - `data/account/OwnIdentity.kt`: `openOwnIdentity` opens the identity and upgrades a version 1 one before anything is signed.
-    - The upgrade is `identity_upgrade`, `POST /api/auth/identity/upgrade`. A 409 adopts the identity another device stored.
+    - The upgrade is `identity_complete` (made seeds, the same on every device), `POST /api/auth/identity/upgrade`. A 409 adopts the identity another device stored.
     - `Vault.identityKeys()` goes through it, and `loadRoot` calls it first.
 - `SettingsMark` keeps the settings sequence, whether a version 2 settings document was seen, and `(keyVersion, identityVersion)`.
     - It refuses the version 1 form once version 2 was seen.

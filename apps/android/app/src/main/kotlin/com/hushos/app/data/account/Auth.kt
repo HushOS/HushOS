@@ -610,7 +610,7 @@ object Auth {
         val challenge = post(origin, "/api/auth/register/start", JSONObject().put("registrationRequest", registration.request), cookie).body
         val userId = challenge.optString("userId").ifEmpty { throw AuthFailure("Something went wrong. Try again in a moment.") }
         val registered = opaqueFinishRegistration(password, registration.state, challenge.getString("registrationResponse"))
-        val made = com.hushos.core.accountCreate(userId, registered.exportKey)
+        val made = com.hushos.core.accountCreate(userId, registered.exportKey, identityV3 = false)
         val sealed = made.envelope
         RecoveryWords.begun(userId)
         post(origin, "/api/auth/register/finish", JSONObject().put("name", name).put("registrationRecord", registered.record)

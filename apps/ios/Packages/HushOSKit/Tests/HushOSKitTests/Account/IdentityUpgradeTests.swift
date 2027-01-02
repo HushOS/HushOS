@@ -59,6 +59,8 @@ extension OnFakeDrive {
             #expect(sent.version == 2 && sent.keyVersion == old.keyVersion)
             #expect(sent.encryptionPublicKey == old.encryptionPublicKey && sent.signingPublicKey == old.signingPublicKey)
             #expect(sent.kem?.publicKey == old.kem?.publicKey)
+            // Another device that does it at the same time makes the same key.
+            #expect(try identityComplete(userId: me, accountKey: root, envelope: old).mlDsa?.publicKey == sent.mlDsa?.publicKey)
             #expect(try #require(server.bodies.first)["identity"].flatMap { ($0 as? [String: Any])?["kem"] as? [String: Any] }?["signature"] == nil,
                     "a version 2 envelope carries no Ed25519 KEM binding")
             // What it opened is what the server stored, and it signs with both keys.
@@ -95,14 +97,13 @@ extension OnFakeDrive {
         @Test func aDeviceThatLosesTheRaceOpensTheWinnersIdentity() async throws {
             defer { done() }
             let old = versionOne(v2)
-            // Another device upgraded between this one's read and its upload.
-            let winner = try identityUpgrade(userId: me, accountKey: root, envelope: old)
+            // Another device upgraded between this one's read and its upload, with another key.
             let server = IdentityServer(stored: old)
-            server.winner = winner
+            server.winner = v2
             let vault = await vault(server)
             let keys = try await vault.identityKeys()
             #expect(server.upgrades.count == 1)
-            #expect(keys.mlDsaPublicKey == winner.mlDsa?.publicKey)
+            #expect(keys.mlDsaPublicKey == v2.mlDsa?.publicKey)
             #expect(keys.mlDsaPublicKey != server.upgrades.first?.mlDsa?.publicKey)
         }
 
@@ -171,10 +172,9 @@ extension OnFakeDrive {
             await #expect(throws: AuthError.message(IdentityMarks.downgraded)) { _ = try await vault(server).identityKeys() }
 
             // An honest race: the winner is adopted, and from then on the version 1 form is refused and never upgraded.
-            let winner = try identityUpgrade(userId: me, accountKey: root, envelope: old)
             let raced = IdentityServer(stored: old)
-            raced.winner = winner
-            #expect(try await vault(raced).identityKeys().mlDsaPublicKey == winner.mlDsa?.publicKey)
+            raced.winner = v2
+            #expect(try await vault(raced).identityKeys().mlDsaPublicKey == v2.mlDsa?.publicKey)
             let rolledBack = IdentityServer(stored: old)
             await #expect(throws: AuthError.message(IdentityMarks.downgraded)) { _ = try await vault(rolledBack).identityKeys() }
             #expect(rolledBack.upgrades.isEmpty)

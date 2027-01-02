@@ -3,10 +3,10 @@ package com.hushos.app.data.account
 import com.hushos.app.data.WebFixture
 import com.hushos.core.IdentityEnvelope
 import com.hushos.core.base64urlDecode
+import com.hushos.core.identityComplete
 import com.hushos.core.identityCreate
 import com.hushos.core.identityOpen
 import com.hushos.core.identitySucceed
-import com.hushos.core.identityUpgrade
 import com.hushos.core.identityVerifyKeys
 import com.hushos.core.publicIdentity
 import com.hushos.core.randomBytes
@@ -68,6 +68,8 @@ class OwnIdentityTest {
         assertEquals(2u, opened.identityVersion)
         assertEquals(sent.mlDsa!!.publicKey, opened.mlDsaPublicKey)
         assertEquals(1, told)
+        // Another device that does it at the same time makes the same key.
+        assertEquals(opened.mlDsaPublicKey, identityComplete(userId, accountKey, legacy).mlDsa!!.publicKey)
         // What went over the wire is what the server's schema takes: no binding on a version 2 KEM half.
         val wire = Auth.json(sent)
         assertFalse(wire.getJSONObject("kem").has("signature"))
@@ -149,9 +151,8 @@ class OwnIdentityTest {
             openOwnIdentity(userId, root, marks, served = { rolledBack.current }, store = rolledBack::store)
         }
         // An honest race: the winner is adopted, and the version 1 form served next is refused, never upgraded again.
-        val winner = identityUpgrade(userId, root, versionOne(current))
-        val raced = Server(versionOne(current), conflict = winner)
-        assertEquals(winner.mlDsa!!.publicKey, openOwnIdentity(userId, root, marks, served = { raced.current }, store = raced::store).mlDsaPublicKey)
+        val raced = Server(versionOne(current), conflict = current)
+        assertEquals(current.mlDsa!!.publicKey, openOwnIdentity(userId, root, marks, served = { raced.current }, store = raced::store).mlDsaPublicKey)
         val next = Server(versionOne(current))
         assertThrows(IdentityRolledBack::class.java) { openOwnIdentity(userId, root, marks, served = { next.current }, store = next::store) }
         assertTrue(next.stored.isEmpty())

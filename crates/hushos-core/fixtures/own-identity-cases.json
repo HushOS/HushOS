@@ -1,0 +1,483 @@
+{
+    "about": "An app opening its account's own identity, and moving it to version 3 keys: read by the tests of the web (own-identity.test.ts), Android and the iPhone. Written by hand. `reads`: what the server serves each time it is asked, null for no answer. `takes`: whether it says it takes version 3 keys, null for no answer. `completed`, `upgraded`: its answer to the identity sent, the one it stored or a status, null for none. `opens`: the identity open at the end, null for none. `marks`: the newest keys this device has seen. `writes`: whether a refused write says that this account has newer keys.",
+    "identities": {
+        "first": {
+            "version": 1,
+            "keyVersion": 3
+        },
+        "completed": {
+            "version": 2,
+            "keyVersion": 3
+        },
+        "completed elsewhere": {
+            "version": 2,
+            "keyVersion": 3
+        },
+        "larger": {
+            "version": 3,
+            "keyVersion": 4
+        },
+        "older": {
+            "version": 2,
+            "keyVersion": 2
+        },
+        "replaced": {
+            "version": 2,
+            "keyVersion": 4
+        },
+        "larger, then replaced": {
+            "version": 3,
+            "keyVersion": 5
+        }
+    },
+    "openings": [
+        {
+            "name": "version 3 keys open as they are",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["larger"],
+            "sends": [],
+            "asks": false,
+            "opens": "larger",
+            "marksAfter": {
+                "keyVersion": 4,
+                "identityVersion": 3
+            }
+        },
+        {
+            "name": "keys from before the ones this device has seen are refused",
+            "marks": {
+                "keyVersion": 4,
+                "identityVersion": 3
+            },
+            "reads": ["completed"],
+            "sends": [],
+            "asks": false,
+            "opens": null,
+            "marksAfter": {
+                "keyVersion": 4,
+                "identityVersion": 3
+            }
+        },
+        {
+            "name": "a version 1 identity is refused where version 2 was seen",
+            "marks": {
+                "keyVersion": 3,
+                "identityVersion": 2
+            },
+            "reads": ["first"],
+            "sends": [],
+            "asks": false,
+            "opens": null,
+            "marksAfter": {
+                "keyVersion": 3,
+                "identityVersion": 2
+            }
+        },
+        {
+            "name": "a version 1 identity is completed",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["first"],
+            "takes": false,
+            "completed": "completed",
+            "sends": ["completed"],
+            "asks": true,
+            "opens": "completed",
+            "marksAfter": {
+                "keyVersion": 3,
+                "identityVersion": 2
+            }
+        },
+        {
+            "name": "one another device completed first is opened, never a second one",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["first", "completed elsewhere"],
+            "takes": false,
+            "completed": 409,
+            "sends": ["completed"],
+            "asks": true,
+            "opens": "completed elsewhere",
+            "marksAfter": {
+                "keyVersion": 3,
+                "identityVersion": 2
+            }
+        },
+        {
+            "name": "one older than this device has seen, after that, is refused",
+            "marks": {
+                "keyVersion": 3,
+                "identityVersion": 1
+            },
+            "reads": ["first", "older"],
+            "takes": false,
+            "completed": 409,
+            "sends": ["completed"],
+            "asks": true,
+            "opens": null,
+            "marksAfter": {
+                "keyVersion": 3,
+                "identityVersion": 1
+            }
+        },
+        {
+            "name": "completing it fails otherwise",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["first"],
+            "takes": false,
+            "completed": 500,
+            "sends": ["completed"],
+            "asks": true,
+            "opens": null,
+            "marksAfter": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            }
+        },
+        {
+            "name": "a version 1 identity is completed and then upgraded",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["first", "larger"],
+            "takes": true,
+            "completed": "completed",
+            "upgraded": 200,
+            "sends": ["completed", "larger"],
+            "asks": true,
+            "opens": "larger",
+            "marksAfter": {
+                "keyVersion": 4,
+                "identityVersion": 3
+            }
+        },
+        {
+            "name": "upgraded",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["completed", "larger"],
+            "takes": true,
+            "sends": ["larger"],
+            "asks": true,
+            "upgraded": 200,
+            "opens": "larger",
+            "marksAfter": {
+                "keyVersion": 4,
+                "identityVersion": 3
+            }
+        },
+        {
+            "name": "upgraded, and the answer got lost",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["completed", "larger"],
+            "takes": true,
+            "sends": ["larger"],
+            "asks": true,
+            "upgraded": null,
+            "opens": "larger",
+            "marksAfter": {
+                "keyVersion": 4,
+                "identityVersion": 3
+            }
+        },
+        {
+            "name": "another device upgraded first",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["completed", "larger"],
+            "takes": true,
+            "sends": ["larger"],
+            "asks": true,
+            "upgraded": 409,
+            "opens": "larger",
+            "marksAfter": {
+                "keyVersion": 4,
+                "identityVersion": 3
+            }
+        },
+        {
+            "name": "another device replaced the keys meanwhile",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["completed", "replaced"],
+            "takes": true,
+            "sends": ["larger"],
+            "asks": true,
+            "upgraded": 409,
+            "opens": "replaced",
+            "marksAfter": {
+                "keyVersion": 4,
+                "identityVersion": 2
+            }
+        },
+        {
+            "name": "another device upgraded and replaced them since",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["completed", "larger, then replaced"],
+            "takes": true,
+            "sends": ["larger"],
+            "asks": true,
+            "upgraded": 409,
+            "opens": "larger, then replaced",
+            "marksAfter": {
+                "keyVersion": 5,
+                "identityVersion": 3
+            }
+        },
+        {
+            "name": "refused",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["completed", "completed"],
+            "takes": true,
+            "sends": ["larger"],
+            "asks": true,
+            "upgraded": 400,
+            "opens": "completed",
+            "marksAfter": {
+                "keyVersion": 3,
+                "identityVersion": 2
+            }
+        },
+        {
+            "name": "the server doesn't take them",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["completed"],
+            "takes": false,
+            "sends": [],
+            "asks": true,
+            "opens": "completed",
+            "marksAfter": {
+                "keyVersion": 3,
+                "identityVersion": 2
+            }
+        },
+        {
+            "name": "the server can't be asked",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["completed"],
+            "takes": null,
+            "sends": [],
+            "asks": true,
+            "opens": "completed",
+            "marksAfter": {
+                "keyVersion": 3,
+                "identityVersion": 2
+            }
+        },
+        {
+            "name": "the keys can't be made",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["completed", "completed"],
+            "takes": true,
+            "sends": [],
+            "asks": true,
+            "makes": false,
+            "opens": "completed",
+            "marksAfter": {
+                "keyVersion": 3,
+                "identityVersion": 2
+            }
+        },
+        {
+            "name": "what is stored can't be read",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["completed", null],
+            "takes": true,
+            "sends": ["larger"],
+            "asks": true,
+            "upgraded": 200,
+            "opens": "completed",
+            "marksAfter": {
+                "keyVersion": 3,
+                "identityVersion": 2
+            }
+        },
+        {
+            "name": "newer keys were seen meanwhile, and are served",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["completed", "larger"],
+            "takes": true,
+            "sends": [],
+            "asks": true,
+            "makes": false,
+            "seenMeanwhile": {
+                "keyVersion": 4,
+                "identityVersion": 3
+            },
+            "opens": "larger",
+            "marksAfter": {
+                "keyVersion": 4,
+                "identityVersion": 3
+            }
+        },
+        {
+            "name": "newer keys were seen meanwhile, and the older ones are served",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["completed", "completed"],
+            "takes": true,
+            "sends": [],
+            "asks": true,
+            "makes": false,
+            "seenMeanwhile": {
+                "keyVersion": 4,
+                "identityVersion": 3
+            },
+            "opens": null,
+            "marksAfter": {
+                "keyVersion": 4,
+                "identityVersion": 3
+            }
+        },
+        {
+            "name": "newer keys were seen meanwhile, and nothing can be read",
+            "marks": {
+                "keyVersion": 0,
+                "identityVersion": 0
+            },
+            "reads": ["completed", null],
+            "takes": true,
+            "sends": [],
+            "asks": true,
+            "makes": false,
+            "seenMeanwhile": {
+                "keyVersion": 4,
+                "identityVersion": 3
+            },
+            "opens": null,
+            "marksAfter": {
+                "keyVersion": 4,
+                "identityVersion": 3
+            }
+        },
+        {
+            "name": "older keys are served after it",
+            "marks": {
+                "keyVersion": 3,
+                "identityVersion": 2
+            },
+            "reads": ["completed", "older"],
+            "takes": true,
+            "sends": ["larger"],
+            "asks": true,
+            "upgraded": 200,
+            "opens": null,
+            "marksAfter": {
+                "keyVersion": 3,
+                "identityVersion": 2
+            }
+        }
+    ],
+    "writes": [
+        {
+            "status": 400,
+            "body": {
+                "code": "bad-signature",
+                "data": {
+                    "identity": "upgraded"
+                }
+            },
+            "newerKeys": true
+        },
+        {
+            "status": 409,
+            "body": {
+                "code": "unsupported",
+                "data": {
+                    "identity": "upgraded"
+                }
+            },
+            "newerKeys": true
+        },
+        {
+            "status": 200,
+            "body": {
+                "results": [
+                    {
+                        "id": "a",
+                        "status": "ok"
+                    },
+                    {
+                        "id": "b",
+                        "status": "refused",
+                        "code": "bad-signature",
+                        "data": {
+                            "identity": "upgraded"
+                        }
+                    }
+                ]
+            },
+            "newerKeys": true
+        },
+        {
+            "status": 409,
+            "body": {
+                "code": "unsupported"
+            },
+            "newerKeys": false
+        },
+        {
+            "status": 409,
+            "body": {
+                "code": "stale"
+            },
+            "newerKeys": false
+        },
+        {
+            "status": 200,
+            "body": {
+                "results": [
+                    {
+                        "id": "a",
+                        "status": "refused",
+                        "code": "stale"
+                    }
+                ]
+            },
+            "newerKeys": false
+        }
+    ]
+}

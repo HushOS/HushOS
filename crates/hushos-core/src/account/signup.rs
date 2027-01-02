@@ -1,11 +1,12 @@
 //! A new account's keys, made on the device as the web's `registerFinish`
 //! makes them (packages/crypto/src/session.ts): a fresh account key sealed
-//! under the OPAQUE export key, its recovery key, a version 2 identity and the
+//! under the OPAQUE export key, its recovery key, an identity and the
 //! personal workspace's first grant. The account key is made, used and wiped
 //! here; it never crosses to the app.
 
 use crate::account::account::{account_seal, AccountKeyEnvelope};
 use crate::account::identity::{identity_create, IdentityEnvelope};
+use crate::account::identity_v3::identity_create_v3;
 use crate::account::recovery::{recovery_create, RecoveryEnvelope};
 use crate::drive::drive::{workspace_grant_create, WorkspaceGrant};
 use crate::primitives::bytes::{random, KEY_BYTES};
@@ -23,7 +24,7 @@ pub struct NewAccount {
     pub envelope: AccountKeyEnvelope,
     /// Send as `recovery`: recovery version 1 at key version 1.
     pub recovery: RecoveryEnvelope,
-    /// Send as `identity`: version 2 at key version 1.
+    /// Send as `identity`: version 2, or 3 where it was asked for, at key version 1.
     pub identity: IdentityEnvelope,
     /// Send as `workspace.id`: a fresh UUID, lowercase.
     pub workspace_id: String,
@@ -33,18 +34,19 @@ pub struct NewAccount {
 
 /// The keys of a new account for `user_id` (the `userId` that
 /// `POST /api/auth/register/start` answers with), the account key sealed
-/// under `export_key` from `opaque_finish_registration`.
+/// under `export_key` from `opaque_finish_registration`. `identity_v3`: the
+/// server takes version 3 keys, so the account begins with them.
 ///
 /// ```
 /// use hushos_core::{account_create, account_unlock, random_bytes, workspace_open};
 /// let export_key = random_bytes(64)?;
-/// let made = account_create("user-1".into(), export_key.clone())?;
+/// let made = account_create("user-1".into(), export_key.clone(), true)?;
 /// let root = account_unlock("user-1".into(), export_key, made.envelope)?;
 /// assert_eq!(workspace_open("user-1".into(), root, made.grant)?.len(), 32);
 /// # Ok::<(), hushos_core::CoreError>(())
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn account_create(user_id: String, export_key: Vec<u8>) -> CoreResult<NewAccount> {
+pub fn account_create(user_id: String, export_key: Vec<u8>, identity_v3: bool) -> CoreResult<NewAccount> {
     let export_key = Zeroizing::new(export_key);
     if user_id.trim().is_empty() {
         return Err(input("userId is empty"));
@@ -52,7 +54,8 @@ pub fn account_create(user_id: String, export_key: Vec<u8>) -> CoreResult<NewAcc
     let root = Zeroizing::new(random(KEY_BYTES));
     let envelope = account_seal(user_id.clone(), export_key.to_vec(), root.to_vec(), 1, 1)?;
     let recovery = recovery_create(user_id.clone(), root.to_vec(), 1, 1)?.envelope;
-    let identity = identity_create(user_id.clone(), root.to_vec(), 1)?;
+    let create = if identity_v3 { identity_create_v3 } else { identity_create };
+    let identity = create(user_id.clone(), root.to_vec(), 1)?;
     let workspace_id = uuid_v4();
     let grant = workspace_grant_create(user_id, root.to_vec(), workspace_id.clone(), 1)?;
     Ok(NewAccount { envelope, recovery, identity, workspace_id, grant })
@@ -72,6 +75,7 @@ mod tests {
     use super::*;
     use crate::account::account::account_unlock;
     use crate::account::identity::{identity_open, identity_verify_keys, public_identity};
+    use crate::account::identity_v3::identity_open_v3;
     use crate::account::recovery::{recovery_open, recovery_phrase};
     use crate::drive::drive::{is_workspace_id, workspace_open};
 
@@ -79,7 +83,7 @@ mod tests {
 
     fn made() -> (Vec<u8>, NewAccount) {
         let export_key = random(64);
-        let account = account_create(USER.into(), export_key.clone()).unwrap();
+        let account = account_create(USER.into(), export_key.clone(), false).unwrap();
         (export_key, account)
     }
 
@@ -122,6 +126,16 @@ mod tests {
         assert_eq!(workspace_open(USER.into(), root, account.grant.clone()).unwrap().len(), 32);
     }
 
+    /* Where the server takes them, version 3 keys from the start: at key version 1, with nothing before them. */
+    #[test]
+    fn begins_on_version_3_where_asked() {
+        let export_key = random(64);
+        let account = account_create(USER.into(), export_key.clone(), true).unwrap();
+        assert_eq!((account.identity.version, account.identity.key_version), (3, 1));
+        let root = account_unlock(USER.into(), export_key, account.envelope).unwrap();
+        identity_open_v3(USER.into(), root, account.identity).unwrap();
+    }
+
     /* Bound to the account it was made for: another user id or another password's export key opens nothing. */
     #[test]
     fn opens_for_no_other_account_or_password() {
@@ -151,8 +165,8 @@ mod tests {
 
     #[test]
     fn refuses_an_empty_export_key_or_user() {
-        assert!(account_create(USER.into(), Vec::new()).is_err());
-        assert!(account_create(" ".into(), random(64)).is_err());
+        assert!(account_create(USER.into(), Vec::new(), false).is_err());
+        assert!(account_create(" ".into(), random(64), false).is_err());
     }
 
     #[test]

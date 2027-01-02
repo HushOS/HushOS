@@ -151,7 +151,7 @@ class TypedPasswordTest {
         val key = randomBytes(64u)
         // The server's half of a registration, two points; any that aren't the phone's own will do.
         val point = base64urlDecode(opaqueStartRegistration("another").request)
-        val account = accountCreate(me, key).envelope
+        val account = accountCreate(me, key, false).envelope
         opening(held, key)
         ScriptedServer { path, body, nth ->
             if (path != "/api/auth/security/start") return@ScriptedServer ScriptedServer.ok()

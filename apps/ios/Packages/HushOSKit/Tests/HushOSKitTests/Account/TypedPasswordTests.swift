@@ -306,7 +306,7 @@ extension OnFakeDrive {
         /* The account of `held`, as `security/start` hands it over, and what `security/finish` was sent. `meanwhile`: signed in while the first answer is out. */
         func change(to new: String, as mine: SharedKeychain.Session? = nil, meanwhile: SharedKeychain.Session? = nil) async throws -> (server: ScriptedServer, result: Result<Void, Error>) {
             let key = try randomBytes(length: 64)
-            let account = try accountCreate(userId: me, exportKey: key).envelope
+            let account = try accountCreate(userId: me, exportKey: key, identityV3: false).envelope
             // The server's half of a registration, two points; any that aren't the phone's own will do.
             let point = try base64urlDecode(value: opaqueStartRegistration(password: "another").request)
             let me = me
