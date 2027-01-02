@@ -835,7 +835,10 @@ fun transferHeadline(list: List<TransferItem>, offline: Boolean): String {
 }
 
 /* A failure's reason, in words that say what to do. */
-fun transferReason(item: TransferItem): String = com.hushos.app.data.TransferQueue.reasonWords(item.message)
+fun transferReason(item: TransferItem): String =
+    // A paste's own words may name its file, which says nothing of room.
+    if (item.unpasted != null && !item.noRoom && com.hushos.app.data.TransferQueue.isNoRoom(item.message)) item.message.orEmpty()
+    else com.hushos.app.data.TransferQueue.reasonWords(item.message)
 
 /* A row's own line: waiting, how far, or how it ended. */
 private fun statusLine(item: TransferItem, offline: Boolean): String = when {

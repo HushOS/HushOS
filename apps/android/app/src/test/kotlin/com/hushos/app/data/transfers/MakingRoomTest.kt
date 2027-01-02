@@ -691,8 +691,12 @@ class MakingRoomTest {
         assertThrows(ApiError::class.java) { vault.copy(own, into, "Copied", begun = begun) }
         val asked = copies
         server.moveAs(into, own)
-        assertEquals("Can’t paste a folder into itself.", assertThrows(Refused::class.java) { vault.copy(own, into, "Copied", begun = begun) }.message)
-        assertEquals(asked, copies)
+        // As it was begun, and with what was begun in the Trash.
+        for (gone in listOf(false, true)) {
+            if (gone) server.trash(server.child(into, "Copied").id)
+            assertEquals("Can’t paste a folder into itself.", assertThrows(Refused::class.java) { vault.copy(own, into, "Copied", begun = begun) }.message)
+            assertEquals(asked, copies)
+        }
     }
 
     /*
@@ -725,6 +729,39 @@ class MakingRoomTest {
             assertTrue("$at: $end", (end as? ApiError)?.code == "stale" || end.message!!.contains("changed while it was being moved"))
             assertEquals("$at: asked for no more", 1, asked.size)
             assertNull("$at", server.node(file).trashedAt)
+        }
+    }
+
+    /*
+     * Between two tries a file goes into another folder of the one that is pasted. Fails if one that was copied is copied again there,
+     * or if a move takes one that was refused as if it had never been asked for.
+     */
+    @Test
+    fun aFileMovedWithinWhatIsPastedIsStillTheSameOne() {
+        val family = inFamily()
+        for (move in listOf(false, true)) {
+            val own = tree(server.root, "Own $move")
+            vault.listChildren(server.root); vault.list(own, fresh = true)
+            val sub = server.child(own, "Sub").id
+            vault.list(sub, fresh = true)
+            val begun = PasteBegun()
+            val go = { if (move) vault.moveAcross(own, family.rootId, begun = begun) else vault.copy(own, server.root, "Copied", begun = begun) }
+            // Of a copy one file lands. Of a move none does.
+            val asked = if (move) answers(*Array(4) { full() }) else answers(null, full())
+            assertEquals(402, assertThrows(ApiError::class.java) { go() }.status)
+            val top = server.children(own).filter { it.kind == "file" }.map { it.id }
+            val versions = asked.map { ask -> if (move) ask.getJSONObject("moveOf").getString("versionId") else ask.getString("sourceVersionId") }
+            val first = (top + server.children(sub).map { it.id }).single { server.node(it).version!!.id == versions[0] }
+            server.moveAs(first, if (first in top) sub else own)
+            vault.list(own, fresh = true); vault.list(sub, fresh = true)
+            if (move) {
+                assertThrows(Refused::class.java) { go() }
+                assertEquals("only the other three", 4 + 3, asked.size)
+                assertNull(server.node(first).trashedAt)
+            } else {
+                go()
+                assertEquals("each file once", 4 + 1, asked.size)
+            }
         }
     }
 }

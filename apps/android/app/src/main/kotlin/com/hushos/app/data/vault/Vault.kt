@@ -2054,24 +2054,24 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val checked = trust ?: trustForWrite()
         val prior = Prior.of(inFull(source).node, checked)
         if (source.isFolder) {
-            val made = standing(begun, parentId) ?: createFolder(parentId, name ?: source.name, prior, source.metadata.attributes).also { begun.made = it.id }
+            val made = standing(begun, source.id, parentId) ?: createFolder(parentId, name ?: source.name, prior, source.metadata.attributes).also { begun.madeFolder(source.id, parentId, it.id) }
             val listed = list(source.id)
             repeat(listed.unread.size) { left() }
             for (child in listed.rows) {
-                val of = begun.of(child.id)
-                if (!child.isFolder && of.made != null) continue
-                if (contentOpens(child)) acrossInside(child.id, made.id, null, checked, left, of, progress) else left()
+                if (begun.hasFile(child.id)) continue
+                if (contentOpens(child)) acrossInside(child.id, made.id, null, checked, left, begun, progress) else left()
             }
             return made
         }
-        source.node.currentVersion?.let { if (!begun.asks(it.id)) throw changedSince() }
+        val version = source.node.currentVersion?.id
+        if (version != null && !begun.asks(source.id, version)) throw changedSince()
         val directory = File(context.cacheDir, "copy-" + UUID.randomUUID())
         try {
             val file = File(directory, source.name)
-            download(source.id, file) { progress(it / 2f) }
+            download(source.id, file, expectedVersionId = version) { progress(it / 2f) }
             val thumb = runCatching { thumbnail(source.id) }.getOrNull()
             return upload(file, name ?: source.name, source.metadata.mime, parentId, null, thumb, prior, source.metadata.attributes,
-                copied = ownPhoto(source)) { progress(0.5f + it / 2f) }.also { begun.made = it.id }
+                copied = ownPhoto(source)) { progress(0.5f + it / 2f) }.also { begun.madeFile(source.id, parentId, it.id) }
         } finally {
             directory.deleteRecursively()
         }
@@ -2146,7 +2146,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private fun moveTree(source: Opened, parentId: String, name: String, taken: MutableSet<String>, begun: PasteBegun, progress: (Float) -> Unit): Opened? {
         val prior = movePrior(source)
         if (source.isFolder) {
-            val made = standing(begun, parentId) ?: createFolder(parentId, name, prior, source.metadata.attributes, moving = true).also { begun.made = it.id }
+            val made = standing(begun, source.id, parentId) ?: createFolder(parentId, name, prior, source.metadata.attributes, moving = true).also { begun.madeFolder(source.id, parentId, it.id) }
             taken.add(source.id)
             // Every item is tried, as the web does: one that fails stays, with the folder, and the rest still move. Only no
             // answer or a signed-out session stops the walk: every other item would fail the same way.
@@ -2156,7 +2156,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             repeat(listed.unread.size) { failures.add(Refused(MOVE_REFUSED_TITLE, folderStayed(source.name, 1))) }
             for (child in listed.rows) {
                 try {
-                    moveTree(child, made.id, child.name, taken, begun.of(child.id), progress)
+                    moveTree(child, made.id, child.name, taken, begun, progress)
                 } catch (error: Exception) {
                     if (error is Unreachable || error is NotAuthenticated || error is java.io.IOException || error is SessionEnded) throw error
                     error.rethrowIfCancelled()
@@ -2176,7 +2176,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // A file without a version has nothing to move; one whose version changes from here on fails the move `stale`.
         val current = source.node.currentVersion ?: throw Refused(MOVE_REFUSED_TITLE, "“${source.name}” has no content yet, so it can’t move.")
         // Since it didn't fit: what was cut is gone from there, and the server would delete what is there now.
-        if (!begun.asks(current.id, source.node.changeSeq)) throw Refused(MOVE_REFUSED_TITLE, movedMeanwhile(source.name))
+        if (!begun.asks(source.id, current.id, source.node.changeSeq)) throw Refused(MOVE_REFUSED_TITLE, movedMeanwhile(source.name))
         val directory = File(context.cacheDir, "move-" + UUID.randomUUID())
         try {
             val file = File(directory, source.name)
@@ -4104,14 +4104,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun copy(id: String, parentId: String, name: String? = null, trust: Trust? = null, room: com.hushos.app.data.transfers.RoomWait? = null, begun: PasteBegun = PasteBegun()): Opened =
         writing { leavingOut { left -> copyInside(id, parentId, name, Copying(trust, room, left), begun)!! } }
 
-    /* The folder `begun` made, if it is still where it was made as the server has it now. Null once it isn't: it begins anew. */
-    private fun standing(begun: PasteBegun, parentId: String): Opened? {
-        val made = begun.made ?: return null
+    /* The folder `begun` made of `id`, if it is still where it was made as the server has it now. Null once it isn't: it begins anew. */
+    private fun standing(begun: PasteBegun, id: String, parentId: String): Opened? {
+        val made = begun.folder(id, parentId) ?: return null
         val now = listedNow(parentId, workspaceOf(parentId))
         now.rows.firstOrNull { it.id == made && it.isFolder }?.let { return it }
         // There, and it doesn't open here now: what is in it isn't made a second time.
         if (now.unread.any { it.id == made && it.trashedAt == null }) throw ItemUnreadable()
-        begun.anew()
+        begun.gone(made)
         return null
     }
 
@@ -4199,29 +4199,28 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val full = if (source.isFolder && checked == null) source else inFull(source)
         val prior = if (checked != null) Prior.of(full.node, checked) else movePrior(full)
         if (source.isFolder) {
-            val before = standing(begun, parent.id)
-            // The folder it goes into may be in this very one by now, which the look above says: it would copy its own copy.
-            if (before != null && descends(parent.id, source.id)) throw Refused("Nothing was copied", "Can’t paste a folder into itself.")
+            val before = standing(begun, source.id, parent.id)
+            // The folder it goes into may be in this very one by now, which the look above hears of: it would copy its own copy.
+            if (descends(parent.id, source.id)) throw Refused("Nothing was copied", "Can’t paste a folder into itself.")
             val made = before
-                ?: createFolder(parent.id, newName, prior, source.metadata.attributes, copyWithin = family, last = { copying.room?.going() }).also { begun.made = it.id }
+                ?: createFolder(parent.id, newName, prior, source.metadata.attributes, copyWithin = family, last = { copying.room?.going() }).also { begun.madeFolder(source.id, parent.id, it.id) }
             val listed = list(source.id, source.node.workspaceId.takeIf { family })
             repeat(listed.unread.size) { copying.left() }
             var waits = copying.waits
             var since: Map<String, Opened>? = null
             for (child in listed.rows) {
-                val of = begun.of(child.id)
-                if (!child.isFolder && of.made != null) continue
+                if (begun.hasFile(child.id)) continue
                 // One before it waited: what is still to come, as it is listed now. One that is gone from here since is left out.
                 if (copying.waits != waits) since = list(source.id, source.node.workspaceId, fresh = true).rows.associateBy { it.id }
                 waits = copying.waits
                 val now = if (since == null) child else since[child.id]
-                if (now == null || !contentOpens(now) || copyInside(now.id, made.id, null, copying, of, within = true) == null) copying.left()
+                if (now == null || !contentOpens(now) || copyInside(now.id, made.id, null, copying, begun, within = true) == null) copying.left()
             }
             return made
         }
         val version = source.node.currentVersion ?: throw NotFound("This file has no content yet.")
         // Saved again while it waited, or since it didn't fit. The web's request names the version all along.
-        if (!begun.asks(version.id)) throw changedSince()
+        if (!begun.asks(source.id, version.id)) throw changedSince()
         val opened = openVersion(full)
         val stands = familyEpoch(ws)
         val epoch = unused?.ifFor(parent, stands) ?: newEpoch(ws, family)
@@ -4249,7 +4248,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // Cancelled while it was made ready, which may have asked the server for much: nothing between this look and the request.
             copying.room?.going()
             val node = api.copy(source.id, ws, request)
-            begun.made = newId
+            begun.madeFile(source.id, parent.id, newId)
             return adoptWritten(node, key, metadata, ws, newId).also { foldersChanged(listOf(parent.id)) }
         } catch (error: Exception) {
             // The server didn't take it: the key the ledger made for it goes (the web's forgetNodeKey).

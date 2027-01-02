@@ -3409,5 +3409,8 @@ class DriveViewModelTest {
         model.sendAgain(setOf(row.id))
         settle()
         assertEquals(1, copies)
+        // A move's refusal names the file.
+        val named = com.hushos.app.data.vault.movedMeanwhile("Quota.xlsx")
+        assertEquals(named, com.hushos.app.ui.transferReason(row.copy(message = named)))
     }
 }
