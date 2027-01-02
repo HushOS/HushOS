@@ -773,8 +773,11 @@ class SharedTextEditTest {
             then()
             AppLock.lock(app)
             assertEquals("the save may still land", AppLock.State.COVERED, AppLock.state.value)
+            val from = System.nanoTime()
             answer.countDown()
             eventually("the lock waits for room") { AppLock.state.value == AppLock.State.LOCKED && model.state.value.gate == Gate.LOCKED }
+            // Not only once it lost its patience with a save (SaveUnderWay.PATIENCE_MS).
+            assertTrue("the lock waited", System.nanoTime() - from < 8_000_000_000L)
             assertTrue(AppLock.unlock(app, name, key))
         }
         try {

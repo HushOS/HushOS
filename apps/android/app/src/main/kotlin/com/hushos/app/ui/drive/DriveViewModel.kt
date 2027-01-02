@@ -5113,7 +5113,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val ok = write(left.folder, { reason = it }, drive = left.drive) { vault ->
             left.tried {
                 if (left.link != null) {
-                    vault.findFolder(left.folder, left.drive); name(vault)
+                    // Into the top folder, which is always found.
+                    name(vault)
                     return@tried vault.saveFromLink(left.link, item, left.folder, left.name ?: item.name, left.begun)
                 }
                 vault.findAgain(item, left.folder, left.drive)

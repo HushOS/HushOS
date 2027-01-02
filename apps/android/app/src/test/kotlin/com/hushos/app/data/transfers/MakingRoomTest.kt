@@ -627,7 +627,7 @@ class MakingRoomTest {
     @Test
     fun aSaveEndsWithItsFamily() {
         val family = inFamily()
-        answers(room(600))
+        answers(room(60))
         fun ended() = com.hushos.app.data.families.FamilyEnds.post(Shared.session(app)!!.userId!!, listOf(family.workspaceId))
         val wait = RoomWait(making = { now -> if (now) java.util.Timer(true).schedule(object : java.util.TimerTask() { override fun run() = ended() }, 300) })
         val from = System.nanoTime()
@@ -665,6 +665,20 @@ class MakingRoomTest {
         looked(429, "rate-limited").let { (rests, made) -> assertEquals(2 to true, rests to made.isSuccess) }
         looked(501, "not-implemented").let { (rests, made) -> assertEquals(1, rests); assertFalse((made.exceptionOrNull() as SaveRunStopped).sessionRefused) }
         looked(401, "unauthorized").let { (rests, made) -> assertEquals(1, rests); assertTrue((made.exceptionOrNull() as SaveRunStopped).sessionRefused) }
+    }
+
+    /* Two files of one run wait at once, as a tool's do. Fails if whoever watches hears of each, or that it goes on while one still waits. */
+    @Test
+    fun whoeverWatchesHearsOfTheFirstWaitAndTheLast() {
+        answers(room(), room())
+        val told = java.util.Collections.synchronizedList(ArrayList<Boolean>())
+        val both = java.util.concurrent.CyclicBarrier(2)
+        val turn = java.util.concurrent.Semaphore(1)
+        val run = saving(RoomWait(rest = { both.await(20, TimeUnit.SECONDS); turn.acquire(); told.toList().let { assertEquals(listOf(true), it) } }, making = { told += it }))
+        val sends = listOf("A.txt", "B.txt").map { name -> java.util.concurrent.FutureTask { run.file(name.toByteArray(), name, null, mine).also { turn.release() } }.also { Thread(it).apply { isDaemon = true }.start() } }
+        sends.forEach { it.get(30, TimeUnit.SECONDS) }
+        assertEquals(listOf(true, false), told)
+        assertEquals(listOf("A.txt", "B.txt", "Plan.txt"), names(trips))
     }
 
     /* Nobody waits with it, as where an interrupted save is cleaned up. Fails if it waits at all. */
