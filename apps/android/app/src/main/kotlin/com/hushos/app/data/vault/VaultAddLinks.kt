@@ -73,16 +73,20 @@ fun Vault.myAddLinks(): List<MyAddLinkEntry> {
 
 /* Rows not opened yet since the app started: in their drive, under the folders above them, which are asked for only where they aren't open either. */
 private fun Vault.openInPlace(rows: List<NodeView>) {
+    // Once the server doesn't answer, nothing more is asked for the other rows: the list waits once.
+    var asks = true
     for (node in rows) {
-        if (item(node.workspaceId, node.id) != null || runCatching { open(node) }.isSuccess) continue
-        // This account's own drive, which its top folder opens under. Not loaded, nothing is asked for the other rows either: the list waits once.
-        try { loadWorkspace() } catch (error: Exception) { error.rethrowIfCancelled(); return }
+        if (item(node.workspaceId, node.id) != null || runCatching { open(node) }.isSuccess || !asks) continue
         try {
+            // This account's own drive, which its top folder opens under.
+            asks = false
+            loadWorkspace()
+            asks = true
             node.parentId?.let { openChain(it, node.workspaceId) }
             open(node)
         } catch (error: Exception) {
             error.rethrowIfCancelled()
-            if (error is Unreachable) return
+            if (error is Unreachable) asks = false
         }
     }
 }
