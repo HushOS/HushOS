@@ -1,0 +1,43 @@
+apps/web/src/components/drive/dialogs/move-backup.test.tsx
+  s_92e31fcd39522c::t_e481012d0a18d2 47
+apps/web/src/components/drive/dialogs/move-dialog.tsx
+  s_4677cab5ae2f49::t_4f72c6ef6a7669 37,239,250-256,434,437
+apps/web/src/components/drive/dialogs/move-out-dialog.test.tsx
+  s_bb2373f657fbe0::t_56cb5501614ccb 18-22,65-70,105,115,122,159-162,166,197
+apps/web/src/lib/drive/move-across.test.ts
+  s_4677cab5ae2f49::t_844007e4737ddf 386-389
+apps/web/src/lib/drive/move-across.ts
+  s_92e31fcd39522c::t_7328d3048e7335 209,211
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "06a7a7c29be0c00c264b4e7192ac9acdc25aa4c7",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_92e31fcd39522c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d53d-1e72-7bd3-87c0-b302ff803a01",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_bb2373f657fbe0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d690-780e-7093-a70e-bb1c0277f255",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
