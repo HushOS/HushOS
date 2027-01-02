@@ -9,7 +9,7 @@ import { expect, test } from 'vitest';
 const SRC = join(import.meta.dirname, '../..');
 const sources = (folder: string) =>
     readdirSync(folder, { recursive: true, encoding: 'utf8' })
-        .filter((path) => /\.tsx?$/.test(path) && !/\.test\.tsx?$/.test(path))
+        .filter((path) => /\.tsx?$/.test(path) && !/\.(?:test|harness)\.tsx?$/.test(path))
         .map((path) => [path, readFileSync(join(folder, path), 'utf8')] as const);
 
 test('what the app fetches by itself never asks for a whole file', () => {
