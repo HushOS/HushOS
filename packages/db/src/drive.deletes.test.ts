@@ -343,7 +343,8 @@ describe('a family folder’s Trash', () => {
                 .update(driveUploads)
                 .set({ completingAt: new Date(Date.now() - 2 * 3600_000) })
                 .where(eq(driveUploads.id, id));
-            const attempt = (await takeUnfinished(id))!;
+            const attempt = await takeUnfinished(id);
+            if (!attempt) throw new Error('not the worker’s to finish');
             return drive.finishCompleting(other.workspaceId, id, size, undefined, attempt);
         };
         // Landing after a conflict, as another file beside it.
@@ -401,6 +402,11 @@ describe('a family folder’s Trash', () => {
             );
             const begun = await copy.begin([1], { with: 'signature' });
             if (begun.status !== 'ok') throw new Error(begun.status);
+            // The store compared its parts: only such a move is the worker's.
+            await db
+                .update(driveUploads)
+                .set({ partCheck: 'sha256-checksum' })
+                .where(eq(driveUploads.id, begun.uploadId));
             await mayaManages([]);
             expect(await worker(begun.uploadId, copy.size)).toEqual(notTheirs);
             await stayed(file);
@@ -427,6 +433,26 @@ describe('a family folder’s Trash', () => {
                 await drive.finishCompleting(other.workspaceId, uploadId, 1_048_576n, ben.userId),
             ).toEqual(notTheirs);
             await stayed(file);
+        });
+
+        test('somebody else’s save still on its way only makes a member’s move wait', async () => {
+            const his = await saveOver(await folder.file(top, 'his', ben.userId), ben);
+            const move = async () =>
+                other.upload({ into: there, moveOf: await moveOf(his) }, ben.userId);
+            const end = async (id: string) => {
+                await drive.startCompleting(other.workspaceId, id);
+                return drive.finishCompleting(other.workspaceId, id, 1_048_576n, ben.userId);
+            };
+            const save = await folder.upload({ onto: his }, cleo.userId);
+            expect(await end((await move()).uploadId)).toEqual({
+                status: 'move-busy',
+                released: true,
+            });
+            expect(await gone(his)).toBe(false);
+            const begun = await move();
+            await drive.abortUpload(folder.workspaceId, save.uploadId, { by: cleo.userId });
+            expect(await end(begun.uploadId)).toMatchObject({ status: 'published' });
+            expect(await gone(his)).toBe(true);
         });
 
         test('a copy a member makes of it there is theirs to move, and the file stays', async () => {

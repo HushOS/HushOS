@@ -52,7 +52,7 @@ import { SIGNED_CONTENT_SUITE } from '@hushos/crypto/content-v4';
 import { linkEnds } from '@hushos/crypto/identity-links';
 import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { SIZES } from '@hushos/crypto/sizes';
-import { mayDelete } from './deletes';
+import { mayDelete, mayMoveOut } from './deletes';
 import {
     adoptEarlier,
     clock,
@@ -2742,15 +2742,8 @@ async function samePool(tx: Tx, destination: StorageFigures, sourceWorkspaceId: 
 }
 
 /*
- * Whether `userId` may move this file out of its drive: a move deletes its source for good, every
- * version of it, so it asks what deleting asks (deletes.ts).
- */
-const mayMoveOut = async (tx: Tx, { workspaceId, nodeId }: MoveOf, userId: string) =>
-    (await mayDelete(tx, workspaceId, userId, [nodeId])).size > 0;
-
-/*
- * Which of these files `userId` may not move out of the drive, as a move of each is told at begin and
- * again at its end: for an app to ask before it reads any of them. Null for who isn't a member.
+ * Which of these files `userId` may not move out of the drive (mayMoveOut), as a move of each is told at
+ * begin and again at its end: for an app to ask before it reads any of them. Null for who isn't a member.
  */
 export async function staysOnMove(input: {
     workspaceId: string;
@@ -2761,7 +2754,7 @@ export async function staysOnMove(input: {
     return db.transaction(
         async (tx) => {
             if (!(await holdsWorkspace(tx, userId, workspaceId))) return null;
-            const may = await mayDelete(tx, workspaceId, userId, nodeIds);
+            const may = await mayMoveOut(tx, workspaceId, userId, nodeIds);
             return nodeIds.filter((id) => !may.has(id));
         },
         { accessMode: 'read only' },
@@ -2815,7 +2808,8 @@ async function moveSourceAtBegin(
         (moveOf.changeSeq !== undefined && node.changeSeq !== moveOf.changeSeq)
     )
         return { status: 'move-stale' };
-    if (!(await mayMoveOut(tx, moveOf, input.userId))) return { status: 'move-not-theirs' };
+    if (!(await mayMoveOut(tx, moveOf.workspaceId, input.userId, [moveOf.nodeId])).size)
+        return { status: 'move-not-theirs' };
     // Last, as at completion: a pause ends, and the same move can be made then.
     if (await isHeld(tx, input.userId, moveOf.workspaceId)) return { status: 'held' };
     return {
@@ -3863,7 +3857,8 @@ async function moveStanding(
     sourceThere: boolean,
 ): Promise<'holds' | 'move-stale' | 'move-not-theirs' | 'move-busy' | 'held'> {
     if (!(await sourceAsBegun(tx, row, move, sourceThere))) return 'move-stale';
-    if (!(await mayMoveOut(tx, move, move.by))) return 'move-not-theirs';
+    if (!(await mayMoveOut(tx, move.workspaceId, move.by, [move.nodeId])).size)
+        return 'move-not-theirs';
     for (const workspaceId of [move.workspaceId, row.workspaceId])
         if (await isHeld(tx, move.by, workspaceId)) return 'held';
     const [pending] = await tx
