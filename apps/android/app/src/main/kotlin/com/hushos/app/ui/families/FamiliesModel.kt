@@ -768,7 +768,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     suspend fun noteStandIns(session: FamilySession) {
         if (standInsOffered) return
-        val offered = gate.run(session) { it.owner.families.standInsOffered() }?.getOrNull()
+        val offered = gate.run(session) { session.owner.families.standInsOffered() }?.getOrNull()
         if (gate.current(session)) standInsOffered = offered == true
     }
 
