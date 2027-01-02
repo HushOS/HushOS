@@ -110,7 +110,14 @@ describe('return-to', () => {
     test('a shared link or an invitation is remembered, never put in the query string', () => {
         const remembered = { remember: true };
         // However the router would still match a shared link, it is one.
-        for (const page of ['/s/abc', '/S/abc', '/%73/abc', '//s/abc', '/join'])
+        for (const page of [
+            '/s/abc',
+            '/S/abc',
+            '/%73/abc',
+            '//s/abc',
+            '/join',
+            '/affiliate-invite',
+        ])
             expect(signInReturn(page, '?p=1'), page).toEqual(remembered);
         expect(signInReturn('/%E0%A4%A')).toEqual({ remember: false });
     });

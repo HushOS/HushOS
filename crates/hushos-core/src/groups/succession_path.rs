@@ -158,6 +158,19 @@ impl VerifiedLinks {
         }
     }
 
+    /* What `check` says, kept by the SHA-256 of `said`, which names what was checked and nothing else does. */
+    pub(crate) fn remembered(&self, said: &serde_json::Value, check: impl FnOnce() -> bool) -> bool {
+        self.kept(Sha256::digest(said.to_string().as_bytes()).into(), check)
+    }
+
+    fn kept(&self, key: [u8; 32], check: impl FnOnce() -> bool) -> bool {
+        self.get(&key).unwrap_or_else(|| {
+            let held = check();
+            self.put(key, held);
+            held
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.locked().0.len()
@@ -206,6 +219,37 @@ pub(crate) fn leads_to(link: &IdentityLink, keys: &PinnedKeys) -> bool {
         && ml_dsa_hash(next.ml_dsa).as_deref() == Some(keys.ml_dsa_public_key_hash.as_str())
 }
 
+fn link_holds(user_id: &str, link: &IdentityLink, consent: bool, verified: &VerifiedLinks) -> bool {
+    verified.kept(verified_key(user_id, consent, link), || match link {
+        IdentityLink::Succession(link) if consent => {
+            succession_consent_verify(user_id.to_string(), link.clone())
+        }
+        _ => {
+            let [old, _] = link.ends();
+            link.verify(user_id, old.signing, old.ml_dsa)
+        }
+    })
+}
+
+/*
+ * The replacements of version 3 keys among `links` that lead from or to one of these Ed25519 keys and hold, wherever
+ * they are on the way: both identities signed each, so what it says of either is its owner's own word.
+ */
+pub(crate) fn replacements_of<'a>(
+    user_id: &'a str,
+    keys: &'a [String],
+    links: &'a [IdentityLink],
+    verified: &'a VerifiedLinks,
+) -> impl Iterator<Item = &'a IdentityLink> {
+    let touches = |link: &&IdentityLink| {
+        let ends = link.ends();
+        matches!(link, IdentityLink::Replacement(_))
+            && ends.iter().any(|end| keys.iter().any(|key| key == end.signing))
+    };
+    let steps = links.iter().filter(touches).take(MAX_SUCCESSION_LINKS);
+    steps.filter(|link| link_holds(user_id, link, false, verified))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn succession_path(
     user_id: &str,
@@ -232,23 +276,7 @@ pub(crate) fn succession_path(
     if counted.len() > MAX_SUCCESSION_LINKS {
         return SuccessionPath::TooMany;
     }
-    let holds = |link: &IdentityLink, consent: bool| -> bool {
-        let key = verified_key(user_id, consent, link);
-        if let Some(held) = verified.get(&key) {
-            return held;
-        }
-        let held = match link {
-            IdentityLink::Succession(link) if consent => {
-                succession_consent_verify(user_id.to_string(), link.clone())
-            }
-            _ => {
-                let [old, _] = link.ends();
-                link.verify(user_id, old.signing, old.ml_dsa)
-            }
-        };
-        verified.put(key, held);
-        held
-    };
+    let holds = |link: &IdentityLink, consent: bool| link_holds(user_id, link, consent, verified);
     let served_hash = ml_dsa_hash(&served.ml_dsa_public_key);
     // Where the walk is: the start (its ML-DSA key known by digest only), then a link's new keys.
     let mut at: Option<&End<'_>> = None;

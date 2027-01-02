@@ -311,6 +311,7 @@ export const myAffiliateResponse = t.Object({
             state: affiliateState,
             mayBringIn: t.Boolean(),
             canAdd: t.Boolean(),
+            canLetAdd: t.Boolean(),
             addedBy: t.Nullable(t.String()),
             earnings: affiliateStats.properties.earnings,
             own: periods,
@@ -352,11 +353,56 @@ export const myAffiliateResponse = t.Object({
 /* GET /billing/my-affiliate/here. */
 export const isAffiliateResponse = t.Object({ affiliate: t.Boolean() });
 
-/* PATCH and DELETE /billing/my-affiliate/people/:id. */
-export const personChangedResponse = t.Object({ success: t.Literal(true) });
+/* A change below an affiliate, an invitation taken back or declined: nothing but that it is done. */
+export const doneResponse = t.Object({ success: t.Literal(true) });
+
+/* POST /billing/my-affiliate/invitations. */
+export const affiliateInvitedResponse = t.Object({ id: t.String(), expiresAt: t.String() });
+
+/* What an invitation offers, as it is shown and as it comes back with the yes. */
+export const affiliateInviteTerms = t.Object({
+    code: t.String({ maxLength: 32 }),
+    commissionBps: t.Integer(),
+    mayBringIn: t.Boolean(),
+    percentOff: t.Integer(),
+    duration,
+    durationMonths: t.Nullable(t.Integer()),
+    hasDiscount: t.Boolean(),
+});
+
+/* POST /billing/affiliate-invite/open (AffiliateInviteView). */
+export const affiliateInviteResponse = t.Union([
+    t.Object({
+        state: t.Literal('open'),
+        from: t.String(),
+        terms: affiliateInviteTerms,
+        url: t.String(),
+        expiresAt: t.String(),
+    }),
+    t.Object({
+        state: t.Union([t.Literal('other-address'), t.Literal('waiting'), t.Literal('gone')]),
+    }),
+]);
+
+/* POST /billing/affiliate-invite/accept: their place. */
+export const affiliateInviteAcceptedResponse = t.Object({ id: t.String() });
 
 /* GET /billing/affiliates (AffiliateList): newest first, removed ones too. */
-export const affiliatesResponse = t.Object({ asOf: t.String(), affiliates: t.Array(affiliate) });
+export const affiliatesResponse = t.Object({
+    asOf: t.String(),
+    affiliates: t.Array(affiliate),
+    invitations: t.Array(
+        t.Object({
+            id: t.String(),
+            affiliateId: t.String(),
+            email: t.String(),
+            code: t.String(),
+            commissionBps: t.Integer(),
+            mayBringIn: t.Boolean(),
+            expiresAt: t.String(),
+        }),
+    ),
+});
 
 /* POST /billing/affiliates, PATCH /billing/affiliates/:id and POST /billing/affiliates/:id/move. */
 export const affiliateResponse = affiliate;

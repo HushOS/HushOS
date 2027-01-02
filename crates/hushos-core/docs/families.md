@@ -455,13 +455,24 @@ The model: every device verifies the roster chain from version 1, or continues f
     - This account's records are judged by its own keys.
     - Everyone else's by `group_writer_trust`, against the ledger's committed chain and the areas the family opened.
     - A re-keyed record with the node key at its epoch from the ledger. Unchecked without one.
+- `AreaLedger::record_verdicts` is the same for a page of one folder, and what a list calls.
+- A record in version 2 is judged by both halves (`kept_records.rs` where a key change locked it again):
+    - `halves` is a `SignatureHalves`, as outside a family. A half that isn't there is `Unchecked`.
+    - Whose keys to ask for beside it is `version_two_people`, by the records alone.
+    - Of somebody who deleted their account, `GroupWriter::served`, `links` and `keys_signature` are what the server kept, held to the family's list as anybody's are. Where it kept none, `kept` says how that is known: `Nothing` only of a whole answer without them, `NoAnswer` otherwise.
+    - `Untold` is a record of theirs that no key can settle any more. `NewerApp` is one signed in a way that came after this app. Neither accuses anybody.
+- A key that never signed version 1 doesn't count for a record in version 1. The pin's own note says which, and the links do.
 - The family is the one the folder was opened under. Otherwise `NOT_THIS_FAMILYS`, as the web's `groupVerify` checks.
 - The fork comes from the ledger: `uncommit(group_id, fork)`, cleared on commit and forget.
 - `reader` must be the account `open_account` named.
 - `AreaLedger::copy_form(...) -> Integrity` gives the prior a `*_copy_sign` call takes.
     - `Verified`, `SavedFromLink`, else `Resealed`.
     - A former member's or key conflict's record, and an unbound origin: `Resealed`.
-    - Unchecked is refused, a re-keyed record without its epoch included, in both twins.
+    - Unchecked is refused, a re-keyed record without its epoch included, in both twins. So are `NewerApp` and `Untold`.
+    - A record in version 1 goes as if no keys had been kept of somebody who is gone. `restore_as` of `version_read` does too.
+- `AreaLedger::record_prior(...)` is the same for a rename. It refuses only a record in version 2 that can't be told now.
+- `AreaLedger::key_change_prior(...)` is for a name that goes back in a key change, or in the pass after one. It refuses no record, in either version: what can't be told is `Resealed`. Everything else a family's key change locks again is judged by nobody and keeps its writer's signature.
+- The three judge the record themselves. No call takes a verdict: one made for a screen may rest on the keys kept of somebody who is gone.
 - Personal keys come from `GroupWriter::personal`. The web's copy uses its Drive trust set instead.
 
 ## Device record, floor and guard (`device_record.rs`)
@@ -635,6 +646,7 @@ What the last accepted check judged by, kept for the next launch: each member as
 - `AreaLedger::device_verdicts` judges as `record_verdict` does, with two differences:
     - a signature that fits none of the kept keys is `Unchecked`, never `BadSignature` or `UnknownSigner`: its writer may have new keys since;
     - anybody the list doesn't name is `Unchecked`, whoever this person checked.
+- A record in version 2 is `Unchecked` here: the device keeps no half of a signature.
 - An accepted list closes it, and it can't be opened after one (`State::commit`, `hold_people`). All that closes the device ledger closes it too.
 - `contacts` is the app's: anything that changes with the contacts this device goes by.
 

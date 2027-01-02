@@ -37,6 +37,7 @@ import {
     webJoin,
     webLedger,
     type Json,
+    versionTwoRows,
 } from './fixtures';
 import { TARGETS, type Target } from './verdicts';
 
@@ -1014,6 +1015,7 @@ function documentsOf(target: Target): Uint8Array[] {
                 ...listSignatures.map(said('stored', { is: undefined, keyVersion: 4 })),
                 ...versions.map(said('line', { listed: undefined, refused: undefined })),
                 ...filesV4Cases().mixed.map(said('mixed')),
+                ...versionTwoRows().map(({ row }) => json({ ...row, op: 'row' })),
             ];
         }
         case 'area_ledger':

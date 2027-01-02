@@ -1,4 +1,4 @@
-import { and, asc, count, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, count, eq, isNull, or, type SQL, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from './client';
 import {
@@ -308,9 +308,8 @@ export async function takeBackInvitation(id: string, by: string | null) {
     return rows.length > 0;
 }
 
-/* The open ones somebody sent themselves, the oldest first. */
-export async function invitationsBy(userId: string, executor: Executor = db) {
-    return executor
+const openOnes = (executor: Executor, whose?: SQL) =>
+    executor
         .select({
             id: affiliateInvitations.id,
             affiliateId: affiliateInvitations.affiliateId,
@@ -321,6 +320,12 @@ export async function invitationsBy(userId: string, executor: Executor = db) {
             expiresAt: affiliateInvitations.expiresAt,
         })
         .from(affiliateInvitations)
-        .where(and(eq(affiliateInvitations.invitedBy, userId), open))
+        .where(and(whose, open))
         .orderBy(asc(affiliateInvitations.createdAt), asc(affiliateInvitations.id));
-}
+
+/* The open ones somebody sent themselves, the oldest first. */
+export const invitationsBy = (userId: string, executor: Executor = db) =>
+    openOnes(executor, eq(affiliateInvitations.invitedBy, userId));
+
+/* Everybody's, for operators alone. */
+export const everyInvitation = (executor: Executor = db) => openOnes(executor);

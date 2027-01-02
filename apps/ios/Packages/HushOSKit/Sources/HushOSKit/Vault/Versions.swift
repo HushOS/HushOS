@@ -302,7 +302,7 @@ extension Vault {
             let ground = try await judge.replacedGround(in: ws)
             return (try versions.map {
                 try areaLedger.versionRead(groupId: ground.groupId, reader: ground.reader, writers: ground.writers, version: $0.toRead(of: item.node),
-                                           keyEpoch: item.node.keyEpoch, cache: nil)
+                                           keyEpoch: item.node.keyEpoch, cache: nil, halves: nil)
             }, nil)
         }
         guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }

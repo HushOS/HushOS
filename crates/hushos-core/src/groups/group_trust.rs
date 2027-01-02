@@ -20,7 +20,10 @@
 use crate::account::device_record::PinHistory;
 use crate::account::identity::{PinnedKeys, PublicIdentity, ServedKeys, SuccessionLink};
 use crate::account::identity_v3::IdentityLink;
+use crate::drive::row_verdict::{named_version, version_two_integrity, RowVerdict};
+use crate::drive::signed_records::TrustedWriter;
 use crate::groups::area_ledger::SPLIT_CHAIN;
+use crate::groups::group_verdicts::{NoKeptKeys, RecordStatement};
 use crate::groups::groups::{
     group_key_digest_of, group_ml_dsa_key, parse_roster, parse_succession_or_takeover, parse_takeover,
     roster_bytes, verify_group, GroupKeySuccession, GroupKind, GroupPublicKey, GroupRole, MemberStatus,
@@ -30,13 +33,16 @@ use crate::groups::policies::{
     check_policy_change, check_stand_in, may_share_policy, next_policies, policies_of, stand_in_of,
     takeover_roster, without_lost_stand_in, GroupPolicies,
 };
-use crate::groups::succession_path::{leads_to, succession_path, SuccessionPath, VerifiedLinks};
+use crate::groups::succession_path::{
+    leads_to, replacements_of, succession_path, SuccessionPath, VerifiedLinks,
+};
 use crate::primitives::bytes::{decode, encode};
 use crate::primitives::canonical::{ascending, bytes_of, digest_of, integer, uuid};
 use crate::primitives::error::{input, CoreError, CoreResult};
 use crate::primitives::identity_signatures::{
     decode_kem_public_key, decode_ml_dsa_public_key, verify_identity, verify_served_identity,
 };
+use crate::primitives::signature_batch::BatchProof;
 use crate::primitives::signatures::{
     digest, metadata_integrity, version_integrity, HybridPublicKey, Integrity, MetadataStatement, Rekeyed,
     RekeyedMetadata, RekeyedVersion, TrustedKeys, VersionStatement,
@@ -45,6 +51,9 @@ use crate::trust::contacts::{
     digest_base64url, digest_hex, identity_fingerprint, key_digest, pin_trust, same_key_digest, PinKeys,
     PinTrust,
 };
+use crate::trust::only_version2::{only_version2_keys, only_version2_noted, SigningIdentity};
+use crate::trust::writer_keys::{KnownIdentity, PersonKeys};
+use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -2376,6 +2385,7 @@ pub fn roster_entry_new(
         ml_dsa_public_key_hash: Some(pin.ml_dsa_public_key_hash.clone()),
         kem_public_key_hash: Some(pin.kem_public_key_hash.clone()),
         fingerprint: pin.fingerprint.clone(),
+        only_version2: vec![],
     });
     let checked = pin.trusted_via.is_none()
         && matches!(trust, PinTrust::Verified | PinTrust::Seen)
@@ -2916,22 +2926,178 @@ pub fn group_writer_trust(
         pinned,
         served,
         links: links.map(|links| links.into_iter().map(IdentityLink::from).collect()),
+        keys_signature: None,
+        only_version2: vec![],
         gone,
     };
-    writer_trust(&group_id, &areas, reading, &workspace_id, &writer_user_id, writer, cache.as_deref())
+    writer_word(&group_id, &areas, reading, &workspace_id, &writer_user_id, writer, cache.as_deref()).trust
 }
 
-/* A writer as [`writer_trust`] takes them: the reader's pin, and what the server served, `None` when it did not load. */
+/* A writer as [`writer_word`] takes them: the reader's pin, and what the server served, `None` when it did not load. */
 pub(crate) struct ServedWriter {
     pub(crate) pinned: Option<WriterPin>,
     pub(crate) served: Option<ServedKeys>,
     pub(crate) links: Option<Vec<IdentityLink>>,
+    /* The served identity's keys statement, which proves which key version it is; `None` where none came with it. */
+    pub(crate) keys_signature: Option<String>,
+    /* Those of their keys the reader has noted as never having signed version 1. */
+    pub(crate) only_version2: Vec<Vec<u8>>,
     /* Their account is gone: the others are what the server kept, or `None`. */
     pub(crate) gone: bool,
 }
 
-/* [`group_writer_trust`] with every kind of link. */
-pub(crate) fn writer_trust(
+/*
+ * What the family says of a writer. `keys`: the same keys as the trust's own, each identity's under its key version, for
+ * what is signed in version 2; `None` where it has none.
+ */
+#[derive(Debug, Clone)]
+pub(crate) struct WriterWord {
+    pub(crate) trust: GroupWriterTrust,
+    pub(crate) keys: Option<PersonKeys>,
+}
+
+impl From<GroupWriterTrust> for WriterWord {
+    fn from(trust: GroupWriterTrust) -> WriterWord {
+        WriterWord { trust, keys: None }
+    }
+}
+
+/*
+ * The Ed25519 keys a member's own signatures show never signed version 1: by the links that replaced version 3 keys,
+ * each by itself, and by the keys statement of the served identity. Never by the list: the key version of an entry is a
+ * manager's claim. Without the links or the statement nothing is shown.
+ */
+fn proven_only_version2(
+    user_id: &str,
+    known: &[String],
+    served: Option<&ServedMember>,
+    links: &[IdentityLink],
+    verified: &VerifiedLinks,
+) -> Vec<Vec<u8>> {
+    let mut proven: Vec<Vec<String>> = replacements_of(user_id, known, links, verified)
+        .map(|link| only_version2_keys(&link.ends().map(|end| SigningIdentity::from(&end))))
+        .collect();
+    if let Some(served) = served {
+        let shown = only_version2_keys(&[served.signing_identity()]);
+        if !shown.is_empty() && served.statement_holds(user_id, verified) {
+            proven.push(shown);
+        }
+    }
+    only_version2_noted(proven)
+}
+
+/* The served identity, with its keys statement where that came. */
+struct ServedMember {
+    keys: ServedKeys,
+    keys_signature: Option<String>,
+}
+
+impl ServedMember {
+    fn signing_identity(&self) -> SigningIdentity {
+        SigningIdentity {
+            key_version: self.keys.key_version,
+            signing_public_key: self.keys.signing_public_key.clone(),
+            ml_dsa_public_key: Some(self.keys.ml_dsa_public_key.clone()),
+        }
+    }
+
+    /* Whether it comes with its owner's word for all of it, its key version among them. */
+    fn statement_holds(&self, user_id: &str, verified: &VerifiedLinks) -> bool {
+        let Some(keys_signature) = self.keys_signature.clone().filter(|signature| !signature.is_empty())
+        else {
+            return false;
+        };
+        let keys = self.keys.clone();
+        let said = json!([
+            "keys",
+            user_id,
+            keys.key_version,
+            keys.encryption_public_key,
+            keys.signing_public_key,
+            keys.ml_dsa_public_key,
+            keys.kem_public_key,
+            keys_signature,
+        ]);
+        let identity = PublicIdentity {
+            key_version: keys.key_version,
+            encryption_public_key: keys.encryption_public_key,
+            signing_public_key: keys.signing_public_key,
+            ml_dsa_public_key: keys.ml_dsa_public_key,
+            kem_public_key: keys.kem_public_key,
+            keys_signature,
+        };
+        verified.remembered(&said, || verify_served_identity(user_id, &identity))
+    }
+}
+
+/*
+ * The identities behind `known`, the keys a trust has, each with both its keys under its key version. `walks`: the links
+ * that were followed to say what `known` says, so nothing counts here that doesn't there. `lag`: those past the entry.
+ *
+ * The version is the member's own word wherever there is one, a link's that holds or their keys statement's. Only
+ * without either is it the list's, which is a manager's, and `claimed`: under it nothing reads as wrong.
+ */
+fn identities_of(
+    entry: &RosterMember,
+    known: &[String],
+    served: Option<&ServedMember>,
+    links: &[IdentityLink],
+    walks: [Option<&Vec<IdentityLink>>; 3],
+    lag: Option<&Vec<IdentityLink>>,
+    verified: &VerifiedLinks,
+) -> PersonKeys {
+    let same = |a: &SigningIdentity, b: &SigningIdentity| {
+        a.signing_public_key == b.signing_public_key && a.ml_dsa_public_key == b.ml_dsa_public_key
+    };
+    let ends = |link: &IdentityLink| link.ends().map(|end| SigningIdentity::from(&end));
+    let followed: Vec<_> = walks.into_iter().flatten().flatten().flat_map(ends).collect();
+    let brought = served.map(|served| served.keys.ml_dsa_public_key.clone());
+    let ml_dsa_public_key = brought
+        .into_iter()
+        .chain(links.iter().flat_map(|link| link.ends().map(|end| end.ml_dsa.to_string())))
+        .find(|key| ml_dsa_digest(key).as_deref() == Some(entry.ml_dsa_public_key_digest.as_str()));
+    let mut listed = KnownIdentity {
+        keys: SigningIdentity {
+            key_version: entry.key_version,
+            signing_public_key: entry.signing_public_key.clone(),
+            ml_dsa_public_key,
+        },
+        claimed: true,
+    };
+    // Or a replacement no walk followed, as of keys they had from before they joined: it says whose version the listed
+    // pair's is all the same, and nothing of the keys at its other end.
+    let listed_key = [entry.signing_public_key.clone()];
+    let replacements = replacements_of(entry.user_id.as_str(), &listed_key, links, verified);
+    let said = followed
+        .iter()
+        .cloned()
+        .chain(replacements.flat_map(ends))
+        .find(|keys| same(keys, &listed.keys))
+        .or_else(|| {
+            let served = served.filter(|served| same(&served.signing_identity(), &listed.keys))?;
+            served.statement_holds(&entry.user_id, verified).then(|| served.signing_identity())
+        });
+    if let Some(keys) = said {
+        listed = KnownIdentity { keys, claimed: false };
+    }
+    let latest = lag.and_then(|lag| lag.last()).map(|link| {
+        let [_, next] = ends(link);
+        KnownIdentity { keys: next, claimed: false }
+    });
+    let current = latest.unwrap_or_else(|| listed.clone());
+    let mut retired: Vec<KnownIdentity> = Vec::new();
+    let others = followed.into_iter().map(|keys| KnownIdentity { keys, claimed: false });
+    for one in std::iter::once(listed).chain(others) {
+        let is_new = !std::iter::once(&current).chain(&retired).any(|held| same(&held.keys, &one.keys));
+        if known.contains(&one.keys.signing_public_key) && is_new {
+            retired.push(one);
+        }
+    }
+    PersonKeys { current, retired }
+}
+
+/* [`group_writer_trust`] with every kind of link, and the keys by their versions. */
+pub(crate) fn writer_word(
     group_id: &str,
     areas: &HashMap<String, u64>,
     reading: GroupReading,
@@ -2939,10 +3105,10 @@ pub(crate) fn writer_trust(
     writer_user_id: &str,
     writer: ServedWriter,
     cache: Option<&SuccessionCache>,
-) -> GroupWriterTrust {
-    let ServedWriter { pinned, served, links, gone } = writer;
+) -> WriterWord {
+    let ServedWriter { pinned, served, links, keys_signature, only_version2, gone } = writer;
     if pinned.as_ref().is_some_and(|pin| pin.trusted_via.as_deref() == Some("")) {
-        return GroupWriterTrust::Unchecked;
+        return GroupWriterTrust::Unchecked.into();
     }
     let pinned_via = pinned.as_ref().and_then(|pin| pin.trusted_via.clone());
     let pinned = pinned.map(|pin| PinnedKeys {
@@ -2955,24 +3121,24 @@ pub(crate) fn writer_trust(
     // Nothing of theirs is kept.
     let bare = gone && served.is_none();
     if !areas.contains_key(workspace_id) {
-        return GroupWriterTrust::Outside;
+        return GroupWriterTrust::Outside.into();
     }
     let chain = match reading {
-        GroupReading::Unavailable => return GroupWriterTrust::Unchecked,
-        GroupReading::Fork => return GroupWriterTrust::Outside,
+        GroupReading::Unavailable => return GroupWriterTrust::Unchecked.into(),
+        GroupReading::Fork => return GroupWriterTrust::Outside.into(),
         GroupReading::Accepted { chain } => chain,
     };
     if chain.group_id != group_id {
-        return GroupWriterTrust::Unchecked;
+        return GroupWriterTrust::Unchecked.into();
     }
     let Some(entry) = chain.roster.entry(writer_user_id) else {
-        return GroupWriterTrust::Outside;
+        return GroupWriterTrust::Outside.into();
     };
     let own = key_set_of(entry);
     let (Ok(entry_key), Ok(own_pinned)) =
         (decode("signingPublicKey", &entry.signing_public_key, Some(32)), pinned_of(&own))
     else {
-        return GroupWriterTrust::Unchecked;
+        return GroupWriterTrust::Unchecked.into();
     };
     let local = VerifiedLinks::new();
     let verified: &VerifiedLinks = cache.map_or(&local, |cache| &cache.verified);
@@ -3034,7 +3200,7 @@ pub(crate) fn writer_trust(
     // Two successions the member signed from one key, or a served identity the member has already
     // replaced: nothing tells which identity is theirs now.
     if forked {
-        return GroupWriterTrust::Unchecked;
+        return GroupWriterTrust::Unchecked.into();
     }
     // Too many links on the lag or pin walk: as if the links had not loaded. The entry's key stays
     // current, nothing is retired, and a signature under an unknown key reads unchecked.
@@ -3085,20 +3251,28 @@ pub(crate) fn writer_trust(
     };
     // An upgrade keeps the Ed25519 key (docs/identity-v3-design.md 1): the key in use is never a replaced one.
     retired.retain(|key| *key != current);
-    let signer = TrustedKeys { current, retired, seen: false };
+    let member = served.clone().map(|keys| ServedMember { keys, keys_signature });
+    let (member, all_links) = (member.as_ref(), links.as_deref().unwrap_or_default());
+    let known: Vec<String> = std::iter::once(&current).chain(&retired).map(|key| encode(key)).collect();
+    let mut never = only_version2;
+    never.extend(proven_only_version2(&entry.user_id, &known, member, all_links, verified));
+    let walks = [to_entry.as_ref(), lag.as_ref(), from_pin.as_ref()];
+    let keys = identities_of(entry, &known, member, all_links, walks, lag.as_ref(), verified);
+    let signer = TrustedKeys { current, retired, seen: false, only_version2: never };
+    let vouched = |trust| WriterWord { trust, keys: Some(keys.clone()) };
     // A former member still holds their keys, and a signature has no trustworthy date. Marked
     // before any personal pin is consulted: inside the group's areas, leaving is what matters.
     if entry.status == MemberStatus::Left {
-        return GroupWriterTrust::FormerMember { signer, links_loaded, nothing_kept: bare };
+        return vouched(GroupWriterTrust::FormerMember { signer, links_loaded, nothing_kept: bare });
     }
     let Some(pinned) = pinned else {
-        return GroupWriterTrust::Roster {
+        return vouched(GroupWriterTrust::Roster {
             signer,
             via: Some(chain.group_id.clone()),
             followed: None,
             links_loaded,
             nothing_kept: bare,
-        };
+        });
     };
     let agrees = |encryption: &str, signing: &str, ml_dsa_digest: &str| {
         pinned.encryption_public_key == encryption
@@ -3109,53 +3283,51 @@ pub(crate) fn writer_trust(
     // with that succession's identity already.
     // A pin trusted through a group is that group's word, not the reader's own check.
     if agrees(&entry.encryption_public_key, &entry.signing_public_key, &entry.ml_dsa_public_key_digest) {
-        return GroupWriterTrust::Roster {
+        return vouched(GroupWriterTrust::Roster {
             signer,
             via: pinned_via,
             followed: if lagging { served } else { None },
             links_loaded,
             nothing_kept: bare,
-        };
+        });
     }
     if let Some(served) = served.as_ref().filter(|_| lagging) {
         if ml_dsa_digest(&served.ml_dsa_public_key)
             .is_some_and(|at| agrees(&served.encryption_public_key, &served.signing_public_key, &at))
         {
-            return GroupWriterTrust::Roster {
+            return vouched(GroupWriterTrust::Roster {
                 signer,
                 via: pinned_via,
                 followed: None,
                 links_loaded,
                 nothing_kept: bare,
-            };
+            });
         }
     }
     // Without what the pin needs checking against, nothing is known to disagree. For an account that is
     // gone nothing more will come: the pin and the entry disagree, never the entry's word instead.
     let (Some(served), Some(_)) = (served, links) else {
-        return if bare { GroupWriterTrust::Untold } else { GroupWriterTrust::Unchecked };
+        return if bare { GroupWriterTrust::Untold } else { GroupWriterTrust::Unchecked }.into();
     };
     // A legitimate succession, not a conflict: the keys it replaced, from the pinned one on, only
     // ever vouch as retired.
     // (Keys only: the served version is unsigned here, so it never decides a conflict.)
     if (served_keys_are_entry(&served, entry) || lagging) && from_pin.is_some() {
-        return GroupWriterTrust::Roster {
+        return vouched(GroupWriterTrust::Roster {
             signer,
             via: Some(chain.group_id.clone()),
             followed: Some(served),
             links_loaded,
             nothing_kept: bare,
-        };
+        });
     }
-    if gone {
-        GroupWriterTrust::Untold
-    } else {
-        GroupWriterTrust::KeyConflict
-    }
+    if gone { GroupWriterTrust::Untold } else { GroupWriterTrust::KeyConflict }.into()
 }
 
 /// A record's verdict inside a group's areas: the personal ones, a key
-/// conflict (worse than Unverified), or a former member's (drawn as Unverified).
+/// conflict (worse than Unverified), or a former member's (drawn as
+/// Unverified). Two more are of records signed in version 2
+/// ([`crate::AreaLedger::record_verdicts`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum GroupVerdict {
@@ -3171,6 +3343,22 @@ pub enum GroupVerdict {
     Unchecked,
     KeyConflict,
     FormerMember,
+    /// It is in a form that came after this app. Nobody is blamed: HushOS has
+    /// to be updated to say who wrote it.
+    NewerApp,
+    /// By somebody whose account is gone and whose keys can't be told any
+    /// more. It is shown as an unknown signer's, with nobody's name, and
+    /// nothing is signed again by it.
+    Untold,
+}
+
+impl From<RowVerdict> for GroupVerdict {
+    fn from(verdict: RowVerdict) -> Self {
+        match verdict {
+            RowVerdict::Of(integrity) => integrity.into(),
+            RowVerdict::NewerApp => GroupVerdict::NewerApp,
+        }
+    }
 }
 
 impl From<Integrity> for GroupVerdict {
@@ -3198,45 +3386,150 @@ pub struct GroupIntegrity {
     pub via: Option<String>,
 }
 
-fn group_integrity(
-    trust: GroupWriterTrust,
-    personal: Option<TrustedKeys>,
+/*
+ * What a reader shows for one record in light of `trust`, over any check of one signature: `check` is given the group's
+ * keys for them, or none where it has no word and the reader's own count.
+ */
+fn group_verdict_of(
+    trust: &GroupWriterTrust,
     signed: bool,
-    check: impl Fn(Option<TrustedKeys>) -> Integrity,
+    check: impl FnOnce(Option<&TrustedKeys>) -> RowVerdict,
 ) -> GroupIntegrity {
     // No signature is unsigned whatever the roster says: an unloaded roster must not hide a stripped one.
     if !signed {
         return GroupIntegrity { verdict: GroupVerdict::Unsigned, via: None };
     }
     // Without the writer's served identity and links, a key their chain retired may be missing.
-    let unknown = |integrity: Integrity, links_loaded: bool, nothing_kept: bool| match integrity {
-        Integrity::BadSignature if !links_loaded => Integrity::Unchecked,
+    let unknown = |verdict: RowVerdict, links_loaded: bool, nothing_kept: bool| match verdict {
+        RowVerdict::Of(Integrity::BadSignature) if !links_loaded => RowVerdict::Of(Integrity::Unchecked),
         // Nor does anybody have them any more: whose it is can't be told.
-        Integrity::BadSignature if nothing_kept => Integrity::UnknownSigner,
-        _ => integrity,
+        RowVerdict::Of(Integrity::BadSignature) if nothing_kept => RowVerdict::Of(Integrity::UnknownSigner),
+        _ => verdict,
     };
     let (verdict, via) = match trust {
-        GroupWriterTrust::Outside => (check(personal).into(), None),
+        GroupWriterTrust::Outside => (check(None).into(), None),
         GroupWriterTrust::Unchecked => (GroupVerdict::Unchecked, None),
         GroupWriterTrust::KeyConflict => (GroupVerdict::KeyConflict, None),
         GroupWriterTrust::Untold => (GroupVerdict::UnknownSigner, None),
         GroupWriterTrust::FormerMember { signer, links_loaded, nothing_kept } => {
-            match unknown(check(Some(signer)), links_loaded, nothing_kept) {
-                Integrity::Verified
-                | Integrity::Seen
-                | Integrity::SavedFromLink
-                | Integrity::Resealed
-                | Integrity::RetiredKey => (GroupVerdict::FormerMember, None),
+            match unknown(check(Some(signer)), *links_loaded, *nothing_kept) {
+                RowVerdict::Of(
+                    Integrity::Verified
+                    | Integrity::Seen
+                    | Integrity::SavedFromLink
+                    | Integrity::Resealed
+                    | Integrity::RetiredKey,
+                ) => (GroupVerdict::FormerMember, None),
                 other => (other.into(), None),
             }
         }
         GroupWriterTrust::Roster { signer, via, links_loaded, nothing_kept, .. } => {
-            let integrity = unknown(check(Some(signer)), links_loaded, nothing_kept);
-            let vouched = matches!(integrity, Integrity::Verified | Integrity::SavedFromLink);
-            (integrity.into(), via.filter(|_| vouched))
+            let verdict = unknown(check(Some(signer)), *links_loaded, *nothing_kept);
+            let vouched = matches!(verdict, RowVerdict::Of(Integrity::Verified | Integrity::SavedFromLink));
+            (verdict.into(), via.clone().filter(|_| vouched))
         }
     };
     GroupIntegrity { verdict, via }
+}
+
+fn group_integrity(
+    trust: GroupWriterTrust,
+    personal: Option<TrustedKeys>,
+    signed: bool,
+    check: impl Fn(Option<TrustedKeys>) -> Integrity,
+) -> GroupIntegrity {
+    group_verdict_of(&trust, signed, |by| RowVerdict::Of(check(by.cloned().or(personal))))
+}
+
+/*
+ * Somebody a record signed in version 2 names: what the family says of them and, where it says nothing, this person's
+ * own word. `keys` are those of whichever counts, by their versions; `None` where that isn't known. `kept`: what came
+ * when the server was asked for the keys it keeps of somebody who is gone, for a family that says nothing of them.
+ */
+#[derive(Debug, Clone)]
+pub(crate) struct NamedPerson {
+    pub(crate) trust: GroupWriterTrust,
+    pub(crate) personal: Option<TrustedKeys>,
+    pub(crate) keys: Option<PersonKeys>,
+    pub(crate) kept: Option<NoKeptKeys>,
+}
+
+impl NamedPerson {
+    /* The keys the reader has for them, whoever's word that is. */
+    pub(crate) fn known(&self) -> Option<(&TrustedKeys, Option<&PersonKeys>)> {
+        let signer = match &self.trust {
+            GroupWriterTrust::Outside => self.personal.as_ref()?,
+            GroupWriterTrust::Roster { signer, .. } | GroupWriterTrust::FormerMember { signer, .. } => signer,
+            _ => return None,
+        };
+        Some((signer, self.keys.as_ref()))
+    }
+
+    fn is_nothing_kept(&self) -> bool {
+        match &self.trust {
+            GroupWriterTrust::Outside => self.kept == Some(NoKeptKeys::Nothing),
+            GroupWriterTrust::Roster { nothing_kept, .. }
+            | GroupWriterTrust::FormerMember { nothing_kept, .. } => *nothing_kept,
+            _ => false,
+        }
+    }
+
+    /* Whether what fails under the known keys says nothing, for the ones it needs aren't here. */
+    pub(crate) fn is_inconclusive(&self) -> bool {
+        self.is_nothing_kept()
+            || (matches!(self.trust, GroupWriterTrust::Outside) && self.kept == Some(NoKeptKeys::NoAnswer))
+    }
+
+    /* The same person as whoever changed a record's keys (`as_rekeyer`). */
+    pub(crate) fn into_rekeyer(self) -> NamedPerson {
+        NamedPerson { trust: as_rekeyer(self.trust), kept: None, ..self }
+    }
+
+    /*
+     * A signature of version 2 in light of this. What can't be checked for want of keys nobody has any more never will
+     * be: that is `Untold`.
+     */
+    pub(crate) fn version_two(
+        &self,
+        check: impl FnOnce(Option<&TrustedKeys>) -> RowVerdict,
+    ) -> GroupIntegrity {
+        let said = group_verdict_of(&self.trust, true, check);
+        if said.verdict == GroupVerdict::Unchecked && self.is_nothing_kept() {
+            return GroupIntegrity { verdict: GroupVerdict::Untold, via: None };
+        }
+        said
+    }
+}
+
+/* What a reader shows for a row signed in version 2, by the pair of keys its key version had. */
+pub(crate) fn group_version_two_integrity(
+    statement: &RecordStatement,
+    envelope: &[u8],
+    signer_id: Option<&str>,
+    signature: &[u8],
+    proof: Option<BatchProof>,
+    person: &NamedPerson,
+) -> GroupIntegrity {
+    let read = |known: Option<Option<&TrustedWriter>>| {
+        version_two_integrity(statement, envelope, signer_id, signature, proof.clone(), known)
+    };
+    // One in a form that came after this app blames nobody, whoever it names.
+    if read(None) == RowVerdict::NewerApp {
+        return GroupIntegrity { verdict: GroupVerdict::NewerApp, via: None };
+    }
+    if matches!(person.trust, GroupWriterTrust::Untold) {
+        return GroupIntegrity { verdict: GroupVerdict::Untold, via: None };
+    }
+    person.version_two(|_| {
+        let Some((signer, keys)) = person.known() else { return read(None) };
+        let writer = signer_id.and_then(|user_id| keys?.writer(user_id, signer.seen));
+        let said = read(Some(writer.as_ref()));
+        let claimed = keys.is_some_and(|keys| keys.is_claimed(named_version(signature)));
+        if said == RowVerdict::Of(Integrity::BadSignature) && (claimed || person.is_inconclusive()) {
+            return RowVerdict::Of(Integrity::Unchecked);
+        }
+        said
+    })
 }
 
 /// What a reader shows for a node's metadata in light of `trust`

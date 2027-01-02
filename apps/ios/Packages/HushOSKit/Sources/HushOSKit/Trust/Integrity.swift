@@ -231,6 +231,13 @@ public struct TrustedSigners: Sendable, Equatable {
         return (try? base64urlDecode(value: value)) ?? Data()
     }
 
+    /*
+     * What a key change signs a record in version 2 as, which it seals again: re-sealed, whoever wrote it. Such a one is judged with
+     * its other half alone, which nobody here has asked for, and no record may hold up a key change (the core's key_change_priors).
+     * Nil for every other, which goes by its verdict.
+     */
+    static func unjudgedPrior(_ signature: String?) -> Integrity? { (Self.signature(signature)?.count ?? 0) > 64 ? .resealed : nil }
+
     public func metadata(of node: NodeView) -> Integrity {
         // An envelope that doesn't decode is signed by nobody: it can only fail against a trusted key.
         let envelope = (try? base64urlDecode(value: node.metadataEnvelope)) ?? Data()
