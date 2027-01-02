@@ -126,6 +126,7 @@ test('the page says of those below only what their one above may know', async ()
             state: 'working',
             mayBringIn: true,
             canAdd: true,
+            canLetAdd: true,
             addedBy: null,
             earnings: {
                 usd: { waiting: 100, nextReadyAt: expect.any(String), ready: 0, paid: 0 },
@@ -413,6 +414,69 @@ test('what is taken from somebody is told to them, and to those it is lowered al
     expect((await growthRepository.getAffiliate(cleo.id))!.active).toBe(false);
 });
 
+test('what an operator takes from somebody is told in HushOS’s name, once, and as it is', async () => {
+    const { ada, ben, cleo } = await three();
+    const operator = { role: 'operator', userId: null } as const;
+    const told = async (change: Promise<unknown>) => {
+        await change;
+        await afterReplySettled();
+        return sent.splice(0).map((mail) => [mail.to, mail.subject, words(mail)] as const);
+    };
+    // They go out side by side, so in either order.
+    const lowered = await told(growth.updateAffiliate(ben.id, { commissionBps: 1200 }, operator));
+    expect(lowered).toHaveLength(2);
+    expect(lowered).toContainEqual([
+        ben.email,
+        'Your commission changed · HushOS',
+        expect.stringContaining('HushOS changed your commission from 20% to 12%.'),
+    ]);
+    expect(lowered.map(([to]) => to)).toContain(cleo.email);
+    expect(await told(growth.updateAffiliate(ben.id, { active: false }, operator))).toEqual([
+        [
+            ben.email,
+            'Your code is paused · HushOS',
+            expect.stringContaining('HushOS paused your code BEN.'),
+        ],
+    ]);
+    // What gives, and what is only an operator's own.
+    for (const patch of [{ active: true }, { commissionBps: 1500 }, { notes: 'Called' }])
+        expect(await told(growth.updateAffiliate(ben.id, patch, operator))).toEqual([]);
+
+    // Another account gets Ben's place in the same save: nothing was lowered or paused for it.
+    const dana = await createTestAccount();
+    const handed = { userEmail: dana.email, commissionBps: 1000, active: false };
+    const along = await told(growth.updateAffiliate(ben.id, handed, operator));
+    expect(along.map(([to]) => to)).toEqual([cleo.email]);
+    expect(await told(growth.updateAffiliate(ben.id, { commissionBps: 900 }, operator))).toEqual(
+        expect.arrayContaining([
+            [dana.email, expect.anything(), expect.stringContaining('from 10% to 9%.')],
+        ]),
+    );
+    await told(growth.updateAffiliate(ben.id, { userEmail: ben.email, active: true }, operator));
+
+    // Removed: whether they go on earning is said as it is, and not again when it ends later.
+    for (const { id } of [ben, cleo])
+        await growthRepository.recordEarning({
+            affiliateId: id,
+            orderId: `order_${id}`,
+            userId: null,
+            currency: 'usd',
+            netAmount: 1000,
+        });
+    const gone = 'You’re no longer an affiliate with HushOS';
+    expect(await told(growth.removeAffiliate(cleo.id, operator))).toEqual([
+        [cleo.email, gone, expect.stringContaining('You go on earning from people you already')],
+    ]);
+    expect(await told(growth.removeAffiliate(cleo.id, operator, { stopEarning: true }))).toEqual(
+        [],
+    );
+    const [last] = await told(growth.removeAffiliate(ben.id, operator, { stopEarning: true }));
+    expect(last!.slice(0, 2)).toEqual([ben.email, gone]);
+    expect(last![2]).toContain('later payments earn you nothing');
+    expect(last![2]).not.toContain('go on earning');
+    expect((await growthRepository.getAffiliate(ada.id))!.commissionBps).toBe(3000);
+});
+
 test('a change is answered while the mails about it are still on their way', async () => {
     const { ada, ben } = await three();
     let delivered = () => {};
@@ -512,6 +576,13 @@ test('an invitation goes by mail and says whose, what for and until when; its ye
     });
     expect(await openAffiliateInvite(ada.userId, token)).toStrictEqual({ state: 'other-address' });
     expect(await openAffiliateInvite(userId, 'nothing')).toStrictEqual({ state: 'gone' });
+    // Ada is paused for a while: said to the address alone, and no reason.
+    const pause = (active: boolean) => growthRepository.updateAffiliate(ada.id, { active });
+    await pause(false);
+    expect(await openAffiliateInvite(userId, token)).toStrictEqual({ state: 'waiting' });
+    expect(await openAffiliateInvite(ada.userId, token)).toStrictEqual({ state: 'other-address' });
+    expect(await openAffiliateInvite(userId, 'nothing')).toStrictEqual({ state: 'gone' });
+    await pause(true);
 
     const { terms } = view as Extract<typeof view, { state: 'open' }>;
     const accept = (name: string, shown = terms) =>
@@ -536,7 +607,13 @@ test('an invitation goes by mail and says whose, what for and until when; its ye
     expect(await accept('Maya St. John')).toBe('done');
     expect(await accept('Maya')).toEqual([409, 'This invitation isn’t open any more.']);
     const [place] = (await ownAffiliate(userId)).places;
-    expect(place).toMatchObject({ name: 'Maya St. John', addedBy: 'Ada', canAdd: true });
+    // On the second level: they may add people, who may add nobody.
+    expect(place).toMatchObject({
+        name: 'Maya St. John',
+        addedBy: 'Ada',
+        canAdd: true,
+        canLetAdd: false,
+    });
     expect(await invited(ada.userId, ada.id)).toEqual([]);
 });
 

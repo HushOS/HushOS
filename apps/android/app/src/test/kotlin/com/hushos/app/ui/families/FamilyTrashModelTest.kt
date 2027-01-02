@@ -161,19 +161,19 @@ class FamilyTrashModelTest {
         val item = host.state.value.trashes.getValue(place).list.rows.single().item
         val session = model.begin()!!
         val mark = model.trashMark(family.groupId, session)
-        assertTrue(model.trashMayWrite(mark, session, item))
-        assertFalse("My files' run reached a family's file", model.trashMayWrite(model.trashMark(null, session), session, item))
+        assertTrue(model.trashMayWrite(mark, session, item.node.workspaceId))
+        assertFalse("My files' run reached a family's file", model.trashMayWrite(model.trashMark(null, session), session, item.node.workspaceId))
         val other = java.util.UUID.randomUUID().toString()
         model.shown[other] = model.shown.getValue(family.groupId)
         model.states[other] = model.states.getValue(family.groupId)
         val others = model.trashMark(other, session)
         assertTrue(model.trashStands(others, session))
-        assertFalse("another family's run reached this one's file", model.trashMayWrite(others, session, item))
+        assertFalse("another family's run reached this one's file", model.trashMayWrite(others, session, item.node.workspaceId))
         // As `show` leaves a family whose check got no answer: the state alone moves; the ledger and the folders stay.
         model.states[family.groupId] = FamilyState.Failed(FamilyWords.NO_ANSWER, transient = true)
         assertTrue("its rows left the screen", model.trashStands(mark, session))
         assertEquals(listOf("Recipes.txt"), names(host))
-        assertFalse(model.trashMayWrite(mark, session, item))
+        assertFalse(model.trashMayWrite(mark, session, item.node.workspaceId))
     }
 
     /*
@@ -187,7 +187,7 @@ class FamilyTrashModelTest {
         val own = "drive/workspaces/${server.workspace}/trash"
         val calls = listOf<Pair<String, suspend (FamiliesModel, FamilySession, (Throwable) -> Unit) -> Unit>>(
             own to { model, session, failed -> model.refreshOwnTrash(session, failed) },
-            "$own/empty" to { model, session, failed -> assertTrue(model.drainOwnTrash(session, failed)) },
+            "$own/empty" to { model, session, failed -> assertTrue(model.drainOwnTrash(session, com.hushos.app.data.drive.TrashShown.EVERYTHING, failed)) },
         )
         val inner = server.extraRoutes!!
         for ((route, call) in calls) {
@@ -268,7 +268,7 @@ class FamilyTrashModelTest {
                 200 to org.json.JSONObject().put("purged", 100).put("remaining", 900)
             } else inner(method, segments, query, body)
         }
-        assertTrue(runBlocking { model.drainOwnTrash(session) { throw it } })
+        assertTrue(runBlocking { model.drainOwnTrash(session, com.hushos.app.data.drive.TrashShown.EVERYTHING) { throw it } })
         assertEquals(2, sends)
     }
 

@@ -18,11 +18,13 @@ use crate::account::identity::IdentityKeys;
 use crate::drive::drive::{version_open, VersionContext};
 use crate::drive::kept::{KeptFamily, KeptWorkspaceKey};
 use crate::drive::past::PastTrust;
+use crate::drive::record_verdicts::is_untold;
 use crate::drive::replaced::{
     judge_replaced_in, settle_replaced, ReplacedAnswer, ReplacedAnswers, ReplacedAsk, ReplacedFile,
     ReplacedHeld, ReplacedNameAnswer, ReplacedVerdict, ReplacedWait,
 };
 use crate::drive::ring::PastRepair;
+use crate::drive::signature_halves::{has_half, is_longer, SignatureHalves};
 use crate::drive::stored_file::{FileProof, FileStep, StoredFile};
 use crate::groups::area_ledger::AreaLedger;
 use crate::groups::group_trust::{AcceptedRosters, GroupVerdict, SuccessionCache};
@@ -262,7 +264,9 @@ fn holds(verdict: GroupVerdict) -> bool {
 
 /*
  * Whose record it is, and whether their signature holds on it: the writer's own, which is the origin's
- * on a record a key change sealed again, and only while that is what the record says.
+ * on a record a key change sealed again, and only while that is what the record says. The last: it is signed in
+ * version 2, or after it, and that can't be checked now, for want of a half (whoever wrote it) or of whose it is. In
+ * version 1 what can't be checked is settled as a signature that doesn't hold.
  */
 fn writer_of(
     judge: &Judge,
@@ -271,15 +275,28 @@ fn writer_of(
     envelope: &[u8],
     by: &SignedBy,
     key: &[u8],
-) -> (Option<String>, GroupVerdict) {
+) -> (Option<String>, GroupVerdict, bool) {
+    let writer = by.rekey.as_ref().map_or(by.signer.clone(), |rekey| rekey.origin.signer_id.clone());
+    let signatures = match &by.rekey {
+        Some(rekey) => vec![Some(rekey.signature.as_slice()), rekey.origin.signature.as_deref()],
+        None => vec![by.signature.as_deref()],
+    };
+    let longer: Vec<&[u8]> = signatures.into_iter().flatten().filter(|one| is_longer(one)).collect();
+    let is_in_version2 = !longer.is_empty();
+    // What isn't signed so by its form has no half anywhere, and what it is can be told as it is.
+    let halved: Vec<&[u8]> = longer.into_iter().filter(|one| has_half(one)).collect();
+    if !halved.is_empty() && judge.lacks(&halved, [by.signer.as_deref(), writer.as_deref()]) {
+        return (writer, GroupVerdict::Unchecked, true);
+    }
     let signer = by.signer.as_deref();
     let Some(rekey) = &by.rekey else {
         let said = judge.signed(statement, envelope, signer, by.signature.as_deref());
-        return (by.signer.clone(), said.verdict);
+        return (writer, said.verdict, is_in_version2 && is_untold(said.verdict));
     };
-    let said = judge.rekeyed(statement, key_epoch, envelope, rekey, signer, Some(key.to_vec()));
+    let said =
+        judge.rekeyed(statement, key_epoch, envelope, rekey, signer, Some(Zeroizing::new(key.to_vec())));
     let verdict = if said.bound == Some(true) { said.origin.verdict } else { GroupVerdict::BadSignature };
-    (rekey.origin.signer_id.clone(), verdict)
+    (writer, verdict, is_in_version2 && is_untold(said.origin.verdict))
 }
 
 fn signed_by(
@@ -368,25 +385,29 @@ fn answers_to(
         };
         let by = signed_by(&part.signer, &part.signature, &part.rekey)?;
         let envelope = decode("envelope", &part.envelope, None)?;
-        let (writer, kept) = writer_of(judge, &statement, part.key_epoch, &envelope, &by, key);
+        let (writer, kept, untold) = writer_of(judge, &statement, part.key_epoch, &envelope, &by, key);
         if kept == GroupVerdict::SavedFromLink {
             prior = Integrity::SavedFromLink;
         } else if holds(kept) {
             prior = Integrity::Verified;
         }
         let mut attested = false;
+        // The kept one goes back as it is but where an earlier name does, which is signed anew.
+        let mut unsure = untold && (asked.part.opens || !asked.current);
         if asked.part.opens {
             let by = signed_by(&node.metadata_signer, &node.metadata_signature, &node.metadata_rekey)?;
             let envelope = decode("envelope", &node.metadata_envelope, None)?;
             for key in &held.present {
-                let (present, own) = writer_of(judge, &statement, node.key_epoch, &envelope, &by, key);
+                let (present, own, untold) =
+                    writer_of(judge, &statement, node.key_epoch, &envelope, &by, key);
                 // Somebody who has left wrote it all the same. Without its writer's own record beside
                 // it, only the writer of the kept one can have signed it.
                 attested |= (holds(own) || own == GroupVerdict::FormerMember)
                     && (by.rekey.is_some() || same_person(&present, &writer));
+                unsure |= untold;
             }
         }
-        answers.name = Some(ReplacedNameAnswer { attested, holds: holds(kept) });
+        answers.name = Some(ReplacedNameAnswer { attested, holds: holds(kept), unsure: unsure && !attested });
     }
     for asked in ask.versions.iter().filter(|asked| asked.part.shut) {
         let (part, version) = (item.version_part(&asked.id)?, item.version(&asked.id)?);
@@ -399,10 +420,12 @@ fn answers_to(
                 object_id: version.object_id.clone(),
                 content_suite: version.content_suite,
             },
+            // What becomes of a file in suite 4 is told nowhere yet (`judged_suite` in look.rs).
+            content_root: None,
         };
         let by = signed_by(&part.signer, &part.signature, &part.rekey)?;
         let envelope = decode("envelope", &part.envelope, None)?;
-        let (writer, verdict) = writer_of(judge, &statement, part.key_epoch, &envelope, &by, key);
+        let (writer, verdict, _) = writer_of(judge, &statement, part.key_epoch, &envelope, &by, key);
         if verdict == GroupVerdict::Verified && writer.is_some_and(|writer| is_active(chain, &writer)) {
             answers.versions.insert(asked.id.clone(), ReplacedFile::Signed);
         }
@@ -544,6 +567,7 @@ impl Asking {
             earlier,
             past,
             unsettled: self.ask.unsettled.is_some()
+                || self.answers.name.is_some_and(|name| name.unsure)
                 || versions.len() < self.ask.versions.len()
                 // What a move left of it is that look's to settle (drive/kept.rs).
                 || !self.item.keys.is_empty()
@@ -643,9 +667,10 @@ impl AreaLedger {
         page: String,
         changing: bool,
         cache: Option<Arc<SuccessionCache>>,
+        halves: Option<Arc<SignatureHalves>>,
     ) -> CoreResult<Vec<ReplacedLook>> {
         let signed: Page = serde_json::from_str(&page).map_err(|_| input(crate::drive::kept::UNREADABLE))?;
-        let mut ground = self.replaced_ground(&group_id, &workspace_id, reader, writers, cache)?;
+        let mut ground = self.replaced_ground(&group_id, &workspace_id, reader, writers, halves, cache)?;
         // Outside the lock: a page can take seconds.
         let earlier = earlier_keys(&ground, &workspace_id, &signed.grants, &grantees);
         ground.keys.extend(earlier);
@@ -763,7 +788,7 @@ impl AreaLedger {
             let known = serde_json::to_vec(writer).map_err(|_| input("Unsupported item."))?;
             said.extend((known.len() as u64).to_be_bytes());
             said.extend(known);
-            said.push(writer.gone.into());
+            said.extend([writer.gone.into(), writer.kept.map_or(0, |kept| kept as u8 + 1)]);
         }
         Ok(format!("{}.{}", self.replaced_reach(workspace_id, key_version)?, digest(&said)))
     }

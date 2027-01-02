@@ -403,7 +403,7 @@ data class TrashList(val rows: List<TrashItem> = emptyList(), val unopened: Bool
  * is this account's own drive and nothing else), and what the screens know and the ledger doesn't (a session that ended, a
  * family check that got no answer since), asked last of all, right before each time the request goes.
  */
-class TrashGate(val groupId: String?, val allowed: () -> Boolean = { true })
+class TrashGate(val groupId: String?, val allowed: () -> Boolean)
 
 data class OpenedVersion(val content: Content, val versionId: String) {
     /* The object's layout: suite 3 is padded, so it has more chunks than the file's bytes fill; the trailing ones decrypt to nothing. */
@@ -520,7 +520,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     @Volatile internal var cataloguePulled = false
     /* When the last pull that reached the feed's head began (`ItemsSaid.now`). */
     @Volatile internal var pulledSince = 0L
-    /* Batches of the Trash the server was asked to empty: what one took is in the catalogue until a pull begun after it is filed. */
+    /* Batches of the Trash the server was asked to empty, and times it said otherwise (`trashMoved`): the catalogue still has what went until a pull begun after that is filed. */
     internal val emptyings = java.util.concurrent.atomic.AtomicInteger()
     /* Where this vault's catalogue stands in the feed: its own, since other vaults in this process share the mirror. */
     @Volatile internal var catalogueCursor = 0
@@ -1370,10 +1370,29 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
     }
 
+    /*
+     * A write that takes something away for good: its folder's own gate, then `allowed`, what the screens know and the ledger
+     * doesn't (a session that ended, a family check that got no answer since), asked last of all, each time the request goes.
+     */
+    internal fun <T> deletingForGood(workspaceId: String, allowed: () -> Boolean, send: (family: Boolean, last: () -> Unit) -> T): T = writing {
+        val family = familyTarget(workspaceId)
+        sendingIntoFamily(workspaceId)
+        send(family) { requireAllowed(allowed) }
+    }
+
     /* Deletes an earlier version of a file for good: in a family folder only while this device may write there. */
-    fun discardVersion(item: Opened, version: VersionListView, whileCurrent: String? = null) = writing {
-        familyTarget(item.node.workspaceId)
-        api.discardVersion(version.id, item.node.workspaceId, whileCurrent)
+    fun discardVersion(item: Opened, version: VersionListView, allowed: () -> Boolean) = item.node.workspaceId.let { ws ->
+        deletingForGood(ws, allowed) { _, last -> api.discardVersion(version.id, ws, last) }
+    }
+
+    /* Everything beneath `beneath`, the file's version, or none of it (`DriveApi.discardHistory`). */
+    internal fun discardHistory(item: Opened, beneath: String, changes: ChangesShown, versions: Int?, allowed: () -> Boolean) = item.node.workspaceId.let { ws ->
+        deletingForGood(ws, allowed) { _, last -> api.discardHistory(item.id, ws, beneath, changes, versions, last) }
+    }
+
+    /* One batch of every earlier version in this account's own drive, those that were `shown` (`EarlierVersions.remove`). */
+    fun discardEarlierVersions(shown: com.hushos.app.data.drive.RemovalShown, allowed: () -> Boolean): EmptyTrashResult = workspaceId.let { ws ->
+        deletingForGood(ws, allowed) { _, last -> api.discardSuperseded(ws, shown, last) }
     }
 
     /* Files a report on an item shared with this account, or on a file somebody sent it through a link; the session names the reporter. */
@@ -4295,7 +4314,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val key = nodes.key(item) ?: throw ApiError(500, "Node not opened")
         val toRoot = if (entry.parentTrashed) (if (family) familyTop(top!!, ws) else resolve(rootId)).let { root -> rewrap(item, root) } else null
         sendingIntoFamily(item.node.workspaceId)
-        val node = api.restore(item.id, item.node.workspaceId, toRoot) { gate?.let(::requireAllowed) }
+        val node = api.restore(item.id, item.node.workspaceId, toRoot) { gate?.allowed?.let(::requireAllowed) }
         adoptWritten(node.keepingVersionOf(before), key, item.metadata, item.node.workspaceId, item.id).also { foldersChanged(listOf(it.node.parentId)) }
     }
 
@@ -4308,8 +4327,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
     }
 
-    private fun requireAllowed(gate: TrashGate) {
-        if (!gate.allowed()) throw com.hushos.app.data.families.FamilyFailure(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+    private fun requireAllowed(allowed: () -> Boolean) {
+        if (!allowed()) throw com.hushos.app.data.families.FamilyFailure(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
     }
 
     /* A family folder's top folder as the server has it now, opened by the ledger: never an own folder with its id. */
@@ -4329,15 +4348,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun purge(item: Opened, gate: TrashGate) = writing {
         val ws = item.node.workspaceId
         requireIn(gate, ws)
-        val family = familyTarget(ws)
-        sendingIntoFamily(ws)
-        api.purge(item.id, ws) { requireAllowed(gate) }
-        if (!family) cataloguePurged.add(item.id)
-        remove(ws, item.id)
+        deletingForGood(ws, gate.allowed) { family, last ->
+            api.purge(item.id, ws, last)
+            if (!family) cataloguePurged.add(item.id)
+            remove(ws, item.id)
+        }
     }
 
-    /* One batch of this account's own Trash; `gate` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
-    fun emptyTrash(gate: TrashGate): EmptyTrashResult = try { api.emptyTrash(workspaceId) { requireAllowed(gate) } } finally {
+    /* One batch of what was `shown` of this account's own Trash; `gate` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
+    fun emptyTrash(shown: com.hushos.app.data.drive.TrashShown, gate: TrashGate): EmptyTrashResult = try { api.emptyTrash(workspaceId, shown) { requireAllowed(gate.allowed) } } finally { trashMoved() }
+
+    /* The server's Trash isn't what the catalogue has: `ownTrash` asks the server, until a pull begun from now on is filed. */
+    fun trashMoved() {
         emptyings.incrementAndGet()
         catalogueFiled = null
     }

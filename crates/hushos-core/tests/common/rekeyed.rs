@@ -54,7 +54,7 @@ fn nullable<T>(value: &Value, key: &str, read: impl Fn(&Value) -> Option<T>) -> 
 fn signer_of(value: &Value) -> Option<TrustedKeys> {
     let current = bytes(value, "current")?;
     let retired = value.get("retired")?.as_array()?.iter().map(bytes_of).collect::<Option<Vec<_>>>()?;
-    Some(TrustedKeys { current, retired, seen: false })
+    Some(TrustedKeys { current, retired, seen: false, only_version2: vec![] })
 }
 
 fn group_trust_of(value: &Value) -> Option<GroupWriterTrust> {
@@ -201,6 +201,8 @@ pub fn group_verdict_name(verdict: GroupVerdict) -> &'static str {
         GroupVerdict::Unchecked => "unchecked",
         GroupVerdict::KeyConflict => "key-conflict",
         GroupVerdict::FormerMember => "former-member",
+        GroupVerdict::NewerApp => "newer-app",
+        GroupVerdict::Untold => "untold",
     }
 }
 

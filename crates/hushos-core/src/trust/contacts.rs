@@ -172,8 +172,10 @@ pub fn pin_verified(
 /// and Ed25519 keys (base64url), the hex digests of the ML-DSA and ML-KEM
 /// keys (none on a pin from before post-quantum identities), the key version
 /// and the fingerprint: the version 3 one on a verified pin, `""` on a
-/// first-seen one (docs/optional-verification.md 2.2).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// first-seen one (docs/optional-verification.md 2.2). `only_version2` is the
+/// pin's `onlyVersion2`, the keys noted as never having signed version 1
+/// ([`crate::only_version2_with`]): no rule on which keys a pin holds reads it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PinKeys {
     pub key_version: Option<u64>,
@@ -182,6 +184,9 @@ pub struct PinKeys {
     pub ml_dsa_public_key_hash: Option<String>,
     pub kem_public_key_hash: Option<String>,
     pub fingerprint: String,
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only_version2: Vec<String>,
 }
 
 /// The key commitment (docs/optional-verification.md 1): the version 3
@@ -201,6 +206,7 @@ pub struct PinKeys {
 ///     ml_dsa_public_key_hash: Some("03".repeat(32)),
 ///     kem_public_key_hash: Some("04".repeat(32)),
 ///     fingerprint: String::new(),
+///     only_version2: vec![],
 /// };
 /// let print = identity_fingerprint(vec![1; 32], vec![2; 32], vec![3; 32], vec![4; 32])?;
 /// assert_eq!(key_commitment(pin.clone()), Some(print));

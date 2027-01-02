@@ -2010,7 +2010,7 @@ class FamilySharingTest {
         val session = com.hushos.app.data.transfers.SaveRunJournal.Epoch()
         val rows = journal ?: com.hushos.app.data.transfers.SaveRunJournal(java.io.File(org.robolectric.RuntimeEnvironment.getApplication().cacheDir, "clean-" + java.util.UUID.randomUUID()), session)
         val writer = com.hushos.app.data.transfers.VaultSaveWriter(phone.vault) { com.hushos.app.data.account.StorageAllowance(1L shl 40, 0L, 1L shl 40) }
-        val real = com.hushos.app.data.transfers.VaultCleanDrive(writer, phone.vault, rows, 8L shl 30, 512L shl 20)
+        val real = com.hushos.app.data.transfers.VaultCleanDrive(writer, phone.vault, rows, 8L shl 30, 512L shl 20) { true }
         return object : com.hushos.app.data.transfers.ImageClean.Drive by real {
             override suspend fun clean(item: com.hushos.app.data.vault.Opened, format: com.hushos.core.ImageFormat) =
                 com.hushos.app.data.transfers.ImageConvert.Converted("cleaned".toByteArray(), null, com.hushos.core.ConvertedSize(1u, 1u, false)) to {}

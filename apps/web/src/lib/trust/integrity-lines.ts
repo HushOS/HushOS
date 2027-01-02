@@ -361,8 +361,12 @@ export function issueLines(issues: IntegrityIssue[], names: SignerNames): IssueL
     return issues.map((issue) => line(issue, names));
 }
 
-/* What the mark says on its face: Couldn't check when nothing could be, else Unverified. */
+/*
+ * What the mark says on its face: Couldn't check when nothing could be, Not checked when that is only
+ * for want of an answer, else Unverified.
+ */
 export function markLabel(issues: IntegrityIssue[]) {
+    if (issues.length > 0 && issues.every((issue) => issue.unanswered)) return 'Not checked';
     if (issues.length > 0 && issues.every((issue) => COULDNT.includes(issue.integrity)))
         return 'Couldn’t check';
     // Keys that look different are said calmly in the mark's own words (6.12), under the same
@@ -450,7 +454,9 @@ export function rekeyedLines(
                 'unknown-signer': 'Keys replaced by someone you haven’t checked',
                 unchecked: 'HushOS couldn’t check who replaced its keys',
             };
-            return { label, phrase: phrase[note!.integrity] ?? null };
+            // Nobody asked the server about them yet.
+            const said = note!.waits !== 'unasked';
+            return { label, phrase: (said && phrase[note!.integrity]) || null };
         }),
     );
     return { writtenBy: writers.length ? writers.join(', ') : null, replacedBy };

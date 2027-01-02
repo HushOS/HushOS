@@ -159,6 +159,12 @@ export const MAX_SHARE_ENVELOPE_BYTES = SIZES.shareV5['87-1024'];
  */
 export const MAX_TOP_SHARES = 1000;
 export const MAX_TOP_LINKS = 1000;
+/*
+ * The links one delete for good may name with files that wait (WaitingTold), about 54 KB of JSON. No drive has more
+ * (MAX_ADD_LINKS_PER_DRIVE). Several together may, where somebody leaves a family alone or deletes their account:
+ * then nothing goes, and they are asked to delete the family's folders one by one first.
+ */
+export const MAX_WAITING_LINKS = 500;
 export const RETIRED_SHARE_ENVELOPE_BYTES: readonly number[] = [
     SIZES.share[1],
     SIZES.share[2],
@@ -290,7 +296,12 @@ export type DriveErrorCode =
      * A view link can't start to edit at an address somebody took with them (LinkChoiceView, in `choice`); or a
      * link for adding files can't be kept, since its files would open for nobody.
      */
-    | 'choice-owed';
+    | 'choice-owed'
+    /*
+     * More files wait in what was to be deleted for good than its person was told of (409, WaitingNow), from every
+     * route that deletes such a folder, a family or an account. Nothing was deleted: they are asked again.
+     */
+    | 'files-waiting';
 
 /* ------------------------------------------------------------------------- */
 /* The client header                                                          */

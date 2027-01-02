@@ -34,7 +34,22 @@ data class FileVersions(
     val versions: List<VersionListView>,
     /* False where this account isn't told of every version: that one isn't listed says nothing then. */
     val whole: Boolean,
+    /* As the list was read (`HistoryTop.versionChanges`); null from a server that doesn't say. */
+    val changes: Int? = null,
 )
+
+/*
+ * A file's changes as somebody was shown them: a delete of its earlier versions is held to this number, and takes no other. Made of
+ * the list a question was asked by, once; null from a server that doesn't say, and then nothing can be deleted by it.
+ */
+class ChangesShown private constructor(val number: Int) {
+    /* With the save the same answer asked for, which is one change more. */
+    fun andSaved() = ChangesShown(number + 1)
+
+    companion object {
+        fun of(versions: FileVersions?): ChangesShown? = versions?.changes?.let(::ChangesShown)
+    }
+}
 
 /* What the web says of a restore that can't be (packages/drive). */
 internal object VersionWords {
@@ -67,7 +82,7 @@ internal fun VersionListView.content(node: NodeView, key: ByteArray): ContentKey
  * Every version a file has now; null where the server doesn't tell this account of all of them. What is decided by a version
  * not being there any more is decided from this alone, never from `versions`.
  */
-fun Vault.versionsNow(item: Opened): List<VersionListView>? = api.history(item.id, item.node.workspaceId).takeIf { it.whole }?.versions
+fun Vault.versionsNow(item: Opened): FileVersions? = api.history(item.id, item.node.workspaceId).takeIf { it.whole }
 
 /*
  * Versions of a file opened and checked, each on its own, in the order given: with the keys its past ones are under, and whether
@@ -77,7 +92,7 @@ fun Vault.read(versions: List<VersionListView>, item: Opened): List<VersionRead>
     val ws = item.node.workspaceId
     if (isFamilyWorkspace(ws)) {
         val ground = familyJudge?.replacedGround(ws) ?: throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
-        return versions.map { areaLedger.versionRead(ground.groupId, ground.reader, ground.writers, it.toRead(item.node), item.node.keyEpoch, null) }
+        return versions.map { areaLedger.versionRead(ground.groupId, ground.reader, ground.writers, it.toRead(item.node), item.node.keyEpoch, null, null) }
     }
     val key = nodes.key(item) ?: throw ApiError(500, "Node not opened")
     val closed = versions.any { it.pastKey != null }

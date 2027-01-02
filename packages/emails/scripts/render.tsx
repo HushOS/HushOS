@@ -420,6 +420,10 @@ const affiliateMails: Record<
     'lowered-along': { kind: 'lowered-along', needed: [...everyMail, A.before, A.commission] },
     paused: { kind: 'paused', needed: [...everyMail, A.name, A.code] },
     removed: { kind: 'removed', needed: [...everyMail, A.name, A.code] },
+    'removed-no-commission': {
+        kind: 'removed-no-commission',
+        needed: [...everyMail, A.name, A.code],
+    },
 };
 const affiliateRendered: Record<string, { html: string; text: string }> = {};
 for (const [which, { needed, ...props }] of Object.entries(affiliateMails)) {

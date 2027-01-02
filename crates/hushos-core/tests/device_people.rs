@@ -50,6 +50,9 @@ fn writer(of: &Person, pin: Option<&Person>) -> FamilyPerson {
         links: Some(vec![]),
         personal: None,
         gone: false,
+        kept: None,
+        keys_signature: None,
+        pin: None,
     };
     let name = Some(format!("Person {}", of.n));
     FamilyPerson { writer, name, email: Some("someone@example.com".into()), contact: None }
@@ -65,7 +68,8 @@ fn people(sam_pin: Option<&Person>) -> FamilyPeople {
     FamilyPeople {
         reader: RecordReader {
             user_id: kim.user_id,
-            keys: TrustedKeys { current, retired: vec![], seen: false },
+            keys: TrustedKeys { current, retired: vec![], seen: false, only_version2: vec![] },
+            identities: vec![],
         },
         people: vec![maya, writer(&sam, sam_pin)],
         checked: true,
@@ -106,7 +110,14 @@ impl Launch {
         let writers: Vec<_> = people.people.iter().map(|person| person.writer.clone()).collect();
         let group = s(&self.shared, "groupId");
         let one = |record| {
-            self.session.record_verdict(group.clone(), people.reader.clone(), writers.clone(), record, None)
+            self.session.record_verdict(
+                group.clone(),
+                people.reader.clone(),
+                writers.clone(),
+                record,
+                None,
+                None,
+            )
         };
         records.into_iter().map(|record| one(record).unwrap()).collect()
     }
@@ -387,8 +398,14 @@ fn the_checks_answer_replaces_the_devices_word_whichever_way_it_goes() {
         .open_area(group.clone(), FILES.into(), s(area, "idSeed"), 2, area_key_at(FILES, 2), 2)
         .unwrap();
     let online = |writer: GroupWriter| {
-        let verdict =
-            launch.ledger.record_verdict(group.clone(), people.reader.clone(), vec![writer], record(), None);
+        let verdict = launch.ledger.record_verdict(
+            group.clone(),
+            people.reader.clone(),
+            vec![writer],
+            record(),
+            None,
+            None,
+        );
         said(&[verdict.unwrap()])[0]
     };
     let as_kept = people.people[1].writer.clone();
@@ -445,7 +462,8 @@ fn a_checked_member_who_left_isnt_said_to_be_fine() {
     let kept = session.keep_area(GROUP.into(), FILES.into(), "Lindqvist".into(), guard(2)).unwrap();
     let mut people = people(Some(&sam));
     let current = base64url_decode(sam.served.signing_public_key.clone()).unwrap();
-    people.people[1].writer.personal = Some(TrustedKeys { current, retired: vec![], seen: false });
+    people.people[1].writer.personal =
+        Some(TrustedKeys { current, retired: vec![], seen: false, only_version2: vec![] });
     let envelope = session.keep_people(GROUP.into(), people, guard(2)).unwrap();
     next.open_device(GROUP.into(), list, guard(2), vec![kept]).unwrap();
     next.open_people(GROUP.into(), envelope, "contacts 7".into()).unwrap();
@@ -461,7 +479,8 @@ fn a_checked_contact_the_list_doesnt_name_isnt_said_to_be_fine() {
     let mut people = people(None);
     let mut contact = writer(&five, Some(&five));
     let current = base64url_decode(five.served.signing_public_key.clone()).unwrap();
-    contact.writer.personal = Some(TrustedKeys { current, retired: vec![], seen: false });
+    contact.writer.personal =
+        Some(TrustedKeys { current, retired: vec![], seen: false, only_version2: vec![] });
     people.people.push(contact);
     let envelope = launch.keep(people.clone(), "list 3").unwrap();
     launch.open(&envelope, "contacts 7").unwrap();

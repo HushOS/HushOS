@@ -65,6 +65,7 @@ import {
     trashCursorSchema,
     uploadNodeSchema,
     uuidSchema,
+    waitingSchema,
 } from '@/lib/api/shared.server';
 import {
     abortedUploadResponse,
@@ -573,18 +574,21 @@ export const driveApi = new Elysia()
                     params: t.Object({ id: uuidSchema }),
                     body: t.Union([
                         t.Object({ made: madeBatchSchema }),
-                        t.Object({ frozen: frozenBatchSchema }),
-                        t.Object({ nodeIds: nodeBatchSchema }),
+                        t.Object({ frozen: frozenBatchSchema, waiting: waitingSchema }),
+                        t.Object({ nodeIds: nodeBatchSchema, waiting: waitingSchema }),
                     ]),
                     response: { 200: purgeBatchResponse },
                 },
                 async ({ user, params, body }) => {
                     if ('nodeIds' in body)
-                        return drive.purgeNodes(user.id, params.id, body.nodeIds);
+                        return drive.purgeNodes(user.id, params.id, body.nodeIds, {
+                            waiting: body.waiting,
+                        });
                     if ('frozen' in body) {
                         const [item] = body.frozen;
                         return drive.purgeNodes(user.id, params.id, [item!.id], {
                             frozen: item!.changeSeq,
+                            waiting: body.waiting,
                         });
                     }
                     return drive.purgeNodes(
@@ -804,11 +808,11 @@ export const driveApi = new Elysia()
                 '/drive/nodes/:id',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    body: t.Object({ workspaceId: uuidSchema }),
+                    body: t.Object({ workspaceId: uuidSchema, waiting: waitingSchema }),
                     response: { 200: purgedResponse },
                 },
                 async ({ user, params, body }) =>
-                    drive.purgeNode(user.id, body.workspaceId, params.id),
+                    drive.purgeNode(user.id, body.workspaceId, params.id, body.waiting),
             )
             .post(
                 '/drive/nodes/:id/copy',
@@ -1376,12 +1380,14 @@ export const driveApi = new Elysia()
                 // A JSON body, empty or not: the mutation guard accepts nothing else.
                 {
                     params: t.Object({ id: uuidSchema }),
-                    // The `trashUpTo` of the storage somebody was shown, if their app knows it.
-                    body: t.Object({ upTo: t.Optional(t.String({ maxLength: 20 })) }),
+                    body: t.Object({
+                        // The `trashUpTo` of the storage somebody was shown, if their app knows it.
+                        upTo: t.Optional(t.String({ maxLength: 20 })),
+                        waiting: waitingSchema,
+                    }),
                     response: { 200: drainResponse },
                 },
-                async ({ user, params, body }) =>
-                    drive.emptyTrash(user.id, params.id, { upTo: body.upTo }),
+                async ({ user, params, body }) => drive.emptyTrash(user.id, params.id, body),
             )
             .post(
                 '/drive/versions/urls',

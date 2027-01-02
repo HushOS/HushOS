@@ -9,6 +9,7 @@ import {
     emptyResult,
     FAMILY_TRASH_WORDS,
     myTrashWords,
+    wholeTrashText,
     drainTrash,
     NOT_IN_TRASH,
     purgeRequests,
@@ -791,6 +792,9 @@ describe('emptying the family folders’ Trash', () => {
     test('“Trash emptied” only when nothing is left, and a failure still says what stays', () => {
         const plan = { stays: 0, keysChanged: false, unopened: false };
         expect(emptyResult({ ...plan, asked: 2, gone: 2, why: '' }).title).toBe('Trash emptied');
+        expect(emptyResult({ ...plan, asked: 2, gone: 2, why: '', changed: true }).title).toBe(
+            'Trash emptied, except for what changed meanwhile',
+        );
         expect(emptyResult({ ...plan, stays: 2, asked: 3, gone: 2, why: 'Why.' })).toMatchObject({
             type: 'error',
             description:
@@ -800,11 +804,10 @@ describe('emptying the family folders’ Trash', () => {
 });
 
 test('Empty Trash names only its own list: My files’ beside the family’s, and for everyone only there', () => {
-    const plan = emptyPlan([row('a', { workspaceId: MINE })], () => null);
     expect(myTrashWords(true).emptyTitle).toBe('Empty My files’ Trash?');
-    expect(myTrashWords(true).emptyText(plan)).toBe('1 item is deleted. This can’t be undone.');
+    expect(wholeTrashText(1, '9 KB')).toBe('1 item (9 KB) is deleted. This can’t be undone.');
     // Someone in no family has one Trash, and reads nothing about another.
-    expect(myTrashWords(false).emptyText(plan)).not.toContain('My files');
+    expect(myTrashWords(false).emptyTitle).not.toContain('My files');
     for (const items of [[row('a')], [row('a'), row('b')], [row('f', { kind: 'folder' })]]) {
         expect(FAMILY_TRASH_WORDS.deleteText(items)).toContain('for everyone in the family');
         expect(myTrashWords(true).deleteText(items)).not.toContain('family');

@@ -206,7 +206,7 @@ class DeviceFirstTest {
         server.beforeAnswer = { _, path ->
             if (path.endsWith("/changes")) {
                 server.beforeAnswer = null
-                vault.emptyTrash(com.hushos.app.data.vault.TrashGate(null) { true })
+                vault.emptyTrash(TrashShown.EVERYTHING, com.hushos.app.data.vault.TrashGate(null) { true })
             }
         }
         vault.sync()
@@ -1050,6 +1050,29 @@ class DeviceFirstTest {
         assertTrue("named again", file in vault.sync().orEmpty())
         vault.redrawn(owed)
         assertTrue("redrawn, owed no more", file !in vault.sync().orEmpty())
+    }
+
+    /*
+     * The session ends as a write asks for the server's workspace, and as it asks for the feed: the write ends as that, with
+     * nothing sent. Fails if it is said as a write refused for now, which puts words over the sign-in screen.
+     */
+    @Test
+    fun aWriteTheSessionEndsUnderEndsAsThat() {
+        val folder = server.folder(server.root, "Folder")
+        lastStart()
+        for (asks in listOf("drive/workspace", "changes")) {
+            val vault = vault().also { it.savedWorkspaceFirst = true }
+            assertNotNull(vault.loadSavedWorkspace())
+            if (asks == "changes") { vault.workspaceConfirmed = true; vault.openFromDevice(server.root) }
+            val sent = server.requests.size
+            var closed = false
+            server.beforeAnswer = { _, path -> if (path.endsWith(asks)) { closed = true; vault.close() } }
+            val ended = runCatching { vault.createFolder(folder, "New") }.exceptionOrNull()
+            server.beforeAnswer = null
+            assertTrue("the session never ended at $asks", closed)
+            assertTrue("$asks: $ended", ended is com.hushos.app.data.vault.SessionEnded)
+            assertTrue("$asks: something was sent", server.requests.drop(sent).none { it.startsWith("POST") })
+        }
     }
 
     /*

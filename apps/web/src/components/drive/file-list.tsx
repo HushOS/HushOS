@@ -23,6 +23,7 @@ import { onEachPress, useRangeDrag } from '@/components/drive/range-drag';
 import { LineWithTags, RestoredLine, useRestoredLine } from '@/components/drive/restored-line';
 import { SentLine } from '@/components/drive/sent-line';
 import { sentOf } from '@/lib/drive/sent-by';
+import type { LookedAt } from '@/lib/trust/looked-at';
 import { UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
 import { Spinner } from '@/components/shared/motion';
 import { Button } from '@/components/ui/button';
@@ -540,7 +541,8 @@ export function RowName({
     tagsClass = LIST_COLUMN.tags,
     onSelect,
 }: {
-    node: Pick<DriveNode, 'id' | 'name' | 'metadataSigner' | 'currentVersion' | 'integrity'> &
+    node: LookedAt &
+        Pick<DriveNode, 'name' | 'metadataSigner'> &
         Partial<Pick<DriveNode, 'frozen' | 'openError' | 'metadata'>>;
     thumbnail: ReactNode;
     name: ReactNode;

@@ -1,7 +1,7 @@
 //! The list of a stored file's hashes made from the file itself, where the server has none of it: the way
 //! `content_reading.rs` checks a file of content suite 4 without one.
 
-use crate::drive::content_reading::{content_checked, object_of};
+use crate::drive::content_reading::{content_checked, object_of, JudgedRoot};
 use crate::drive::content_root::CHUNK_HASH_BYTES;
 use crate::drive::drive::{layout_of, Content, ContentLayout, CHUNK_BYTES};
 use crate::primitives::bytes::TAG_BYTES;
@@ -30,6 +30,12 @@ struct Reading {
 /// # let stored = signed_chunk_encrypt(content.clone(), 0, b"hello".to_vec())?;
 /// # let object = StoredObject { object_id: content.object_id.clone(), content_nonce: content.nonce.clone(), object_bytes: stored.len() as u64 };
 /// # let root = content_root(object, chunk_hash(stored.clone()))?;
+/// # let statement = VersionStatement { workspace_id: content.workspace_id.clone(), node_id: "22222222-2222-4222-8222-222222222222".into(), version_id: "33333333-3333-4333-8333-333333333333".into(), object_id: content.object_id.clone(), content_suite: 4 };
+/// # let record = ServedRecord { statement: RecordStatement::Version { statement, content_root: Some(root) }, key_epoch: None, envelope: b"sealed".to_vec(), signer: None, signature: None, rekey: None };
+/// # let keys = TrustedKeys { current: signing_public_key(random_bytes(32)?)?, retired: vec![], seen: false, only_version2: vec![] };
+/// # let me = RecordReader { user_id: "00000001-abcd-4abc-8abc-abcdefabcdef".into(), keys, identities: vec![] };
+/// # let judged = drive_record_verdicts(me, vec![], vec![record], None).remove(0);
+/// # let root = judged.root.unwrap();
 /// let reader = HashReader::new(content)?;
 /// for piece in stored.chunks(3) {
 ///     reader.take(piece.to_vec())?;
@@ -93,9 +99,8 @@ impl HashReader {
     }
 
     /// Every byte came: the content with its list, ready to open. Refused with [`crate::CoreError::Changed`] unless
-    /// they are the bytes the writer stored. `root` as for [`content_checked`]: the one the version's signature was
-    /// checked with, **never the one the server's view of the file states**.
-    pub fn finish(&self, root: String) -> CoreResult<Content> {
+    /// they are the bytes the writer stored. `root` as for [`content_checked`].
+    pub fn finish(&self, root: Arc<JudgedRoot>) -> CoreResult<Content> {
         let state = self.lock();
         if state.taken < self.layout.ciphertext_size {
             return Err(changed());

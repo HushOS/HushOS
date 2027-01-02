@@ -111,7 +111,7 @@ export type FamilyMember = GroupDetail['members'][number];
 export type PendingPerson = Awaited<ReturnType<typeof groupsApi.pending>>['pending'][number];
 export type Invitation = Awaited<ReturnType<typeof groupsApi.invitations>>['invitations'][number];
 
-export function useUnlocked(userId: string) {
+function useUnlocked(userId: string) {
     return useAuthView((state) => state.unlockedUserId === userId);
 }
 

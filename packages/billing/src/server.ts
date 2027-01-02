@@ -1027,10 +1027,11 @@ export async function reconcileCustomer(userId: string) {
  * Before an account is deleted: stop billing now, then forget the customer at
  * the provider. A person who pays for a family's live plan is refused first:
  * the card on the family's customer is theirs and would go on being charged
- * (docs/archive/polar-group-billing-spike.md 3).
+ * (docs/archive/polar-group-billing-spike.md 3). Whether it stopped a plan, for what is said if the
+ * account stays after all.
  */
-export async function revokeForDeletion(userId: string) {
-    if (!billingEnabled()) return;
+export async function revokeForDeletion(userId: string): Promise<boolean> {
+    if (!billingEnabled()) return false;
     if ((await billingRepository.listGroupsPaidBy(userId)).length)
         throw new BillingError(
             'You pay for a family plan. Hand over its billing or cancel it on the family’s page at hushos.com, then delete your account.',
@@ -1038,10 +1039,10 @@ export async function revokeForDeletion(userId: string) {
         );
     // A family plan they pay for that gives nothing (unpaid, incomplete, paused) is still on their
     // card: a resume or a retried payment would charge it after they're gone. Ended first.
-    await endLapsedFamilyPlansFor(userId);
+    let stopped = await endLapsedFamilyPlansFor(userId);
     // Their open family checkout claims go with them.
     await billingRepository.deleteGroupCheckoutsBy(userId);
-    if (!(await billingRepository.getCustomer(userId))) return;
+    if (!(await billingRepository.getCustomer(userId))) return stopped;
     try {
         let state: models.CustomerState | null = null;
         try {
@@ -1065,6 +1066,7 @@ export async function revokeForDeletion(userId: string) {
         for (const id of ids) {
             try {
                 await polar().subscriptions.revoke(id);
+                stopped = true;
             } catch (error) {
                 if (statusOf(error) === 404) continue;
                 if (
@@ -1076,6 +1078,7 @@ export async function revokeForDeletion(userId: string) {
             }
         }
         if (state) await polar().customers.deleteExternal(userId);
+        return stopped;
     } catch (error) {
         throw new BillingError(
             'Your plan couldn’t be cancelled, so your account wasn’t deleted. Try again.',
@@ -1091,9 +1094,10 @@ export async function revokeForDeletion(userId: string) {
  * is refunded whole. A plan that can't be ended stops the deletion with words.
  */
 async function endLapsedFamilyPlansFor(userId: string) {
+    let ended = false;
     for (const groupId of await billingRepository.listGroupsBilledTo(userId)) {
         try {
-            await endLapsedPlansPaidBy(groupId, userId);
+            if (await endLapsedPlansPaidBy(groupId, userId)) ended = true;
         } catch (error) {
             if (!(error instanceof LapsedFamilyPlanError)) throw error;
             throw new BillingError(
@@ -1103,6 +1107,7 @@ async function endLapsedFamilyPlansFor(userId: string) {
             );
         }
     }
+    return ended;
 }
 
 /* The subscription a delivery is about: a subscription's own id, or an order's subscription. */

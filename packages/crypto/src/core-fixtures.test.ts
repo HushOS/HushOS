@@ -624,6 +624,10 @@ describe('records sealed by the Rust core', () => {
         expect(await integrityOf(versionPair, versionResealed, current)).toBe('resealed');
         expect(await integrityOf(metadataPair, signature, replaced)).toBe('retired-key');
         expect(await integrityOf(versionPair, versionResealed, replaced)).toBe('retired-key');
+        // One in version 2 says nothing without its other half: never bad, which would accuse its writer.
+        const longer = Uint8Array.of(...new Uint8Array(12), ...signature);
+        for (const known of [current, null])
+            expect(await integrityOf(metadataPair, longer, known)).toBe('unchecked');
         expect(
             await verifyStatement(
                 await metadataStatement(metadata, metadataEnvelope),

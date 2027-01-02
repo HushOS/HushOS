@@ -1,5 +1,6 @@
 package com.hushos.app.data.vault
 
+import com.hushos.app.data.shownChanges
 import android.content.Context
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.KeptShelf
@@ -12,9 +13,6 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
-import com.hushos.app.data.editor.ImageSave
-import com.hushos.app.data.editor.ImageVersions
-import com.hushos.app.data.editor.Purged
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.movedBy
 import com.hushos.app.data.transfers.ImageClean
@@ -729,7 +727,7 @@ class PastKeysTest {
         past.page = 2
         val fresh = phone()
         assertEquals(listOf("v3", "v2", "v1", "v0", "first"), fresh.versions(fresh.file()).map { String(bytes(fresh, it.id)) })
-        assertEquals(5, fresh.versionsNow(fresh.file())!!.size)
+        assertEquals(5, fresh.versionsNow(fresh.file())!!.versions.size)
         // Said on any page that this account isn't told of every version: no list to decide by.
         past.whole = false
         assertNull(fresh.versionsNow(fresh.file()))
@@ -767,6 +765,25 @@ class PastKeysTest {
         assertEquals(2, past.lists)
     }
 
+    /*
+     * The first page is read again for a list, and somebody's version comes in between: the changes stay those of the first answer, so
+     * nothing said yes to by them deletes it. Fails if the later number takes their place.
+     */
+    @Test
+    fun theChangesAreThoseOfTheFirstAnswer() {
+        repeat(2) { server.newVersion(f, "v$it".toByteArray()) }
+        vault = phone()
+        changeKeys()
+        val fresh = phone()
+        val counted = server.node(f).versionChanges
+        past.withheld = true
+        val before = past.pages
+        past.afterPage = { if (it == before + 1) server.newVersion(f, second) }
+        assertEquals(counted, fresh.versionsNow(fresh.file())!!.changes)
+        assertEquals(before + 2, past.pages)
+        assertEquals(counted + 1, server.node(f).versionChanges)
+    }
+
     /* Two pages that name each other: the list isn't had. Fails if it is asked for as long as the server answers. */
     @Test
     fun aHistoryThatGoesRoundIsNoList() {
@@ -778,22 +795,31 @@ class PastKeysTest {
         assertTrue(past.pages < 8)
     }
 
-    /* Replace and delete, where the server doesn't tell of every version: not offered, and never said to be done. */
+    /*
+     * Replace and delete, where the server doesn't tell of every version: not offered, nothing deleted, and never said to be done.
+     * Told of all of them, one request takes them all.
+     */
     @Test
-    fun nothingIsSaidToBeDeletedFromAListThatIsntWhole() {
-        val kept = version(0).id
-        past.whole = false
+    fun nothingIsSaidToBeDeletedFromAHistoryThatIsntWhole() {
+        server.newVersion(f, second)
+        val kept = server.node(f).version!!.id
         val fresh = phone()
+        val asked = shownChanges(server.node(f).versionChanges - 1)
+        fun deletes() = synchronized(server.requests) { server.requests.filter { it.startsWith("DELETE") } }
+        past.whole = false
         assertFalse(ImageClean.mayReplaceOriginal(fresh.versionsNow(fresh.file())))
-        val deleted = ArrayList<String>()
-        val history = object : ImageVersions {
-            override fun list() = fresh.versionsNow(fresh.file())
-            override fun discard(versionId: String, whileCurrent: String?) { deleted.add(versionId) }
-        }
-        assertEquals(Purged.SOME_LEFT, ImageSave.purgeEarlier(kept, history))
-        assertTrue(deleted.isEmpty())
+        val history = VaultHistory(fresh, fresh.file())
+        assertEquals(HistoryPurge.NOT_YOURS, history.purgeAfterSave(kept, asked) { true })
+        assertEquals(emptyList<String>(), deletes())
+        // A server that doesn't count them is one from before the delete, and never says that some are somebody else's.
         past.whole = true
+        past.counts = false
+        assertEquals(HistoryPurge.UNSUPPORTED, history.purgeAfterSave(kept, asked) { true })
+        assertEquals(emptyList<String>(), deletes())
+        past.counts = true
         assertTrue(ImageClean.mayReplaceOriginal(fresh.versionsNow(fresh.file())))
-        assertEquals(Purged.ALL, ImageSave.purgeEarlier(kept, history))
+        assertEquals(HistoryPurge.DELETED, history.purgeAfterSave(kept, asked) { true })
+        assertEquals(listOf(kept), server.node(f).versions.map { it.id })
+        assertEquals(1, deletes().size)
     }
 }

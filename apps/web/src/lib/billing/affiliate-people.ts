@@ -1,4 +1,9 @@
-import type { AffiliatePeriods, AffiliatePerson, AffiliatePlace } from '@hushos/billing/api';
+import type {
+    AffiliateOpenInvitation,
+    AffiliatePeriods,
+    AffiliatePerson,
+    AffiliatePlace,
+} from '@hushos/billing/api';
 import { allBelow, chainAbove, type InTree } from '@/lib/billing/affiliate-tree';
 import { NOTHING } from '@/lib/billing/earnings';
 import { describeCommission, basisPoints } from '@/lib/billing/percent';
@@ -44,8 +49,10 @@ export type Line = InTree & {
     /* Of an order they sell, what is left for the reader; none beside the reader's own. */
     keepBps: number | null;
     state: string | null;
-    figures: AffiliatePeriods;
+    /* None of somebody who hasn't answered yet. */
+    figures: AffiliatePeriods | null;
     person: AffiliatePerson | null;
+    invitation: AffiliateOpenInvitation | null;
 };
 
 const lineOf = (person: AffiliatePerson, place: AffiliatePlace): Line => ({
@@ -55,14 +62,23 @@ const lineOf = (person: AffiliatePerson, place: AffiliatePlace): Line => ({
     state: personState(person, place),
     ...(person.earns ? {} : { commissionBps: null, keepBps: null }),
     person,
+    invitation: null,
 });
 
-/* The reader, everybody below them with whoever was removed last, and what came by people below them no more. */
+/* The reader, whom they invited, everybody below them with whoever was removed last, and what came by people below them no more. */
 export function linesOf(place: AffiliatePlace): Line[] {
     const people = [...place.people].sort(
         (a, b) => Number(a.state === 'removed') - Number(b.state === 'removed'),
     );
-    const none = { code: null, url: null, works: false, commissionBps: null, keepBps: null };
+    const none = {
+        code: null,
+        url: null,
+        works: false,
+        commissionBps: null,
+        keepBps: null,
+        person: null,
+        invitation: null,
+    };
     return [
         {
             ...none,
@@ -75,8 +91,19 @@ export function linesOf(place: AffiliatePlace): Line[] {
             commissionBps: place.earns ? place.commissionBps : null,
             state: null,
             figures: place.own,
-            person: null,
         },
+        ...place.invitations.map((invitation) => ({
+            ...none,
+            id: invitation.id,
+            parentId: place.id,
+            name: invitation.email,
+            code: invitation.code,
+            commissionBps: invitation.commissionBps,
+            keepBps: invitation.keepBps,
+            state: 'Invited',
+            figures: null,
+            invitation,
+        })),
         ...people.map((person) => lineOf(person, place)),
         ...(place.elsewhere
             ? [
@@ -87,7 +114,6 @@ export function linesOf(place: AffiliatePlace): Line[] {
                       name: 'No longer below you',
                       state: null,
                       figures: place.elsewhere,
-                      person: null,
                   },
               ]
             : []),
@@ -103,8 +129,8 @@ export function findPerson(places: AffiliatePlace[], id: string) {
     return null;
 }
 
-/* A commission as it is typed: what it comes to, what the reader keeps and who goes down with it, or what is wrong. */
-export function commissionWords(typed: string, person: AffiliatePerson, place: AffiliatePlace) {
+/* A commission as it is typed, for somebody directly below the reader, or what is wrong with it. */
+function typedRate(typed: string, place: AffiliatePlace) {
     const bps = basisPoints(typed);
     if (bps === null) return { problem: 'Enter a percentage, with up to two decimals.' };
     if (bps > place.commissionBps)
@@ -113,6 +139,13 @@ export function commissionWords(typed: string, person: AffiliatePerson, place: A
         };
     if (bps < LOWEST_BPS)
         return { problem: `They get at least ${describeCommission(LOWEST_BPS)}.` };
+    return { bps };
+}
+
+/* What it comes to for somebody there is: what the reader keeps, and who goes down with it. */
+export function commissionWords(typed: string, person: AffiliatePerson, place: AffiliatePlace) {
+    const { bps, problem } = typedRate(typed, place);
+    if (bps === undefined) return { problem };
     // Also whoever was removed and still earns.
     const along = allBelow(person, place.people).filter(
         (one) => one.earns && one.commissionBps > bps,
@@ -133,10 +166,45 @@ export function commissionWords(typed: string, person: AffiliatePerson, place: A
 /* As packages/db has it (LOWEST_COMMISSION_BPS); the server decides. */
 const LOWEST_BPS = 100;
 
+const readCode = (typed: string) => {
+    const code = typed.trim().toUpperCase();
+    return /^[A-Z0-9]{3,32}$/.test(code)
+        ? { code }
+        : { problem: 'A code is 3 to 32 letters and digits.' };
+};
+
+/* An invitation as it is typed: what is sent and what it comes to, or what is wrong with which field. */
+export function inviteWords(
+    typed: { email: string; code: string; commission: string; mayBringIn: boolean },
+    place: AffiliatePlace,
+) {
+    const email = typed.email.trim();
+    const { code, problem: codeProblem } = readCode(typed.code);
+    const { bps, problem: rateProblem } = typedRate(typed.commission, place);
+    const does =
+        bps !== undefined &&
+        `They earn ${describeCommission(bps)}, you keep ${describeCommission(place.commissionBps - bps)}.`;
+    // Whether an address can be one is the server's to say: here only what is plainly none.
+    const emailProblem = /^\S+@\S+$/.test(email) ? undefined : 'Enter an email address.';
+    return {
+        problems: { email: emailProblem, code: codeProblem, commission: rateProblem },
+        does,
+        input:
+            !emailProblem && code !== undefined && bps !== undefined
+                ? {
+                      email,
+                      code,
+                      commissionBps: bps,
+                      mayBringIn: typed.mayBringIn && place.canLetAdd,
+                  }
+                : null,
+    };
+}
+
 /* A code as it is typed: what giving it does, or what is wrong. */
 export function codeWords(typed: string, person: AffiliatePerson) {
-    const code = typed.trim().toUpperCase();
-    if (!/^[A-Z0-9]{3,32}$/.test(code)) return { problem: 'A code is 3 to 32 letters and digits.' };
+    const { code, problem } = readCode(typed);
+    if (code === undefined) return { problem };
     if (code === person.code) return { same: true };
     return { does: `${person.code} stops working. Their link stays.` };
 }
