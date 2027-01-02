@@ -98,7 +98,8 @@ async function stopsOnceIn(stop: { mock: { calls: unknown[][] } }, args: unknown
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(stop).not.toHaveBeenCalled();
     feed.in();
-    await vi.waitFor(() => expect(stop).toHaveBeenCalledWith(...args));
+    await vi.waitFor(() => expect(stop).toHaveBeenCalled());
+    expect(stop.mock.calls[0]!.slice(0, args.length)).toEqual(args);
 }
 const revokeLink = vi.fn(async (..._args: unknown[]) => ({ listed: true }));
 const rotateAfterRevoke = vi.fn();
@@ -136,6 +137,7 @@ const createAddLink = vi.fn(async (..._args: unknown[]) => ({
 }));
 const updateAddLink = vi.fn(async (..._args: unknown[]) => ({}));
 const stopAddLink = vi.fn(async (..._args: unknown[]) => {});
+const keepAddLink = vi.fn(async (..._args: unknown[]) => ({}));
 const undoAddLink = vi.fn(async (..._args: unknown[]) => ({ trashed: 0, deleted: 1 }));
 vi.mock('@/lib/images/clean-copy', () => ({
     cleanForSharing: (...args: unknown[]) => cleanForSharing(...(args as [never, never])),
@@ -247,10 +249,13 @@ vi.mock('@/lib/drive/drive', () => {
         versionsNow: async () => versionsNow(),
         historyNow: async () => historyNow(),
         addLinks: () => addLinks(),
-        addLinkTitles: async (own: unknown[]) => own.map(() => 'Photos from the lake'),
+        // As the client: none for a link that isn't this person's to see.
+        addLinkTitles: async (asked: { link: { maker?: unknown; manage?: unknown } }[]) =>
+            asked.map(({ link }) => (link.maker || link.manage ? 'Photos from the lake' : null)),
         createAddLink: (...args: unknown[]) => createAddLink(...args),
         updateAddLink: (...args: unknown[]) => updateAddLink(...args),
         undoAddLink: (...args: unknown[]) => undoAddLink(...args),
+        keepAddLink: (workspaceId: string, link: unknown) => keepAddLink(workspaceId, link),
         stopAddLink: (...args: unknown[]) => atHead(stopAddLink)(...args),
     };
     return {
@@ -270,6 +275,7 @@ vi.mock('@/lib/drive/drive', () => {
             queryKey: ['drive', 'mine', 'add'],
             queryFn: async () => (await addLinks()) as never,
         }),
+        stillWanted: () => () => {},
         groupOfSpace: (workspaceId: string) =>
             workspaceId === FAMILY_WS && known.family ? 'family-1' : null,
         familyAccessOf: () => familyAccess(),
@@ -1510,6 +1516,7 @@ describe('links that let people add files', () => {
         linkId: 'add-1',
         madeById: 'me',
         endedAt: null,
+        since: null,
         files: 0,
         changed: 0,
         waiting,
@@ -1574,7 +1581,11 @@ describe('links that let people add files', () => {
         );
         expect(await screen.findByText(/Undo deletes 2 files not added yet\./)).toBeVisible();
         await user.click(await screen.findByRole('button', { name: 'Turn off and undo' }));
-        expect(undoAddLink).toHaveBeenCalledWith('w1', 'add-1', '2026-12-23T10:00:00Z');
+        expect(undoAddLink).toHaveBeenCalledWith(
+            'w1',
+            expect.objectContaining({ id: 'add-1' }),
+            '2026-12-23T10:00:00Z',
+        );
     });
 
     test('a change refused as out of date is sent again against the link as it is now', async () => {
@@ -1661,7 +1672,7 @@ describe('links that let people add files', () => {
             ),
         ).toBeVisible();
         await user.click(await screen.findByRole('button', { name: 'Turn off link' }));
-        await stopsOnceIn(stopAddLink, ['w1', 'add-2']);
+        await stopsOnceIn(stopAddLink, ['w1', expect.objectContaining({ id: 'add-2' })]);
     });
 
     test('opened where no family is shown around it, a manager is told whose a link is and may turn it off', async () => {
@@ -1684,6 +1695,25 @@ describe('links that let people add files', () => {
         open(theirs);
         await menu(userEvent.setup(), 'Turn off link');
         expect(await screen.findByText(/with the link made by Ana Ruiz any more/)).toBeVisible();
+    });
+
+    test('one whose maker was removed waits for a manager, who keeps it here', async () => {
+        const choice = { after: 'removed' as const, since: '2026-12-22T09:00:00.000Z' };
+        const people = (roles: string[]) => ({
+            members: [{ userId: 'me', name: 'Maya', state: 'active', roles }],
+        });
+        const gone = entry(1, { madeById: 'ana', maker: null, choice });
+        addLinks.mockResolvedValue({ links: [gone], undo: [] });
+        family.mockResolvedValue(people([]));
+        const { unmount } = open(theirs);
+        expect(await screen.findByText(/waiting for a manager/i)).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Keep' })).toBeNull();
+        unmount();
+        family.mockResolvedValue(people(['members']));
+        const user = userEvent.setup();
+        open(theirs);
+        await user.click(await screen.findByRole('button', { name: 'Keep' }));
+        expect(keepAddLink).toHaveBeenCalledWith('w-family', gone);
     });
 
     test('opened before the family is known here, it says whose a link is and offers the rest once it is', async () => {

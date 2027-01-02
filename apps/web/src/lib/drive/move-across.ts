@@ -7,12 +7,14 @@ import { halfway } from '@/lib/drive/halfway';
 import {
     clientFor,
     driveOpenQueryOptions,
+    fileNow,
     moveRefusal,
     folderQueryOptions,
     inShare,
     invalidateFolders,
+    refuseWrite,
 } from '@/lib/drive/drive';
-import { freeNames } from '@/lib/drive/free-name';
+import { copyNames, freeNames } from '@/lib/drive/free-name';
 import { SHARE_STAYS } from '@/lib/drive/shared-folder';
 import { familiesSyncQueryOptions } from '@/lib/families/families';
 import { standing } from '@/lib/families/families-keys';
@@ -33,6 +35,9 @@ import { onAccountTransferEvent } from '@/lib/drive/transfers/account-events';
  * Where both sides draw from one pool the copy is charged only what it adds, so
  * a full family can move files; across two (billing off, no live plan) it needs
  * the destination's room, as an upload does.
+ *
+ * What only a family's manager may move out, anyone in it may copy out instead: the
+ * same walk, with nothing named and nothing deleted.
  *
  * Loaded with the move dialog only: it brings the families layer with it.
  */
@@ -85,43 +90,83 @@ export const MOVE_MAX_BYTES = SAVE_COPY_MAX_BYTES;
  * moved. Every file is checked for size before anything is made. Returns how
  * many files were queued.
  */
-export async function moveAcross(
+export const moveAcross = (
     queryClient: QueryClient,
     nodes: DriveNode[],
     destination: DriveNode,
-    options: {
-        onProgress?: (done: number) => void;
-        /*
-         * Each folder moved with one of `nodes`, with the one made for it, once the move has gone through:
-         * every file landed and the old folder is in the Trash. Never for one whose old folder stays, so
-         * neither for a move that failed partway nor for one a reload finished (removeWhenMoved).
-         */
-        onMoved?: (folders: { from: DriveNode; to: DriveNode }[]) => void;
-    } = {},
+    options: Options = {},
+) => sendAcross(queryClient, nodes, destination, options, false);
+
+/* The same as copies: whoever makes them wrote them, and they take their whole size where they go. */
+export const copyAcross = (
+    queryClient: QueryClient,
+    nodes: DriveNode[],
+    destination: DriveNode,
+    options: Pick<Options, 'onProgress'> = {},
+) => sendAcross(queryClient, nodes, destination, options, true);
+
+type Options = {
+    onProgress?: (done: number) => void;
+    /* Told of the very tree that is about to go, before anything of it is made. Throws where it may not. */
+    ahead?: (childrenOf: (folder: DriveNode) => Promise<DriveNode[]>) => Promise<void>;
+    /*
+     * Each folder moved with one of `nodes`, with the one made for it, once the move has gone through:
+     * every file landed and the old folder is in the Trash. Never for one whose old folder stays, so
+     * neither for a move that failed partway nor for one a reload finished (removeWhenMoved).
+     */
+    onMoved?: (folders: { from: DriveNode; to: DriveNode }[]) => void;
+};
+
+async function sendAcross(
+    queryClient: QueryClient,
+    picked: DriveNode[],
+    destination: DriveNode,
+    options: Options,
+    copies: boolean,
 ) {
     // Asked here, not only of what the picker offered: an editor could trash the original in its
     // owner's drive once its copy stood here.
-    if (inShare(destination) || nodes.some(inShare)) throw new Error(SHARE_STAYS);
+    if (inShare(destination) || picked.some(inShare)) throw new Error(SHARE_STAYS);
     // A sign-out while this reads and seals the bytes means none of it is kept afterwards.
     const start = copyStart();
     const into = clientFor(destination.workspaceId);
     const listing = await queryClient.fetchQuery(
         folderQueryOptions(destination.id, destination.workspaceId),
     );
-    const free = freeNames(listing.children.map((child) => child.name));
+    const taken = listing.children.map((child) => child.name);
+    // A copy is of what is there now: a newer version may be too large where the one listed wasn't.
+    const nodes: DriveNode[] = [];
+    for (const node of picked) nodes.push(copies ? await fileNow(node) : node);
+    const free = freeNames(taken);
+    // Named as copies are everywhere, a Live Photo's two halves alike.
+    const names = copies
+        ? copyNames(
+              nodes.map((node) => node.name),
+              taken,
+          )
+        : null;
     let done = 0;
     const tick = () => {
         done += 1;
         options.onProgress?.(done);
     };
 
-    async function moveFile(node: DriveNode, parent: DriveNode, name: string) {
-        const id = await queueFileCopy(start, node, async () => {
-            // Again before each file: a family sync may have changed either end meanwhile.
-            const refused = moveRefusal(node, parent);
-            if (refused) throw new Error(refused);
+    // Again before each item: a family sync may have changed either end meanwhile.
+    function refuse(node: DriveNode, parent: DriveNode) {
+        const refused = copies ? refuseWrite(parent) : moveRefusal(node, parent);
+        if (refused) throw new Error(refused);
+    }
+
+    async function moveFile(listed: DriveNode, parent: DriveNode, name: string) {
+        const id = await queueFileCopy(start, listed, async () => {
+            refuse(listed, parent);
+            // A move is of the file as it was listed; a copy, of the file as it is.
+            const node = copies ? await fileNow(listed) : listed;
             const version = node.currentVersion;
-            if (!version) throw new Error(`“${node.name}” has no content yet, so it can’t move.`);
+            if (!version)
+                throw new Error(
+                    `“${node.name}” has no content yet, so it can’t ${copies ? 'be copied' : 'move'}.`,
+                );
             return {
                 node,
                 parent,
@@ -129,15 +174,17 @@ export async function moveAcross(
                 // Signed as the person moving it, as a copy is: a family folder's writer
                 // becomes the mover (docs/families-shared-pool.md 3.8).
                 signAs: await signedAs(node, ahead.wait),
-                move: {
-                    of: {
-                        workspaceId: node.workspaceId,
-                        nodeId: node.id,
-                        versionId: version.id,
-                        // As it was listed: renamed or moved since, it stays where it is.
-                        ...(node.changeSeq !== null && { changeSeq: node.changeSeq }),
+                ...(!copies && {
+                    move: {
+                        of: {
+                            workspaceId: node.workspaceId,
+                            nodeId: node.id,
+                            versionId: version.id,
+                            // As it was listed: renamed or moved since, it stays where it is.
+                            ...(node.changeSeq !== null && { changeSeq: node.changeSeq }),
+                        },
                     },
-                },
+                }),
             };
         });
         tick();
@@ -152,8 +199,7 @@ export async function moveAcross(
         folders: { from: DriveNode; to: DriveNode }[],
     ): Promise<string[]> {
         if (node.kind === 'file') return [await moveFile(node, parent, name)];
-        const refused = moveRefusal(node, parent);
-        if (refused) throw new Error(refused);
+        refuse(node, parent);
         const [made] = await into.createFolderPath(parent, [name], {
             signAs: (await signedAs(node, ahead.wait)).metadata,
             attributes: attributesFor(node),
@@ -171,12 +217,14 @@ export async function moveAcross(
 
     // Who wrote it and every file's size first: a move that stops halfway for one of them leaves a mess.
     const ahead = await checkedAhead(nodes);
-    for (const node of nodes) await refuseLarge(node, ahead.children);
+    // What may not go comes first: a file too large in a folder that stays stops nothing else.
+    await options.ahead?.(ahead.children);
+    for (const node of nodes) await refuseLarge(node, ahead.children, copies);
     try {
-        for (const node of nodes) {
-            const name = free.next(node.name);
+        for (const [at, node] of nodes.entries()) {
+            const name = names?.[at] ?? free.next(node.name);
             const folders: { from: DriveNode; to: DriveNode }[] = [];
-            if (node.kind === 'file') {
+            if (copies || node.kind === 'file') {
                 await moveTree(node, destination, name, folders);
                 continue;
             }
@@ -200,23 +248,29 @@ export async function moveAcross(
 }
 
 async function refuseLarge(
-    node: DriveNode,
+    listed: DriveNode,
     childrenOf: (folder: DriveNode) => Promise<DriveNode[]>,
+    copies: boolean,
 ): Promise<void> {
-    if (node.kind === 'file') {
+    if (listed.kind === 'file') {
+        const node = copies ? await fileNow(listed) : listed;
         if (!node.currentVersion)
-            throw new Error(`“${node.name}” has no content yet, so it can’t move.`);
+            throw new Error(
+                `“${node.name}” has no content yet, so it can’t ${copies ? 'be copied' : 'move'}.`,
+            );
         const size = contentSize(node);
         // No size: its version envelope didn't open here, so nothing can be read or moved.
         if (size === null)
-            throw new Error(`“${node.name}” couldn’t be opened on this device, so it can’t move.`);
+            throw new Error(
+                `“${node.name}” couldn’t be opened on this device, so it can’t ${copies ? 'be copied' : 'move'}.`,
+            );
         if (size > MOVE_MAX_BYTES)
             throw new Error(
-                `“${node.name}” is too large to move here. Download it, then upload it there.`,
+                `“${node.name}” is too large to ${copies ? 'copy' : 'move'} here. Download it, then upload it there.`,
             );
         return;
     }
-    for (const child of await childrenOf(node)) await refuseLarge(child, childrenOf);
+    for (const child of await childrenOf(listed)) await refuseLarge(child, childrenOf, copies);
 }
 
 /*

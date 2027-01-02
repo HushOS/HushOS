@@ -83,7 +83,20 @@ export type CreateAddLink = AddLinkSeal & {
     /* With every link on a family's folder, and with none in My files. */
     document?: LinksDocument;
     /* A new address: the link on the same folder that ends for this one. */
-    replaces?: string;
+    replaces?: ReplacedLink;
+};
+/*
+ * A link as whoever replaces it was shown it. Where another device has changed it since, or a manager has
+ * settled it, the new one would undo that: it is refused, and they look again.
+ */
+export type ReplacedLink = {
+    id: string;
+    generation: number;
+    title: Buffer;
+    spaceLimit: bigint | null;
+    expiresAt: Date;
+    /* The choice it was waiting for; null for none. */
+    since: Date | null;
 };
 
 /* What a member of the drive sees of one. */
@@ -156,11 +169,18 @@ export async function createAddLink(input: CreateAddLink) {
         if (await owedKeys(tx, input.workspaceId)) return { status: 'folder-owed-keys' as const };
         if (replaces !== undefined) {
             const [old] = await tx
-                .select({ makerUserId: driveAddLinks.makerUserId })
+                .select({
+                    makerUserId: driveAddLinks.makerUserId,
+                    generation: driveAddLinks.generation,
+                    title: makers.title,
+                    spaceLimit: driveAddLinks.spaceLimit,
+                    expiresAt: listed.expiresAt,
+                    since: driveAddLinks.choiceSince,
+                })
                 .from(driveAddLinks)
                 .where(
                     and(
-                        eq(driveAddLinks.id, replaces),
+                        eq(driveAddLinks.id, replaces.id),
                         eq(driveAddLinks.workspaceId, input.workspaceId),
                         eq(driveAddLinks.nodeId, input.nodeId),
                         live(),
@@ -170,6 +190,13 @@ export async function createAddLink(input: CreateAddLink) {
             if (!old) return { status: 'replaced-gone' as const };
             if (!(await mayEnd(tx, input.workspaceId, input.makerUserId, old.makerUserId)))
                 return { status: 'forbidden' as const };
+            const same =
+                old.generation === replaces.generation &&
+                old.title.equals(replaces.title) &&
+                old.spaceLimit === replaces.spaceLimit &&
+                old.expiresAt.getTime() === replaces.expiresAt.getTime() &&
+                old.since?.getTime() === replaces.since?.getTime();
+            if (!same) return { status: 'replaced-changed' as const };
         }
         const there = await tx.$count(
             driveAddLinks,
@@ -177,7 +204,7 @@ export async function createAddLink(input: CreateAddLink) {
                 eq(driveAddLinks.nodeId, input.nodeId),
                 live(),
                 // It leaves its place to the new one.
-                replaces === undefined ? undefined : ne(driveAddLinks.id, replaces),
+                replaces === undefined ? undefined : ne(driveAddLinks.id, replaces.id),
             ),
         );
         if (there >= MAX_ADD_LINKS_PER_NODE) return { status: 'too-many-links' as const };
@@ -190,7 +217,7 @@ export async function createAddLink(input: CreateAddLink) {
                     // As above, but for what waits: that stays the old one's.
                     and(
                         maybeOn(),
-                        replaces === undefined ? undefined : ne(driveAddLinks.id, replaces),
+                        replaces === undefined ? undefined : ne(driveAddLinks.id, replaces.id),
                     ),
                     gt(driveAddLinks.waiting, 0),
                 ),
@@ -211,7 +238,7 @@ export async function createAddLink(input: CreateAddLink) {
             .onConflictDoNothing()
             .returning({ ...listed, ...makers });
         if (!link) return { status: 'conflict' as const };
-        if (replaces !== undefined) await endAddLinks(tx, eq(driveAddLinks.id, replaces));
+        if (replaces !== undefined) await endAddLinks(tx, eq(driveAddLinks.id, replaces.id));
         await raiseHeightBounds(
             tx,
             [
@@ -529,19 +556,31 @@ export async function loseAddLink(input: {
 
 /*
  * Stops a link, for good: there is no way back, and its address opens nothing from here on. Its
- * maker's to do, or a family manager's, whatever the family's setting says by now.
+ * maker's to do, or a family manager's, whatever the family's setting says by now. `since` is the
+ * choice the link was shown with, null for none, whoever asks: if it waits for another by now, or for none any
+ * more, they are asked again.
  */
-export async function stopAddLink(workspaceId: string, linkId: string, userId: string) {
+export async function stopAddLink(
+    workspaceId: string,
+    linkId: string,
+    userId: string,
+    since: Date | null,
+) {
     return db.transaction(async (tx) => {
         if (!(await lockForRevocation(tx, workspaceId))) return 'not-found' as const;
         const [link] = await tx
-            .select({ makerUserId: driveAddLinks.makerUserId, revokedAt: driveAddLinks.revokedAt })
+            .select({
+                makerUserId: driveAddLinks.makerUserId,
+                revokedAt: driveAddLinks.revokedAt,
+                since: driveAddLinks.choiceSince,
+            })
             .from(driveAddLinks)
             .where(and(eq(driveAddLinks.id, linkId), eq(driveAddLinks.workspaceId, workspaceId)))
             .for('update');
         if (!link) return 'not-found' as const;
         if (!(await mayEnd(tx, workspaceId, userId, link.makerUserId))) return 'forbidden' as const;
         if (link.revokedAt) return 'ended' as const;
+        if (link.since?.getTime() !== since?.getTime()) return 'stale' as const;
         await endAddLinks(tx, eq(driveAddLinks.id, linkId));
         return 'ok' as const;
     });

@@ -2013,6 +2013,65 @@ describe('an invitation', () => {
         expect(await roles(2, forged, maya3, mayaLink)).toBeNull();
     });
 
+    test('counts by the keys on either side of the upgrade, while the list names the ones before', async () => {
+        for (const by of [maya, maya3]) {
+            expect(await roles(1, by, maya3, mayaLink)).toEqual(['members']);
+            // Without a link, or by one that doesn't hold, only the key on the list counts.
+            expect(await roles(1, by, maya3, null)).toBeNull();
+            expect(await roles(1, by, maya3, samLink)).toBeNull();
+            for (const at of [0, 64, 64 + 3309]) {
+                const signature = decode(mayaLink.signature);
+                signature[at]! ^= 1;
+                const changed = { ...mayaLink, signature: encode(signature) };
+                expect(await roles(1, by, maya3, changed), `byte ${at}`).toBeNull();
+            }
+            const forged = { ...by, signer: sam.signer } as Person;
+            expect(await roles(1, forged, maya3, mayaLink)).toBeNull();
+        }
+        // The list's entry is whole: with one key of somebody else's it is not hers.
+        const roster = h.statements[0]!;
+        const other = sam.entry([]);
+        for (const name of [
+            'encryptionPublicKey',
+            'signingPublicKey',
+            'mlDsaPublicKeyDigest',
+        ] as const) {
+            const members = roster.members.map((entry) =>
+                entry.userId === maya.userId ? { ...entry, [name]: other[name] } : entry,
+            );
+            const link = mayaLink as Extract<MemberLink, { kind: 'upgrade' }>;
+            const key = maya3.mlDsaPublicKey;
+            expect(
+                await invitedRolesOn(
+                    { ...roster, members },
+                    await invited(maya),
+                    key,
+                    expected,
+                    link,
+                ),
+                name,
+            ).toBeNull();
+        }
+    });
+
+    test('gives nothing once the inviter replaced the keys of the upgrade, or stopped managing', async () => {
+        const { next } = await replaceKeys(maya3);
+        const link = mayaLink as Extract<MemberLink, { kind: 'upgrade' }>;
+        for (const roster of h.statements.slice(0, 2)) {
+            const members = roster.members.map((entry) =>
+                entry.userId === maya.userId ? { ...entry, roles: [] } : entry,
+            );
+            const key = maya3.mlDsaPublicKey;
+            for (const by of [maya, maya3]) {
+                const signed = await invited(by);
+                const now = next.mlDsaPublicKey;
+                expect(await invitedRolesOn(roster, signed, now, expected, link)).toBeNull();
+                const demoted = { ...roster, members };
+                expect(await invitedRolesOn(demoted, signed, key, expected, link)).toBeNull();
+            }
+        }
+    });
+
     test('counts by a replaced key only if its link has every key and version of the entry', async () => {
         const roster = h.statements[1]!;
         const from = async (changes: object, version = maya.keyVersion) => {

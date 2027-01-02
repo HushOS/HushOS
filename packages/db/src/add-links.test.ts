@@ -128,7 +128,7 @@ describe('making one', () => {
             await made(inner),
         ];
         await past(ended);
-        await links.stopAddLink(owner.workspaceId, stopped.id, owner.userId);
+        await links.stopAddLink(owner.workspaceId, stopped.id, owner.userId, null);
         const mine = async (userId = owner.userId) =>
             (await links.listAddLinksByMaker(userId)).map(({ id, node, maker }) => [
                 id,
@@ -198,7 +198,7 @@ describe('making one', () => {
         const all = Array.from({ length: links.MAX_ADD_LINKS_PER_NODE }, () => input(inbox));
         await db.insert(driveAddLinks).values(all);
         expect(await links.createAddLink(input(inbox))).toEqual({ status: 'too-many-links' });
-        await links.stopAddLink(owner.workspaceId, all[0]!.id, owner.userId);
+        await links.stopAddLink(owner.workspaceId, all[0]!.id, owner.userId, null);
         expect((await links.createAddLink(input(inbox))).status).toBe('ok');
     });
 
@@ -208,7 +208,7 @@ describe('making one', () => {
         for (const same of [{ id: link.id }, { tokenHash: link.tokenHash }])
             expect(await links.createAddLink(input(inbox, same))).toEqual({ status: 'conflict' });
         // Nor once it has ended, when the row has nothing left but the id.
-        await links.stopAddLink(owner.workspaceId, link.id, owner.userId);
+        await links.stopAddLink(owner.workspaceId, link.id, owner.userId, null);
         expect(await links.createAddLink(input(inbox, { id: link.id }))).toEqual({
             status: 'conflict',
         });
@@ -345,11 +345,11 @@ describe('whatever ends one, its row holds nothing after', () => {
     test('its maker stops it: once, and a second stop is told so', async () => {
         const { on, elsewhere } = await three();
         expect(await heldByAddLink(on.id)).not.toEqual([]);
-        expect(await links.stopAddLink(owner.workspaceId, on.id, owner.userId)).toBe('ok');
+        expect(await links.stopAddLink(owner.workspaceId, on.id, owner.userId, null)).toBe('ok');
         expect(await heldByAddLink(on.id)).toEqual([]);
         expect(await opens(on)).toBe(false);
-        expect(await links.stopAddLink(owner.workspaceId, on.id, owner.userId)).toBe('ended');
-        expect(await links.stopAddLink(owner.workspaceId, randomUUID(), owner.userId)).toBe(
+        expect(await links.stopAddLink(owner.workspaceId, on.id, owner.userId, null)).toBe('ended');
+        expect(await links.stopAddLink(owner.workspaceId, randomUUID(), owner.userId, null)).toBe(
             'not-found',
         );
         expect(await opens(elsewhere)).toBe(true);
@@ -390,7 +390,7 @@ describe('whatever ends one, its row holds nothing after', () => {
 
     test('and the row can’t be made to hold it, or be live, again', async () => {
         const { on } = await three();
-        await links.stopAddLink(owner.workspaceId, on.id, owner.userId);
+        await links.stopAddLink(owner.workspaceId, on.id, owner.userId, null);
         const row = eq(driveAddLinks.id, on.id);
         await db.update(driveAddLinks).set({ box: on.box, title: on.title }).where(row);
         expect(await heldByAddLink(on.id)).toEqual([]);

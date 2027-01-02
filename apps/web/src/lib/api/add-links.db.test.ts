@@ -675,6 +675,7 @@ test('one that is refused, or gone, says so and holds up none beside it', async 
             linkId,
             madeById: who.userId,
             endedAt: null,
+            since: null,
             files: 1,
             changed: 0,
             waiting: 1,
@@ -1087,6 +1088,18 @@ test('a family’s manager answers for the link of a member who went, and its pa
         { id: two.link.id, choice: { after: 'removed' } },
     ]);
     for (const who of [member, outsider]) expect((await who.call('GET', all)).status).toBe(404);
+    // The phones name no choice yet, which says that the link was shown with none.
+    const off = async (since?: string | null) =>
+        (
+            await manager.call('DELETE', `/add-links/${one.link.id}`, {
+                workspaceId: f.areaId,
+                since,
+            })
+        ).status;
+    expect(await off()).toBe(409);
+    const undo = { workspaceId: f.areaId, waitingUntil: null };
+    const undone = await manager.call('POST', `/add-links/${one.link.id}/undo`, undo);
+    expect(undone).toMatchObject({ status: 409, body: { code: 'stale' } });
     const keep = (who: Person, since: string) =>
         who.call('POST', `/add-links/${one.link.id}/keep`, { workspaceId: f.areaId, since });
     expect((await keep(manager, '2026-12-01T00:00:00.000Z')).status).toBe(409);
@@ -1094,6 +1107,7 @@ test('a family’s manager answers for the link of a member who went, and its pa
     const kept = await keep(manager, links[0].choice.since);
     expect(kept.status).toBe(200);
     expect(kept.body.link).not.toHaveProperty('choice');
+    expect(await off(links[0].choice.since)).toBe(409);
     expect((await visitor(one.token).open()).status).toBe(200);
 
     // The second's entry isn't in the document the manager's device read.
@@ -1104,7 +1118,13 @@ test('a family’s manager answers for the link of a member who went, and its pa
         });
     expect((await lost(1)).status).toBe(409);
     expect((await lost(2)).body).toMatchObject({ link: { choice: { after: 'lost' } } });
-    const replace = () => inFamily(manager, { document: documentOver(2), replaces: two.link.id });
+    const replace = async () => {
+        const old = (await listed()).links.find(({ id }: any) => id === two.link.id);
+        const { id, spaceLimit, expiresAt, choice, manage } = old;
+        const { generation, title } = manage;
+        const replaces = { id, generation, title, spaceLimit, expiresAt, since: choice.since };
+        return inFamily(manager, { document: documentOver(2), replaces });
+    };
     expect((await replace()).reply).toMatchObject({
         status: 409,
         body: {
@@ -1120,6 +1140,7 @@ test('a family’s manager answers for the link of a member who went, and its pa
         one.link.id,
         replaced.link.id,
     ]);
+    expect(await off()).toBe(200);
 });
 
 test('links whose makers’ accounts are gone name nobody, and nobody as the same person', async () => {

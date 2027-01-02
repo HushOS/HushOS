@@ -62,11 +62,11 @@ vi.mock('@/lib/drive/drive', () => {
             await new Promise<void>((resolve) => setTimeout(resolve));
             grants.behind = false;
         },
-        stopAddLink: async (_workspace: string, linkId: string) => {
+        stopAddLink: async (_workspace: string, { id: linkId }: { id: string }) => {
             if (grants.behind) throw new Error('Still catching up.');
             grants.adding = grants.adding.filter((link) => (link as { id: string }).id !== linkId);
         },
-        undoAddLink: async (_workspace: string, linkId: string) => {
+        undoAddLink: async (_workspace: string, { linkId }: { linkId: string }) => {
             grants.undo = grants.undo.filter(
                 (undo) => (undo as { linkId: string }).linkId !== linkId,
             );
@@ -218,6 +218,7 @@ describe('who can open a family folder’s item', () => {
         linkId,
         madeById,
         endedAt: '2026-12-20T09:00:00.000Z',
+        since: null,
         files: 0,
         changed: 0,
         waiting: 2,

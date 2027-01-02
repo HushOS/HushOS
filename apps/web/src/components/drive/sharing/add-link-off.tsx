@@ -1,3 +1,4 @@
+import type { AddLinkView } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link2Icon, Link2OffIcon } from 'lucide-react';
@@ -50,11 +51,20 @@ import { cue } from '@/lib/platform/sounds';
  * family no longer lets somebody share but links of theirs still have something to undo.
  */
 
-/* Turns one off, with `undo` what it did too, and says how it went. */
-export function useTurnOffAddLink(node: DriveNode) {
+/* What the question is about: a link as its row showed it, or the row of one that is over. */
+export type ShownAddLink = AddLinkView | AddLinkUndo;
+const isOver = (shown: ShownAddLink): shown is AddLinkUndo => 'linkId' in shown;
+const idOf = (shown: ShownAddLink) => (isOver(shown) ? shown.linkId : shown.id);
+
+/*
+ * Turns one off, with `undo` what it did too, says how it went, and answers whether it is off. One that isn't
+ * as it was shown any more stays as it is, and its row shows that.
+ */
+export function useTurnOffAddLink(node: Pick<DriveNode, 'id' | 'workspaceId'>) {
     const queryClient = useQueryClient();
     const { workspaceId } = useDrive();
-    return async (linkId: string, undo: AddLinkUndo | null, ended: boolean) => {
+    return async (shown: ShownAddLink, undo: AddLinkUndo | null) => {
+        const ended = isOver(shown);
         try {
             // To undo is to change the folder, so it is asked for as every change is. Turning a link off never is.
             const refused = undo && refusedIn(node.workspaceId, workspaceId);
@@ -62,9 +72,9 @@ export function useTurnOffAddLink(node: DriveNode) {
             const client = clientFor(node.workspaceId);
             if (!undo) await client.awaitFeed(node.workspaceId);
             const undone = undo
-                ? await client.undoAddLink(node.workspaceId, linkId, undo.waitingUntil)
+                ? await client.undoAddLink(node.workspaceId, shown, undo.waitingUntil)
                 : null;
-            if (!undone) await client.stopAddLink(node.workspaceId, linkId);
+            if (!undone && !ended) await client.stopAddLink(node.workspaceId, shown);
             cue('close');
             toast.add({
                 type: 'success',
@@ -73,6 +83,7 @@ export function useTurnOffAddLink(node: DriveNode) {
                     ? `${files(undone.trashed)} moved to the Trash.`
                     : undefined,
             });
+            return true;
         } catch (cause) {
             cue('error');
             toast.add({
@@ -80,6 +91,7 @@ export function useTurnOffAddLink(node: DriveNode) {
                 title: ended ? 'Couldn’t undo it' : 'Couldn’t turn the link off',
                 description: driveError(cause),
             });
+            return false;
         } finally {
             // As it stands now, done or not: an undo that was cut off has turned the link off first, and
             // may have done part. What went is out of the folder, the storage and the Trash's list.
@@ -103,19 +115,19 @@ let questions = 0;
  */
 export function TurnOffAddLink({
     node,
-    linkId,
-    ended,
+    shown,
     onCancel,
     onOff,
 }: {
-    node: DriveNode;
-    linkId: string;
-    /* It is off already: what is left is to undo what it did. */
-    ended: boolean;
+    node: Pick<DriveNode, 'id' | 'workspaceId'>;
+    /* Of one that is off already, what is left is to undo what it did. */
+    shown: ShownAddLink;
     onCancel: () => void;
     /* With what is to be undone, or null to turn it off alone. */
     onOff: (undo: AddLinkUndo | null) => void;
 }) {
+    const ended = isOver(shown);
+    const linkId = idOf(shown);
     const [question] = useState(() => ++questions);
     const counted = useQuery({
         queryKey: [...driveKeys.all, 'links', node.id, 'undo', question],
@@ -247,7 +259,7 @@ export function ManageAddLinks({ node }: { node: DriveNode }) {
     const { data } = useFolderAddLinks(node, offered);
     const turnOff = useTurnOffAddLink(node);
     const [open, setOpen] = useState(false);
-    const [over, setOver] = useState<{ linkId: string; ended: boolean } | null>(null);
+    const [over, setOver] = useState<ShownAddLink | null>(null);
     const [working, setWorking] = useState<string | null>(null);
     const live = data?.links ?? [];
     const ended = useEndedRows(node, data ? endedOf(data) : []);
@@ -275,13 +287,14 @@ export function ManageAddLinks({ node }: { node: DriveNode }) {
                     {over ? (
                         <TurnOffAddLink
                             node={node}
-                            {...over}
+                            shown={over}
                             onCancel={() => setOver(null)}
                             onOff={(undo) => {
                                 setOver(null);
-                                setWorking(over.linkId);
-                                void turnOff(over.linkId, undo, over.ended).finally(() =>
-                                    setWorking((now) => (now === over.linkId ? null : now)),
+                                const id = idOf(over);
+                                setWorking(id);
+                                void turnOff(over, undo).finally(() =>
+                                    setWorking((now) => (now === id ? null : now)),
                                 );
                             }}
                         />
@@ -307,13 +320,7 @@ export function ManageAddLinks({ node }: { node: DriveNode }) {
                                             among={live}
                                             working={working === entry.link.id}
                                             onTurnOff={
-                                                theirs(entry)
-                                                    ? () =>
-                                                          setOver({
-                                                              linkId: entry.link.id,
-                                                              ended: false,
-                                                          })
-                                                    : null
+                                                theirs(entry) ? () => setOver(entry.link) : null
                                             }
                                         />
                                     ))}
@@ -322,9 +329,7 @@ export function ManageAddLinks({ node }: { node: DriveNode }) {
                                             key={row.undo.linkId}
                                             row={row}
                                             working={working === row.undo.linkId}
-                                            onUndo={() =>
-                                                setOver({ linkId: row.undo.linkId, ended: true })
-                                            }
+                                            onUndo={() => setOver(row.undo)}
                                         />
                                     ))}
                                 </ul>
@@ -357,7 +362,7 @@ function LiveRow({
     onTurnOff: (() => void) | null;
 }) {
     const { link, title } = entry;
-    const { nameOf } = useLinkFamily(node);
+    const { manager, nameOf } = useLinkFamily(node);
     return (
         <li data-link={link.id} className="flex items-center gap-3 px-3 py-2.5">
             <Link2Icon
@@ -372,6 +377,7 @@ function LiveRow({
                 <span className="text-[13px] text-muted-foreground">
                     {describeAddLink(link, Boolean(title), {
                         by: link.maker ? null : nameOf(link.madeById),
+                        decides: Boolean(manager),
                         ...tellApart(entry, among),
                     })}
                 </span>

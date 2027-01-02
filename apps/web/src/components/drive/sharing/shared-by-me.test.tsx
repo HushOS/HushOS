@@ -133,7 +133,9 @@ test('a question names the link that was picked, and goes when the server stops 
     };
     await ask();
     await user.click(screen.getByRole('button', { name: 'Turn off link' }));
-    await waitFor(() => expect(stopAddLink).toHaveBeenCalledWith('w1', 'b'));
+    await waitFor(() =>
+        expect(stopAddLink).toHaveBeenCalledWith('w1', expect.objectContaining({ id: 'b' })),
+    );
 
     await ask();
     server.addLinks = false;

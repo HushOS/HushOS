@@ -50,6 +50,8 @@ export type LinkUndo = {
     makerUserId: string | null;
     /* Null while it is live, and past its date until the worker has ended it. */
     endedAt: Date | null;
+    /* The choice it waits for, as an undo names it: past its date too, until it is ended. */
+    since: Date | null;
     /* What would go to the Trash, */
     files: number;
     /* what somebody has changed since and stays, */
@@ -72,6 +74,7 @@ export async function listUndo(workspaceId: string, nodeId: string, userId: stri
                 linkId: driveAddLinks.id,
                 makerUserId: driveAddLinks.makerUserId,
                 endedAt: driveAddLinks.revokedAt,
+                since: driveAddLinks.choiceSince,
             })
             .from(driveAddLinks)
             .where(
@@ -119,24 +122,32 @@ export async function listUndo(workspaceId: string, nodeId: string, userId: stri
  * Turns the link off if it is on, so that nothing races this, deletes what waits and came by
  * `waitingUntil` (what the person was told of; null for none), and moves up to MAX_NODE_BATCH of its files to the Trash. `more` says to ask again. Everything is looked at anew
  * each time, under the lock every write to the drive takes: broken off it goes on where it stopped,
- * and done twice it does nothing more.
+ * and done twice it does nothing more. `since` is the choice it was shown with, as `stopAddLink` has it; one that
+ * has ended waits for none.
  */
 export async function undoLink(
     workspaceId: string,
     linkId: string,
     userId: string,
     waitingUntil: Date | null,
+    since: Date | null,
 ) {
     return db.transaction(async (tx) => {
         const seq = await lockWorkspace(tx, workspaceId, userId);
         const [link] = await tx
-            .select({ makerUserId: driveAddLinks.makerUserId })
+            .select({
+                makerUserId: driveAddLinks.makerUserId,
+                revokedAt: driveAddLinks.revokedAt,
+                since: driveAddLinks.choiceSince,
+            })
             .from(driveAddLinks)
             .where(and(eq(driveAddLinks.id, linkId), eq(driveAddLinks.workspaceId, workspaceId)))
             .for('update');
         if (!link) return { status: 'not-found' as const };
         if (!(await mayEnd(tx, workspaceId, userId, link.makerUserId)))
             return { status: 'forbidden' as const };
+        if (!link.revokedAt && link.since?.getTime() !== since?.getTime())
+            return { status: 'stale' as const };
         await endAddLinks(tx, eq(driveAddLinks.id, linkId));
         // One still on its way is the worker's to close, as for every link that ends.
         const deleted = waitingUntil

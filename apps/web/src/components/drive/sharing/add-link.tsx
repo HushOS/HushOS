@@ -5,7 +5,7 @@ import { type QueryClient, queryOptions, useQuery, useQueryClient } from '@tanst
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useDrive } from '@/components/drive/drive-shell';
 import { useFamilyArea } from '@/components/drive/family-area';
-import type { TitledAddLink } from '@/components/drive/sharing/add-link-words';
+import { type TitledAddLink, titleUnknown } from '@/components/drive/sharing/add-link-words';
 import { type Expiry, expiryDate, EXPIRIES, Segments } from '@/components/drive/sharing/link-row';
 import { PasswordInput } from '@/components/auth/password-input';
 import { Button } from '@/components/ui/button';
@@ -65,13 +65,12 @@ export const addLinksQueryOptions = (node: Pick<DriveNode, 'id' | 'workspaceId'>
         queryFn: async () => {
             const client = clientFor(node.workspaceId);
             const { links, undo } = await client.addLinks(node);
-            const own = links.filter((link) => link.maker);
             const titles = await client
-                .addLinkTitles(own.map((link) => ({ workspaceId: node.workspaceId, link })))
-                .catch(() => own.map(() => null));
-            const titled = links.map((link): TitledAddLink => ({
+                .addLinkTitles(links.map((link) => ({ workspaceId: node.workspaceId, link })))
+                .catch(() => links.map(() => null));
+            const titled = links.map((link, at): TitledAddLink => ({
                 link,
-                title: titles[own.indexOf(link)] ?? null,
+                title: titles[at] ?? null,
             }));
             return { links: titled, undo };
         },
@@ -97,8 +96,13 @@ export function useMyAddLinks(offered: boolean) {
 }
 
 /* After a link of this item was made, changed or ended: its lists, By me and Who can open. */
-export async function refreshLinks(queryClient: QueryClient, node: Pick<DriveNode, 'id'>) {
-    await queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'links', node.id] });
+export async function refreshLinks(
+    queryClient: QueryClient,
+    ...nodes: readonly Pick<DriveNode, 'id'>[]
+) {
+    for (const id of new Set(nodes.map((node) => node.id)))
+        await queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'links', id] });
+    await queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'links', 'family'] });
     await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
     await queryClient.invalidateQueries({ queryKey: [...driveKeys.all, 'grants'] });
 }
@@ -211,7 +215,17 @@ function SpaceField({
     );
 }
 
-function TitleField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+/* `hint` stands in for what the title is, where there is more to say: NO_TITLE, where it isn't known here. */
+export const NO_TITLE = 'Type the title again, or the link has none.';
+export function TitleField({
+    value,
+    onChange,
+    hint = 'Shown to whoever opens the link.',
+}: {
+    value: string;
+    onChange: (value: string) => void;
+    hint?: string;
+}) {
     const id = useId();
     return (
         <div className="flex flex-col gap-1.5">
@@ -226,7 +240,7 @@ function TitleField({ value, onChange }: { value: string; onChange: (value: stri
                 onChange={(event) => onChange(event.target.value)}
             />
             <p id={`${id}-hint`} className="text-[13px] text-muted-foreground">
-                Shown to whoever opens the link.
+                {hint}
             </p>
         </div>
     );
@@ -238,7 +252,7 @@ export function passwordTooShort(password: string) {
         password.trim() && Array.from(password.normalize('NFC')).length < LINK_PASSWORD_MIN_LENGTH,
     );
 }
-const SHORT = `Use at least ${LINK_PASSWORD_MIN_LENGTH} characters for the password.`;
+export const SHORT = `Use at least ${LINK_PASSWORD_MIN_LENGTH} characters for the password.`;
 const NO_AMOUNT = 'Type an amount of at least 0.1 GB.';
 /* One that writes always ends. */
 const ENDS = EXPIRIES.filter(({ value }) => value);
@@ -251,7 +265,7 @@ const ENDS = EXPIRIES.filter(({ value }) => value);
  * Whether a step is still open. What it sent goes on after it was closed, but closes no other step then,
  * and a failure is said apart.
  */
-function useStillOpen() {
+export function useStillOpen() {
     const open = useRef(true);
     useEffect(() => {
         open.current = true;
@@ -427,6 +441,8 @@ export function AddLinkOptionsForm({
     const [entry, setEntry] = useState(opened);
     const { link } = entry;
     const titleNow = entry.title ?? '';
+    /* It has a title only its password opens, which nobody here knows. */
+    const unknown = titleUnknown(entry);
     /* Null until something is typed. */
     const [typed, setTyped] = useState<string | null>(null);
     const title = typed ?? titleNow;
@@ -449,6 +465,7 @@ export function AddLinkOptionsForm({
         password.trim() !== '' ||
         ends !== 'keep' ||
         spaceChanged;
+    const newPassword = removePassword || password.trim() !== '';
 
     async function save(event: FormEvent) {
         event.preventDefault();
@@ -456,10 +473,11 @@ export function AddLinkOptionsForm({
         setError('');
         if (!removePassword && passwordTooShort(password)) return setError(SHORT);
         if (spaceChanged && bytes === undefined) return setError(NO_AMOUNT);
+        if (unknown && title && !newPassword) return setError('Type a password too.');
         setSaving(true);
         try {
             await clientFor(node.workspaceId).updateAddLink(node.workspaceId, link, {
-                title: title === titleNow ? undefined : title,
+                title: title === titleNow && !(unknown && newPassword) ? undefined : title,
                 password: removePassword ? null : password.trim() ? password : undefined,
                 expiresAt: ends === 'keep' ? undefined : expiryDate(ends)!,
                 spaceLimit: spaceChanged ? bytes : undefined,
@@ -492,7 +510,11 @@ export function AddLinkOptionsForm({
                 <DialogTitle>Change link</DialogTitle>
                 <DialogDescription className="wrap-anywhere">{node.name}</DialogDescription>
             </DialogHeader>
-            <TitleField value={title} onChange={setTyped} />
+            <TitleField
+                value={title}
+                onChange={setTyped}
+                hint={unknown && newPassword && !title ? NO_TITLE : undefined}
+            />
             <Segments
                 legend="Ends"
                 options={[{ value: 'keep' as const, label: formatDay(link.expiresAt) }, ...ENDS]}

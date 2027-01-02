@@ -898,6 +898,7 @@ Contacts without comparing words: see `docs/optional-verification.md` 2, 6.2 to 
     - changed.
 - Pins carry `keyVersion`, `previousSigningKeys` (oldest first), `keysReplacedAt` and, once a succession was followed, `resealShares: true`.
     - Agreed with web and Android. `resealShares` is written only when set, never cleared from here.
+    - `onlyVersion2`: the keys of a pin that never signed in version 1, so a version 1 signature by one is refused. Noted by the core, only ever added to; a note that can't be saved fails nothing.
 - `ContactPin.follow` is the core's `contact_follow`. Previous keys and `replacedKeys` come only from the chain it verified.
 - A contact's own upgrade to larger keys comes as a link beside their keys (`ServedUpgrade`) and is followed on sight (`Vault.along`), with no notice. The pin notes it as `keysUpgradedAt`, never `keysReplacedAt`.
     - With contacts full it is used unsaved. The save isn't tried again until the settings change (`upgradesWithoutRoom`).

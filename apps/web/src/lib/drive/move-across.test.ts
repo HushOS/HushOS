@@ -27,6 +27,8 @@ const world = vi.hoisted(() => ({
     /* What the uploads say, whether the folder's file is still in it, and what went to the Trash. */
     said: new Set<(event: { type: string; item: { id: string } }) => void>(),
     left: false,
+    /* A file as it is by now, where that isn't as it was listed. */
+    now: null as unknown,
     /* What happens as each upload is queued. */
     onQueued: null as ((id: string) => void) | null,
     trash: vi.fn(async () => {}),
@@ -58,7 +60,8 @@ const folder = {
 
 const sinceIn = (id: string) => (['source-folder', 'empty-folder'].includes(id) ? world.since : []);
 vi.mock('@/lib/drive/drive', () => ({
-    fileNow: async (node: DriveNode) => node,
+    fileNow: async (node: DriveNode) =>
+        node.kind === 'file' && world.now ? (world.now as DriveNode) : node,
     clientFor: (workspaceId: string) => ({
         checkToSign: async (_node: DriveNode, wait: unknown) => {
             world.waits.push(wait);
@@ -104,6 +107,7 @@ vi.mock('@/lib/drive/drive', () => ({
     invalidateFolders: async () => {},
     trashedNow: () => false,
     moveRefusal: () => world.refusal,
+    refuseWrite: () => world.refusal,
     nextName: (name: string) => name,
 }));
 vi.mock('@/lib/auth/auth-client', () => ({
@@ -145,7 +149,7 @@ vi.mock('@/lib/families/families-shell', () => ({
 }));
 vi.mock('@/lib/families/spaces', () => ({ openArea: async () => ({}) }));
 
-const { moveAcross } = await import('./move-across');
+const { copyAcross, moveAcross } = await import('./move-across');
 const { SHARE_STAYS } = await import('./shared-folder');
 const queryClient = { fetchQuery: async () => ({ children: [] }) } as unknown as QueryClient;
 const destination = { id: 'family-root', name: 'Family', workspaceId: 'family' } as DriveNode;
@@ -356,6 +360,61 @@ describe('a move across spaces', () => {
             await settled();
             expect(onMoved).not.toHaveBeenCalled();
         });
+    });
+
+    test('a copy across names no source and leaves the folder, once all of it has landed too', async () => {
+        world.made.length = 0;
+        world.queued.length = 0;
+        world.left = false;
+        world.trash.mockClear();
+        await copyAcross(queryClient, [folder], destination);
+        expect(world.made.map(({ name }) => name)).toEqual(['Plans']);
+        expect(world.queued).toHaveLength(1);
+        expect(world.queued[0]).toMatchObject({ name: 'payroll.xlsx', attributes: fileAttributes });
+        expect(world.queued[0]!.move).toBeUndefined();
+        world.left = true;
+        for (const hear of world.said) hear({ type: 'done', item: { id: 'upload-1' } });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(world.trash).not.toHaveBeenCalled();
+        world.left = false;
+    });
+
+    test('copies of a Live Photo keep one name between them, beside what is there', async () => {
+        world.queued.length = 0;
+        const children = [{ name: 'IMG.HEIC' }];
+        const there = { fetchQuery: async () => ({ children }) } as unknown as QueryClient;
+        const halves = ['IMG.HEIC', 'IMG.MOV'].map((name) => ({ ...file, id: name, name }));
+        await copyAcross(there, halves as DriveNode[], destination);
+        const names = world.queued.map(({ name }) => name!.replace(/\.\w+$/, ''));
+        expect(names).toHaveLength(2);
+        expect(names[0]).not.toBe('IMG');
+        expect(names[1]).toBe(names[0]);
+    });
+
+    test('nothing is copied where a file grew too large since it was listed', async () => {
+        world.made.length = 0;
+        world.queued.length = 0;
+        world.now = { ...file, content: { plaintextSize: 1e12, thumbnailBytes: 0 } };
+        await expect(copyAcross(queryClient, [folder], destination)).rejects.toThrow('too large');
+        expect(world.made).toEqual([]);
+        expect(world.queued).toEqual([]);
+        world.now = null;
+    });
+
+    test('is told of the tree that goes before any of it is made, and stops there when refused', async () => {
+        world.made.length = 0;
+        world.queued.length = 0;
+        const ahead = async (childrenOf: (folder: DriveNode) => Promise<DriveNode[]>) => {
+            const names = (await childrenOf(folder)).map(({ name }) => name);
+            throw new Error(`Not ${names.join()}`);
+        };
+        // Said before its size is: what stays may be too large, and the rest goes without it.
+        const large = { ...file, id: 'large', content: { plaintextSize: 1e12, thumbnailBytes: 0 } };
+        const nodes = [folder, large as unknown as DriveNode];
+        const going = moveAcross(queryClient, nodes, destination, { ahead });
+        await expect(going).rejects.toThrow('Not payroll.xlsx');
+        expect(world.made).toEqual([]);
+        expect(world.queued).toEqual([]);
     });
 
     test('a folder made read-only after the move began sends nothing more into it', async () => {

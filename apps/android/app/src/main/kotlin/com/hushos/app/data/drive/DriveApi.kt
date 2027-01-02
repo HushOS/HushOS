@@ -590,7 +590,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     internal fun get(path: String): JSONObject = finish(open(path, "GET"))
 
-    private fun send(path: String, body: JSONObject, method: String = "POST"): JSONObject {
+    internal fun send(path: String, body: JSONObject, method: String = "POST"): JSONObject {
         val sent = open(path, method, body)
         val connection = sent.connection
         val bytes = body.toString().toByteArray()
@@ -1195,11 +1195,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
     private fun <T> againOnce(write: () -> T): T = try { write() } catch (_: Unreachable) { write() }
 
     /* `metadataSignature` is over `metadataVersion + 1`, the version the server stores. */
-    /* `changeSeq`: as a move's (`Rewrapped`). */
-    fun rename(nodeId: String, workspaceId: String, metadataVersion: ULong, keyEpoch: ULong, metadataEnvelope: String, metadataSignature: String, changeSeq: Int? = null): NodeView =
+    /* `changeSeq`: as a move's (`Rewrapped`). `halves`: of a signature in version 2. */
+    fun rename(nodeId: String, workspaceId: String, metadataVersion: ULong, keyEpoch: ULong, metadataEnvelope: String, metadataSignature: String, changeSeq: Int? = null, halves: JSONObject? = null): NodeView =
         NodeView.from(write(workspaceId, "/nodes/$nodeId/metadata", JSONObject().put("workspaceId", workspaceId).put("metadataVersion", metadataVersion.toLong())
             .put("keyEpoch", keyEpoch.toLong()).put("metadataEnvelope", metadataEnvelope).put("metadataSignature", metadataSignature)
-            .apply { if (changeSeq != null) put("changeSeq", changeSeq) }).getJSONObject("node"))
+            .apply { if (changeSeq != null) put("changeSeq", changeSeq); if (halves != null) put("halves", halves) }).getJSONObject("node"))
 
     /*
      * A node's key wrapped under a new parent's, and the epochs of both keys: the server refuses either that isn't current

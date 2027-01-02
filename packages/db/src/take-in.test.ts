@@ -125,7 +125,8 @@ const storage = async () => {
     return { used, reserved };
 };
 const stillWaits = async () => (await db.select().from(driveSentFiles)).map(({ id }) => id).sort();
-const stop = (on: links.CreateAddLink) => links.stopAddLink(owner.workspaceId, on.id, owner.userId);
+const stop = (on: links.CreateAddLink) =>
+    links.stopAddLink(owner.workspaceId, on.id, owner.userId, null);
 
 describe('taking in', () => {
     test('makes a new file of the maker’s over the object that is there, and moves no byte of space', async () => {

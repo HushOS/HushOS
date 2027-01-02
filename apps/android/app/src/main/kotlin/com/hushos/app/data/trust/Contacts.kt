@@ -25,6 +25,7 @@ import com.hushos.core.identityFingerprintOfKeys
 import com.hushos.core.identityLinksRead
 import com.hushos.core.keyCommitment
 import com.hushos.core.keyDigest
+import com.hushos.core.onlyVersion2With
 import com.hushos.core.pinOfServed
 import com.hushos.core.pinTrust
 import com.hushos.core.servedIdentityVerify
@@ -182,12 +183,17 @@ data class ContactPin(
     val keysUpgradedAt: String? = null,
     /* Each identity the pin moved on from, by key version: whose keys an old record's signer had (the core's `contact_keys_at`). */
     val replacedKeys: List<ReplacedKeys> = emptyList(),
+    /*
+     * Those of their Ed25519 keys that never signed in version 1 (docs/identity-v3-design.md 4): under one, nothing in
+     * version 1 is theirs. True of a key for good, so a note is only ever added to (the core's `only_version2_with`).
+     */
+    val onlyVersion2: List<String> = emptyList(),
 ) {
     /* When they last changed their keys, by a replacement or an upgrade: for the contact's details. */
     val keysChangedAt: Instant? get() = listOfNotNull(keysReplacedAt, keysUpgradedAt).mapNotNull { runCatching { Instant.parse(it) }.getOrNull() }.maxOrNull()
 
     /* The key fields every pin rule reads (the core's PinKeys). */
-    val keys: PinKeys get() = PinKeys(keyVersion, encryptionPublicKey, signingPublicKey, mlDsaPublicKeyHash, kemPublicKeyHash, fingerprint)
+    val keys: PinKeys get() = PinKeys(keyVersion, encryptionPublicKey, signingPublicKey, mlDsaPublicKeyHash, kemPublicKeyHash, fingerprint, onlyVersion2)
 
     /* Verified (a words check), seen (first-seen: the keys first met, nobody checked), legacy or invalid: the core's one rule. */
     val trust: PinTrust by lazy { pinTrust(keys) }
@@ -204,11 +210,14 @@ data class ContactPin(
     /* What this pin says about the keys served now: the core's `compare_pin`. */
     fun compare(served: ServedIdentity): PinComparison = com.hushos.core.comparePin(keys, served.core)
 
-    /* This pin over other keys: every other field kept. */
+    /* This pin over other keys: every other field kept, and what it notes of their keys joined with what `keys` does. */
     fun replacing(keys: PinKeys, pinnedAt: String = this.pinnedAt, name: String = this.name, email: String = this.email): ContactPin =
         copy(email = email, name = name, encryptionPublicKey = keys.encryptionPublicKey, signingPublicKey = keys.signingPublicKey,
             fingerprint = keys.fingerprint, pinnedAt = pinnedAt, kemPublicKeyHash = keys.kemPublicKeyHash, mlDsaPublicKeyHash = keys.mlDsaPublicKeyHash,
-            keyVersion = keys.keyVersion)
+            keyVersion = keys.keyVersion).noting(keys.onlyVersion2)
+
+    /* With these keys of theirs noted as never having signed in version 1, beside those it has. */
+    fun noting(keys: List<String>): ContactPin = copy(onlyVersion2 = onlyVersion2With(onlyVersion2, keys))
 
     val displayName: String get() = name.ifEmpty { email }
     val firstName: String get() = firstNameOf(displayName)
@@ -226,6 +235,7 @@ data class ContactPin(
         if (replacedKeys.isEmpty()) json.remove("replacedKeys") else json.put("replacedKeys", JSONArray(replacedKeys.map {
             JSONObject().put("keyVersion", it.keyVersion.toLong()).put("signingPublicKey", it.signingPublicKey).put("mlDsaPublicKeyHash", it.mlDsaPublicKeyHash)
         }))
+        if (onlyVersion2.isEmpty()) json.remove("onlyVersion2") else json.put("onlyVersion2", JSONArray(onlyVersion2))
         if (resealShares) json.put("resealShares", true)
         // Known here: a words check (no origin) clears a group's; a followed pin carries it on.
         if (trustedVia == null) json.remove("trustedVia") else json.put("trustedVia", trustedVia)
@@ -249,6 +259,8 @@ data class ContactPin(
             if (!json.has("firstSeen") || json.isNull("firstSeen")) null else json.optString("firstSeen"),
             if (json.isNull("keysUpgradedAt")) null else json.optString("keysUpgradedAt").ifEmpty { null },
             json.optJSONArray("replacedKeys")?.let { a -> (0 until a.length()).mapNotNull { replaced(a.optJSONObject(it)) } }.orEmpty(),
+            // What is no list notes nothing, and never costs the pin itself.
+            json.optJSONArray("onlyVersion2")?.let { a -> (0 until a.length()).mapNotNull { a.opt(it) as? String } }.orEmpty(),
         )
 
         private fun replaced(json: JSONObject?): ReplacedKeys? {
@@ -259,7 +271,7 @@ data class ContactPin(
         /* A pin of `keys` for a person, with nothing else carried over. */
         fun of(userId: String, email: String, name: String, keys: PinKeys, pinnedAt: String, firstSeen: String?) = ContactPin(
             userId, email, name, keys.encryptionPublicKey, keys.signingPublicKey, keys.fingerprint, pinnedAt, keys.kemPublicKeyHash,
-            keys.mlDsaPublicKeyHash, keys.keyVersion, firstSeen = firstSeen,
+            keys.mlDsaPublicKeyHash, keys.keyVersion, firstSeen = firstSeen, onlyVersion2 = keys.onlyVersion2,
         )
 
         /* Whether two pins hold the same keys: by key commitment, or for pins without one, by every key field. */
@@ -410,8 +422,21 @@ class Settings(val json: JSONObject, val version: ULong) {
      * seal even without any. A pin another client stored under the id in other letters moves to the served id first,
      * whole: the fields this version doesn't know (another client's, a later version's) go with it, and only then are
      * the known ones written over.
+     * What another device noted of their keys meanwhile stays, joined with what `pin` notes. Where there is no room for a
+     * new note the pin goes without it: nobody is refused for one.
      */
     fun setPinOnce(pin: ContactPin) {
+        val held = onlyVersion2With(pinOf(pin.userId)?.onlyVersion2.orEmpty(), emptyList())
+        val joined = onlyVersion2With(held, pin.onlyVersion2)
+        try {
+            write(pin.copy(onlyVersion2 = joined))
+        } catch (full: ContactProblem) {
+            if (joined.size == held.size) throw full
+            write(pin.copy(onlyVersion2 = held))
+        }
+    }
+
+    private fun write(pin: ContactPin) {
         val before = json.toString()
         val all = contactsJson()
         val others = all.keys().asSequence().filter { it != pin.userId && it.equals(pin.userId, ignoreCase = true) }.sorted().toList()
