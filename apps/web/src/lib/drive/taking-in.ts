@@ -270,6 +270,8 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
         for (const [index, answer] of answers.entries()) {
             const one = whole[index]!;
             if (answer.status === 'unsealed') refused.push({ ...one, why: 'folder' });
+            // It goes again at the next round, as it was.
+            else if (answer.status === 'unanswered') continue;
             else if (answer.status !== 'refused') done.add(objectOf(one));
             else if (NOT_THERE.has(answer.code)) refused.push({ ...one, why: 'folder' });
             else if (answer.code === 'invalid') refused.push({ ...one, why: 'damaged' });

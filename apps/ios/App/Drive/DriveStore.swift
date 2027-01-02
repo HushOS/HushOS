@@ -118,7 +118,7 @@ final class DriveStore {
         /* Whether it was ever read, and why the last read of it failed: never shown as empty before either. */
         var loaded: Bool { read.loaded }
         var problem: String?
-        /* Rows being restored or deleted, and the whole Trash being emptied ("4 of 12"): each shows it is under way. */
+        /* Rows being restored or deleted, and the whole Trash being emptied ("4 of 12"; none of none where the server deletes it): each shows it is under way. */
         var working: Set<String> = []
         var emptying: (done: Int, total: Int)?
         /* A batch restore where some came back and some didn't: stays on screen until dismissed or retried. */
@@ -3804,77 +3804,88 @@ final class DriveStore {
         await followInfo()
     }
 
-    /* Empty trash asked where the Trash isn't on screen. Nil once the session ended, or without an answer on what waits there. */
+    /* Nil without an answer, as once the session ended. */
+    private func trashFigures(_ session: Session) async -> StorageBreakdown? { (try? await inSession(session) { try await $0.storageBreakdown() }) ?? nil }
+
+    /* What emptying My files' Trash asks, by what the server has there now, whatever is listed here. Nil once the session ended. */
     func askToEmptyTrash() async -> EmptyTrashAsk? {
         guard let session = beginSession() else { return nil }
-        // Pulled first, as pulling the Trash down does: the list may be read from the catalogue, which another device's trashing hasn't reached.
-        let asked = await EmptyTrashAsk.of(read: {
-            guard await sync(session: session), await readTrash(.mine) else { return nil }
-            return trashes[.mine]?.list
-        }, waiting: {
+        let asked = await EmptyTrashAsk.of(figures: { await trashFigures(session) }, waiting: {
             if case .known(let files) = await waitingLoss(trash: nil) { files } else { nil }
-        }, refused: trashRefused)
-        return current(session) ? asked : nil
+        })
+        guard current(session) else { return nil }
+        if asked.shown.nothing {
+            notify(TrashShown.none)
+            // What is listed went elsewhere: off the screen now, whether or not the read after it gets an answer.
+            await vault.trashFoundEmpty()
+            guard current(session) else { return nil }
+            trashes[.mine, default: TrashState()].read.emptied(of: asked.shown)
+            closeTrashReads()
+            await sync(session: session)
+            await refreshTrash()
+        }
+        return asked
     }
 
     /*
-     * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
-     * bar can say "4 of 12" and only the row going spins. In My files the server's batches then take whatever the list
-     * didn't show, until nothing is left or nothing moves; in the family's nothing is asked for that isn't listed here, nor
-     * that the question didn't count (`counted`). Before My files' list was read, those batches take all of it: this phone's
-     * copy says nothing of what to delete. So they do where the Trash isn't on screen (`whole`: Not enough room), with no row to
-     * show going. Whether nothing is left; what is, and why, is said.
+     * Empties My files' Trash of what was `shown`, in the server's batches: the list here may lack some of it, and hold what came since.
+     * It goes on when its screen or sheet closes. Whether none of it is left, and how it went is said: `also` after it went well.
      */
     @discardableResult
-    func emptyTrash(in place: TrashPlace = .mine, counted: [TrashRow]? = nil, whole: Bool = false) async -> Bool {
-        guard trashes[place]?.emptying == nil, let run = beginTrash(place) else { return false }
-        var list = trashes[place]?.list ?? TrashList()
-        if place != .mine, let counted {
-            let ids = Set(counted.map(\.id))
-            list = TrashList(rows: list.rows.filter { ids.contains($0.id) }, unopened: list.unopened, unread: list.unread)
+    func emptyOwnTrash(_ shown: TrashShown, also: String = "") async -> Bool {
+        let place = TrashPlace.mine
+        guard !shown.nothing, trashes[place]?.emptying == nil, let run = beginTrash(place) else { return false }
+        trashes[place, default: TrashState()].emptying = (0, 0)
+        defer { trashes[place]?.emptying = nil }
+        let here: @Sendable () async -> Bool = { [weak self] in await self?.stands(run) ?? false }
+        let drained = await TrashRuns.drain { try await inSession(run.session) { try await $0.emptyTrash(shown, allowed: here) } }
+        if let why = drained.why { report(why) }
+        guard stands(run) else { return false }
+        let marked = trash.map(\.item.ref).filter(restoredMarks.has)
+        // Before anything is read again, and if that fails: what went is off the screen, and no list asked for before now shows over it.
+        if drained.empty { trashes[place, default: TrashState()].read.emptied(of: shown) } else if drained.touched { trashes[place, default: TrashState()].read.emptiedInPart() }
+        if drained.touched || drained.empty { closeTrashReads() }
+        await settleTrash(run)
+        if !marked.isEmpty, stands(run), trashes[place]?.loaded == true, let standings = try? await inSession(run.session, { await $0.standings(of: marked) }), stands(run) {
+            restoredMarks.emptied(marked, still: Set(trash.map(\.item.ref)), standings: standings)
         }
-        let whole = whole && place == .mine
-        if whole { list = TrashList() }
-        let plan = EmptyTrashPlan(list, refused: trashRefused)
-        // What My files' list doesn't show goes last, with the server's batches.
-        let unseen = place == .mine ? plan.unread.count : 0
-        trashes[place, default: TrashState()].emptying = (0, TrashRuns.tops(plan.going).count + unseen)
+        let now = drained.empty ? await trashFigures(run.session) : nil
+        guard stands(run) else { return false }
+        // Done, or what is left and why; offline, the offline line already says why.
+        if drained.empty { notify(TrashWords.emptied(now: now) + also) } else if !offline { notify("Some items are still in the Trash. Try again.") }
+        return drained.empty
+    }
+
+    /* No list of My files' Trash asked for before now shows. */
+    private func closeTrashReads() {
+        for list in ["trash:\(TrashPlace.mine)", Self.keptTrash] { listingOrder.close(list) }
+    }
+
+    /*
+     * Empties a family's Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
+     * bar can say "4 of 12" and only the row going spins. Nothing is asked for that isn't listed here, nor that the question didn't
+     * count (`counted`).
+     */
+    func emptyTrash(inFamily groupId: String, counted: [TrashRow]) async {
+        let place = TrashPlace.family(groupId)
+        guard trashes[place]?.emptying == nil, let run = beginTrash(place) else { return }
+        let ids = Set(counted.map(\.id)), list = trashes[place]?.list ?? TrashList()
+        let plan = EmptyTrashPlan(TrashList(rows: list.rows.filter { ids.contains($0.id) }, unopened: list.unopened, unread: list.unread), refused: trashRefused)
+        trashes[place, default: TrashState()].emptying = (0, TrashRuns.tops(plan.going).count)
         defer { trashes[place]?.emptying = nil }
         let result = await TrashRuns.purge(plan.going, send: { row in await self.sendTrash(row, run) { try await $0.purge(row.item, from: run.place, allowed: $1) } }, starting: { row, done, total in
             self.trashes[place]?.working = [row.id]
-            self.trashes[place]?.emptying = (done, total + unseen)
+            self.trashes[place]?.emptying = (done, total)
         }, landed: { ids in
             self.trashes[place]?.drop(ids)
             self.restoredMarks.remove(Set(plan.going.filter { ids.contains($0.id) }.map(\.item.ref)))
         })
         trashes[place]?.working = []
-        if result.stopped { return false }
-        var left = result.gone.count < plan.going.count
-        if place == .mine, !left {
-            left = true
-            let here: @Sendable () async -> Bool = { [weak self] in await self?.stands(run) ?? false }
-            do {
-                left = try await !TrashRuns.drain { try await inSession(run.session) { try await $0.emptyTrash(allowed: here) } }
-            } catch {
-                report(error)
-            }
-        }
-        guard stands(run) else { return false }
-        // Said by the server, so it stands before anything is read again, and if that fails: no list asked for before now shows over it.
-        if place == .mine, !left {
-            if whole { restoredMarks.remove(Set((trashes[place]?.list.rows ?? []).map(\.item.ref))) }
-            trashes[place, default: TrashState()].read.emptied()
-            for list in ["trash:\(place)", Self.keptTrash] { listingOrder.close(list) }
-        }
+        if result.stopped { return }
         await settleTrash(run)
-        guard stands(run) else { return false }
-        // Done, or what is left and why; offline, the offline line already says why.
-        if place == .mine {
-            if !left { notify("Trash emptied") } else if !offline { notify("Some items are still in the Trash. Try again.") }
-        } else if !left || !offline {
-            notify(TrashWords.emptied(plan, gone: result.gone))
-        }
-        return !left
+        guard stands(run) else { return }
+        // Offline, the offline line already says why.
+        if result.gone.count == plan.going.count || !offline { notify(TrashWords.emptied(plan, gone: result.gone)) }
     }
 
     /*
