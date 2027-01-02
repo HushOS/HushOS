@@ -1,0 +1,57 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_a98cd81ca1dea9 3820,3822-3828,3830-3832,4822-4824,4848-4850
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_fed274815eb252 529-565
+apps/ios/App/Theme.swift
+  s_4677cab5ae2f49::t_7176912ee8ab57 111-112
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_4677cab5ae2f49::t_5f1bccbc73d736 2377-2380
+apps/web/src/lib/api/auth.server.ts
+  s_4677cab5ae2f49::t_f8ff5240b9ae6a 20,818,885-891
+apps/web/src/lib/api/newest-keys.db.test.ts
+  s_4677cab5ae2f49::t_9af27d369357f2 146-152,253-302
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_58cb4dc5ddf429 885-887
+apps/web/src/lib/trust/contacts.succession.test.ts
+  s_4677cab5ae2f49::t_08b882a8c37e78 18,37,59-66,70-75,80
+apps/web/src/lib/trust/contacts.ts
+  s_4677cab5ae2f49::t_56b4f363d1ef3c 257,261,347-349,351
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_5647c83afbad95 146-147,525-526
+crates/hushos-core/src/drive.rs
+  s_4677cab5ae2f49::t_1f30bd2e7a9139 40
+crates/hushos-core/src/drive/backup_waiting.rs
+  s_4677cab5ae2f49::t_0a78de68c8983d 15,76-79,188,219-277,307-310
+crates/hushos-core/src/drive/record_signing.rs
+  s_4677cab5ae2f49::t_b4a8ce1290dcc5 1-211
+crates/hushos-core/src/drive/upload_sealing.rs
+  s_4677cab5ae2f49::t_5caff440333fd9 33,102,160,164,168,198-199
+crates/hushos-core/src/drive/upload_steps.rs
+  s_4677cab5ae2f49::t_5633802c4f40fc 12-13,586
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_4c683e0943b79f 72
+packages/auth/src/api.ts
+  s_4677cab5ae2f49::t_f9e2e33cd1a200 289-290,334-337
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_6e18c56c93d65d 1005-1010,1033,1229-1232,1237,1243
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_7b0fb1d79d1d54 1369-1375,1379-1380,3906,3910-3914,3916-3919,3957,3961
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_e41a92b8aa1285 2065-2077,2177-2178,2197-2198,2720-2721,2723,2732
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "02f103c1b696602472b9dc83e07b56901b9a5b8f",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
