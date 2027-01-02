@@ -33,6 +33,7 @@ import {
     familyFoldersChanged,
     familyFoldersOpening,
     forgetSpace,
+    lookedAt,
     onSpacesClosed,
     pruneSpaces,
     registerSpace,
@@ -184,7 +185,7 @@ async function judgesFor(userId: string, groupId: string, sure = false) {
 const writersFor = async (userId: string, groupId: string) =>
     (await judgesFor(userId, groupId)).writers;
 /* And of whoever these records name that the family's route has no keys of. */
-const keptKeys = createKeptKeys((workspaceId, records) => driveApi.writers(workspaceId, records));
+const keptKeys = createKeptKeys((...asked) => driveApi.writers(...asked));
 
 /*
  * The client of one family folder, made once and kept up to date with the
@@ -210,6 +211,7 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
             areas.get(workspaceId)?.state.write === 'writable' && searchable(groupId, workspaceId),
         onWait: sayWaiting,
         onKept: saidKept,
+        trustAt: () => lookedAt.trustAt(),
         openSettingsKey: (account, create) => marksKeyReady(account, create, null),
         mirror:
             typeof indexedDB === 'undefined'
@@ -560,6 +562,8 @@ onFamilySynced((groupId, result) => {
         if (held?.groupId !== groupId) continue;
         follow(held, state);
         held.gone.mirror = false;
+        // Somebody may have left, or have other keys: what they signed is judged by the family as it is now.
+        lookedAt.judgeAgain(state.workspaceId);
     }
     pruneAreas(
         groupId,

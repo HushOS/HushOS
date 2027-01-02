@@ -434,10 +434,16 @@ const serverApi: DriveApi = {
         unwrapDrive(
             api().workspaces({ id: workspaceId }).replaced.confirm.post({ items, pastKeys: true }),
         ),
-    signatureHalves: (workspaceId, ids) =>
-        unwrapDrive(api().workspaces({ id: workspaceId })['signature-halves'].post({ ids })),
-    writers: (workspaceId, records) =>
-        unwrapDrive(api().workspaces({ id: workspaceId }).writers.post(records)),
+    signatureHalves: (workspaceId, ids, signal) =>
+        unwrapDrive(
+            api()
+                .workspaces({ id: workspaceId })
+                ['signature-halves'].post({ ids }, { fetch: { signal } }),
+        ),
+    writers: (workspaceId, records, signal) =>
+        unwrapDrive(
+            api().workspaces({ id: workspaceId }).writers.post(records, { fetch: { signal } }),
+        ),
     rekeysDue: (workspaceId) => unwrapDrive(api().workspaces({ id: workspaceId }).rekeys.get()),
     workspaceGrants: (workspaceId) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).grants.get()),

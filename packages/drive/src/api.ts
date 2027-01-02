@@ -2102,11 +2102,16 @@ export interface DriveApi {
         options?: { frozen?: boolean; repair?: boolean },
     ): Promise<{ rotation: RotationView }>;
     /* The lattice halves by these ids, up to MAX_HALVES_ASKED: one it hasn't got is left out. */
-    signatureHalves(workspaceId: string, ids: string[]): Promise<SignatureHalves>;
+    signatureHalves(
+        workspaceId: string,
+        ids: string[],
+        signal?: AbortSignal,
+    ): Promise<SignatureHalves>;
     /* Whom these records name, up to MAX_WRITER_RECORDS of both kinds together. */
     writers(
         workspaceId: string,
         records: { nodeIds: string[]; versionIds: string[] },
+        signal?: AbortSignal,
     ): Promise<RecordWriters>;
     /* A family folder's items whose share or link ended and that still need new keys. */
     rekeysDue(workspaceId: string): Promise<{ nodes: { nodeId: string }[] }>;

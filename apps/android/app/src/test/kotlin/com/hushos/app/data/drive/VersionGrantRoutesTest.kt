@@ -1,5 +1,6 @@
 package com.hushos.app.data.drive
 
+import com.hushos.app.data.shownChanges
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.util.Collections
@@ -55,7 +56,7 @@ class VersionGrantRoutesTest {
         assertEquals(listOf("/api/drive/nodes/node-1/versions/v-clean/shares", "/api/drive/nodes/node-1/versions/v-clean/links"), asked.toList())
     }
 
-    /* Replace and delete's purge: each delete held to the saved version on its own route, which a server from before lacks. */
+    /* Replace and delete's purge: held to the saved version on a route of its own, which a server from before lacks. */
     @Test
     fun aHeldDeleteOnAServerFromBeforeDeletesNothingAndIsToldApart() {
         for (unknown in listOf(404 to "NOT_FOUND", 501 to JSONObject().put("code", "unsupported").put("message", "This server does not offer that yet.").toString())) {
@@ -63,9 +64,9 @@ class VersionGrantRoutesTest {
             http?.stop(0)
             val api = serverFromBefore(unknown)
             assertThrows("${unknown.first}", HeldDeleteUnsupported::class.java) {
-                api.discardVersion("v-old", "3e0c6aac-0d8c-4577-b886-e9862ef4df13", whileCurrent = "v-saved")
+                api.discardHistory("node-1", "3e0c6aac-0d8c-4577-b886-e9862ef4df13", "v-saved", shownChanges(4), null) {}
             }
-            assertEquals(listOf("/api/drive/versions/v-old/beneath/v-saved"), asked.toList())
+            assertEquals(listOf("/api/drive/nodes/node-1/history/beneath/v-saved"), asked.toList())
         }
     }
 }

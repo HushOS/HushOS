@@ -232,14 +232,17 @@ import { historyKeyId, listSignerOf, type ListSigner } from './drive/history';
 import { createHeldHalves } from './drive/held-halves';
 import { pastUntold, underPastKey, type Listed, type PastKey } from './drive/past-versions';
 import {
+    edAlone,
     edHalf,
     longerSignature,
     proofsIn,
     versionTwoIntegrity,
+    type ProofOf,
     type RowVerdict,
     type ServedHalves,
 } from './drive/row-verdict';
-import { recordOfRow, type SignedRecord } from './drive/signed-records';
+import { namedVersion } from './drive/record-signature';
+import { recordOfRow, type SignedRecord, type TrustedWriter } from './drive/signed-records';
 import { READ_HEARTBEAT_MS, readRange, slots } from './drive/store-read';
 import { client, ready } from '@serenity-kit/opaque';
 import { encryptKey, decryptKey } from './primitives/aead';
@@ -261,8 +264,10 @@ import {
     type RollbackMarks,
 } from './trust/rollback-marks';
 import {
+    keysOfPin,
     onlyVersion2,
     pairsOf,
+    versionOnePair,
     writerOf,
     type ServedWriter,
     type SignerPairs,
@@ -1199,13 +1204,19 @@ export type DriveSignedVersion = {
  * own verdict is its origin's.
  */
 export type RekeyCheck = { rekeyer: Integrity; bound: boolean | null };
+/*
+ * `waits`: a record in version 2 that reads `unchecked` for one reason alone, that its lattice half, or its writer's
+ * key for it, isn't here. The server may still bring those. Not said where anything else is missing too.
+ */
 export type DriveVerifiedNode = {
     id: string;
     metadata: RowVerdict;
+    waits?: true;
     metadataRekey?: RekeyCheck | null;
     versions: {
         id: string;
         integrity: RowVerdict;
+        waits?: true;
         rekey?: RekeyCheck | null;
         /* Of one under a past key: whether it is on the list that closed the key. */
         listed?: Listed;
@@ -1979,22 +1990,18 @@ export function createCryptoSession() {
     function rowReader(
         trusted: Map<string, TrustedSigner>,
         known: Awaited<ReturnType<typeof pairsKnown>> | null,
+        signers: DriveSigners,
         halves?: ServedHalves,
     ) {
-        const proofOf = proofsIn(halves);
+        const served = proofsIn(halves);
         const held = heldHalves;
-        return async ({
-            statements,
-            signed,
-            signer,
-            signature,
-        }: RecordToJudge): Promise<RowVerdict> => {
-            const stored = longerSignature(signature);
-            if (!stored) return checkRecord(trusted, statements, signer, signature);
-            // The keyed worker's to check, which knows the pairs.
-            if (!known) throw new CryptoError('A version 2 record is checked where its keys are.');
+        const inVersionTwo = async (
+            { signed, signer }: RecordToJudge,
+            signature: Uint8Array,
+            proofOf: ProofOf,
+            writer: TrustedWriter | null,
+        ): Promise<RowVerdict> => {
             const id = signer?.toLowerCase();
-            const theirs = id === undefined ? undefined : known.get(id);
             let record: SignedRecord;
             try {
                 record = signed();
@@ -2002,18 +2009,61 @@ export function createCryptoSession() {
                 return error instanceof CryptoError ? 'bad-signature' : 'unchecked';
             }
             return versionTwoIntegrity(
-                {
-                    signed: record,
-                    signerId: signer,
-                    signature: stored,
-                    proof: proofOf(edHalf(stored)),
-                },
-                id !== undefined && trusted.has(id)
-                    ? { writer: theirs ? writerOf(id, theirs.pairs, theirs.seen) : null }
-                    : null,
+                { signed: record, signerId: signer, signature, proof: proofOf(edHalf(signature)) },
+                id !== undefined && trusted.has(id) ? { writer } : null,
                 held,
             );
         };
+        const pairsAt = (signer: string | null) => {
+            const id = signer?.toLowerCase();
+            const theirs = id === undefined ? undefined : known?.get(id);
+            return theirs ? { writer: writerOf(id!, theirs.pairs, theirs.seen) } : null;
+        };
+        const read = async (record: RecordToJudge): Promise<RowVerdict> => {
+            const { statements, signer, signature } = record;
+            const stored = longerSignature(signature);
+            if (!stored) return checkRecord(trusted, statements, signer, signature);
+            // The keyed worker's to check, which knows the pairs.
+            if (!known) throw new CryptoError('A version 2 record is checked where its keys are.');
+            return inVersionTwo(record, stored, served, pairsAt(signer)?.writer ?? null);
+        };
+        /*
+         * The same with what `unchecked` leaves open (DriveVerifiedNode's `waits`). Somebody whose lattice key wasn't
+         * brought is checked by the Ed25519 key their pin has: one that fails there is wrong whatever comes.
+         */
+        const readFor = async (
+            record: RecordToJudge,
+        ): Promise<{ integrity: RowVerdict; waits?: true }> => {
+            const integrity = await read(record);
+            const stored = longerSignature(record.signature);
+            if (integrity !== 'unchecked' || !stored) return { integrity };
+            // Whose account is gone from the row: no half that comes says who they were.
+            if (!record.signer) return { integrity };
+            let writer = pairsAt(record.signer);
+            if (!writer) {
+                const id = record.signer.toLowerCase();
+                const pin = Object.entries(signers).find(([one]) => one.toLowerCase() === id)?.[1]
+                    .pin;
+                if (!pin) return { integrity };
+                const keys = await keysOfPin(id, pin, { mlDsaPublicKey: null, links: [] });
+                const by = {
+                    kind: 'account' as const,
+                    userId: id,
+                    keyVersion: namedVersion(stored),
+                };
+                const pair =
+                    keys &&
+                    by.keyVersion &&
+                    versionOnePair({ ...by, keyVersion: by.keyVersion }, keys);
+                // One the pin hasn't heard of, which a link may lead to.
+                if (!pair) return { integrity, waits: true };
+                writer = { writer: pair };
+            }
+            const half = await inVersionTwo(record, stored, edAlone, writer.writer);
+            if (half === 'bad-signature') return { integrity: half };
+            return half === 'unchecked' ? { integrity } : { integrity, waits: true };
+        };
+        return { read, readFor };
     }
     /* Whom `signers` trusts and the reader of what they signed, by all that is known of their keys. */
     async function trustedReader(input: {
@@ -2025,7 +2075,7 @@ export function createCryptoSession() {
         trustSet(input.signers);
         const known = await pairsKnown(input.signers, input.writers);
         const trusted = trustSet(input.signers, toldOf(known));
-        return { trusted, read: rowReader(trusted, known, input.halves) };
+        return { trusted, read: rowReader(trusted, known, input.signers, input.halves).read };
     }
     /*
      * The identities a share sealed to this account may have been sealed to:
@@ -2639,7 +2689,7 @@ export function createCryptoSession() {
      * personal workspaces move to the re-keyed form, this becomes the honest
      * legacy form beside it (compatForm, decision D2).
      */
-    function personalJudge(read: ReturnType<typeof rowReader>): RecordJudge {
+    function personalJudge(read: ReturnType<typeof rowReader>['read']): RecordJudge {
         return async (record) => {
             const integrity = await read(record);
             const untold = integrity === 'unchecked' || integrity === 'newer-app';
@@ -4413,9 +4463,10 @@ export function createCryptoSession() {
                     message.input.signers,
                     message.operation === 'driveVerifyAs' ? message.input.self : toldOf(known!),
                 );
-                const readRow = rowReader(
+                const { readFor } = rowReader(
                     trusted,
                     known,
+                    message.input.signers,
                     keyless ? undefined : message.input.halves,
                 );
                 // Never a family folder here: origins are read only where rekeyedFor reaches, so a
@@ -4468,7 +4519,7 @@ export function createCryptoSession() {
                         kind: node.kind,
                         metadataVersion: node.metadataVersion,
                     };
-                    let metadata: RowVerdict;
+                    let metadata: { integrity: RowVerdict; waits?: true };
                     let metadataRekey: RekeyCheck | null = null;
                     if (readsOrigins && node.metadataRekey) {
                         const checked = await rekeyed(
@@ -4481,10 +4532,10 @@ export function createCryptoSession() {
                             ),
                             node.metadataSigner,
                         );
-                        metadata = checked.integrity;
+                        metadata = { integrity: checked.integrity };
                         metadataRekey = checked.rekey;
                     } else
-                        metadata = await readRow({
+                        metadata = await readFor({
                             ...metadataToJudge(metadataStatement, node.metadataEnvelope),
                             signer: node.metadataSigner,
                             signature: node.metadataSignature,
@@ -4526,17 +4577,18 @@ export function createCryptoSession() {
                             versions.push({
                                 id: version.id,
                                 ...under,
-                                integrity: await readRow({
+                                ...(await readFor({
                                     ...versionToJudge(statement, version.contentKeyEnvelope),
                                     signer: version.signer,
                                     signature: version.signature,
-                                }),
+                                })),
                             });
                         past?.key?.fill(0);
                     }
                     nodes.push({
                         id: node.id,
-                        metadata,
+                        metadata: metadata.integrity,
+                        ...(metadata.waits ? { waits: true } : {}),
                         ...(metadataRekey ? { metadataRekey } : {}),
                         versions,
                     });
