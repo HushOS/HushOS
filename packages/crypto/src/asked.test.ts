@@ -49,7 +49,7 @@ import {
 } from './drive/history';
 import { halfId, packRecordSignature, type RecordSignature } from './drive/record-signature';
 import { lineOn } from './drive/ring';
-import { versionTwoIntegrity } from './drive/row-verdict';
+import { leavesOpen, versionTwoIntegrity } from './drive/row-verdict';
 import {
     keptIntegrity,
     mixedIntegrity,
@@ -467,6 +467,10 @@ const TABLE: Record<string, Record<string, Asked>> = {
         halfId: () => ask(halfId, [new Uint8Array(64).fill(7)], encode),
     },
     'drive/row-verdict': {
+        leavesOpen: () => {
+            const signature = encode(packed(random(64), signedBy));
+            return ask(leavesOpen, ['unchecked', [signature], async () => 'verified']);
+        },
         versionTwoIntegrity: () => {
             const [signed, { form, writer: by }, signature, proof, trusted] =
                 record('both halves good');

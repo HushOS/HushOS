@@ -137,6 +137,16 @@ export function isByLink(signature: Uint8Array) {
     }
 }
 
+/* What nobody's keys are asked about: a change of keys is no record a writer made, whoever signed it. */
+export function isKeyChange(signature: Uint8Array) {
+    try {
+        const by = readRecordSignature(signature);
+        return by.is === 'v2' && by.form === 'rekeyed';
+    } catch {
+        return false;
+    }
+}
+
 /* Under which the lattice half of a record is kept and asked for: its Ed25519 half's digest. */
 export async function halfId(signature: Uint8Array) {
     if (signature.length !== SIZES.ed25519.signature) throw new CryptoError('Invalid signature.');

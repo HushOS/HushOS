@@ -1,5 +1,10 @@
 import type { HeldHalves } from '../drive/held-halves';
-import { namedVersion, readRecordSignature, rowWriter } from '../drive/record-signature';
+import {
+    isKeyChange,
+    namedVersion,
+    readRecordSignature,
+    rowWriter,
+} from '../drive/record-signature';
 import { edHalf, isLonger, type ProofOf } from '../drive/row-verdict';
 import {
     keptIntegrity,
@@ -86,15 +91,6 @@ export async function groupKeptIntegrity(
     };
 }
 
-/* What nobody's keys are asked about: a change of keys is no record a writer made, whoever signed it. */
-function isKeyChange(signature: Uint8Array) {
-    try {
-        const by = readRecordSignature(signature);
-        return by.is === 'v2' && by.form === 'rekeyed';
-    } catch {
-        return false;
-    }
-}
 const nothing = (verdict: 'newer-app' | 'unchecked'): OriginVerdicts => ({
     origin: verdict,
     rekeyer: verdict,

@@ -253,7 +253,7 @@ import {
     type RowVerdict,
     type ServedHalves,
 } from './drive/row-verdict';
-import { namedVersion } from './drive/record-signature';
+import { isKeyChange, namedVersion } from './drive/record-signature';
 import { recordOfRow, type SignedRecord, type TrustedWriter } from './drive/signed-records';
 import { READ_HEARTBEAT_MS, readRange, slots } from './drive/store-read';
 import { client, ready } from '@serenity-kit/opaque';
@@ -2131,6 +2131,8 @@ export function createCryptoSession() {
             if (integrity !== 'unchecked' || !stored) return { integrity };
             // Whose account is gone from the row: no half that comes says who they were.
             if (!record.signer) return { integrity };
+            // It speaks of the change, not of who wrote it, whatever comes.
+            if (isKeyChange(stored)) return { integrity };
             let writer = pairsAt(record.signer);
             if (!writer) {
                 const id = record.signer.toLowerCase();
@@ -2196,6 +2198,8 @@ export function createCryptoSession() {
                 ? await keptBy(of, edAlone)
                 : null;
             const { rekeySignature, origin: was } = of.record;
+            // A change of keys said to be somebody's work, which neither can be told of whatever comes.
+            const never = !!was.signature && isKeyChange(was.signature);
             const open = async (
                 said: RowVerdict,
                 byHalf: RowVerdict | undefined,
@@ -2207,8 +2211,9 @@ export function createCryptoSession() {
                 // Wrong whatever comes.
                 if (byHalf === 'bad-signature' && wrong) return { integrity: byHalf };
                 const waits =
-                    byHalf !== 'unchecked' ||
-                    (await unheardOf(whose, signature && namedVersion(signature)));
+                    !never &&
+                    (byHalf !== 'unchecked' ||
+                        (await unheardOf(whose, signature && namedVersion(signature))));
                 return { integrity: said, ...(waits ? { waits } : {}) };
             };
             const { integrity: by, ...waits } = await open(

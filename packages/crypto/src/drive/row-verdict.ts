@@ -33,6 +33,19 @@ export type ProofOf = (signature: Uint8Array) => BatchProof | null | 'not asked'
  * thing that is missing where it reads `unchecked`.
  */
 export const edAlone: ProofOf = () => 'not asked';
+/*
+ * Whether a verdict by `signatures` leaves open only what the server may still bring, which the core calls `Unasked`:
+ * `alone` is the same one by `edAlone`.
+ */
+export async function leavesOpen(
+    integrity: string,
+    signatures: (string | null | undefined)[],
+    alone: () => Promise<string>,
+) {
+    if (integrity !== 'unchecked' || !signatures.some((one) => longerSignature(one ?? null)))
+        return false;
+    return (await alone()) !== 'unchecked';
+}
 export { edHalf } from './half-id';
 export { isLonger } from '../primitives/signatures';
 
