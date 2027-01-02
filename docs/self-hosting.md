@@ -114,7 +114,8 @@ The worker runs background jobs with [pg-boss](https://pgboss.io). pg-boss keeps
 | Refunds of orders      | Daily                                          | Reads every refund and dispute from Polar, for the commissions on their orders. Only with billing on. See [Refunded and disputed orders](#refunded-and-disputed-orders)                                                                                      |
 | Dissolved family plans | When queued                                    | Sets a dissolved family's plan that can still charge, or a renewing plan whose payer is no longer in the family, to end at its period's end, with no refund. See [Dissolved families](#dissolved-families)                                                   |
 | End personal plans     | When queued                                    | Ends a family member's own personal plan at Polar once their files draw from the family's pool, and refunds the unused days. See [Members who pay for a personal plan](#members-who-pay-for-a-personal-plan)                                                 |
-| Expire uploads         | Hourly                                         | Aborts uploads past their expiry. Finishes ones that stalled while completing when the store holds the object                                                                                                                                                |
+| Expire uploads         | Hourly                                         | Aborts uploads past their expiry                                                                                                                                                                                                                             |
+| Finish uploads         | Every ten minutes                              | Finishes uploads whose device is gone, where the store has all of it, and lets go of the others                                                                                                                                                              |
 | Deletion outbox        | Every five minutes                             | Drains the object deletion outbox                                                                                                                                                                                                                            |
 | Replication            | Every five minutes; large objects every minute | Copies every completed object to the replica bucket, when one is configured. See the notes below                                                                                                                                                             |
 | Purge                  | Every fifteen minutes                          | Purges trash and superseded versions past 30 days, and deletes tombstones past 90 days. See the notes below                                                                                                                                                  |
@@ -124,6 +125,7 @@ The worker runs background jobs with [pg-boss](https://pgboss.io). pg-boss keeps
 | Accounting audit       | Nightly                                        | Logs any drift between `used_bytes` and the objects                                                                                                                                                                                                          |
 | Object audit           | Nightly                                        | Confirms a page of objects at the store, least recently confirmed first. See the notes below                                                                                                                                                                 |
 | Replica audit          | Weekly                                         | Audits the replica the same way; a miss re-queues the copy                                                                                                                                                                                                   |
+| Repair                 | Nightly                                        | Copies the replica's copy back over a damaged one. See [Damaged objects](#damaged-objects)                                                                                                                                                                   |
 | Tiering                | Nightly                                        | A no-op unless `STORAGE_COLD_CLASS` is set                                                                                                                                                                                                                   |
 | Evidence copies        | Every five minutes                             | Copies reported objects to the evidence bucket, when one is configured                                                                                                                                                                                       |
 | Orphan sweep           | Nightly                                        | Lists a bounded page of the bucket and deletes objects older than seven days that neither the object table nor an open row of the deletion outbox names. Continues from where it stopped. Also ends copies to the replica that were begun and never finished |
@@ -1835,24 +1837,27 @@ where done_at is null and primary_deleted_at is not null;
 
 The writer of a file in the new form signs its stored bytes. The worker compares them whenever it copies such a file: to the replica, back from it, or for a report. It never reads a file only to check it, so damage in a file that is already copied shows when somebody opens it, not here.
 
-A file whose primary copy doesn't fit is marked, and listed under **Damaged objects** on the admin page:
+A file whose primary copy doesn't fit, or has another size, is marked, and listed under **Damaged objects** on the admin page:
 
-- No job copies it, writes over it or changes its storage class, and deleting it waits for no copy.
-- **Replica** says what is known of the other copy: `good` was compared when it was made, `present` never was, `damaged` was compared and doesn't fit, `absent` is none that HushOS knows of.
+- Every night, **Repair** (`drive.repair-objects`) copies the replica's copy back over it, if each part there is what the writer signed. The file then leaves the list, and the event names the first few in `repairedObjects`.
+- One that a report holds stays as it is until the report lets go.
+- No other job copies it, writes over it or changes its storage class, and deleting it waits for no copy.
+- **Replica** says what is known of the other copy: `good` was compared when it was made, `present` never was, `damaged` was compared and doesn't fit, `absent` is none that HushOS knows of. **Repair** never reads a `damaged` one again.
 
-To put such a file right, stop the worker and copy a good object to the primary bucket: the replica's, or one from a backup. It has the same key everywhere:
+What is left after a night is yours. To put such a file right, stop the worker and copy a good object from a backup to the primary bucket. It has the same key and the same size everywhere:
 
 ```sql
 select object_key, ciphertext_size from drive_objects where id = '<object id>';
 ```
 
-Then take the mark off and start the worker. It compares the file as it copies it to the replica, and marks it again if it still doesn't fit:
+Compare the size of the object with that. Then say that the file is there again, take the mark off, and start the worker. It compares each part as it copies the file to the replica, and marks it again if it still doesn't fit:
 
 ```sql
-update drive_objects set damaged_at = null, replicated_at = null, copy_fits = null where id = '<object id>';
+update drive_objects set status = 'ready', damaged_at = null, replicated_at = null, copy_fits = null
+where id = '<object id>';
 ```
 
-A file whose primary copy is gone comes back from the replica in the nightly audit, compared in the same way. If the replica's doesn't fit, it stays under **Missing objects** with `damaged`. Put a good object in the replica bucket, and have the audit try it again:
+A file whose primary copy is gone comes back from the replica in the nightly audit, compared in the same way. If the replica's doesn't fit, it stays under **Missing objects** with `damaged`. Put a good object in the replica bucket, and have the worker try it again. This goes for a file under **Damaged objects** as well:
 
 ```sql
 update drive_objects set copy_fits = null where id = '<object id>';

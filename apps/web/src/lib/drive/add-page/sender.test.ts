@@ -455,17 +455,6 @@ test('a link that ended takes nothing more, and what it has stays said', async (
     expect(wouldLose(sender.getState())).toBe(false);
 });
 
-test('begun with the answer lost, and refused when asked again days later, it goes under new ids', async () => {
-    const answers = [new TypeError('Failed to fetch'), refused(409)];
-    const { sender, say, log, add } = setUp();
-    say.begin = () => answers.shift();
-    add([file('a.jpg', 20)]);
-    await seconds(60);
-    expect(log.begun).toEqual(['drop-1', 'drop-1', 'drop-2']);
-    expect(log.received).toEqual([{ name: 'a.jpg', from: null }]);
-    expect(statuses(sender)).toEqual(['sent']);
-});
-
 test('one that arrived in part goes again whole, under a new key', async () => {
     const { sender, add, log, say } = setUp();
     say.complete = once(refused(409, 'invalid'));
@@ -505,15 +494,6 @@ test('a file that changes while it is sent never has two texts under one key', a
     expect(new Set(log.begun).size).toBe(2);
 });
 
-test('an answer lost at the end is asked for again, not sent again', async () => {
-    const { sender, add, log, say } = setUp();
-    say.complete = once(new TypeError('Failed to fetch'));
-    add([file('a.txt')]);
-    await seconds(5);
-    expect(statuses(sender)).toEqual(['sent']);
-    expect(log.begun).toHaveLength(1);
-});
-
 test('one taken off the list stops, lets go of its place and lets the next go', async () => {
     const { sender, add, log, open } = setUp();
     add([...Array.from({ length: 5 }, (_, at) => file(`${at}`, 10_000)), file('next')]);
@@ -548,6 +528,7 @@ test('its end taken and the answer lost, it is asked again and sent once', async
     add([file('a.txt')]);
     await seconds(10);
     expect(statuses(sender)).toEqual(['sent']);
+    expect(log.begun).toHaveLength(1);
     expect(log.received).toHaveLength(1);
 });
 

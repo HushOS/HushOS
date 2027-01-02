@@ -2,10 +2,12 @@ import type { AffiliateView } from '@hushos/billing/api';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
+import { PercentIcon } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { failure } from '@/components/admin/affiliate-dialog';
 import { cell, lines, said, wide } from '@/components/affiliates/affiliate-rows';
 import { OperatorTable, Pager, th } from '@/components/app/operator';
+import { EmptyState } from '@/components/drive/file-list';
 import { CopyValue } from '@/components/shared/copy-value';
 import { Spinner } from '@/components/shared/motion';
 import { Button } from '@/components/ui/button';
@@ -52,7 +54,7 @@ function Pages({
         isFetching: boolean;
         refetch: () => Promise<unknown>;
     };
-    empty: string;
+    empty: ReactNode;
     offset: number;
     onOffset: (offset: number) => void;
     children: ReactNode;
@@ -78,8 +80,7 @@ function Pages({
                 <Spinner />
             </div>
         );
-    if (query.data.total === 0)
-        return <p className="py-2 text-sm text-muted-foreground">{empty}</p>;
+    if (query.data.total === 0) return empty;
     return (
         <div>
             {children}
@@ -93,6 +94,11 @@ function Pages({
     );
 }
 
+/* Nothing in one part of an affiliate's page. A tab with nothing in it has an EmptyState. */
+const None = ({ children }: { children: string }) => (
+    <p className="py-2 text-sm text-muted-foreground">{children}</p>
+);
+
 /* Everybody's changes, or one affiliate's. Somebody deleted since keeps theirs. */
 export function AffiliateChanges({ affiliateId }: { affiliateId?: string }) {
     const { offset, setOffset, settle } = usePage();
@@ -102,7 +108,18 @@ export function AffiliateChanges({ affiliateId }: { affiliateId?: string }) {
     });
     settle(changes);
     return (
-        <Pages query={changes} empty="No changes yet." offset={offset} onOffset={setOffset}>
+        <Pages
+            query={changes}
+            empty={
+                affiliateId ? (
+                    <None>No changes yet.</None>
+                ) : (
+                    <EmptyState icon={PercentIcon} title="No changes yet" />
+                )
+            }
+            offset={offset}
+            onOffset={setOffset}
+        >
             <OperatorTable>
                 <thead className={wide}>
                     <tr>
@@ -156,7 +173,12 @@ export function AffiliateOrders({ affiliate }: { affiliate: AffiliateView }) {
     });
     settle(orders);
     return (
-        <Pages query={orders} empty="No orders yet." offset={offset} onOffset={setOffset}>
+        <Pages
+            query={orders}
+            empty={<None>No orders yet.</None>}
+            offset={offset}
+            onOffset={setOffset}
+        >
             <OperatorTable>
                 <thead className={wide}>
                     <tr>

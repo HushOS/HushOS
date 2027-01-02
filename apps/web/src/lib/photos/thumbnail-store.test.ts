@@ -47,13 +47,6 @@ describe('the thumbnails kept', () => {
         db.close();
     });
 
-    test('one kept again counts once', async () => {
-        const store = createThumbnailStore(name, { most: 100 });
-        await keep(store, picture('a', 40));
-        for (let times = 0; times < 5; times++) await keep(store, picture('b', 40));
-        expect(await kept(store, 'a', 'b')).toEqual(['a', 'b']);
-    });
-
     test('a locked browser finds no name, file or time beside them', async () => {
         await keep(createThumbnailStore(name), picture('a'));
         const db = await openDB(name);

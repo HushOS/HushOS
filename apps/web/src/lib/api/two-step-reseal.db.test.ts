@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type * as Keys from '@hushos/auth/two-step-keys';
 import { deriveTwoStepKey, openTotpSecret, twoStepKeyId } from '@hushos/crypto/two-step/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
-import { appCode, fromBase32, loadEdge, type Account, type Edge } from '@/test/auth-edge.server';
+import { appCode, fromBase32, loadEdge, type Edge } from '@/test/auth-edge.server';
 
 /*
  * Re-sealing after a rotation of the two-step key (docs/two-step-design.md 8): the worker's
@@ -71,13 +71,6 @@ async function accountUnder(key: Uint8Array) {
     return { who, ...(await edge.stepUnder(key, who, first.session!)) };
 }
 
-/* A sign-in through the step with `proof`: the reply to the answer. */
-async function signInWith(who: Account, proof: Record<string, string>) {
-    const asked = await edge.signIn(who, { twoStep: true });
-    expect(asked.body.twoStep).toBeDefined();
-    return edge.call('POST', '/login/two-step', { token: asked.body.twoStep.token, proof });
-}
-
 async function row(factorId: string) {
     const found = (await edge.db.select().from(edge.schema.twoStepFactors)).find(
         (factor) => factor.id === factorId,
@@ -128,7 +121,9 @@ describe('the re-seal job after a key rotation', () => {
         const fromDerived = await accountUnder(derived);
         // A code accepted before the job: the step it spent must stay spent afterwards.
         const used = await appCode(fromPrevious.secret);
-        expect((await signInWith(fromPrevious.who, { kind: 'totp', code: used })).status).toBe(200);
+        expect((await edge.signInWith(fromPrevious.who, { kind: 'totp', code: used })).status).toBe(
+            200,
+        );
         const spent = (await row(fromPrevious.factorId)).lastStep;
         await webIsUp();
 
@@ -154,7 +149,7 @@ describe('the re-seal job after a key rotation', () => {
         // The person's app is untouched, and its codes pass at the real server.
         expect(
             (
-                await signInWith(fromDerived.who, {
+                await edge.signInWith(fromDerived.who, {
                     kind: 'totp',
                     code: await appCode(fromDerived.secret),
                 })
@@ -162,13 +157,15 @@ describe('the re-seal job after a key rotation', () => {
         ).toBe(200);
         // The code used before the job is still a used code: the last step came through the re-seal.
         expect((await row(fromPrevious.factorId)).lastStep).toBe(spent);
-        expect(await signInWith(fromPrevious.who, { kind: 'totp', code: used })).toMatchObject({
-            status: 401,
-            body: { code: 'step-wrong' },
-        });
+        expect(await edge.signInWith(fromPrevious.who, { kind: 'totp', code: used })).toMatchObject(
+            {
+                status: 401,
+                body: { code: 'step-wrong' },
+            },
+        );
         expect(
             (
-                await signInWith(fromPrevious.who, {
+                await edge.signInWith(fromPrevious.who, {
                     kind: 'totp',
                     code: await appCode(fromPrevious.secret, 1),
                 })
@@ -191,7 +188,8 @@ describe('the re-seal job after a key rotation', () => {
             new Set([await idOf(PREVIOUS)]),
         );
         expect(
-            (await signInWith(account.who, { kind: 'backup', code: account.codes[0]! })).status,
+            (await edge.signInWith(account.who, { kind: 'backup', code: account.codes[0]! }))
+                .status,
         ).toBe(200);
     }, 90_000);
 

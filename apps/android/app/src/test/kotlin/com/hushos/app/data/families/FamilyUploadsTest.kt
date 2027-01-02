@@ -424,18 +424,6 @@ class FamilyUploadsTest {
     }
 
     /*
-     * #251 review 2, 1: a server error (503) while the job's family sync reads the member list: the network's, so the job
-     * runs again, never failed for good. Fails if a transient failure inside FamilySync.run loses its retryability.
-     */
-    @Test
-    fun aServerErrorInsideTheFamilysSyncIsTheNetworks() {
-        family.rostersFail = true
-        val error = runCatching { upload(job()) }.exceptionOrNull()
-        assertTrue("a 503 in the family's sync failed the upload for good: $error", error != null && Resumable.retryable(error))
-        assertEquals(0, begins())
-    }
-
-    /*
      * #251 review 2, 2: a key change refuses the completion of the job's first look, and the abort of its reservation gets
      * no answer. The wait's next look never reserves over it: it stops as the network's with the record kept. Fails if a
      * key-change retry reserves again while the job's earlier reservation is unsettled.

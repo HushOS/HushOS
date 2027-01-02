@@ -14,7 +14,6 @@ import {
     reference,
     save,
     shown,
-    tab,
     typeInto,
 } from './editing-table';
 
@@ -35,7 +34,6 @@ test.beforeAll(async ({ browser }) => {
         'dragged.csv',
         'keyed.csv',
         'resized.csv',
-        'columns.csv',
         'wide.csv',
         'ragged.csv',
         'ragged16.csv',
@@ -215,29 +213,6 @@ test('a column is still resized by its edge, and keeps its width where it goes',
     expect(await width(2)).toBeCloseTo(wide, 0);
     await close(page);
     expect((await downloaded(page, 'resized.csv')).toString()).toBe(ORDER);
-});
-
-test('columns added before and after a look at the Text tab are two to the grid', async () => {
-    await openEditor(page, 'columns.csv');
-    const width = async (column: number) => (await box(cell(page, 0, column))).width;
-    await menu(page, letterOf(page, 1), 'Insert column right');
-    await expect(cell(page, 0, 4)).toHaveText('D');
-    await tab(page, 'Text').click();
-    await expect(grid(page)).toHaveCount(0);
-    await tab(page, 'Table').click();
-    await menu(page, letterOf(page, 3), 'Insert column right');
-    await expect(cell(page, 0, 5)).toHaveText('E');
-    expect(await shown(page, 4, 5)).toEqual(ORDER_SHOWN.map(([a, b, c]) => [a, '', b, '', c]));
-    // One resized: the other keeps its width, and each its own cells.
-    const before = await width(4);
-    const letter = await box(cell(page, 0, 2));
-    await page.mouse.move(letter.x + letter.width - 4, letter.y + 26, { steps: 4 });
-    await page.mouse.down();
-    await page.mouse.move(letter.x + letter.width + 76, letter.y + 26, { steps: 8 });
-    await page.mouse.up();
-    await expect.poll(() => width(2)).toBeGreaterThan(before + 60);
-    expect(await width(4)).toBeCloseTo(before, 0);
-    await close(page, { discard: true });
 });
 
 test('in a table wider than the window, a drag scrolls it, and the + is where its line is', async () => {

@@ -2,22 +2,10 @@ import Testing
 @testable import HushOSKit
 
 /*
- * "Find someone" on People. A field that appears for a short list, vanishes under
- * the text being typed, misses someone by case or a stray space, or says nobody
- * matches a blank query would each be noticed by the person looking.
+ * "Find someone" on People. A field that misses someone by case, an accent or a stray
+ * space, or finds nobody for a blank query, would be noticed by the person looking.
  */
 struct PeopleFilterTests {
-    @Test func offeredFromEightPeopleAndNotBelow() {
-        #expect(!PeopleFilter.offered(count: 7, query: ""))
-        #expect(PeopleFilter.offered(count: 8, query: ""))
-    }
-
-    @Test func keptWhileTextIsTypedEvenBelowEight() {
-        // The list shrank (someone removed) while "pri" was in the field: the field stays.
-        #expect(PeopleFilter.offered(count: 3, query: "pri"))
-        #expect(PeopleFilter.offered(count: 0, query: " "))
-    }
-
     @Test func matchesNameOrEmailTrimmedAndCaseInsensitive() {
         #expect(PeopleFilter.matches(name: "Priya Shah", email: "p@example.com", query: "  SHAH "))
         #expect(PeopleFilter.matches(name: "Priya Shah", email: "Priya.Work@Example.com", query: "work@example"))
@@ -33,13 +21,6 @@ struct PeopleFilterTests {
         let pins = [pin("Ana", "ana@one.test"), pin("Ben", "ben@two.test"), pin("Cara", "cara@one.test")]
         #expect(PeopleFilter.shown(pins, query: "ONE.test").map(\.name) == ["Ana", "Cara"])
         #expect(PeopleFilter.shown(pins, query: "zed").isEmpty)
-    }
-
-    @Test func saysWhatItFoundInTheWebsWords() {
-        #expect(PeopleFilter.result(shown: 2, of: 8, query: "  sa ") == "2 of 8 shown")
-        #expect(PeopleFilter.result(shown: 0, of: 8, query: " SA zz ") == "Nobody here matches “SA zz”.")
-        // Nothing typed but spaces: nothing to say, and never "Nobody here matches “”.".
-        #expect(PeopleFilter.result(shown: 8, of: 8, query: "   ") == nil)
     }
 
     @Test func accentsCountAsOnTheWeb() {

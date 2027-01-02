@@ -439,7 +439,7 @@ test('new backup codes replace the old ones, and turning it off needs the step a
     await page.context().close();
 });
 
-test('a browser signed in before the step was on is asked for it when it unlocks, and is removed when the person says so', async ({
+test('a browser signed in before the step was on is asked for it when it unlocks, and is removed when the person says so, even if they leave the page at once', async ({
     browser,
 }) => {
     test.setTimeout(480_000);
@@ -477,12 +477,13 @@ test('a browser signed in before the step was on is asked for it when it unlocks
     await expect(code).toBeFocused();
     await code.fill(await app.next());
     await expect(dialog(earlier)).toHaveCount(0, { timeout: 60_000 });
-    await expect(earlier.getByRole('button', { name: 'Lock on this browser' })).toBeVisible({
-        timeout: 60_000,
-    });
+    // Exact: "Unlock on this browser", still locked, holds these words too.
+    await expect(
+        earlier.getByRole('button', { name: 'Lock on this browser', exact: true }),
+    ).toBeVisible({ timeout: 60_000 });
 
-    // Off and on again, this time leaving the offer ticked: the codes are on screen first,
-    // and the other browser is then removed and has to sign in again.
+    // Off and on again, this time leaving the offer ticked: the codes are on screen first, and the
+    // other browser has to sign in again, though this page is left the moment they are shown.
     await rowMenu(page, 'authenticator app', 'Turn off');
     await dialog(page).getByLabel('Password', { exact: true }).fill(PASSWORD);
     await dialog(page)
@@ -490,13 +491,15 @@ test('a browser signed in before the step was on is asked for it when it unlocks
         .fill(await app.next());
     await dialog(page).getByRole('button', { name: 'Turn off' }).click();
     await expect(section(page).locator('[data-two-step=off]')).toBeVisible({ timeout: 60_000 });
+    // Whatever the page would still ask the server for behind the codes never gets there.
+    await page.route(/\/api\/auth\/devices\/(reauth|others)/, () => {});
     const again = await turnOn(page);
     expect(again.codes).toHaveLength(10);
     await expect(dialog(page).getByRole('button', { name: 'Done' })).toBeEnabled({
         timeout: 60_000,
     });
     await expect(dialog(page).getByRole('alert')).toHaveCount(0);
-    await dialog(page).getByRole('button', { name: 'Done' }).click();
+    await page.reload();
     await page.goto('/app/settings/devices', { waitUntil: 'networkidle' });
     await expect(
         page.getByRole('list', { name: 'Your devices' }).getByRole('listitem'),
@@ -504,27 +507,6 @@ test('a browser signed in before the step was on is asked for it when it unlocks
     await earlier.goto('/app/settings/security', { waitUntil: 'networkidle' });
     await expect(earlier).toHaveURL(/\/login/, { timeout: 60_000 });
     await earlier.context().close();
-    await page.context().close();
-});
-
-test('leaving the moment the backup codes are shown does not keep the other browser signed in', async ({
-    browser,
-}) => {
-    test.setTimeout(300_000);
-    const { page, email } = await account(browser);
-    const other = await newPage(browser);
-    await other.goto('/login', { waitUntil: 'networkidle' });
-    await enterPassword(other, email);
-    await inApp(other);
-    // Whatever the page would still ask the server for behind the codes never gets there.
-    await page.route(/\/api\/auth\/devices\/(reauth|others)/, () => {});
-    await page.reload({ waitUntil: 'networkidle' });
-    const { codes } = await turnOn(page);
-    expect(codes).toHaveLength(10);
-    await page.reload();
-    await other.goto('/app/settings/security', { waitUntil: 'networkidle' });
-    await expect(other).toHaveURL(/\/login/, { timeout: 60_000 });
-    await other.context().close();
     await page.context().close();
 });
 

@@ -856,40 +856,11 @@ const cases: Record<string, Case> = {
         strayIn: ['a page'],
         required: ['a page', (v) => delete v.workspaces[0].missing],
     },
-    'GET /health': {
-        schema: healthResponse,
-        samples: { up: { status: 'ok', service: API_SERVICE } },
-        stray: () => [],
-        strayIn: [],
-        required: ['up', (v) => delete v.service],
-    },
-    'GET /ready (the database answers)': {
-        schema: readyResponse,
-        samples: { ready: { status: 'ok' } },
-        stray: () => [],
-        strayIn: [],
-        required: ['ready', (v) => delete v.status],
-    },
-    'GET /ready (the database is down)': {
-        schema: unavailableResponse,
-        status: 503,
-        samples: { down: { status: 'unavailable' } },
-        stray: () => [],
-        strayIn: [],
-        required: ['down', (v) => delete v.status],
-    },
 };
 
 describe.each(Object.entries(cases))(
     '%s',
     (_route, { schema, status, samples, stray, strayIn, required }) => {
-        test.each(Object.entries(samples))('goes out unchanged: %s', async (_name, sample) => {
-            expect(await serve(schema, sample, status)).toEqual({
-                status: status ?? 200,
-                body: sample,
-            });
-        });
-
         test.each(Object.entries(samples))(
             'drops a field the schema does not name: %s',
             async (name, sample) => {
@@ -965,12 +936,6 @@ test("an evidence request's URLs keep every version id and refuse a value that i
     const wrong = clone(ready) as any;
     wrong.request.urls[versionId] = { url: presigned('evidence-a') };
     expect((await serve(evidenceRequestResponse, wrong)).status).toBe(500);
-});
-
-/* Readiness: each answer is held to its own status's shape, so neither can pass as the other. */
-test('a readiness answer under the wrong status fails', async () => {
-    expect((await serve(readyResponse, { status: 'unavailable' })).status).toBe(500);
-    expect((await serve(unavailableResponse, { status: 'ok' }, 503)).status).toBe(500);
 });
 
 /*

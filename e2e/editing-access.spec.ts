@@ -26,7 +26,7 @@ import {
  * viewer of a share gets none, an editor of it edits, a file's own grant wins over its folder's),
  * and signing out drops the editor's text without the changes holding it up. The other editing
  * specs: editing-files (open, save, encodings, leaving), editing-preview (Markdown, diagrams, what
- * the editor loads) and editing-conflicts (someone else saved first, the lock).
+ * the editor loads) and editing-conflicts (someone else saved first).
  */
 
 test.describe.configure({ mode: 'serial' });
@@ -179,7 +179,9 @@ test('signing out drops the editor’s text, and the changes don’t hold it up'
     await leaver.close();
     // Back on this tab: it looks at the session again as it comes into view.
     await page.bringToFront();
-    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.evaluate(() =>
+        document.dispatchEvent(new Event('visibilitychange', { bubbles: true })),
+    );
     await expect(page).toHaveURL(/\/login/, { timeout: 90_000 });
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
     await expect(page.locator('.cm-editor')).toHaveCount(0);

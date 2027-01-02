@@ -1,14 +1,12 @@
 import type { ApprovalPrompt, OpenedApproval } from '@hushos/auth/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 /*
  * Another device's request to confirm it's you, in the app (docs/two-step-design.md 12). The
- * line that says one is waiting must show on a server that no longer lets accounts turn the
- * step on, since such an account is still asked for it; and the prompt must never show a name a
- * stranger chose as if it were one of the account's own devices.
+ * prompt must never show a name a stranger chose as if it were one of the account's own devices.
  */
 
 const asked = (over: Partial<ApprovalPrompt> = {}): ApprovalPrompt => ({
@@ -50,12 +48,17 @@ const view = () =>
         </QueryClientProvider>,
     );
 
+/* The list is asked for again, as it is every two seconds while an answer is open. */
+const asksAgain = () => act(() => vi.advanceTimersByTimeAsync(2_000));
+
 beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     api.approvals.mockReset();
     api.openApproval.mockReset().mockReturnValue(new Promise<never>(() => {}));
     api.approveRequest.mockReset();
     localStorage.clear();
 });
+afterEach(() => vi.useRealTimers());
 
 /* The open prompt's rows, label and value: who is asking, and from roughly where. */
 function details() {
@@ -66,20 +69,8 @@ function details() {
 }
 
 describe('another device waiting for an answer', () => {
-    test('is shown and can be answered where the server no longer offers the step', async () => {
-        api.approvals.mockResolvedValue([asked()]);
-        view();
-        expect(
-            await screen.findByText('Another device is asking to confirm it’s you'),
-        ).toBeTruthy();
-        expect(api.approvals).toHaveBeenCalled();
-        await userEvent.setup().click(screen.getByRole('button', { name: 'Answer' }));
-        expect(await screen.findByRole('dialog')).toBeTruthy();
-        expect(api.openApproval).toHaveBeenCalledTimes(1);
-    });
-
     test('a name the asking device chose is shown as its own words, and a known device’s as its name', async () => {
-        const person = userEvent.setup();
+        const person = userEvent.setup({ advanceTimers: vi.advanceTimersByTimeAsync });
         // Someone with the password calls their browser by the name of the owner's laptop.
         api.approvals.mockResolvedValue([asked({ location: 'near Lyon, France' })]);
         const first = view();
@@ -91,6 +82,7 @@ describe('another device waiting for an answer', () => {
             ['Near', 'Lyon, France'],
         ]);
         expect(screen.queryByText(/asked for this device/)).toBeNull();
+        expect(api.openApproval).toHaveBeenCalledTimes(1);
         first.unmount();
 
         // The account's own laptop, turning the method on and asking for this device.
@@ -107,7 +99,7 @@ describe('another device waiting for an answer', () => {
     });
 
     test('a request to turn the method on is approved on a press, and then shows the code to type on the other device', async () => {
-        const person = userEvent.setup();
+        const person = userEvent.setup({ advanceTimers: vi.advanceTimersByTimeAsync });
         const reveal = { deviceSigningKey: 'C'.repeat(43), nonce: 'D'.repeat(43) };
         const turningOn = asked({
             purpose: 'device-approval',
@@ -142,9 +134,8 @@ describe('another device waiting for an answer', () => {
         // to be typed on the other device.
         const looks = api.approvals.mock.calls.length;
         api.approvals.mockResolvedValue([]);
-        await waitFor(() => expect(api.approvals.mock.calls.length).toBeGreaterThan(looks), {
-            timeout: 5_000,
-        });
+        await asksAgain();
+        expect(api.approvals.mock.calls.length).toBeGreaterThan(looks);
         expect(screen.getByText('47 river')).toBeTruthy();
         expect(screen.queryByText('This request is over.')).toBeNull();
         await person.click(screen.getByRole('button', { name: 'Done' }));
@@ -152,7 +143,7 @@ describe('another device waiting for an answer', () => {
     });
 
     test('an approval that got no answer keeps the request and its reveal, and is sent again as the same one', async () => {
-        const person = userEvent.setup();
+        const person = userEvent.setup({ advanceTimers: vi.advanceTimersByTimeAsync });
         const reveal = { deviceSigningKey: 'C'.repeat(43), nonce: 'D'.repeat(43) };
         const turningOn = asked({
             purpose: 'device-approval',
@@ -181,9 +172,9 @@ describe('another device waiting for an answer', () => {
         // browser drew has not been shown, and only the same approval sent again shows it.
         const looks = api.approvals.mock.calls.length;
         api.approvals.mockResolvedValue([]);
-        await waitFor(() => expect(api.approvals.mock.calls.length).toBeGreaterThan(looks + 1), {
-            timeout: 8_000,
-        });
+        await asksAgain();
+        await asksAgain();
+        expect(api.approvals.mock.calls.length).toBeGreaterThan(looks + 1);
         expect(screen.queryByText('This request is over.')).toBeNull();
         const again = screen.getByRole('button', { name: 'Try again' });
         expect(again).toHaveProperty('disabled', false);
@@ -196,10 +187,10 @@ describe('another device waiting for an answer', () => {
             [opened, reveal, undefined],
             [opened, reveal, undefined],
         ]);
-    }, 15_000);
+    });
 
     test('the server’s own refusal of an approval settles it: a request that then leaves the list is over', async () => {
-        const person = userEvent.setup();
+        const person = userEvent.setup({ advanceTimers: vi.advanceTimersByTimeAsync });
         const reveal = { deviceSigningKey: 'C'.repeat(43), nonce: 'D'.repeat(43) };
         const turningOn = asked({
             purpose: 'device-approval',
@@ -232,7 +223,7 @@ describe('another device waiting for an answer', () => {
     }, 15_000);
 
     test('a sign-in is approved only with the code typed here, never on a bare press', async () => {
-        const person = userEvent.setup();
+        const person = userEvent.setup({ advanceTimers: vi.advanceTimersByTimeAsync });
         const reveal = { deviceSigningKey: 'C'.repeat(43), nonce: 'D'.repeat(43) };
         const signIn = asked({ approverKey: 'E'.repeat(43), reveal });
         const opened: OpenedApproval = {
