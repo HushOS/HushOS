@@ -1,0 +1,39 @@
+crates/hushos-core/src/drive/upload_sealing.rs
+  s_4677cab5ae2f49::t_54dff48dc0169d 33,101,159,163,190-191,987-988,1044-1049
+crates/hushos-core/src/drive/upload_steps.rs
+  s_4677cab5ae2f49::t_6725131221d34d 12-13,586
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_a222e3e2c2d2da 146-147,525-526
+crates/hushos-core/src/drive/backup_waiting.rs
+  s_4677cab5ae2f49::t_c8c3192a9734a6 15,76-79,188,219-277,307-308
+crates/hushos-core/src/drive.rs
+  s_4677cab5ae2f49::t_da6d8d81fafc9f 40
+crates/hushos-core/src/drive/record_signing.rs
+  s_d1b86bebb5fb4e::t_3d33103291c7f3 1-211
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_b3b1924913e436 72
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e76804b1cb8d0e17a9a56c5cf1456bb0b88e9042",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_d1b86bebb5fb4e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-af34ab002bacb83ce",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
