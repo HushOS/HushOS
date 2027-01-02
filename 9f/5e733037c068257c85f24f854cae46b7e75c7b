@@ -1,0 +1,31 @@
+packages/crypto/src/drive/ring.test.ts
+  s_4677cab5ae2f49::t_462acc73db25fc 8,14-15,171-215
+packages/crypto/src/drive/signed-records.ts
+  s_4677cab5ae2f49::t_590a91c71e7fce 75-87,92,99
+packages/crypto/src/groups/rotation-records.test.ts
+  s_4677cab5ae2f49::t_04587a1ad39619 23
+packages/crypto/src/groups/rotation-records.ts
+  s_4677cab5ae2f49::t_36fd9077347e24 364-365,371-372,438-439,545-551,577-583,621,692,711-714,926-933
+packages/crypto/src/session.identity-v3.test.ts
+  s_4677cab5ae2f49::t_cf0f2c0501f824 19,29,461-462,500,509-524,538,541,598,619-620,667-673,698-699,701,731,733-734,755,764-765,767-768,777,846-880
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_851a55c2f285a6 1917-1928,5137,5269,5301,5470,5781
+packages/drive/src/row-now.test.ts
+  s_4677cab5ae2f49::t_ab0868fdbaaebc 32-38,807-819
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9f5e733037c068257c85f24f854cae46b7e75c7b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
