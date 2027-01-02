@@ -1914,8 +1914,18 @@ export function createCryptoSession() {
         envelope: Uint8Array,
         form?: SignatureForm,
     ) => ownSignatures.sign(recordSigner(), recordOfRow('metadata', statement, envelope), form);
-    const signVersion = (statement: VersionStatement, envelope: Uint8Array, form?: SignatureForm) =>
-        ownSignatures.sign(recordSigner(), recordOfRow('version', statement, envelope), form);
+    /* `contentRoot`: of a file in suite 4, whatever it is put down as anew; null for one stored here now. */
+    const signVersion = (
+        statement: VersionStatement,
+        envelope: Uint8Array,
+        contentRoot: string | null | undefined,
+        form?: SignatureForm,
+    ) =>
+        ownSignatures.sign(
+            recordSigner(),
+            recordOfRow('version', statement, envelope, contentRoot),
+            form,
+        );
     /*
      * The keys a check accepts: the caller's, and this account's own (its
      * current key, and its earlier ones as retired), proven when the identity
@@ -5124,6 +5134,7 @@ export function createCryptoSession() {
                     versionSignature: await signVersion(
                         { workspaceId, nodeId, versionId, objectId, contentSuite: CONTENT_SUITE },
                         envelope,
+                        null,
                         message.input.signAs ?? 'ordinary',
                     ),
                     keyId: encode(await historyKeyId(node.key)),
@@ -5255,6 +5266,7 @@ export function createCryptoSession() {
                     versionSignature: await signVersion(
                         { workspaceId, nodeId, versionId, objectId, contentSuite: CONTENT_SUITE },
                         envelope,
+                        null,
                         message.input.signAs ?? 'ordinary',
                     ),
                     keyId: encode(await historyKeyId(node.key)),
@@ -5286,6 +5298,7 @@ export function createCryptoSession() {
                         versionSignature: await signVersion(
                             { ...at, contentSuite: opened.suite },
                             envelope,
+                            version.contentRoot,
                             signAs,
                         ),
                         keyId: encode(await historyKeyId(node.key)),
@@ -5454,6 +5467,7 @@ export function createCryptoSession() {
                                 contentSuite: opened.suite,
                             },
                             contentKeyEnvelope,
+                            source.contentRoot,
                             versionForm,
                         ),
                     };
@@ -5764,6 +5778,7 @@ export function createCryptoSession() {
                         versionSignature: await signVersion(
                             { ...version, contentSuite: CONTENT_SUITE },
                             envelope,
+                            null,
                             'saved',
                         ),
                         keyId: encode(await historyKeyId(key)),

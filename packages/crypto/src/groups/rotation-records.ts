@@ -361,12 +361,15 @@ async function signVersion(
     signer: RotationSigner,
     ctx: VersionStatement,
     envelope: Uint8Array,
+    /* As its row has it: a key change leaves the stored bytes as they are. */
+    contentRoot: string | null | undefined,
     form: SignatureForm = 'ordinary',
 ) {
     const by = signer();
     if (!by.inVersion2) return sign(signer, await versionStatementAs(form, ctx, envelope));
     const as = { form: FORMS[form], writer: writerOf(by) };
-    return signInVersion2(by, await recordStatement(recordOfRow('version', ctx, envelope), as), as);
+    const record = recordOfRow('version', ctx, envelope, contentRoot);
+    return signInVersion2(by, await recordStatement(record, as), as);
 }
 
 /*
@@ -432,8 +435,8 @@ type ResealInput = {
     writers: (userId: string) => Promise<Vouched | null>;
     /* Suite 1 versions only: the size the row carries, which the legacy path re-seals. */
     plaintextSize?: number | null;
-    /* Suite 4 versions only: the root their row has (content-root.ts). */
-    contentRoot?: string | null;
+    /* The root a version in suite 4 has in its row (content-root.ts). None for anything else. */
+    contentRoot: string | null;
 };
 
 async function sealRaw(plaintext: Uint8Array, key: Uint8Array, aad: Uint8Array) {
@@ -539,7 +542,13 @@ export async function legacyRecord(
         const signature =
             record === 'metadata'
                 ? await signMetadata(by, statement as MetadataStatement, next, signAs)
-                : await signVersion(by, statement as VersionStatement, next, signAs);
+                : await signVersion(
+                      by,
+                      statement as VersionStatement,
+                      next,
+                      input.contentRoot,
+                      signAs,
+                  );
         return { envelope: next, signature, rekey: null };
     }
     if (record === 'metadata') {
@@ -565,7 +574,13 @@ export async function legacyRecord(
         const next = await sealVersionRecord(opened, fresh, v);
         return {
             envelope: next,
-            signature: await signVersion(by, { ...v, contentSuite: opened.suite }, next, form),
+            signature: await signVersion(
+                by,
+                { ...v, contentSuite: opened.suite },
+                next,
+                input.contentRoot,
+                form,
+            ),
             rekey: null,
         };
     } finally {
@@ -603,7 +618,7 @@ export async function rekeyRecord(
     const legacyOver = async (form: SignatureForm) =>
         record === 'metadata'
             ? signMetadata(by, statement as MetadataStatement, next, form)
-            : signVersion(by, statement as VersionStatement, next, form);
+            : signVersion(by, statement as VersionStatement, next, input.contentRoot, form);
     const resealed = async (
         dropOrigin: boolean,
     ): Promise<{ envelope: Uint8Array } & RotatedRecord> => ({
@@ -674,7 +689,7 @@ export async function rekeyRecord(
     const me = by();
     if (me.inVersion2) {
         const kept = await keptWriter(
-            recordOfRow(record, statement, origin.envelope),
+            recordOfRow(record, statement, origin.envelope, input.contentRoot),
             { signerId: origin.signerId, signature: origin.signature },
             input.writers,
         );
@@ -693,7 +708,10 @@ export async function rekeyRecord(
                 held,
             },
         };
-        const again = await recordStatement(recordOfRow(record, statement, next), as);
+        const again = await recordStatement(
+            recordOfRow(record, statement, next, input.contentRoot),
+            as,
+        );
         return {
             envelope: next,
             signature: null,
@@ -905,7 +923,14 @@ export async function rekeyNode(input: {
             kind: node.kind,
             metadataVersion: node.metadataVersion,
         };
-        const reseal = { record: 'metadata' as const, aad: metadataAad, fresh, judge, by };
+        const reseal = {
+            record: 'metadata' as const,
+            contentRoot: null,
+            aad: metadataAad,
+            fresh,
+            judge,
+            by,
+        };
         const at = { keyEpoch: node.keyEpoch, targetEpoch };
         const { metadataEnvelope: served, metadataRekey: rekey } = node;
         const kept = input.replaced?.name;

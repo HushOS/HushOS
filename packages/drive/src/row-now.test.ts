@@ -29,7 +29,13 @@ import {
 } from '../../db/test/helpers';
 import { minted, type Account } from '../test/fixtures';
 import { DriveApiError, type DriveApi, type NodeView } from './api';
-import { createDriveClient, versionEnvelopeOf, type DriveNode, type Rpc } from './client';
+import {
+    createDriveClient,
+    versionEnvelopeOf,
+    versionsOfWork,
+    type DriveNode,
+    type Rpc,
+} from './client';
 import { createDownloadManager } from './downloads';
 import { createReach } from './reach';
 import { MAX_FOLDER_BATCH } from './protocol';
@@ -798,4 +804,17 @@ test('a root that is none goes to the worker as the row has it: that isn’t a r
     const rootOf = (said: object) => versionEnvelopeOf({ ...version, ...said } as never);
     expect(rootOf({ contentRoot: '' })).toHaveProperty('contentRoot', '');
     expect(rootOf({})).not.toHaveProperty('contentRoot');
+    // A key change's work brings it too, also of a version whose key nobody has named yet.
+    const work = {
+        versions: [
+            { ...version, contentRoot: 'one' },
+            { ...version, id: 'w', contentRoot: 'two' },
+        ],
+        history: { entries: [], open: [], unnamed: ['w'] },
+    };
+    const { versions, history } = versionsOfWork(work as never);
+    expect([versions, history!.unnamed]).toMatchObject([
+        [{ id: 'v', contentRoot: 'one' }],
+        [{ id: 'w', contentRoot: 'two' }],
+    ]);
 });
