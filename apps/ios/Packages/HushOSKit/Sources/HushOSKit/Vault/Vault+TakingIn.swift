@@ -72,19 +72,6 @@ extension Opened {
     public var mayReportSent: Bool { !isFolder && node.currentVersion?.byLink == true }
 }
 
-/* How many files wait for one link, for what is said before something goes that takes them with it. */
-public struct WaitingCount: Sendable, Equatable {
-    public let workspaceId: String
-    public let nodeId: String
-    /* Its folder and those above it, and as many of them as are in the Trash. */
-    public let path: [String]
-    public let trashed: [String]
-    public var files: Int
-
-    /* Whether its link is on this folder or one inside it. */
-    public func isIn(_ folder: NodeRef) -> Bool { workspaceId == folder.workspaceId.lowercased() && path.contains(folder.nodeId.lowercased()) }
-}
-
 /* What the server was asked to take in and never said what came of: sent again as it was, until it says. */
 struct TakenAsk {
     let input: [String: Any]
@@ -132,23 +119,6 @@ extension Vault {
             }
         }
         return (page, page.files.compactMap { found[$0.objectId] })
-    }
-
-    /* How many wait for each of this account's links, none opened; none where the server has no such links. */
-    public func waitingCounts() async throws -> [WaitingCount] {
-        guard try await addLinksOffered() else { return [] }
-        var counts: [String: WaitingCount] = [:]
-        var after: String?
-        repeat {
-            let page = try await api.waitingFiles(after: after)
-            for link in page.links where counts[link.id] == nil {
-                counts[link.id] = WaitingCount(workspaceId: link.workspaceId.lowercased(), nodeId: link.nodeId.lowercased(), path: link.path.map { $0.lowercased() },
-                                               trashed: link.trashed.map { $0.lowercased() }, files: 0)
-            }
-            for file in page.files { counts[file.linkId]?.files += 1 }
-            after = page.after
-        } while after != nil
-        return Array(counts.values)
     }
 
     /*

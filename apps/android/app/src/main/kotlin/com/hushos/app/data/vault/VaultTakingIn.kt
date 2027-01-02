@@ -7,9 +7,11 @@ import com.hushos.app.data.drive.IdField
 import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.ScopedId
 import com.hushos.app.data.drive.TakenInAnswer
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.drive.WaitingCount
 import com.hushos.app.data.drive.WaitingPage
 import com.hushos.app.data.drive.areaNow
 import com.hushos.app.data.drive.checkWritten
@@ -20,6 +22,7 @@ import com.hushos.app.data.drive.putId
 import com.hushos.app.data.drive.stands
 import com.hushos.app.data.drive.takeIn
 import com.hushos.app.data.drive.waits
+import com.hushos.app.data.drive.waitingCounts
 import com.hushos.app.data.drive.waitingFiles
 import com.hushos.app.data.families.unanswered
 import com.hushos.app.data.transfers.rethrowIfCancelled
@@ -103,15 +106,6 @@ val Opened.sentBy: SentBy? get() = SentBy.of(metadata.attributes)
 /* Whose drive it is in may report one while what it holds is what was sent, as the server has it. */
 val Opened.mayReportSent: Boolean get() = !isFolder && node.currentVersion?.byLink == true
 
-/*
- * How many files wait for one link, for what is said before something goes that takes them with it. `path`: its folder and
- * those above it, and `trashed` as many of them as are in the Trash.
- */
-data class WaitingCount(val workspaceId: String, val nodeId: String, val path: List<String>, val trashed: List<String>, val files: Int) {
-    /* Whether its link is on this folder or one inside it. */
-    fun isIn(folder: NodeView): Boolean = workspaceId == folder.workspaceId.lowercase() && folder.id.lowercase() in path
-}
-
 /* What the server was asked to take in and never said what came of: sent again as it was, until it says. */
 internal class TakenAsk(val input: JSONObject, val workspaceId: String, val folderId: String, val nodeId: String, val nodeKey: ByteArray, val keyEnvelope: String, val metadata: NodeMetadata)
 
@@ -155,20 +149,25 @@ internal fun Vault.waitingFiles(after: String?): Pair<WaitingPage, List<WaitingF
     return page to page.files.mapNotNull { found[it.objectId] }
 }
 
-/* How many wait for each of this account's links, none opened; none where the server has no such links. */
-fun Vault.waitingCounts(): List<WaitingCount> {
-    if (!addLinksOffered()) return emptyList()
-    val counts = LinkedHashMap<String, WaitingCount>()
-    var after: String? = null
-    do {
-        val page = api.waitingFiles(after)
-        for (link in page.links) counts.getOrPut(link.id) {
-            WaitingCount(link.workspaceId.lowercase(), link.nodeId.lowercase(), link.path.map { it.lowercase() }, link.trashed.map { it.lowercase() }, 0)
-        }
-        for (file in page.files) counts[file.linkId]?.let { counts[file.linkId] = it.copy(files = it.files + 1) }
-        after = page.after
-    } while (after != null)
-    return counts.values.toList()
+/*
+ * How many wait for each link, this account's or somebody else's, in folders it may delete for good; only what emptying a drive's
+ * Trash takes, with `trash` and `upTo`. Null where the server has no such links, or can't be asked about them: nothing is known to
+ * wait. No answer is thrown, and is never none.
+ */
+fun Vault.waitingCounts(trash: String? = null, upTo: String? = null): List<WaitingCount>? {
+    return if (addLinksOffered()) servedCounts(trash, upTo) else null
+}
+
+/* The same, of a server known to have such links. Null where it is from before it could say, or has them switched off by now. */
+internal fun Vault.servedCounts(trash: String? = null, upTo: String? = null): List<WaitingCount>? {
+    return try { api.waitingCounts(trash, upTo) } catch (error: NotFound) {
+        // A page of something in between is no answer.
+        if (error.silent) throw Unreachable()
+        null
+    } catch (error: ApiError) {
+        if (error.status != 501) throw error
+        null
+    }
 }
 
 /*

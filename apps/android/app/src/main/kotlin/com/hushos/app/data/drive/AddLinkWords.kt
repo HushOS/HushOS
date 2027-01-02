@@ -145,9 +145,25 @@ object AddLinkWords {
         return "$list can open this folder, so they’d see ${if (files == 1) "this file" else "these files"} too."
     }
 
-    /* Beside what else a deletion takes with it, or null where nothing goes. `through`: "its link". */
-    fun lost(waiting: Int, through: String): String? =
-        if (waiting == 0) null else "${files(waiting)} sent through $through ${if (waiting == 1) "isn’t added yet and is" else "aren’t added yet and are"} deleted too."
+    // What a deletion takes with it.
+
+    /* Beside what else a deletion takes with it, or null where nothing goes. */
+    fun lost(waiting: Int): String? =
+        if (waiting == 0) null else "${files(waiting)} sent through links ${if (waiting == 1) "isn’t added yet and is" else "aren’t added yet and are"} deleted too."
+
+    const val UNCHECKED = "Couldn’t check for files sent through links."
+    /* A number was said before, and the deletion refused. */
+    const val MORE_CAME = "More files came in."
+
+    /* `families`: a family's folders go too, each of which can be deleted on its own. */
+    fun fromTooMany(families: Boolean): String =
+        "Files sent through more than $MAX_WAITING_LINKS links aren’t added yet. Delete ${if (families) "the family’s folders" else "them"} one by one first."
+
+    /* What went before the server refused the rest. */
+    fun went(gone: Int): String? = if (gone == 0) null else if (gone == 1) "1 item is already deleted." else "$gone items are already deleted."
+
+    /* On a folder's row in the Trash, or null where nothing keeps it there. */
+    fun stays(waiting: Int): String? = if (waiting == 0) null else "Stays while $waiting sent ${if (waiting == 1) "file waits" else "files wait"}"
 }
 
 /* How much a link may bring, as it is chosen. `typed`: what was typed for an amount of one's own, in GB. */

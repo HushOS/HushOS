@@ -14,6 +14,7 @@ import com.hushos.app.data.vault.RotationWorkNode
 import com.hushos.core.ByteRange
 import com.hushos.core.CopySaid
 import com.hushos.core.ItemAt
+import com.hushos.core.WaitingTold
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -1243,14 +1244,15 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     /*
      * Deletes forever one item set aside and in the trash, only while the server still has it so, at the change number given.
-     * Like `purgeMade`, refused by a server from before it.
+     * Like `purgeMade`, refused by a server from before it. `waiting` as `purge`'s.
      */
-    fun purgeFrozen(workspaceId: String, frozen: ItemAt, before: () -> Unit): BatchAnswer? =
-        purgeBatch(workspaceId, "frozen", listOf(JSONObject().put("id", frozen.id).put("changeSeq", frozen.changeSeq.toLong())), before).firstOrNull()
+    fun purgeFrozen(workspaceId: String, frozen: ItemAt, waiting: List<WaitingTold>, before: () -> Unit): BatchAnswer? =
+        purgeBatch(workspaceId, "frozen", listOf(JSONObject().put("id", frozen.id).put("changeSeq", frozen.changeSeq.toLong())), before, waiting).firstOrNull()
 
-    private fun purgeBatch(workspaceId: String, kind: String, items: List<JSONObject>, before: () -> Unit): List<BatchAnswer> {
+    private fun purgeBatch(workspaceId: String, kind: String, items: List<JSONObject>, before: () -> Unit, waiting: List<WaitingTold>? = null): List<BatchAnswer> {
+        val body = JSONObject().put(kind, org.json.JSONArray(items)).apply { if (waiting != null) put("waiting", waiting.asJson()) }
         return try {
-            againOnce { batch(workspaceId, "/workspaces/$workspaceId/purge-batch", JSONObject().put(kind, org.json.JSONArray(items)), before) }
+            againOnce { batch(workspaceId, "/workspaces/$workspaceId/purge-batch", body, before) }
         } catch (error: ApiError) {
             throw if (error.status == 422) BatchUnsupported() else error
         } catch (error: BatchRefused) {
@@ -1299,10 +1301,12 @@ class DriveApi(val session: Shared.Session) : RootApi {
     /*
      * Sent once more when the first got no answer; that one's 404 means the first deleted it. `before`: asked before each
      * send, past the final gate, which can wait for a family check under way: nothing it then finds is sent through.
+     * `waiting`: what whoever deletes it was told waits in it, sent through links; null where nobody was asked (a clean-up of
+     * the app's own). With more there by now the server refuses it (`FilesWaiting`).
      */
-    fun purge(nodeId: String, workspaceId: String, before: () -> Unit) {
+    fun purge(nodeId: String, workspaceId: String, waiting: List<WaitingTold>?, before: () -> Unit) {
         fun delete() {
-            write(workspaceId, "/nodes/$nodeId", JSONObject().put("workspaceId", workspaceId), "DELETE", onSend = before)
+            write(workspaceId, "/nodes/$nodeId", JSONObject().put("workspaceId", workspaceId).apply { if (waiting != null) put("waiting", waiting.asJson()) }, "DELETE", onSend = before)
         }
         try {
             delete()
@@ -1311,9 +1315,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
         }
     }
 
-    /* One batch of the trash, as the server takes it, of what was `shown`; `remaining` says whether to ask again. */
+    /* One batch of the trash, as the server takes it, of what was `shown`, with what that said waits; `remaining` says whether to ask again. */
     fun emptyTrash(workspaceId: String, shown: TrashShown, onSend: () -> Unit): EmptyTrashResult =
-        write(workspaceId, "/workspaces/$workspaceId/trash/empty", JSONObject().apply { if (shown.upTo != null) put("upTo", shown.upTo) }, onSend = onSend).let { EmptyTrashResult(it.getInt("purged"), it.getInt("remaining")) }
+        write(workspaceId, "/workspaces/$workspaceId/trash/empty", JSONObject().put("waiting", shown.waiting.asJson()).apply { if (shown.upTo != null) put("upTo", shown.upTo) }, onSend = onSend).let { EmptyTrashResult(it.getInt("purged"), it.getInt("remaining")) }
 
     /* Every file's earlier versions deleted now, a batch at a time, as the trash is emptied: only those that were `shown`. */
     fun discardSuperseded(workspaceId: String, shown: RemovalShown, onSend: () -> Unit): EmptyTrashResult =

@@ -160,10 +160,27 @@ public enum AddLinkWords {
         return "\(list) can open this folder, so they’d see \(count == 1 ? "this file" : "these files") too."
     }
 
-    /* Beside what else a deletion takes with it, or nil where nothing goes. `through`: "its link". */
-    public static func lost(_ waiting: Int, through: String) -> String? {
-        waiting == 0 ? nil : "\(files(waiting)) sent through \(through) \(waiting == 1 ? "isn’t added yet and is" : "aren’t added yet and are") deleted too."
+    // MARK: What a deletion takes with it
+
+    /* Beside what else a deletion takes with it, or nil where nothing goes. */
+    public static func lost(_ waiting: Int) -> String? {
+        waiting == 0 ? nil : "\(files(waiting)) sent through links \(waiting == 1 ? "isn’t added yet and is" : "aren’t added yet and are") deleted too."
     }
+
+    public static let unchecked = "Couldn’t check for files sent through links."
+    /* A number was said before, and the deletion refused. */
+    public static let moreCame = "More files came in."
+
+    /* `families`: a family's folders go too, each of which can be deleted on its own. */
+    public static func fromTooMany(families: Bool) -> String {
+        "Files sent through more than \(WaitingLoss.most) links aren’t added yet. Delete \(families ? "the family’s folders" : "them") one by one first."
+    }
+
+    /* What went before the server refused the rest. */
+    public static func went(_ gone: Int) -> String? { gone == 0 ? nil : gone == 1 ? "1 item is already deleted." : "\(gone) items are already deleted." }
+
+    /* On a folder's row in the Trash, or nil where nothing keeps it there. */
+    public static func stays(_ waiting: Int) -> String? { waiting == 0 ? nil : "Stays while \(waiting) sent \(waiting == 1 ? "file waits" : "files wait")" }
 }
 
 extension FolderAddLinks {
