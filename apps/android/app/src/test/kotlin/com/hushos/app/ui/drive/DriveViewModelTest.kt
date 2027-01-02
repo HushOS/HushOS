@@ -3575,6 +3575,7 @@ class DriveViewModelTest {
         model.refreshShares()
         eventually("the share is mounted") { model.state.value.shares?.isNotEmpty() == true }
         for (folder in listOf(server.root, trips, family.rootId)) { model.refresh(folder); eventually("listed") { model.state.value.folders[folder]?.isNotEmpty() == true } }
+        val shared = model.itemIn(server.graceWorkspace, theirs)!!
         // How many more files fit.
         var fits = 0
         val before = server.extraRoutes
@@ -3601,7 +3602,7 @@ class DriveViewModelTest {
         goesOn("Move", 1, family.rootId, "Trips") { model.moveAll(listOf(model.item(trips)!!), family.rootId, "Family") }
         assertEquals(listOf("Second.txt", "Trip.txt"), server.children(server.child(family.rootId, "Trips").id).map { server.record(it.id).name }.sorted())
         assertTrue("the emptied folder", server.node(trips).trashedAt != null)
-        goesOn("Saved", 0, server.root, "Theirs.txt") { model.saveCopy(listOf(model.itemIn(server.graceWorkspace, theirs)!!)) }
+        goesOn("Saved", 0, server.root, "Theirs.txt") { model.saveCopy(listOf(shared)) }
     }
 
     /* A paste is refused in words that speak of room, and for something else. Fails if it is sent again by itself or offered to be. */
