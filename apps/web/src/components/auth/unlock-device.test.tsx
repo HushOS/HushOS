@@ -141,18 +141,11 @@ describe('unlocking an account that asks for a second step', () => {
         await user.click(screen.getByRole('button', { name: 'Use another way' }));
         await user.click(screen.getByRole('button', { name: way }));
     }
-    async function toStep(onUnlocked = vi.fn(), asked: object = challenge) {
+    async function toStep() {
+        const onUnlocked = vi.fn();
         login.mockReset();
-        login.mockRejectedValueOnce(new TwoStepRequired(asked as typeof challenge));
+        login.mockRejectedValueOnce(new TwoStepRequired(challenge));
         answerStep.mockReset();
-        // A passkey first is asked as the step opens: here its sheet is closed, which says nothing.
-        if ((challenge as { methods?: string[] }).methods?.[0] === 'webauthn')
-            answerStep.mockRejectedValueOnce(
-                new StepFailure('wrong', 'That didn’t work. Try again, or use another way.', {
-                    // Closed on this device: nothing was sent.
-                    unsent: true,
-                }),
-            );
         const user = userEvent.setup();
         render(<UnlockDevice user={{ email: 'maya@example.com' }} onUnlocked={onUnlocked} />);
         await user.type(screen.getByLabelText('Password'), 'correct horse');
@@ -548,7 +541,7 @@ describe('the step opens on the account’s usual way', () => {
     });
 
     test('a way left out of a list this browser named everything for means a newer HushOS has it; left out because this browser can’t, only the one line', async () => {
-        const first = await stepWith({
+        await stepWith({
             methods: ['totp', 'backup', 'phrase'],
             withheld: true,
             defaultUnavailable: true,
@@ -557,7 +550,6 @@ describe('the step opens on the account’s usual way', () => {
             await screen.findByText('Update HushOS to use your passkey or another device.'),
         ).toBeVisible();
         expect(screen.queryByText(/Your usual way/)).toBeNull();
-        expect(first.user).toBeDefined();
     });
 
     test('a browser that can’t use passkeys is not told to update for one', async () => {

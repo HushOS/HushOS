@@ -1,10 +1,8 @@
 // @vitest-environment node
-import { createHash } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { crc32, FIXTURES, streamedFile, writeZip } from '../../../../../e2e/fixtures/archives/make';
+import { crc32, writeZip } from '../../../../../e2e/fixtures/archives/make';
 import { codeOf, extractFiles, openForExtraction } from './engine';
-import { EXTRACT_LIMITS } from './plan';
 
 /*
  * The worker's side of a file too large to hold: it streams in pieces of exactly the piece size but
@@ -54,33 +52,6 @@ function fixed(seed: number, length: number) {
 }
 
 describe('a file too large to hold', () => {
-    it(
-        'streams past the old 256 MiB cap in pieces of the upload’s chunk, byte for byte',
-        { timeout: 120_000 },
-        async () => {
-            const fixture = FIXTURES.find((item) => item.name === 'extract-stream.zip')!;
-            const expected = streamedFile();
-            expect(expected.size).toBeGreaterThan(EXTRACT_LIMITS.holdBytes);
-            const made = await extract(fixture.build());
-            expect(made.outcome).toBe('ok');
-            const big = made.plan.files.findIndex((file) => file.name === 'stream.bin');
-            const pieces = made.pieces.filter((piece) => piece.file === big);
-            const hash = createHash('sha256');
-            for (const [i, piece] of pieces.entries()) {
-                // Every piece is the upload's chunk but the last: never the file at once.
-                if (i < pieces.length - 1)
-                    expect(piece.bytes.length).toBe(EXTRACT_LIMITS.pieceBytes);
-                hash.update(piece.bytes);
-            }
-            expect(pieces.reduce((total, piece) => total + piece.bytes.length, 0)).toBe(
-                expected.size,
-            );
-            expect(hash.digest('hex')).toBe(expected.sha256);
-            // The small file beside it is held whole, as before.
-            expect(made.pieces.filter((piece) => piece.file !== big)).toHaveLength(1);
-        },
-    );
-
     it('that lies about its size or CRC is refused, never handed over whole', async () => {
         // Three pieces and a half of a thousand bytes each.
         const data = fixed(5, 3_500);

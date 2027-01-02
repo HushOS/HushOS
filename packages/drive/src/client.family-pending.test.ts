@@ -123,6 +123,8 @@ function harness(start: Entry[]) {
     // The next share or End lands, but its answer never comes; or the server refuses the End.
     let loseAnswer = false;
     let refuse: DriveApiError | null = null;
+    // The account's identity, which every write waits for, can't be read.
+    let unreachable = false;
     const versions: string[] = [];
     const answered = () => {
         if (!loseAnswer) return;
@@ -317,6 +319,9 @@ function harness(start: Entry[]) {
                 root: { id: 'root' },
                 changeSeq: 0,
             }) as never,
+        openIdentity: async () => {
+            if (unreachable) throw new TypeError('Failed to fetch');
+        },
     });
     return {
         client,
@@ -367,6 +372,7 @@ function harness(start: Entry[]) {
         served: () => row?.record ?? null,
         loseNextAnswer: () => void (loseAnswer = true),
         refuse: (error: DriveApiError) => void (refuse = error),
+        noIdentity: () => void (unreachable = true),
         /* End pressed on the share's row, as the page last showed it. */
         end: () =>
             client.revokeShare(node, {
@@ -1310,6 +1316,24 @@ test('an end owed again while the list is written without the first one stays ow
 });
 
 describe('ending a family share whose answer is lost', () => {
+    test.each(['share', 'link'] as const)('a %s that never went out owes nothing', async (kind) => {
+        const a = await recordOf('viewer');
+        const h = harness([a.entry]);
+        h.noIdentity();
+        await h.client.open(USER).catch(() => {});
+        await expect(
+            h.client.endFamilyGrant(WS, {
+                kind,
+                id: kind === 'link' ? 'l1' : 's1',
+                nodeId: N1,
+                granteeUserId: GRANTEE,
+                record: a.record,
+            }),
+        ).rejects.toThrow('Failed to fetch');
+        expect(h.asked).not.toContain('end');
+        expect([...h.pending(), ...h.looks()]).toEqual([]);
+    });
+
     test('a second try is told it has ended already, and takes its entry off the list', async () => {
         const a = await recordOf('viewer');
         const h = harness([]);

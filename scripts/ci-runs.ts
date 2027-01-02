@@ -118,6 +118,14 @@ export function superseded(older: Landing[]) {
         .map(({ run }) => run);
 }
 
+/* Whether the run left out the whole matrix this job (`suite`) is one of: GitHub then lists a single
+   skipped job, its name as the workflow spells it, `Android (${{ matrix.part }})`. */
+export const leftOut = (jobs: Job[], suite: string) =>
+    jobs.some(({ name, conclusion }) => {
+        const [matrix, rest] = name.split('${{');
+        return conclusion === 'skipped' && rest !== undefined && suite.startsWith(matrix!);
+    });
+
 export type Tried = { sha: string; jobs: Job[]; stopped: boolean };
 
 /* What a suite has seen of main before this push, newest run first. `tested`: the last commit it
@@ -135,6 +143,7 @@ export function lastTested(before: Tried[], ...suite: string[]) {
         }
         if (stopped) continue;
         if (parts.some(ended('failure')) || parts.some(ended('skipped'))) continue;
+        if (suite.some((name) => leftOut(jobs, name))) continue;
         if (parts.length < suite.length) undecided = true;
         else waiting ??= sha;
     }
@@ -142,7 +151,12 @@ export function lastTested(before: Tried[], ...suite: string[]) {
 }
 
 /* kit.yml's jobs on a Mac. */
-const MAC_JOBS = ['HushOSKit on macOS', 'Apps on macOS'];
+export const MAC_JOBS = [
+    'HushOSKit on macOS (1)',
+    'HushOSKit on macOS (2)',
+    'Apps on macOS (iPhone)',
+    'Apps on macOS (Mac)',
+];
 
 /* Whether a run still waits for a Mac, and for none of its Mac jobs but those named (`taken`, what a
    newer run will do). Not one with a Mac at work, or with a failure to report. One that hasn't made
@@ -150,7 +164,7 @@ const MAC_JOBS = ['HushOSKit on macOS', 'Apps on macOS'];
 export function waitsForMac(run: Run, jobs: Job[], taken: string[]) {
     if (run.status === 'completed') return false;
     const macs = jobs.filter(({ name }) => MAC_JOBS.includes(name));
-    if (macs.length === 0) return true;
+    if (macs.length === 0) return !MAC_JOBS.some((name) => leftOut(jobs, name));
     const waiting = macs.filter(({ status }) => !['in_progress', 'completed'].includes(status));
     const settled = macs.every(
         (job) => waiting.includes(job) || ['success', 'skipped'].includes(job.conclusion ?? ''),
@@ -225,7 +239,7 @@ async function stop(id: number) {
 const restart = (run: Run, which: 'rerun' | 'rerun-failed-jobs') =>
     api(`actions/runs/${run.id}/${which}`, 'POST');
 
-/* A pull request's run is worth a Mac while it is open and this is its latest commit, a push's
+/* A pull request's run is worth a Mac while it is open and no draft and this is its latest commit, a push's
    until later pushes ask for one for the same jobs, and a nightly or manual run always. */
 async function stillWanted(run: Run) {
     if (run.event === 'push') {
@@ -245,10 +259,10 @@ async function stillWanted(run: Run) {
     if (run.event !== 'pull_request') return true;
     if ((await newestOf(run))?.id !== run.id) return false;
     const owner = run.head_repository?.full_name.split('/')[0];
-    const open = await api<{ head: { sha: string } }[]>(
+    const open = await api<{ draft: boolean; head: { sha: string } }[]>(
         `pulls?state=open&head=${owner}:${encodeURIComponent(run.head_branch)}`,
     );
-    return open.some(({ head }) => head.sha === run.head_sha);
+    return open.some(({ draft, head }) => !draft && head.sha === run.head_sha);
 }
 
 async function macs() {
@@ -271,7 +285,9 @@ async function macs() {
         return;
     }
     if (!(await stillWanted(run))) {
-        console.log(`${which}: a newer run has its place, or the pull request closed.`);
+        console.log(
+            `${which}: a newer run has its place, or the pull request closed or is a draft.`,
+        );
         // On main, not left as failed: started and stopped again, it ends as cancelled.
         if (run.event === 'push') {
             await api(`actions/runs/${run.id}/rerun-failed-jobs`, 'POST');
@@ -388,6 +404,17 @@ async function fullCi() {
     }
 }
 
+/* Each item with its answer, in the items' order, ten asked at a time: one after the other, sixty
+   runs took two minutes. An error counts when its turn comes, so none from an item past the one the
+   caller stops at. */
+export async function* inTurn<Item, Answer>(items: Item[], ask: (item: Item) => Promise<Answer>) {
+    for (let from = 0; from < items.length; from += 10) {
+        const asked = items.slice(from, from + 10).map((item) => [item, ask(item)] as const);
+        for (const [, answer] of asked) answer.catch(() => {});
+        for (const [item, answer] of asked) yield [item, await answer] as const;
+    }
+}
+
 /* The pushes to main before this run's, newest first, as this workflow ran them. */
 async function earlier(workflow: string) {
     const own = Number(process.env.GITHUB_RUN_ID);
@@ -398,11 +425,11 @@ async function tested() {
     const [workflow = '', ...suite] = process.argv.slice(3);
     const { GITHUB_SHA, GITHUB_OUTPUT } = process.env;
     const before: Tried[] = [];
-    // One at a time, as far back as needed: the suite's last run is usually a few pushes away.
-    for (const run of (await earlier(workflow)).slice(0, 60)) {
+    // As far back as needed: the suite's last run is usually a few pushes away.
+    for await (const [run, jobs] of inTurn((await earlier(workflow)).slice(0, 60), jobsOf)) {
         // Past the last try, a run ended without its Mac jobs.
         const stopped = run.conclusion === 'cancelled' || run.run_attempt > MAC_TRIES;
-        before.push({ sha: run.head_sha, jobs: await jobsOf(run), stopped });
+        before.push({ sha: run.head_sha, jobs, stopped });
         if (lastTested(before, ...suite).tested) break;
     }
     const found = lastTested(before, ...suite);

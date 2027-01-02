@@ -292,7 +292,6 @@ test.describe.serial('unsaved text at the end of a family', () => {
         // The second goes on with its text on screen, says it isn't kept, and keeps none.
         await retype(other, 'typed after the end');
         await expect(other.getByText(NOT_KEPT).first()).toBeVisible({ timeout: 30_000 });
-        await other.screenshot({ path: test.info().outputPath('01-not-kept.png') });
         expect(await drafts(other)).toEqual([]);
 
         // Invited and let in again: a newly opened editor keeps its text, the old one still doesn't.
@@ -325,6 +324,5 @@ test.describe.serial('unsaved text at the end of a family', () => {
             .getByRole('button', { name: 'Restore', exact: true })
             .click({ timeout: 30_000 });
         await expect(editor(reopened)).toContainText('typed since the return');
-        await reopened.screenshot({ path: test.info().outputPath('02-kept-again.png') });
     });
 });
