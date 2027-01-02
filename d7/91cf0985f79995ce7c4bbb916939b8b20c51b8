@@ -1,0 +1,133 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyLines.kt
+  s_4677cab5ae2f49::t_ca07908bd49ef6 130,134-138,171,266,398-399,402
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyLinesTest.kt
+  s_4677cab5ae2f49::t_1721ac487d775a 46-64
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyIntegrity.swift
+  s_4677cab5ae2f49::t_b7c094e93b5dc1 85,93-94,96,136,274,389,392
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyLinesTests.swift
+  s_4677cab5ae2f49::t_188425e29cc22b 135-149
+apps/web/src/lib/trust/looked-at.test.ts
+  s_4677cab5ae2f49::t_f3465151480740 13,99-113
+apps/web/src/lib/trust/looked-at.ts
+  s_4677cab5ae2f49::t_4b6bc422990cde 7,56-57,60,62-66
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_06cb8f3a0f19ec 497
+crates/hushos-core/fixtures/version-two-cases.json
+  s_4677cab5ae2f49::t_fe0908abeb1c3d 793-794,819-820,845-846,870-871,895-896,920-921,945-946,970-971,995-996,1020-1021,1040-1041,1065-1066,1090-1091,1115-1116,1140-1141,1165-1166,1190-1191,1210-1211,1235-1236,1260-1261,1285-1287,1311-1338,1362-1363,1387-1388,1412-1413,1437-1438,1462-1463,1487-1488,1512-1513,1539-1540,1566-1567,1593-1594,1620-1621,1646-1647,1673-1674,1700-1701,1725-1726,1750-1751,1775-1801
+crates/hushos-core/fixtures/version-two-family-cases.json
+  s_4677cab5ae2f49::t_edf1c3d2618323 851-852,870-871,889-890,926-927,945-946,999-1000,1034-1035,1103-1104,1155-1156,1243-1244,1476-1477,1495-1496,1516-1517,1536-1537,1572-1573,1610-1611,1629-1630,1885-1886,2149-2150,2167-2168,2187-2188,2207-2208,2403-2404,2427-2428,2449-2450,2517-2518,2560-2561,2604-2605,2669-2670,2692-2693,2780-2781,2804-2805,2851-2852,3126-3127,3402-3403,3419-3420,3441-3442,3463-3464,3506-3507,3529-3530,3620-3621
+crates/hushos-core/fuzz/src/targets.rs
+  s_4677cab5ae2f49::t_0be8bde73ca2e3 1988-1992
+crates/hushos-core/src/drive/past.rs
+  s_4677cab5ae2f49::t_f19620522f2258 24,765,767
+crates/hushos-core/src/drive/record_verdicts.rs
+  s_4677cab5ae2f49::t_75bd6cfa7d208a 7-9,15,39-45,48,70-72,77-78,99,101,112-155,161-162,235-236
+crates/hushos-core/src/drive/row_verdict.rs
+  s_4677cab5ae2f49::t_e052b93392015d 9-10,13,16-19,24,92-97,105-107,114,146-151
+crates/hushos-core/src/drive/signature_halves.rs
+  s_4677cab5ae2f49::t_4e6396258fee22 70-80
+crates/hushos-core/src/groups/group_trust.rs
+  s_4677cab5ae2f49::t_7bb262344ea88f 24-25,3329,3353-3360,3368,3398-3416,3538,3542
+crates/hushos-core/src/groups/group_verdicts.rs
+  s_4677cab5ae2f49::t_455a2e0e1ec112 25,239,415-419,584
+crates/hushos-core/src/groups/kept_records.rs
+  s_4677cab5ae2f49::t_0fac9fc2b6b063 6-7,20,50-65,135-137,142,154-156,167,234
+crates/hushos-core/src/groups/version_two_family_cases_tests.rs
+  s_4677cab5ae2f49::t_9c170f8d585216 9-11,16,224,256-266,273-275,283-289,329-337,341-383
+crates/hushos-core/tests/common/groups.rs
+  s_4677cab5ae2f49::t_fdb2f1d73601ee 571
+crates/hushos-core/tests/common/rekeyed.rs
+  s_4677cab5ae2f49::t_9c9e95770ab0ab 206
+crates/hushos-core/tests/version_two_cases.rs
+  s_4677cab5ae2f49::t_e60491fd36983e 168,206-234,252,263-268
+package.json
+  s_4677cab5ae2f49::t_0ddbaba62266e5 33
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_7c93e5420586e7 93
+packages/crypto/scripts/version-two-cases.ts
+  s_4677cab5ae2f49::t_1dca829d1c918c 430,435-436,445-446,453-468,474,481,488,496-507,515,523,531,539,547,555,564,571,578,585-586,593-616,624-645,652,660,668,676,684,691,700,708,716,724,728,731-738
+packages/crypto/scripts/version-two-family-cases.ts
+  s_4677cab5ae2f49::t_ac18c1d7660d66 949-1018,1070-1071
+packages/crypto/scripts/version-two-my-files-cases.ts
+  s_4677cab5ae2f49::t_4d479cce1a90ae 1-441
+packages/crypto/src/asked.test.ts
+  s_4677cab5ae2f49::t_a72d5655e0f4ef 50-51,467-470,610-624
+packages/crypto/src/drive/history.ts
+  s_4677cab5ae2f49::t_fd13e37890b43b 16,237-251,285-286,294,308-314,318-326,329-330,332-335,341-345,347-348,352-354,363-370
+packages/crypto/src/drive/list-signers.ts
+  s_4677cab5ae2f49::t_bc091095d355c3 1-35
+packages/crypto/src/drive/past-versions.test.ts
+  s_4677cab5ae2f49::t_e5157e11d440a7 2,6-7,10-11,13,15-17,176-297
+packages/crypto/src/drive/past-versions.ts
+  s_4677cab5ae2f49::t_9b84f627e1ba76 8,14,37-48,83,90-92,109-129
+packages/crypto/src/drive/record-signature.ts
+  s_4677cab5ae2f49::t_2ca8c264e8ffa7 130-139
+packages/crypto/src/drive/replaced-history.test.ts
+  s_4677cab5ae2f49::t_5c77bbc4f43998 18,589-616
+packages/crypto/src/drive/replaced-history.ts
+  s_4677cab5ae2f49::t_f03147853d2e70 9,13-22,266-270,273,285-289
+packages/crypto/src/drive/ring.ts
+  s_4677cab5ae2f49::t_e8c96c3fa145b7 4-9,35-36,322-327,329-330,349-350
+packages/crypto/src/drive/row-verdict.ts
+  s_4677cab5ae2f49::t_6f740489b97af7 36-48
+packages/crypto/src/drive/version-two-cases.test.ts
+  s_4677cab5ae2f49::t_b7e7164250b3c9 14-21,114-192
+packages/crypto/src/drive/version-two-my-files-cases.json
+  s_4677cab5ae2f49::t_e7829770266223 1-1079
+packages/crypto/src/drive/version-two-my-files-cases.test.ts
+  s_4677cab5ae2f49::t_07ecc2f0d84d2e 1-223
+packages/crypto/src/groups/family-v3.test.ts
+  s_4677cab5ae2f49::t_a835b3829161a3 22,512-513,515-517,525,543-545,547-551,557-627
+packages/crypto/src/groups/group-verdicts.ts
+  s_4677cab5ae2f49::t_9e9c574b8d92be 13,16,18,238-241,244-258
+packages/crypto/src/groups/kept-records.ts
+  s_4677cab5ae2f49::t_044deaeeb4b04e 2-7
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_2cb8f6e046a552 42,66,1295-1303,4773-4778,4783-4784,4786-4790,4797-4798,4816-4823,4825-4826,4862,4868-4875,4877-4880,4884,4899,4901-4909
+packages/crypto/src/groups/version-two-family-cases.test.ts
+  s_4677cab5ae2f49::t_9b7012842b848c 5,90,97,143-145,190,208-217,254-268
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_735d59b70f59c6 4001-4017
+packages/crypto/src/session.kept-and-listed.test.ts
+  s_4677cab5ae2f49::t_bb44b61474e3d7 1-388
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_df0a91626b8a08 39,47,231-233,236-242,253,280,282,1236-1241,1639-1648,1996-2037,2083-2086,2093,2095,2142-2143,2168-2254,2266-2267,2889-2901,2907-2910,2913-2914,4305,4317,4741,4746,4748-4752,4760-4769,4783,4786-4793,4812,4814,4823,4847,4851-4866,4870-4881,5232,5235-5239,5242,5244,5246,5248-5251,5260-5271,5313
+packages/crypto/src/trust/writer-keys.ts
+  s_4677cab5ae2f49::t_a7ecc0fa7f72ea 7,10,211-220
+packages/db/src/drive.purge.test.ts
+  s_4677cab5ae2f49::t_1a02e8106968d1 389-411
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_9c63ccd4a07b48 5952-5956,5984-5988,5990,6502-6505,6510,6518,6532
+packages/db/src/waiting.test.ts
+  s_4677cab5ae2f49::t_d7c0f2b39b2b06 5,65-67,69,78-112,131,133-134,136-137,139-144,152-153,155,157-158,160
+packages/db/test/helpers.ts
+  s_4677cab5ae2f49::t_dab90ab9b5b85d 589-597,601-602,617
+packages/drive/src/client.halves.test.ts
+  s_4677cab5ae2f49::t_0b7878c25287a1 966-1002
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_20b20a3f0cdb1e 252-258,432-434,1760,1915-1920,5512,7188-7196,7973-7977
+packages/drive/src/evidence.test.ts
+  s_4677cab5ae2f49::t_d07673fecdf035 54-64,73-74,78,80,401-431
+packages/drive/src/evidence.ts
+  s_4677cab5ae2f49::t_cf9dd10186a0dd 13,40,47,55,60,70-74,89-91,207-208,210-212
+packages/drive/src/named-records.test.ts
+  s_4677cab5ae2f49::t_1cfde513a67dbe 4,85,98,102-103
+packages/drive/src/named-records.ts
+  s_4677cab5ae2f49::t_ae889c10a1c96b 16-43,74,76-77,86,88,90,94,98,101-102,111-115
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d791cf0985f79995ce7c4bbb916939b8b20c51b8",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
