@@ -1,0 +1,19 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_e23372c4440bfd::t_5130732c865862 771
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8451a758dab33c5b7160cab7ffbb06f925cf5f8b",
+  "prompts": {},
+  "sessions": {
+    "s_e23372c4440bfd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a91399f5310b65ac7",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
