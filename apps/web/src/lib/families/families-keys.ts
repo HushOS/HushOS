@@ -8,8 +8,8 @@ import type { SyncResult } from '@/lib/groups/sync';
 /*
  * What the always-on Drive shell needs of families beyond lib/families/families-shell
  * without loading the families layer: the key of the app-wide families pass
- * it shares with the families pages (familiesSyncKey in lib/families/families.ts, a
- * test holds them equal), and what stands for each family.
+ * it shares with the families pages (familiesSyncKey in lib/families/families.ts is
+ * this same function), and what stands for each family.
  */
 
 export const familiesSyncAllKey = (userId: string) =>
