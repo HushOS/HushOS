@@ -798,6 +798,9 @@ fun NoticeBar(notice: Notice, model: DriveViewModel, modifier: Modifier = Modifi
     }
 }
 
+/* Between two asks for room, or two runs of them, with nothing of it sent. */
+private val TransferItem.roomIsMade get() = makingRoom && (waiting || fraction <= 0f)
+
 /* What kind of transfer a row is, in the board's terms: up, down, or kept on this phone. */
 private fun direction(item: TransferItem) = when (item.kind) { "keep" -> "keep"; "download" -> "down"; else -> "up" }
 
@@ -808,6 +811,7 @@ fun transferHeadline(list: List<TransferItem>, offline: Boolean): String {
     val running = list.filter { !it.done }
     if (running.isNotEmpty()) {
         if (offline && running.all { it.waiting }) return "Waiting for a connection"
+        if (running.all { it.roomIsMade }) return com.hushos.app.data.transfers.MakingRoom.WORDS
         val dirs = running.map(::direction).toSet()
         // A kept folder is one job for everything in it, named as itself.
         if (running.size == 1 && running[0].folder) return "Keeping “${running[0].name}” on this phone"
@@ -840,6 +844,7 @@ private fun statusLine(item: TransferItem, offline: Boolean): String = when {
     // A family upload waiting out a key change in its folder (FamilyUploads), as iOS and the web say it.
     // (queued again, or paused in its run between looks with nothing sent yet).
     item.keyChange && !offline && (item.waiting || item.fraction <= 0f) -> com.hushos.app.data.families.FamilyUploads.FINISHING
+    item.roomIsMade && !offline -> com.hushos.app.data.transfers.MakingRoom.WORDS
     item.waiting -> if (offline) "Waiting for a connection" else "Waiting"
     // A kept folder: how many of its files are done, the bar measuring bytes.
     item.files != null -> "${item.files.first} of ${item.files.second} files" + if (item.fraction > 0f) " · ${(item.fraction * 100).toInt()}%" else ""

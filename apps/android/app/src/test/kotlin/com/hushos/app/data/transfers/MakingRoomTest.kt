@@ -135,6 +135,28 @@ class MakingRoomTest {
         assertFalse("it says that it waits, and it is there", record("job").waitsForRoom)
     }
 
+    /*
+     * The server names a time later than a run may wait for, and the next run begins before it, read from the disk as by a new process.
+     * Fails if that one asks sooner than the server said, or holds to a time that only a clock since set back has left.
+     */
+    @Test
+    fun aRunThatBeginsTooEarlyHoldsToTheTimeTheServerNamed() {
+        val asked = answers(room(600))
+        fun ends() = assertThrows(MakingRoom::class.java) { run(pause = { throw AssertionError("it waited") }) }
+        ends()
+        clock += 100_000
+        assertEquals(500_000L, ends().waitMs)
+        assertEquals("it asked too soon", 1, asked.size)
+        clock += 400_000
+        val rests = ArrayList<Long>()
+        answers(room(600))
+        assertThrows(MakingRoom::class.java) { run(pause = { rests.add(it) }) }
+        assertEquals(listOf(100_000L) to 2, rests to begins)
+        clock -= 24 * 3_600_000L
+        run(pause = { throw AssertionError("it waited for a time of the day after") })
+        assertEquals(listOf("Notes.txt", "Plan.txt"), names(trips))
+    }
+
     /* Nothing is asked for any more where the job was cancelled, its account signed out, the app locked, or the folder put in the Trash while it waited. */
     @Test
     fun nothingIsSentThatMayNotGoAnyMoreAfterTheWait() {
@@ -221,7 +243,7 @@ class MakingRoomTest {
         val file = File(app.cacheDir, "earlier.save").apply { writeText("""{"replaces":"v1","keyChangeSince":5}""") }
         val read = SaveRecord(file)
         assertEquals(Triple("v1", 5L, false), Triple(read.replaces, read.keyChangeSince, read.waitsForRoom))
-        read.waitsForRoom()
+        read.waitsForRoom(until = 9L)
         assertEquals(Triple("v1", null, true), SaveRecord(file).let { Triple(it.replaces, it.keyChangeSince, it.waitsForRoom) })
     }
 
@@ -241,23 +263,68 @@ class MakingRoomTest {
         return info(job).nextScheduleTimeMillis - from
     }
 
+    /* As after `n` runs of `job`. Asked for by name: the library's database isn't among what the tests are compiled with. */
+    private fun ran(job: UUID, n: Int) {
+        fun Any.call(name: String, vararg with: String): Any? =
+            javaClass.methods.first { it.name == name && it.parameterCount == with.size }.apply { isAccessible = true }.invoke(this, *with)
+        val jobs = WorkManager.getInstance(app).call("getWorkDatabase")!!.call("workSpecDao")!!
+        repeat(n) { jobs.call("incrementWorkSpecRunAttemptCount", job.toString()) }
+        assertEquals(n, info(job).runAttemptCount)
+    }
+
     /*
-     * A job that waits for room rests between two runs, longer each time while the app is closed. Fails if it rests like that while
-     * the app is on screen, if an app that is opened doesn't bring its next run near, or if the job that goes on isn't the same one.
+     * A job that waits for room rests between two runs, longer each time while the app is closed, and never for hours. On screen it
+     * rests as long as the server said, after thirty runs too. Fails if the pause grows with the runs there, if an app that is opened
+     * doesn't bring the next run near, or if the job that goes on isn't the same one.
      */
     @Test
-    fun anOpenedAppAsksAtOnceAndAnOpenOneKeepsAsking() {
+    fun anOpenedAppGoesOnAtOnceAndAnOpenOneNeverRestsLonger() {
         // Longer than a run waits, so each run ends at its first answer.
         answers(*Array(3) { room(600) })
         val closed = queued()
-        assertTrue(rests(closed) >= 30_000)
+        ran(closed, 30)
+        assertTrue(rests(closed) in 3_590_000..3_615_000)
         assertTrue(TransferQueue.waitsForRoom(app, info(closed)))
         val tags = info(closed).tags
         TransferQueue.askForRoom(app)
-        assertTrue("the opened app leaves it at its rest", info(closed).nextScheduleTimeMillis - System.currentTimeMillis() <= 10_000)
+        assertTrue("the opened app leaves it at its rest", info(closed).nextScheduleTimeMillis - System.currentTimeMillis() <= 1_000)
         assertEquals(WorkInfo.State.ENQUEUED to tags, info(closed).let { it.state to it.tags })
         TransferQueue.onScreen = true
-        assertTrue(rests(queued()) < 15_000)
+        for (runs in listOf(0, 30)) {
+            val open = queued()
+            ran(open, runs)
+            val rest = rests(open)
+            assertTrue("after $runs runs: $rest", rest in 590_000..615_000)
+        }
+    }
+
+    /* What waited for room, brought near as the app was opened, finds the server in trouble. Fails if it then asks without a pause. */
+    @Test
+    fun aWaitForRoomLeavesNoShortPauseBehind() {
+        answers(room(600), 500 to JSONObject())
+        val job = queued()
+        rests(job)
+        SaveRecord.beside(File(info(job).tags.first { it.startsWith("file:") }.removePrefix("file:"))).waitsForRoom(until = 0)
+        TransferQueue.askForRoom(app)
+        val rest = rests(job)
+        assertFalse(TransferQueue.waitsForRoom(app, info(job)))
+        assertTrue("$rest", rest >= 30_000)
+    }
+
+    /* Cancelled in the last second of a pause. Fails if it is sent all the same. */
+    @Test
+    fun anUploadStoppedAsItsPauseEndsIsNotSent() {
+        val job = UUID.randomUUID()
+        val staged = File(app.filesDir, "queue/$job/content").apply { parentFile!!.mkdirs(); writeText("packing list") }
+        val request = TransferQueue.uploadRequest(job, staged, "text/plain", trips, null, session = TransferQueue.accountTag(Shared.session(app)!!))
+        JobNames.of(app).put(job.toString(), "Notes.txt")
+        val worker = TestListenableWorkerBuilder<UploadWorker>(app).setId(job).setInputData(request.workSpec.input).setTags(request.tags.toList()).build()
+        val asked = answers(room(1))
+        val stops = Thread { while (asked.isEmpty()) Thread.sleep(5); Thread.sleep(500); worker.stop(WorkInfo.STOP_REASON_CANCELLED_BY_APP) }.apply { start() }
+        runBlocking { worker.doWork() }
+        stops.join()
+        assertEquals(1, asked.size)
+        assertEquals(listOf("Plan.txt"), names(trips))
     }
 
     /* A save from another app waits for room as a newer one of the same file is made. Fails if the older one is waited for and sent first. */
@@ -332,6 +399,43 @@ class MakingRoomTest {
         val made = server.children(into).single()
         assertEquals(names(trips).toSet() - server.record(gone!!).name, names(made.id).toSet())
         for (file in server.children(made.id)) assertEquals(server.node(made.id).keyEpoch, file.parentKeyEpoch)
+    }
+
+    /*
+     * The very file a folder's copy waits with goes to the Trash meanwhile, or into another folder. Fails if it is copied from there, if
+     * the copy ends with it, or if nothing says that it was left out.
+     */
+    @Test
+    fun theFileThatWaitsIsLeftOutOnceItIsNoLongerInItsFolder() {
+        val other = server.folder(server.root, "Other")
+        for (goes in listOf<(String) -> Unit>({ server.trash(it) }, { server.moveAs(it, other) })) {
+            val from = server.folder(server.root, "From")
+            val files = listOf("A.txt", "B.txt", "C.txt").associateBy { server.file(from, it, it.toByteArray()) }
+            vault.list(server.root, fresh = true); vault.list(from, fresh = true)
+            val asked = answers(null, room())
+            lateinit var gone: String
+            val name = "Copy of $from"
+            val inPart = assertThrows(CopiedInPart::class.java) {
+                vault.copy(from, server.root, name, room = RoomWait(rest = {
+                    val version = asked.last().getString("sourceVersionId")
+                    gone = files.keys.single { server.node(it).version!!.id == version }
+                    goes(gone)
+                }))
+            }
+            assertTrue(inPart.message!!, inPart.message!!.startsWith("One item"))
+            val made = server.children(server.root).single { server.record(it.id).name == name }
+            assertEquals(files.values.toSet() - files.getValue(gone), names(made.id).toSet())
+            assertEquals(3, asked.size)
+        }
+    }
+
+    /* A new version of the file is saved while its copy waits. Fails if that one is copied: it isn't what was asked for, nor the size room was made for. */
+    @Test
+    fun aFileSavedAgainWhileItsCopyWaitsIsNotCopied() {
+        answers(room())
+        val end = assertThrows(ApiError::class.java) { vault.copy(plan, server.root, room = RoomWait(rest = { server.newVersion(plan, "another plan".toByteArray()) })) }
+        assertEquals("stale", end.code)
+        assertEquals(1, copies)
     }
 
     private fun waitingWith(asked: List<JSONObject>): String = asked.last().getString("sourceVersionId").let { version ->

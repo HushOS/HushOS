@@ -15,7 +15,9 @@ import java.util.concurrent.TimeUnit
  */
 class MakingRoom private constructor(val waitMs: Long, refusal: ApiError) : ApiError(refusal.status, refusal.message.orEmpty(), refusal.code, refusal.data) {
     companion object {
-        private const val LONGEST_MS = 15 * 60_000L
+        internal const val LONGEST_MS = 15 * 60_000L
+        /* What an upload or a copy says of itself meanwhile (the web's MAKING_ROOM). */
+        const val WORDS = "Making room"
 
         /* Null where `error` says something else: a 503 with no word of when is a server in trouble. */
         fun of(error: ApiError): MakingRoom? {
@@ -24,22 +26,31 @@ class MakingRoom private constructor(val waitMs: Long, refusal: ApiError) : ApiE
             return MakingRoom((seconds * 1000).coerceIn(1000.0, LONGEST_MS.toDouble()).toLong(), error)
         }
 
+        /* What a run before this one heard, of which `ms` are left. */
+        internal fun still(ms: Long) = MakingRoom(ms, ApiError(503, WORDS, "unavailable"))
+
         /* What `begin` answers. */
         internal fun <T> asked(begin: () -> T): T = try { begin() } catch (refusal: ApiError) { throw of(refusal) ?: refusal }
     }
 }
 
 /* Somebody who waits with a copy while the app is open: `making` hears when it begins to wait and goes on. They may end it at any moment. */
-class RoomWait(private val rest: ((Long) -> Unit)? = null, private val making: (Boolean) -> Unit = {}) {
+class RoomWait(private val rest: ((Long) -> Unit)? = null, @Volatile internal var making: (Boolean) -> Unit = {}) {
     private val over = CountDownLatch(1)
+    /* How many files it made. */
+    @Volatile var made = 0
+        private set
+    internal fun made() { made++ }
 
     fun end() = over.countDown()
     /* Before each item, and as a pause ends. */
     fun going() { if (over.count == 0L) throw RoomWaitEnded() }
 
-    internal fun making(now: Boolean) = making.invoke(now)
-    internal fun pause(ms: Long) {
-        rest?.invoke(ms) ?: over.await(ms, TimeUnit.MILLISECONDS)
+    /* `gone`: whom it waits with is there no more (the app locked, its session ended), which the next look says. */
+    internal fun pause(ms: Long, gone: () -> Boolean) {
+        rest?.invoke(ms)
+        var left = if (rest == null) ms else 0
+        while (left > 0 && !gone() && !over.await(minOf(left, 1_000L), TimeUnit.MILLISECONDS)) left -= 1_000L
         going()
     }
 }
@@ -52,6 +63,9 @@ class RoomWaitEnded : Exception("Cancelled.")
  * a number, so the next ask for the same thing takes it again and a long wait doesn't use one up a minute. Only while the folder,
  * which every ask after a wait looks up at the server first, is at the key it was drawn for: once a key change reached it, the
  * number is older than that key. `take` lets go of it, so any other end of an ask, an unanswered one included, leaves none.
+ *
+ * It may be used again because nothing sealed under it is kept anywhere: the server undid the whole of an ask it refused and noted only
+ * its size, and here the item's key was forgotten and nothing it sealed was written down. Each ask makes its item and its key anew.
  */
 internal class UnusedNumbers {
     /* `stands`: how often the folder's family was let go of here (familyEpoch). */

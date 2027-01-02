@@ -4088,26 +4088,34 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * `room`: who waits with it where the server has no room yet, for as long as that takes (MakingRoom). Without, it is refused.
      */
     fun copy(id: String, parentId: String, name: String? = null, trust: Trust? = null, room: com.hushos.app.data.transfers.RoomWait? = null): Opened =
-        writing { leavingOut { left -> copyInside(id, parentId, name, Copying(trust, room, left)) } }
+        writing { leavingOut { left -> copyInside(id, parentId, name, Copying(trust, room, left))!! } }
 
     /* A copy under way. `waits`: how often it has waited for room. What was looked up before a wait is looked up again after it. */
     private class Copying(var trust: Trust?, val room: com.hushos.app.data.transfers.RoomWait?, val left: () -> Unit) { var waits = 0 }
 
-    /* One item, and what is in it. A file the server has no room for is waited with, and goes on as the same file. */
-    private fun copyInside(id: String, parentId: String, name: String?, copying: Copying): Opened {
+    /* The version of a file that the server was first asked to copy. */
+    private class AskedVersion { var id: String? = null }
+
+    /*
+     * One item, and what is in it. A file the server has no room for is waited with, and goes on as the same file. Null only for one
+     * in a folder that is copied (`within`), which isn't in that folder any more after the wait.
+     */
+    private fun copyInside(id: String, parentId: String, name: String?, copying: Copying, within: Boolean = false): Opened? {
         var waited = false
+        val asked = AskedVersion()
         try {
             while (true) {
                 copying.room?.going()
                 try {
-                    return copyOnce(id, parentId, name, copying)
+                    return copyOnce(id, parentId, name, copying, asked).also { if (!it.isFolder) copying.room?.made() }
                 } catch (full: com.hushos.app.data.transfers.MakingRoom) {
                     val room = copying.room ?: throw full
                     if (!waited) room.making(true)
                     waited = true
-                    waitWith(id, parentId, full.waitMs, room)
+                    val there = waitWith(id, parentId, full.waitMs, room)
                     copying.trust = null
                     copying.waits++
+                    if (!there && within) return null
                 }
             }
         } finally {
@@ -4119,22 +4127,26 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * The pause of an item the server has no room for. It is outside the write, which holds nothing up meanwhile, and what the write
      * decided at its start is decided again after it: the folder it goes into, the item, and this person's right there, all as the
      * server has them by then. A look that gets no answer waits on. A family's folder that closed meanwhile is said in its own words.
+     * Whether the item is still where it was.
      */
-    private fun waitWith(id: String, parentId: String, ms: Long, room: com.hushos.app.data.transfers.RoomWait) {
+    private fun waitWith(id: String, parentId: String, ms: Long, room: com.hushos.app.data.transfers.RoomWait): Boolean {
         // Known before the pause: a family let go of takes its rows along, and may be open again after it.
         val ws = resolve(parentId).node.workspaceId
         val was = resolve(id).node
         fun listed(folderId: String) = nodes.row(was.workspaceId, folderId) != null
         val within = was.parentId?.takeIf(::listed)
+        var there = true
         outsideWrite {
             while (true) {
-                room.pause(ms)
+                room.pause(ms) { closed }
                 try {
                     requireAtHead()
                     familyOf(ws)?.let { group -> catchUpFamily(group) }
-                    list(parentId, ws, fresh = true)
-                    val from = (nodes.row(was.workspaceId, id)?.node ?: was).parentId
-                    from?.takeIf { it != parentId && (it == within || listed(it)) }?.let { list(it, was.workspaceId, fresh = true) }
+                    val into = list(parentId, ws, fresh = true)
+                    if (within == null) break
+                    there = (if (within == parentId) into else list(within, was.workspaceId, fresh = true)).rows.any { it.id == id }
+                    // Moved: its key is wrapped in another folder's now.
+                    if (!there) nodes.row(was.workspaceId, id)?.node?.parentId?.takeIf { it != within && it != parentId && listed(it) }?.let { list(it, was.workspaceId, fresh = true) }
                     break
                 } catch (error: Exception) {
                     if (com.hushos.app.data.drive.noAnswer((error as? com.hushos.app.data.drive.NotCaughtUp)?.cause ?: error)) continue
@@ -4144,9 +4156,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
             }
         }
         decideAfresh()
+        return there
     }
 
-    private fun copyOnce(id: String, parentId: String, name: String?, copying: Copying): Opened {
+    private fun copyOnce(id: String, parentId: String, name: String?, copying: Copying, asked: AskedVersion): Opened {
         val unused = unusedNumbers.take("copy:$id:$parentId")
         val source = resolve(id)
         val parent = resolve(parentId)
@@ -4176,11 +4189,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 if (copying.waits != waits) since = list(source.id, source.node.workspaceId, fresh = true).rows.associateBy { it.id }
                 waits = copying.waits
                 val now = if (since == null) child else since[child.id]
-                if (now != null && contentOpens(now)) copyInside(now.id, made.id, null, copying) else copying.left()
+                if (now == null || !contentOpens(now) || copyInside(now.id, made.id, null, copying, within = true) == null) copying.left()
             }
             return made
         }
         val version = source.node.currentVersion ?: throw NotFound("This file has no content yet.")
+        // Saved again while it waited: that isn't what was copied, nor the size room is made for. The web's request names it all along.
+        if (asked.id != null && asked.id != version.id) throw ApiError(409, "This item changed since you last saw it.", "stale")
+        asked.id = version.id
         val opened = openVersion(full)
         val stands = familyEpoch(ws)
         val epoch = unused?.ifFor(parent, stands) ?: newEpoch(ws, family)

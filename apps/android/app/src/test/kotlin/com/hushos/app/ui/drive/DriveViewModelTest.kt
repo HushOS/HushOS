@@ -3095,4 +3095,63 @@ class DriveViewModelTest {
         eventually("it passes") { model.state.value.notice?.whole == false }
         assertEquals(true, cut())
     }
+
+    private val copies get() = synchronized(server.requests) { server.requests.count { it.startsWith("POST /api/drive/nodes/") && it.endsWith("/copy") } }
+    private fun waitingForRoom() = Thread.getAllStackTraces().values.any { stack -> stack.any { it.className.endsWith(".RoomWait") } }
+
+    /* Two files are pasted, and the server has no room for the second yet: as its row says that. */
+    private fun pasteThatWaits(into: String) {
+        val second = server.file(trips, "Second.txt", "second".toByteArray())
+        model.refresh(server.root)
+        model.refresh(trips)
+        eventually("both are listed") { model.state.value.folders[trips]?.size == 2 && model.state.value.folders[server.root]?.size == 2 }
+        val before = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "POST" && segments.lastOrNull() == "copy" && segments[2] == second) 503 to org.json.JSONObject().put("code", "unavailable")
+                .put("message", "HushOS is making room in this drive.").put("data", org.json.JSONObject().put("retryInSeconds", 600))
+            else before?.invoke(method, segments, query, body)
+        }
+        model.copy(model.state.value.folders[trips]!!.sortedBy { it.id == second })
+        model.paste(into)
+        eventually("the second waits") { model.state.value.transfers.any { it.makingRoom } }
+        assertEquals(2, copies)
+    }
+
+    /*
+     * A pasted file waits for room, which may take hours. Fails if its row doesn't say so, if the rest of the app counts as busy
+     * meanwhile, or if Cancel doesn't end it at once, leave what was copied and say how much that is.
+     */
+    @Test
+    fun aPasteThatWaitsForRoomHoldsNothingUpAndCanBeEnded() {
+        val into = server.folder(server.root, "Into")
+        pasteThatWaits(into)
+        assertEquals("Making room", com.hushos.app.ui.transferHeadline(model.state.value.transfers.filter { !it.done }, offline = false))
+        assertFalse(model.state.value.busy)
+        model.state.value.transfers.single { it.makingRoom }.cancel!!()
+        eventually("it ended") { model.state.value.transfers.none { !it.done } && model.state.value.notice != null }
+        assertEquals("Stopped. 1 copied", model.state.value.notice!!.text)
+        assertFalse(model.state.value.transfers.any { it.failed })
+        eventually("what was copied is listed") { model.state.value.folders[into]?.map { it.name } == listOf("Trip.txt") }
+        assertEquals(2, copies)
+    }
+
+    /* A paste waits for room as the person signs out. Fails if it waits on for nobody, or says anything to who comes next. */
+    @Test
+    fun aPasteThatWaitsEndsWithItsSession() {
+        pasteThatWaits(server.folder(server.root, "Into"))
+        assertTrue(waitingForRoom())
+        model.signOut()
+        eventually("it ended") { !waitingForRoom() }
+        repeat(20) { main(); Thread.sleep(20) }
+        assertEquals(emptyList<String>() to null, model.state.value.transfers.map { it.name } to model.state.value.notice)
+        assertEquals(2, copies)
+    }
+
+    @Test
+    fun aPasteThatWaitsEndsWithTheScreensModel() {
+        pasteThatWaits(server.folder(server.root, "Into"))
+        model.viewModelScope.cancel()
+        eventually("it ended") { !waitingForRoom() }
+        assertEquals(2, copies)
+    }
 }
