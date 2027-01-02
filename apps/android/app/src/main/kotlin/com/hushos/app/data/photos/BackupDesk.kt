@@ -229,8 +229,9 @@ class BackupDesk internal constructor(
         if (saved == BackupSaved.Saved) {
             // What there is to do is said from now on, also where the first run has to wait.
             for ((from, all) in photos) BackupWatch(list, target(place), from).listed(list.wanted(target(place), all, choice.videos))
-            begin(choice)
+            // Before `follow`, which goes on with the week that is kept. Where this one can't be, the first pass sets it.
             PhotoBackup.wentThrough(context, vault.api.session)
+            begin(choice)
         }
         return saved
     }

@@ -127,6 +127,8 @@ class PhotoBackupTest {
     private fun pass(vaultFor: (Boolean) -> Vault? = { Vault(app, vault.api) }, checkStop: () -> Unit = {}) = PhotoBackup.run(app, { ThisPhone(app, choice = it) }, vaultFor, checkStop)
     private fun jobs() = WorkManager.getInstance(app).getWorkInfosByTag(PhotoBackup.TAG).get().filterNot { it.state.isFinished || PhotoBackupWeek::class.java.name in it.tags }
     private fun week() = WorkManager.getInstance(app).getWorkInfosByTag(PhotoBackupWeek::class.java.name).get().singleOrNull { !it.state.isFinished }
+    /* The week's job that is for `due`, as Android runs it. */
+    private suspend fun weekOver(due: Long?) = TestListenableWorkerBuilder<PhotoBackupWeek>(app).setInputData(FamilyWalkWork.sessionKey(Shared.session(app)!!).let { if (due == null) workDataOf(PhotoBackup.SESSION to it) else workDataOf(PhotoBackup.SESSION to it, PhotoBackup.DUE to due) }).build().doWork()
     private fun job() = TestListenableWorkerBuilder<PhotoBackupWorker>(app).setInputData(workDataOf(PhotoBackup.SESSION to FamilyWalkWork.sessionKey(Shared.session(app)!!))).build()
     private fun there() = Vault(app, vault.api).also { it.listChildren(server.root) }.listChildren(camera).map { it.name }.toSet()
 
@@ -415,7 +417,7 @@ class PhotoBackupTest {
         assertNull(week())
         PhotoBackup.follow(app)
         assertEquals(4 * day, week()!!.initialDelayMillis)
-        TestListenableWorkerBuilder<PhotoBackupWeek>(app).setInputData(workDataOf(PhotoBackup.SESSION to FamilyWalkWork.sessionKey(Shared.session(app)!!))).build().doWork()
+        weekOver(Shared.photoWeek(app, old.userId))
         PhotoBackup.over(app, FamilyWalkWork.sessionKey(Shared.session(app)!!))
         PhotoBackup.follow(app)
         assertNull("said already", week())
@@ -444,6 +446,72 @@ class PhotoBackupTest {
     }
 
     /*
+     * Android runs the week's job late, and a pass got to its end just before. Fails if the person is told that nothing was backed
+     * up for a week, or if the new week is forgotten.
+     */
+    @Test
+    fun aWeekThatBeganAnewIsNotOver() = runBlocking {
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val day = 24 * 60 * 60_000L
+        val began = System.currentTimeMillis()
+        Reservations.now = { began }
+        take("one", 1)
+        pass()
+        val old = Shared.photoWeek(app, server.userId)!!
+        Reservations.now = { began + 7 * day }
+        pass()
+        weekOver(old)
+        assertEquals(0, shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications.size)
+        assertEquals(began + 14 * day, Shared.photoWeek(app, server.userId))
+        assertEquals(7 * day, week()!!.initialDelayMillis)
+    }
+
+    /*
+     * The phone's store doesn't answer as the account signs in again, and later doesn't take what it is given. Fails if the week is
+     * forgotten by that, or if a pass that couldn't set the new one is taken for done: the old one would be said after it.
+     */
+    @Test
+    fun aStoreThatFailsForgetsNoWeek() = runBlocking {
+        val day = 24 * 60 * 60_000L
+        val began = System.currentTimeMillis()
+        Reservations.now = { began }
+        take("one", 1)
+        pass()
+        val opened = Shared::class.java.getDeclaredField("opened").apply { isAccessible = true }
+        val store = opened.get(null) as SharedPreferences
+        PhotoBackup.over(app, FamilyWalkWork.sessionKey(Shared.session(app)!!))
+        Reservations.now = { began + 3 * day }
+        try {
+            opened.set(null, object : SharedPreferences by store {
+                override fun getString(key: String?, other: String?) = if (key == "photo-backup-week") throw SecurityException("busy") else store.getString(key, other)
+            })
+            PhotoBackup.follow(app)
+            assertEquals(0L, week()?.initialDelayMillis)
+            assertEquals(ListenableWorker.Result.retry(), weekOver(null))
+            opened.set(null, store)
+            PhotoBackup.over(app, FamilyWalkWork.sessionKey(Shared.session(app)!!))
+            assertEquals(ListenableWorker.Result.success(), weekOver(null))
+            assertEquals(4 * day, week()!!.initialDelayMillis)
+
+            opened.set(null, object : SharedPreferences by store {
+                // As Android's own: it says what it was told, whether the disk has it or not.
+                override fun edit(): SharedPreferences.Editor = store.edit().let { its ->
+                    object : SharedPreferences.Editor by its {
+                        private var fails = false
+                        override fun putString(key: String?, value: String?) = apply { fails = fails || key == "photo-backup-week"; its.putString(key, value) }
+                        override fun remove(key: String?) = apply { its.remove(key) }
+                        override fun commit() = its.commit() && !fails
+                    }
+                }
+            })
+            assertEquals(PhotoBackup.Outcome.RETRY, pass())
+            assertEquals(began + 7 * day, Shared.photoWeek(app, server.userId))
+        } finally { opened.set(null, store) }
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
+        assertEquals(began + 10 * day, Shared.photoWeek(app, server.userId))
+    }
+
+    /*
      * A week without a pass that got to its end is said once, while backup is on. A pass that waits for Wi-Fi moves nothing.
      */
     @Test
@@ -461,12 +529,13 @@ class PhotoBackupTest {
         shadowOf(app.getSystemService(ConnectivityManager::class.java)).setActiveNetworkInfo(null)
         pass()
         assertEquals(still, week()!!.id)
-        fun comes() = TestListenableWorkerBuilder<PhotoBackupWeek>(app).setInputData(workDataOf(PhotoBackup.SESSION to FamilyWalkWork.sessionKey(Shared.session(app)!!))).build()
-        comes().doWork()
+        val due = Shared.photoWeek(app, server.userId)
+        weekOver(due)
         assertEquals(listOf("Photos haven’t been backed up for a week"), said())
         BackupNotices.clear(app)
         assertTrue(Shared.writePhotoBackup(app, server.userId, null))
-        comes().doWork()
+        assertTrue(Shared.writePhotoWeek(app, server.userId, due))
+        weekOver(due)
         assertEquals(emptyList<String>(), said())
         PhotoBackup.follow(app)
         assertNull("off", week())

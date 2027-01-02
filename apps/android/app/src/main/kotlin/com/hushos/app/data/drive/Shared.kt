@@ -307,11 +307,18 @@ object Shared {
         }
     }
 
-    /* When `userId` is to hear that photo backup hasn't got to its end for a week (`PhotoBackup.wentThrough`). Null: not at all, or that can't be read. */
+    /*
+     * When `userId` is to hear that photo backup hasn't got to its end for a week (`PhotoBackup.wentThrough`). Null: not at all.
+     * Throws `StoreUnread` where the store doesn't answer. What is there and makes no date never will: the next whole pass sets one.
+     */
     fun photoWeek(context: Context, userId: String): Long? =
-        runCatching { prefs(context).getString(PHOTO_WEEK, null)?.split(" ")?.takeIf { it[0].equals(userId, ignoreCase = true) }?.get(1)?.toLong() }.getOrNull()
-    fun writePhotoWeek(context: Context, userId: String, at: Long?) {
-        runCatching { prefs(context).edit().apply { if (at == null) remove(PHOTO_WEEK) else putString(PHOTO_WEEK, "$userId $at") }.commit() }
+        try { prefs(context).getString(PHOTO_WEEK, null) } catch (_: Exception) { throw StoreUnread() }?.split(" ")?.takeIf { it[0].equals(userId, ignoreCase = true) }?.getOrNull(1)?.toLongOrNull()
+    /* False when the disk didn't take it, and then what was there stands: the store says what it was told before the disk has it. */
+    fun writePhotoWeek(context: Context, userId: String, at: Long?): Boolean {
+        val before = try { prefs(context).getString(PHOTO_WEEK, null) } catch (_: Exception) { return false }
+        fun put(its: String?) = prefs(context).edit().apply { if (its == null) remove(PHOTO_WEEK) else putString(PHOTO_WEEK, its) }.commit()
+        val now = at?.let { "$userId $it" }
+        return now == before || runCatching { put(now) }.getOrDefault(false) || runCatching { put(before) }.let { false }
     }
 
     /* What this phone keeps of photo backup outside the mirror. */

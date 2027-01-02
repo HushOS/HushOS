@@ -136,6 +136,7 @@ object PhotoBackup {
     private const val WEEK_MS = 7 * 24 * 60 * 60_000L
     internal const val SESSION = "session"
     internal const val ASKED = "asked"
+    internal const val DUE = "due"
 
     enum class Outcome { DONE, RETRY }
 
@@ -149,7 +150,8 @@ object PhotoBackup {
         val choice = try { Shared.photoBackup(context, session.userId) } catch (_: ChoiceUnread) { return }
         if (choice == null || choice.folders.isEmpty()) {
             work.cancelAllWorkByTag(sessionTag(FamilyWalkWork.sessionKey(session)))
-            forIts(context, session) { Shared.writePhotoWeek(context, session.userId, null) }
+            // Where that can't be written, nothing is said all the same while backup is off, and the next start tries again.
+            try { forIts(context, session) { Shared.writePhotoWeek(context, session.userId, null) } } catch (_: StoreUnread) {}
             // What is partly there holds room at the server until it is let go of.
             if (PhotoList.anyWaiting(context)) enqueue(context, session, asked = false, ExistingWorkPolicy.REPLACE, NetworkType.CONNECTED)
             return
@@ -159,7 +161,10 @@ object PhotoBackup {
         work.enqueueUniquePeriodicWork("$HOURLY:$key", ExistingPeriodicWorkPolicy.UPDATE, PeriodicWorkRequestBuilder<PhotoBackupWorker>(1, TimeUnit.HOURS)
             .setConstraints(conditions).addTag(TAG).addTag(sessionTag(key)).setInputData(workDataOf(SESSION to key)).build())
         // Signed in anew, the account has no job of its own yet, and what is left of its week goes on.
-        forIts(context, session) { Shared.photoWeek(context, session.userId)?.let { remind(context, key, (it - Reservations.now()).coerceIn(0, WEEK_MS), ExistingWorkPolicy.KEEP) } }
+        try { forIts(context, session) { Shared.photoWeek(context, session.userId)?.let { remind(context, key, it, ExistingWorkPolicy.KEEP) } } } catch (_: StoreUnread) {
+            // The job looks again, until it can be told.
+            remind(context, key, null, ExistingWorkPolicy.KEEP)
+        }
     }
 
     /*
@@ -186,27 +191,47 @@ object PhotoBackup {
 
     /*
      * Backup got to its end, or was turned on, in this session: that it hasn't for a week is said a week from now, unless this
-     * comes again. The day is kept with the account, for a job goes with its session (`follow`).
+     * comes again. The day is kept with the account, for a job goes with its session (`follow`). False where it couldn't be: the
+     * one before stands, and the next pass has to say this again.
      */
-    internal fun wentThrough(context: Context, session: Shared.Session) {
+    internal fun wentThrough(context: Context, session: Shared.Session): Boolean = try {
         forIts(context, session) {
             BackupNotices.clear(context)
-            Shared.writePhotoWeek(context, session.userId, Reservations.now() + WEEK_MS)
-            remind(context, FamilyWalkWork.sessionKey(session), WEEK_MS, ExistingWorkPolicy.REPLACE)
-        }
-    }
-    internal fun off(context: Context, session: Shared.Session) { forIts(context, session) { BackupNotices.clear(context) } }
-    private fun remind(context: Context, key: String, delay: Long, policy: ExistingWorkPolicy) {
+            val now = Reservations.now()
+            val kept = Shared.writePhotoWeek(context, session.userId, now + WEEK_MS)
+            if (kept) remind(context, FamilyWalkWork.sessionKey(session), now + WEEK_MS, ExistingWorkPolicy.REPLACE, now)
+            kept
+        } != false
+    } catch (_: StoreUnread) { false }
+    internal fun off(context: Context, session: Shared.Session) { try { forIts(context, session) { BackupNotices.clear(context) } } catch (_: StoreUnread) {} }
+    /* `due`: when it is to be said, by which the job knows whether another took its place. Null where that couldn't be read. */
+    private fun remind(context: Context, key: String, due: Long?, policy: ExistingWorkPolicy, now: Long = Reservations.now()) {
         WorkManager.getInstance(context).enqueueUniqueWork("$WEEK:$key", policy, OneTimeWorkRequestBuilder<PhotoBackupWeek>()
-            .setInitialDelay(delay, TimeUnit.MILLISECONDS).addTag(TAG).addTag(sessionTag(key)).setInputData(workDataOf(SESSION to key)).build())
+            .setInitialDelay(if (due == null) 0 else (due - now).coerceIn(0, WEEK_MS), TimeUnit.MILLISECONDS).addTag(TAG).addTag(sessionTag(key))
+            .setInputData(if (due == null) workDataOf(SESSION to key) else workDataOf(SESSION to key, DUE to due)).build())
     }
-    /* `body` while this very session is the one signed in, under the lock its leaving is under: what comes after that is for nobody, or for the next account. */
+    /*
+     * `body` while this very session is the one signed in, under the lock its leaving is under: what comes after that is for nobody,
+     * or for the next account. Throws `StoreUnread` where who is signed in can't be told just now.
+     */
     private fun <T> forIts(context: Context, session: Shared.Session, body: () -> T): T? =
-        Reservations.whileAccount(session.generation) { if (Shared.session(context)?.let(FamilyWalkWork::sessionKey) == FamilyWalkWork.sessionKey(session)) body() else null }
-    /* A week is over: said once, and not again at every start of the app. */
-    internal fun week(context: Context, session: Shared.Session) = forIts(context, session) {
-        Shared.writePhotoWeek(context, session.userId, null)
-        BackupNotices.week(context)
+        Reservations.whileAccount(session.generation) { if (Shared.sessionForSure(context)?.let(FamilyWalkWork::sessionKey) == FamilyWalkWork.sessionKey(session)) body() else null }
+    /*
+     * A week is over, by the job that is for `due`: said once, and not again at every start of the app. Where a pass got to its end
+     * meanwhile another day is kept, and a job that was running already has nothing to say or to take down. It only sees to it that
+     * there is one for that day: the app may have died between the two, or the day couldn't be read before.
+     */
+    internal fun week(context: Context, session: Shared.Session, due: Long?) {
+        forIts(context, session) {
+            val kept = Shared.photoWeek(context, session.userId) ?: return@forIts
+            val key = FamilyWalkWork.sessionKey(session)
+            if (kept == due) {
+                if (!Shared.writePhotoWeek(context, session.userId, null)) throw StoreUnread()
+                BackupNotices.week(context)
+            } else if (WorkManager.getInstance(context).getWorkInfosForUniqueWork("$WEEK:$key").get().none { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED }) {
+                remind(context, key, kept, ExistingWorkPolicy.APPEND_OR_REPLACE)
+            }
+        }
     }
 
     private fun network(choice: BackupChoice) = if (choice.mobileData) NetworkType.CONNECTED else NetworkType.UNMETERED
@@ -374,7 +399,7 @@ object PhotoBackup {
         if (list.anew() != anew) return Outcome.RETRY
         if (!waits && over.isEmpty()) {
             list.notice(null)
-            wentThrough(context, own.api.session)
+            if (!wentThrough(context, own.api.session)) again = true
         }
         return if (again) Outcome.RETRY else Outcome.DONE
     }
@@ -382,7 +407,7 @@ object PhotoBackup {
     /* Each question once, until it was answered: nobody else would tell who doesn't open HushOS. */
     private fun ask(context: Context, session: Shared.Session, list: PhotoList, question: BackupQuestion) {
         val its = question.folders.map { "${it.place.space} ${it.place.folder} ${it.who.map(BackupOpener::who).sorted().joinToString(" ")}" }.sorted().joinToString("\n")
-        if (list.noticed() != its && forIts(context, session) { BackupNotices.asks(context) } == true) list.notice(its)
+        if (list.noticed() != its && try { forIts(context, session) { BackupNotices.asks(context) } } catch (_: StoreUnread) { false } == true) list.notice(its)
     }
 
     /* New photos came to another picked folder: they go before what goes on in this one. It stops as a job that is stopped does. */
@@ -461,7 +486,7 @@ class PhotoBackupWeek(context: Context, params: WorkerParameters) : CoroutineWor
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
             val session = Shared.sessionForSure(applicationContext) ?: return@withContext Result.success()
-            if (FamilyWalkWork.sessionKey(session) == inputData.getString(PhotoBackup.SESSION) && Shared.photoBackup(applicationContext, session.userId) != null) PhotoBackup.week(applicationContext, session)
+            if (FamilyWalkWork.sessionKey(session) == inputData.getString(PhotoBackup.SESSION) && Shared.photoBackup(applicationContext, session.userId) != null) PhotoBackup.week(applicationContext, session, inputData.getLong(PhotoBackup.DUE, 0).takeIf { it != 0L })
             Result.success()
         } catch (_: StoreUnread) { Result.retry() }
     }
