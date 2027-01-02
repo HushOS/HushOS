@@ -1,0 +1,21 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/MakingRoomTests.swift
+  s_4677cab5ae2f49::t_c80b0ba23dbb71 65,76,81-85,114,151,159
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunTests.swift
+  s_4677cab5ae2f49::t_580135f96fc2b6 148
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4c1b51314acf92c4d3e5b2742e97166324c01298",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
