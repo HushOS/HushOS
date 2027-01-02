@@ -58,6 +58,7 @@ import com.hushos.app.data.trust.TrustUnavailable
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.lookFor
 import com.hushos.app.data.vault.settleUpload
 import java.io.File
 import java.util.UUID
@@ -164,7 +165,7 @@ object TransferQueue {
         val copy = File(held.file!!)
         try {
             // Before its folder is looked at: a replacement that landed is at a newer version there, which is this one's own.
-            when (Reservations.settleJob(context, held.id) { uploadId, workspaceId -> vault.api.abortUpload(uploadId, workspaceId) }) {
+            when (Reservations.settleJob(context, held.id, vault::lookFor) { uploadId, workspaceId -> vault.api.abortUpload(uploadId, workspaceId) }) {
                 Reservations.Settle.PENDING -> throw com.hushos.app.data.drive.Unreachable()
                 Reservations.Settle.LANDED -> throw Reservations.Landed()
                 Reservations.Settle.CLEAR -> Unit
@@ -181,7 +182,7 @@ object TransferQueue {
         val dir = File(held.file!!).parentFile!!
         if (!WaitingCopies.claim(dir)) return false
         return try {
-            (Reservations.whileAccount(generation) { FailedTransfers.of(context).forget(held.id); true } == true).also { if (!it) WaitingCopies.release(dir) }
+            (Reservations.whileAccount(generation) { Reservations.sendAnew(context, held.id); FailedTransfers.of(context).forget(held.id); true } == true).also { if (!it) WaitingCopies.release(dir) }
         } catch (error: Exception) {
             WaitingCopies.release(dir)
             throw error
@@ -715,14 +716,16 @@ object TransferQueue {
      */
     enum class Retry { SENT, UNDER_WAY, GONE, NOT_KEPT }
 
-    fun retry(context: Context, failed: FailedTransfer): Boolean = retryOutcome(context, failed).let { it == Retry.SENT || it == Retry.UNDER_WAY }
+    /* The notification's, which speaks of several at once: one that may have uploaded already is for its own row (`pressed`). */
+    fun retry(context: Context, failed: FailedTransfer): Boolean = retryOutcome(context, failed, pressed = false).let { it == Retry.SENT || it == Retry.UNDER_WAY }
 
     /*
      * `job`: the id an upload's new job goes under. `generation`: the account it's pressed in; what it keeps and queues is that
-     * account's, or nothing (a sign-out since took the slot). One at a time, so two never send the same copy.
+     * account's, or nothing (a sign-out since took the slot). `pressed`: by the person, who read what the row says; one that may
+     * have uploaded already goes again by nothing else. One at a time, so two never send the same copy.
      */
     @Synchronized
-    fun retryOutcome(context: Context, failed: FailedTransfer, job: UUID = UUID.randomUUID(), generation: Long = Reservations.generation): Retry {
+    fun retryOutcome(context: Context, failed: FailedTransfer, job: UUID = UUID.randomUUID(), generation: Long = Reservations.generation, pressed: Boolean = true): Retry {
         if (failed.cancelled) return Retry.GONE
         check(!failed.intoShare) { "Only the open app sends it (sendHeld)." }
         val records = FailedTransfers.of(context)
@@ -824,6 +827,7 @@ object TransferQueue {
                 Reservations.whileAccount(generation) { enqueueJob(context, job, copy, failed.mime, failed.folder!!, null, null, job.toString(), Shared.session(context)) } ?: throw SessionEnded()
             } else if (!retryUpload(failed, job) { id, ledger ->
                     Reservations.whileAccount(generation) {
+                        if (pressed) Reservations.sendAnew(context, ledger)
                         enqueueUpload(context, id, File(failed.file!!), failed.name, failed.mime, failed.folder!!, failed.replacing,
                             failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } }, ledger, after = failed.id)
                     } ?: throw SessionEnded()
@@ -902,7 +906,7 @@ object TransferQueue {
         if (com.hushos.app.data.platform.AppUpdate.owed(session.origin)) return
         for (transfer in waited) {
             if (Reservations.generation != generation) return
-            runCatching { if (!passedOn(context, transfer, generation)) retryOutcome(context, transfer, generation = generation) }
+            runCatching { if (!passedOn(context, transfer, generation)) retryOutcome(context, transfer, generation = generation, pressed = false) }
                 .onFailure { android.util.Log.w("HushOS", "a transfer that waited for an update stayed: ${it.javaClass.name}") }
         }
         // Only when one went: the panel, which hears it, looks here again.
@@ -1009,6 +1013,9 @@ object TransferQueue {
                            now: () -> Long = System::currentTimeMillis, onBegun: (String) -> Unit = {}, drive: String? = null, moot: () -> Boolean = { false },
                            keeping: (() -> Unit) -> Boolean = { write -> write(); true }): Opened {
         Reservations.settleAll(context, vault::settleUpload)
+        // Before its file is looked at: a new version that landed unheard is this job's own, and no change of somebody else's.
+        if (Reservations.maybeThere(context, job) && Reservations.settleJob(context, job, vault::lookFor) { uploadId, workspaceId -> vault.api.abortUpload(uploadId, workspaceId) } == Reservations.Settle.PENDING)
+            throw com.hushos.app.data.drive.Unreachable()
         if (Reservations.landed(context, job)) throw Reservations.Landed()
         fun keep(write: () -> Unit) { if (!keeping(write)) throw JobStopped() }
         // Once, before any look: a video's can take half a minute. Asked after it: whether the job was stopped, or its account left.
@@ -1483,6 +1490,7 @@ object TransferQueue {
                     cancelled.result.get()
                     GivenUp.of(row.get()?.tags.orEmpty())?.let { dropCutOff(context, it) }
                 }.onFailure { android.util.Log.w("HushOS", "a cancelled keep's part stayed: ${it.javaClass.name}") }
+                runCatching { row.get()?.let { letGoSigned(context, it, generation) } }
             }
         }
         // A file's slot: the save it holds as Cancel is pressed is what is cancelled (read now, without its lock); a save
@@ -1500,6 +1508,22 @@ object TransferQueue {
             // Read again once the cancel is done: a save made meanwhile may have found the cancelled job still waiting and
             // counted on it; it gets a job of its own.
             WriteBacks.pending(context, slot)?.let { enqueueSlot(context, slot, it.target.name, it.target.family, generation) }
+        }
+    }
+
+    /*
+     * A cancelled upload that waited between two tries, signed already: the server would finish it by itself. Let go of now, or said
+     * to be there where it was faster. One that runs does this itself, and one without an answer is asked about at the next upload.
+     */
+    private fun letGoSigned(context: Context, job: WorkInfo, generation: Long) {
+        val ledger = job.tags.firstOrNull { it.startsWith("ledger:") }?.removePrefix("ledger:") ?: job.id.toString()
+        if (!Reservations.maybeThere(context, ledger)) return
+        val api = com.hushos.app.data.drive.DriveApi(Shared.session(context) ?: return)
+        if (Reservations.settleJob(context, ledger) { uploadId, workspaceId -> api.abortUpload(uploadId, workspaceId) } != Reservations.Settle.LANDED) return
+        Reservations.whileAccount(generation) {
+            LandedJobs.of(context).markOrLog(job.id.toString())
+            TransferNotices.ended(context, TransferNotices.Outcome(job.id.toString(), JobNames.of(context).get(job.id.toString()) ?: "File", upload = true))
+            Reservations.forgetLanded(context, ledger)
         }
     }
 

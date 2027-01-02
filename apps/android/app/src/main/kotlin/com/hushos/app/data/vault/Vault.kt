@@ -2,6 +2,7 @@ package com.hushos.app.data.vault
 
 import com.hushos.app.data.drive.ItemKind
 import com.hushos.app.data.drive.Alike
+import com.hushos.app.data.drive.halves
 import com.hushos.app.data.drive.versionInFull
 import com.hushos.app.data.drive.atHand
 import com.hushos.app.data.drive.wholeOrNull
@@ -4621,10 +4622,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private fun saying(plain: Plain, name: String, mime: String?, copied: PhotoDetails?, job: String, send: (PhotoDetails) -> Opened): Opened {
         val photo = photosRead[job] ?: photoRead(plain, name, mime, copied)
         if (job.isNotEmpty()) photosRead[job] = photo
-        val sent = try { send(photo) } catch (_: SourceChanged) {
+        // One that is over at the server and is no file goes again under new ids, once.
+        fun sendOnce(photo: PhotoDetails) = try { send(photo) } catch (_: UploadStartsOver) {
+            try { send(photo) } catch (_: UploadStartsOver) { throw Unreachable() }
+        }
+        val sent = try { sendOnce(photo) } catch (_: SourceChanged) {
             val unread = photoUnread(wellFormed(name), mime?.let(::wellFormed))
             if (job.isNotEmpty()) photosRead[job] = unread
-            send(unread)
+            sendOnce(unread)
         }
         photosRead.remove(job)
         return sent
@@ -4767,7 +4772,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val objectId = madeObject.id
         val contentKey = randomBytes(32u)
         val contentNonce = randomBytes(16u)
-        val photoValue = photoValue(photo, contentKey, ws, objectId)
+        // Null: content suite 3. Set, all that differs is in SignedUploads.kt.
+        val sealer = signedSealer(ws, objectId, size, thumbnail, built = plain is Plain.OnDisk && !family && !result && copy == null && moveOf == null &&
+            !com.hushos.app.data.transfers.WriteBacks.isSlot(job))
+        val photoValue = if (sealer == null) photoValue(photo, contentKey, ws, objectId) else photoValue(photo, sealer)
         val thumbnailBytes = (thumbnail?.size ?: 0).toUInt()
         val nodeId: String
         val nodeKey: ByteArray
@@ -4832,10 +4840,26 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val wrapped = made.second
             metadata = newFileMetadata(name, mime, size, modified, attributes.withPhoto(photoValue))
             val sealed = metadataSeal(MetadataContext(ws, nodeId, 1uL), nodeKey, metadata)
-            val signature = if (copy != null) signCopiedMetadata(ws, nodeId, NodeKind.FILE, sealed, copy) else signMetadata(ws, nodeId, NodeKind.FILE, 1uL, sealed)
+            val signature = if (sealer != null) null else if (copy != null) signCopiedMetadata(ws, nodeId, NodeKind.FILE, sealed, copy) else signMetadata(ws, nodeId, NodeKind.FILE, 1uL, sealed)
             nodeInput = JSONObject().put("existing", false).putId(madeNode).put("parentId", parent.id).put("keyEpoch", epoch.toLong())
                 .put("parentKeyEpoch", parent.node.keyEpoch.toLong()).put("keyEnvelope", base64urlEncode(wrapped)).put("metadataEnvelope", base64urlEncode(sealed))
                 .put("metadataSignature", signature)
+        }
+        if (sealer != null) {
+            val landed = try {
+                sendSigned(sealer, plain, photo.fingerprint, ws, nodeId, nodeKey, madeVersion, madeObject, nodeInput, job, onBegun, onCompleting, progress)
+            } catch (room: com.hushos.app.data.transfers.MakingRoom) {
+                refusedForRoom()
+                throw room
+            } catch (conflict: ApiError) {
+                // New keys reached the file or its folder on the way: let go of, and sent again once they are here.
+                throw if (keyChangedWhileUploading(conflict, replacing)) KeyChangeConflict(conflict) else conflict
+            }
+            return try {
+                finishLanded(landed, ws, nodeId, versionId, nodeKey, metadata, replacing, keptName, mime, size, modified)
+            } catch (error: Exception) {
+                throw if (job.isEmpty()) error else Reservations.Landed(error)
+            }
         }
         // Suite 3: the object is padded to a Padmé bucket, so its size says little about the file's; the core pads each chunk.
         val suite = contentSuite()
@@ -5110,8 +5134,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // The rename's answer carries no version (packages/db renameNode returns the node's own columns): the version
             // the completion landed is kept on the row.
             val completed = node.currentVersion
-            node = api.rename(nodeId, ws, node.metadataVersion, node.keyEpoch, base64urlEncode(sealed), signMetadata(ws, nodeId, NodeKind.FILE, next, sealed, keptName),
-                changeSeq = seen(node, key))
+            val signed = signedName(MetadataStatement(ws, nodeId, NodeKind.FILE, next), sealed, keptName)
+            node = api.rename(nodeId, ws, node.metadataVersion, node.keyEpoch, base64urlEncode(sealed),
+                signed?.signatures?.single() ?: signMetadata(ws, nodeId, NodeKind.FILE, next, sealed, keptName), changeSeq = seen(node, key), halves = signed?.halves())
             if (node.currentVersion == null) node = node.copy(currentVersion = completed)
         }
         // Told once it has landed, wherever it was started from (the app, a transfer job, Files writing a file back).
