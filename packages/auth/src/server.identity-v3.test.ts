@@ -81,6 +81,7 @@ describe('the switch', () => {
             auth.upgradeIdentityToV3(TOKEN, {
                 identity: made.identity,
                 signature: made.link.signature,
+                accountKeyVersion: 1,
             }),
     };
     test.each(Object.entries(asks))('off, takes no version 3 keys for %s', async (_, ask) => {

@@ -94,6 +94,32 @@ extension OnFakeDrive {
         }
 
         /*
+         * More files came in to a family's folders than the last one in it was told. Fails if a first answer turns their links off, if
+         * the one after the refusal doesn't, or if it goes by any other list than the refusal's.
+         */
+        @Test func theLinksGoOffOnlyOnceLeavingWasAskedAgain() async throws {
+            let family = try await onLargeStack { try FamilyFixture() }
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            func link(_ files: UInt32, _ until: String) -> WaitingTold { WaitingTold(linkId: "l1", files: files, until: until) }
+            let (first, second) = (link(2, "2026-12-30T10:11:12.123456Z"), link(3, "2026-12-30T10:11:12.123457Z"))
+            server.lock.withLock { server.rotations.leaveRefusal = (409, ["code": "files-waiting", "message": "More files came in.", "data": ["waiting": [second].wire]]) }
+            var dialog = LeaveDialog(groupId: family.groupId)
+            dialog.asked.read(.of([first]), try: dialog.asked.tries)
+            for press in 0 ..< 2 {
+                let confirmed = dialog.confirm()
+                let plans = try #require(confirmed)
+                if press == 1 { server.lock.withLock { server.rotations.leaveRefusal = nil } }
+                let left = dialog.answered(try await phone.sync.leave(dialog.groupId, endsLapsed: plans, waiting: dialog.asked.told, endLinks: dialog.asked.endsLinks))
+                #expect(left == (press == 1))
+            }
+            let bodies = try server.lock.withLock { server.rotations.leaveBodies }.map { try #require(try JSONSerialization.jsonObject(with: $0) as? NSDictionary) }
+            #expect(bodies == [["endsLapsed": [String](), "waiting": [first].wire], ["endsLapsed": [String](), "waiting": [second].wire, "endLinks": true]])
+        }
+
+        /*
          * Leave family is offered unless the member list already shows the server would refuse it:
          * the only organizer or only manager can't, the last one in the family always can, and a
          * member who left counts for nothing. Fails if a refusal the list shows is offered anyway, or
@@ -142,6 +168,7 @@ extension OnFakeDrive {
             #expect(FamilyLeave.body(family: "Lindqvist family", members: nil) == FamilyLeave.whatGoes, "an unknown member list read as the only one")
             #expect(FamilyLeave.body(family: "Lindqvist family", members: [member("me")]) == ends)
             #expect(FamilyLeave.body(family: "Lindqvist family", members: [member("me"), member("sam")]) == FamilyLeave.whatGoes)
+            #expect(FamilyLeave.body(family: "Lindqvist family", members: [member("me"), member("sam")], refused: true) == ends, "the server’s word that they are the last one didn’t count")
             #expect(FamilyLeave.body(family: "Lindqvist family", members: [member("me"), member("sam", state: "left")]) == ends, "a member who left counted")
         }
 

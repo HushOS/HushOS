@@ -1,7 +1,9 @@
 package com.hushos.app.data.families
 
 import com.hushos.app.data.account.Auth
+import com.hushos.app.data.drive.ADD_LINKS_KIND
 import com.hushos.app.data.drive.FamilyCopies
+import com.hushos.app.data.drive.FilesWaiting
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.trust.AccountChange
@@ -567,6 +569,8 @@ internal fun callWords(answer: CallAnswer, first: String?, family: String = "thi
         ?: "This family can’t have more folders here."
     "grants-due" -> GRANTS_DUE
     "already-member" -> "That person is already in the family."
+    // Only a folder's deletion is refused with this, and only one sent again later says it: the question comes up again otherwise.
+    FilesWaiting.CODE -> "A family folder wasn’t deleted: more files came in."
     "too-large" -> "That change is too large for this server."
     "rate-limited" -> "Too many tries. Try again later."
     "unavailable" -> "Something went wrong. Try again in a moment."
@@ -623,7 +627,7 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
         // before its entry goes: a process killed in between loses nothing, and a crash before the delete says it once.
         if (saysLater && said != null) KeptEnd.of(current.outboxId, route, said)?.let { outbox.keepEnd(userId, groupId, it) }
         // Documents a landed rotation carried on empty: kept to be said (FamilySync.takeCleared) before its notes go with the entry.
-        if (end == CallEnd.Landed) outbox.keepUnsaid(userId, groupId, outbox.cleared(userId, groupId, current.outboxId).map(::clearedWords))
+        if (end == CallEnd.Landed) outbox.keepUnsaid(userId, groupId, outbox.cleared(userId, groupId, current.outboxId).filter { it != ADD_LINKS_KIND }.map(::clearedWords))
         // Every finish is the entry's end for good. The removal it belongs to (by the link written before the entry was) goes
         // first, durably, when that end is the removal's own: its removal call landed or refused, or any entry of it lost
         // unopened or refused. Nothing then continues it over what the person was told. A step that landed (its demotion, a
@@ -1258,6 +1262,8 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
                 }
                 else -> Staged.Refused(FamilyWords.error(refused))
             }
+        } finally {
+            vault.linksSeen.raise(this.userId, ledger.linksReadHere())
         }
         when (call) {
             is RosterCall.Staged -> {
@@ -1605,7 +1611,7 @@ private const val RESEND_DELAY_MS = 500L
  * A manager's read or call outside the outbox whose not-member answer is let go of as every removal is (removedNow: the
  * family's keys, copies and outbox wiped, published to the screens), then thrown as it came, so the screen says it.
  */
-private fun <T> FamilySync.notMemberWipes(groupId: String, body: () -> T): T = try {
+internal fun <T> FamilySync.notMemberWipes(groupId: String, body: () -> T): T = try {
     body()
 } catch (error: GroupsApiError) {
     if (error.isNotMember) removedNow(groupId)

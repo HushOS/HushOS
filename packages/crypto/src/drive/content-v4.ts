@@ -29,8 +29,8 @@ import { CHUNK_HASH_BYTES, chunkHash, type CheckedHashes } from './content-root'
  * that one can be checked by itself, and the size of a chunk, which each chunk
  * is bound to as well. 8 MiB is the only size anything here takes.
  *
- * It isn't in READABLE_CONTENT_SUITES: a caller that opened it as suites 1 to
- * 3 are opened would leave out the check of the bytes.
+ * What opens suites 1 to 3 (drive.ts) refuses it, as that would leave out the
+ * check of the bytes. stored-content.ts opens a file of any suite.
  */
 export { SIGNED_CONTENT_SUITE };
 
@@ -181,14 +181,18 @@ export async function encryptSignedChunk(
     );
 }
 
+/* These aren't the bytes the file's writer stored: what the list says, whatever a key makes of them. */
+export class ChangedChunkError extends CryptoError {}
+
 /*
  * A chunk opened, once it is the one its writer stored: a part that isn't in
  * the checked list, whoever sealed it, is refused before it is decrypted. The
  * last one may come with the thumbnail behind it.
  *
- * The hash is awaited, so it is a copy that is hashed and opened: a caller may
- * fill its buffer with the next part meanwhile. The copy is a small part of
- * what the hash costs.
+ * The hash is awaited, and a caller may fill its buffer with the next part
+ * meanwhile, so it is a copy that is hashed and opened. A caller that is done
+ * with the part hands it over instead (`handOver`): the buffer moves here, and
+ * 8 MB aren't held twice.
  */
 export async function decryptSignedChunk(
     fetched: Uint8Array,
@@ -196,11 +200,33 @@ export async function decryptSignedChunk(
     contentKey: Uint8Array,
     contentNonce: Uint8Array,
     ctx: SignedChunkContext,
+    { handOver = false }: { handOver?: boolean } = {},
 ) {
-    const ciphertext = copyOf(fetched);
+    const ciphertext = handOver ? movedFrom(fetched) : copyOf(fetched);
+    if (!(await hashes.holds(ctx.index, ciphertext)))
+        throw new ChangedChunkError('This file could not be decrypted. It may be damaged.');
     await sodium.ready;
+    return unlistedChunk(ciphertext, contentKey, contentNonce, ctx);
+}
+/* The same bytes, no longer the caller's. */
+export function movedFrom(bytes: Uint8Array) {
+    const { buffer, byteLength } = bytes;
+    // A view of something larger, or of memory that can't move.
+    if (!(buffer instanceof ArrayBuffer) || byteLength !== buffer.byteLength) return copyOf(bytes);
+    return structuredClone(bytes, { transfer: [buffer] });
+}
+
+/*
+ * A chunk opened without the list, once libsodium is there: whether a record's key opens it is all it says, for
+ * stored-file.ts, which shows none of it. Of what the file is worth it says nothing.
+ */
+export function unlistedChunk(
+    ciphertext: Uint8Array,
+    contentKey: Uint8Array,
+    contentNonce: Uint8Array,
+    ctx: SignedChunkContext,
+) {
     try {
-        if (!(await hashes.holds(ctx.index, ciphertext))) throw new CryptoError('Invalid chunk.');
         const { sealed, aad } = chunkLayout(ctx);
         const last = ctx.index === ctx.chunkCount - 1;
         if (last ? ciphertext.length < sealed : ciphertext.length !== sealed)

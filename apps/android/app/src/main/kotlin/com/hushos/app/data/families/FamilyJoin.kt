@@ -109,7 +109,7 @@ data class InvitationNotice(val note: Note?, val canAccept: Boolean) {
 fun FamilySync.joinStatus(groupId: String): JoinOutcome {
     if (!FamilyRecords.valid(groupId)) throw FamilyFailure("Please try again.")
     // First of all: it needs no answer from the server, and what follows does.
-    exclusive(groupId) { finishEnd(groupId) }
+    exclusive(groupId) { notMemberWipes(groupId) { finishEnd(groupId) } }
     val summary = list().firstOrNull { it.id == groupId && it.state == "active" } ?: return JoinOutcome.Waiting
     vault.prepareLedger()
     // Kept before acceptance: a relaunch finishes from it.
@@ -152,7 +152,7 @@ private fun FamilySync.firstUse(groupId: String, served: ServedChain): JoinOutco
  * from a clean session. Null when the join goes on.
  */
 private fun FamilySync.finishedBefore(summary: GroupSummary): JoinOutcome? {
-    finishEnd(summary.id)
+    notMemberWipes(summary.id) { finishEnd(summary.id) }
     if (records.read(userId, summary.id) == null) {
         if (!forgetInCore(summary.id)) throw FamilyFailure("The family could not be checked. Try again.")
         return null

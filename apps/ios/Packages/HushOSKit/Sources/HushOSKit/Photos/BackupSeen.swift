@@ -77,7 +77,9 @@ public struct BackupSeen: Codable, Equatable, Sendable {
     /* Of those that were there, how many the phone surely still has, with the very bytes, and HushOS no longer as they were sent: deleted or changed by others, or lost or damaged there. */
     public var lostThere = 0
     public var unreadable = 0
-    /* Those HushOS lost that no run found missing yet. */
+    /* The person deleted them for good in HushOS, and they are on the phone: not sent again, and not backed up. */
+    public var deleted = 0
+    /* Those HushOS lost that no run found missing yet, and those. */
     public var unsound = 0
     /* Every photo was looked at. Before that the others only stand where the phone's list has them, and nothing is called backed up. */
     public var whole = true
@@ -124,7 +126,7 @@ public struct BackupSeen: Codable, Equatable, Sendable {
     /* Several libraries that go to the same folder: what holds up any of them is said, also while no run has got to another yet. */
     static func together(_ all: [BackupSeen]) -> BackupSeen {
         let numbers: [WritableKeyPath<BackupSeen, Int>] = [\.inHushOS, \.waits, \.compares, \.hidden, \.mayBeThere, \.tooLarge, \.noRoom, \.videosTooLarge, \.videosNoRoom,
-                                                           \.placeInVideo, \.placeUnread, \.older, \.lostThere, \.unreadable, \.unsound]
+                                                           \.placeInVideo, \.placeUnread, \.older, \.lostThere, \.unreadable, \.deleted, \.unsound]
         var its = all.dropFirst().reduce(into: all.first ?? .unseen) { sum, one in
             for number in numbers { sum[keyPath: number] += one[keyPath: number] }
             sum.size += one.size
@@ -172,13 +174,18 @@ public struct BackupFound: Sendable {
     public let placeUnread: [PhotoRef: HeldBackup]
     public let lost: [PhotoLoss: Int]
     public let large: BackupLarge?
+    /* How many Live Photos went up without their video, since Photos has none of them. */
+    public let withoutVideo: Int
     public var mayBeThere: Int { Set(asked.map(\.photo.id)).count }
 
-    /* With a part of one on its way not all is there. */
+    /* With a part of one on its way, or a question about it, not all is there. */
     public func says() -> BackupSays {
         let its = seen.says(allLost: lost.values.reduce(0, +))
-        if large != nil, case .done(let photos, _) = its { return .going(done: photos, photos: photos) }
-        return its
+        guard case .done(let photos, _) = its else { return its }
+        if large != nil { return .going(done: photos, photos: photos) }
+        // A question about one the library can't list just now.
+        let waits = Set(asked.map(\.photo.id) + placeInVideo.keys.map(\.id) + placeUnread.keys.map(\.id)).count
+        return waits > 0 ? .partly(done: photos, photos: photos + waits) : its
     }
 }
 extension BackupFound {
@@ -187,7 +194,7 @@ extension BackupFound {
         let all = try sources.map { try list.seen(at: place, of: $0) }
         if all.allSatisfy({ $0 == nil }) { return nil }
         try self.init(seen: .together(all.map { $0 ?? .unseen }), asked: list.asked(at: place, of: sources), placeInVideo: list.heldBack(at: place, of: sources, unread: false),
-                      placeUnread: list.heldBack(at: place, of: sources, unread: true), lost: list.mirror.photosLost(at: place), large: list.large(at: place, of: sources))
+                      placeUnread: list.heldBack(at: place, of: sources, unread: true), lost: list.mirror.photosLost(at: place), large: list.large(at: place, of: sources), withoutVideo: list.alone(at: place))
     }
 }
 
@@ -215,7 +222,11 @@ final class BackupWatch: Sendable {
         var changed: Set<String> = []
         var unlooked = 0
         var listed = false
+        /* Not listed for now (`PhotoList.apart`): the question about them, or the yes, stands. */
+        var apart: [PhotoRef: BackupStands] = [:]
         var kept: BackupSeen?
+        /* As it was before the photos were listed (`PhotoList.anew`). */
+        var anew: String?
 
         mutating func put(_ photo: PhotoRef, _ its: Its?) {
             if let was = all.removeValue(forKey: photo) { count(was, -1) }
@@ -243,15 +254,19 @@ final class BackupWatch: Sendable {
 
     init(_ list: PhotoList, at place: PhotoTarget, of source: String) {
         (self.list, self.place, self.source) = (list, place, source)
-        now = Mutex(Now(kept: try? list.seen(at: place, of: source)))
+        now = Mutex(Now(kept: try? list.seen(at: place, of: source), anew: try? list.anew()))
     }
 
-    func listed(_ photos: [PickedPhoto], marks: [PhotoRef: String]) {
+    /* Before the choice is read that they are listed by. */
+    func lists() { now.withLock { $0.anew = try? list.anew() } }
+
+    func listed(_ photos: [PickedPhoto], marks: [PhotoRef: String], apart: [PhotoRef: BackupStands] = [:]) {
         now.withLock { now in
-            (now.marks, now.changed) = (marks, [])
+            (now.marks, now.changed, now.apart) = (marks, [], apart)
             let stood = (try? list.stood(at: place)) ?? { _ in .waits }
             let here = Set(photos.map(\.photo))
             for photo in now.all.keys where !here.contains(photo) { now.put(photo, nil) }
+            for (photo, stands) in apart { now.put(photo, Its(stands: stands, size: 0, looked: true, video: false)) }
             for one in photos {
                 let was = now.all[one.photo]
                 now.put(one.photo, Its(stands: was?.stands ?? stood(one), size: one.size ?? 0, looked: was?.looked == true, video: one.isVideo))
@@ -266,7 +281,7 @@ final class BackupWatch: Sendable {
             for (photo, stands) in some {
                 if stands == nil { for role in ["", PhotoRef.video] { now.files.remove(PhotoRef(id: photo.id, role: role)) } }
                 if stands != now.all[photo]?.stands { now.changed.insert(photo.id) }
-                now.put(photo, stands.map { Its(stands: $0, size: now.all[photo]?.size ?? 0, looked: true, video: now.all[photo]?.video == true) })
+                now.put(photo, (stands ?? now.apart[photo]).map { Its(stands: $0, size: now.all[photo]?.size ?? 0, looked: true, video: now.all[photo]?.video == true) })
             }
             keep(&now, nil)
         }
@@ -278,7 +293,7 @@ final class BackupWatch: Sendable {
         now.withLock { now in
             now.marks.merge(marks) { _, now in now }
             // A screen's numbers alone: what the disk refuses is said anew by the next step.
-            if let end = BackupHalt(ends) { keep(&now, end) } else { try? list.keepSeen(nil, at: place, of: source) }
+            if let end = BackupHalt(ends) { keep(&now, end) } else { try? list.keepSeen(nil, at: place, of: source, anew: now.anew) }
         }
     }
 
@@ -290,17 +305,19 @@ final class BackupWatch: Sendable {
             // Without them it would say that all is well.
             guard let all = try? list.lostOnes(at: place, among: now.files), let files = try? list.mirror.photosLostMarks(at: place) else { return }
             // Under the mark they were read at last: by the row as it is now, for a look may have taken it off. Of a Live Photo each half that is lost.
-            let others = Set(files.filter { now.files.contains($0) && (now.changed.contains($0.id) || $1 == nil || $1 != now.marks[$0]) }.map(\.key.id)), sure = all.filter { !others.contains($0.key.id) }
+            let others = Set(files.filter { now.files.contains($0) && (now.changed.contains($0.id) || $1 == nil || $1 != now.marks[$0]) }.map(\.key.id)), sure = all.filter { $0.value != .deleted && !others.contains($0.key.id) }
             seen = now.seen
             seen.lostThere = sure.values.count { $0 == .lostThere }
             seen.unreadable = sure.count - seen.lostThere
-            seen.unsound = all.keys.count { now.all[$0]?.stands == .inHushOS }
+            // No edit took their place.
+            let there = all.filter { now.all[$0.key]?.stands == .inHushOS }
+            (seen.unsound, seen.deleted) = (there.count, there.values.count { $0 == .deleted })
             seen.last = try? list.lastLanded(at: place)
             seen.whole = end == .through || now.unlooked == 0
         }
         seen.end = end
         if was.settled, seen.nothingNew(since: was), Self.goesOn.contains(end) { return }
-        try? list.keepSeen(seen, at: place, of: source)
+        try? list.keepSeen(seen, at: place, of: source, anew: now.anew)
         now.kept = seen
     }
 }

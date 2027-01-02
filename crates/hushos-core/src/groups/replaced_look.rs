@@ -100,6 +100,8 @@ struct Version {
     id: String,
     object_id: String,
     content_suite: u32,
+    /* Of a file in suite 4, as the row brings it: what a signature in version 2 is over. */
+    content_root: Option<String>,
     content_key_envelope: String,
     #[serde(default, deserialize_with = "number")]
     plaintext_size: Option<u64>,
@@ -420,8 +422,7 @@ fn answers_to(
                 object_id: version.object_id.clone(),
                 content_suite: version.content_suite,
             },
-            // What becomes of a file in suite 4 is told nowhere yet (`judged_suite` in look.rs).
-            content_root: None,
+            content_root: version.content_root.clone(),
         };
         let by = signed_by(&part.signer, &part.signature, &part.rekey)?;
         let envelope = decode("envelope", &part.envelope, None)?;

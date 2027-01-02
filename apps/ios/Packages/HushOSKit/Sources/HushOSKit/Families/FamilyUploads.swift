@@ -291,7 +291,7 @@ public struct FamilyUploads: Sendable {
         }
     }
 
-    /* Route 2 or 3 says this person isn't in the family any more. */
+    /* The server said this person isn't in the family any more, never a list that only leaves it out (`listedNow`): its uploads end. */
     public static func notInFamily(_ error: Error) -> Bool { (error as? FamilyFailure) == .notInFamily }
 
     /* A completion a key change refused while the parts were in flight. */

@@ -63,6 +63,7 @@ extension Vault {
                     let bytes: LocalSource
                     switch source {
                     case .file(let url): bytes = try KeptCopy(url: url)
+                    case .nameless(let file): bytes = file
                     case .memory(let data, _): bytes = HeldBytes(data)
                     case .stream: return unread
                     }

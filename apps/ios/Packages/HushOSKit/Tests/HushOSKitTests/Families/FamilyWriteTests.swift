@@ -649,6 +649,30 @@ extension OnFakeDrive {
         }
 
         /*
+         * The session ends as a family's guard is stored, which leaves it owed, and before one is read. Fails if it is said as a guard
+         * that couldn't be kept, there or to a write that waits for the one owed, or taken for one that won't open.
+         */
+        @Test func aFamilyGuardTheSessionEndsUnderSaysThat() async throws {
+            let family = try FamilyFixture()
+            let rosters = [family.r1, family.r2]
+            let (pin, history) = (try family.pin(through: rosters), try family.chain(through: rosters).pinHistory())
+            let phone = try await family.phone(family.server(chain: rosters, pin: pin))
+            defer { phone.done() }
+            try await phone.vault.keepFamilyGuard(family.groupId, pin, of: history)
+            var ending = phone.guards
+            // Weakly: the vault holds this store.
+            ending.signedIn = { [weak vault = phone.vault] in vault?.close(); return false }
+            await phone.vault.adopt(familyGuard: ending)
+            let owed = await phone.vault.oweFamilyGuard(family.groupId)
+            await phone.vault.familyGuardLeft(owed, pin, of: history)
+            await #expect(throws: GuardError.unsaved) { try await phone.vault.requireGuardKept(family.workspaceId) }
+            await #expect(throws: SessionOver.self) { try await phone.vault.keepFamilyGuard(family.groupId, pin, of: history) }
+            await #expect(throws: SessionOver.self) { try await phone.vault.requireGuardKept(family.workspaceId) }
+            await phone.vault.letGo()
+            await #expect(throws: SessionOver.self) { _ = try await phone.vault.heldFamilyGuard(family.groupId) }
+        }
+
+        /*
          * The first account let go of its family's folder (refused), then signed out; another account
          * signs in in the same process. The first account's record of what it let go of is its own:
          * the second account's share into that workspace mounts. Fails if what one session let go of

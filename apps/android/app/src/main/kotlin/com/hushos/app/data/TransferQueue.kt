@@ -34,6 +34,7 @@ import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.drive.pullForWrite
 import com.hushos.app.data.drive.requireAtHead
 import com.hushos.app.data.families.FamilyFailure
+import com.hushos.app.data.families.FamilyRecords
 import com.hushos.app.data.families.FamilySessions
 import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.families.FamilyWords
@@ -775,25 +776,20 @@ object TransferQueue {
                     null
                 }
                 val kept = if (target.familyWorkspace != null) {
-                    // A family's edit: kept only while the folder hasn't been let go of since the row was made (its revocation
-                    // count, as a family save checks it; a count lower than the row's is a later process's, where a revocation
-                    // would have deleted the edit) and the edit is still there, checked under the copies lock a revocation's
-                    // cleanup takes before the copy and again as it is published (the copy itself made outside that lock).
-                    // Let go of: nothing is kept, the edit goes, and the row says why.
+                    // A family's edit: kept while it is there, which only the family's end changes (FamilyCopies.deleteEdits),
+                    // looked at under the copies lock before the copy and again as it is published (the copy itself made
+                    // outside that lock). A folder that couldn't be checked since is the job's to wait out. Gone: nothing is
+                    // kept, and the row says why.
                     val session = Shared.session(context) ?: return Retry.GONE
                     val state = FamilySessions.of(session)
-                    var revoked = false
-                    fun letGo(): Boolean {
-                        // The app being locked meanwhile lets go of nothing: the session goes on in the state that came after.
-                        val here = if (state.locked) FamilySessions.of(session) else state
-                        val now = here.epochs[target.familyWorkspace.lowercase()]?.first ?: 0L
-                        revoked = here.closed || !edit.isFile || now > (WriteBacks.stagedEpoch(failed.stage) ?: 0L)
-                        if (revoked) WriteBacks.discardEdit(edit)
-                        return revoked
-                    }
-                    val saved = if (synchronized(FamilyCopies.LOCK) { letGo() }) null
-                        else stage { publish -> synchronized(FamilyCopies.LOCK) { if (letGo()) null else publish() } }
-                    if (revoked) {
+                    // The app being locked meanwhile ends nothing: the session goes on in the state that came after.
+                    // One a family's end couldn't delete yet goes nowhere: it is there for the end to finish.
+                    val families = FamilyRecords.of(context)
+                    fun over() = (if (state.locked) FamilySessions.of(session) else state).closed || !edit.isFile ||
+                        target.family?.let { families.ending(session.userId, it.lowercase()) } == true
+                    val saved = if (synchronized(FamilyCopies.LOCK) { over() }) null
+                        else stage { publish -> synchronized(FamilyCopies.LOCK) { if (over()) null else publish() } }
+                    if (saved == null && !superseded && !edit.isFile) {
                         Reservations.whileAccount(generation) { records.record(failed.copy(reason = FamilyWords.NOT_IN_FAMILY, stage = null)) }
                         FailedTransfers.changed()
                         return Retry.GONE
@@ -814,7 +810,8 @@ object TransferQueue {
                     }
                     return Retry.GONE
                 }
-                if (kept == null && notKept && edit.isFile) return Retry.NOT_KEPT
+                // Not a family's either whose session ended meanwhile: its edit and its row are the account's, for its next sign-in.
+                if (kept == null && (notKept || target.familyWorkspace != null) && edit.isFile) return Retry.NOT_KEPT
                 kept ?: return Retry.GONE
                 enqueueSlot(context, kept.slot, target.name, target.family, generation)
                 WriteBacks.notifyFolder(context, target)
@@ -1525,7 +1522,7 @@ object TransferQueue {
      * Only while the account it was made under is still here. Whether the row was made (else the edit can go).
      */
     fun stagingFailed(context: Context, target: WriteBacks.Target, edit: File, error: Exception, accountGeneration: Long, number: Long,
-                      familyEpoch: Long? = null, quarantined: Long? = null): Boolean = runCatching {
+                      quarantined: Long? = null): Boolean = runCatching {
         // Never throws: a row that can't be written (the same full disk) leaves the closed edit for the next reconcile.
         Reservations.whileAccount(accountGeneration) {
             if (!edit.isFile) return@whileAccount false
@@ -1534,7 +1531,7 @@ object TransferQueue {
             FailedTransfers.of(context).record(FailedTransfer(UUID.randomUUID().toString(), UPLOAD, target.name, Problems.say(error, "The transfer failed."),
                 System.currentTimeMillis(), file = edit.path, mime = target.mime, folder = target.folder, replacing = target.nodeId,
                 family = target.family, familyWorkspace = target.familyWorkspace, slot = WriteBacks.slotOf(target.workspaceId, target.nodeId),
-                stage = WriteBacks.encodeTarget(target, familyEpoch, number, quarantined = quarantined)))
+                stage = WriteBacks.encodeTarget(target, number, quarantined = quarantined)))
             FailedTransfers.changed()
             true
         } == true
@@ -1544,7 +1541,8 @@ object TransferQueue {
      * Edits on disk set right (as the process starts, and at every sweep of the queue): a closed edit no row names and whose
      * number the slot hasn't kept gets its staging row (one kept or superseded meanwhile goes); as the process starts, an
      * edit never closed, over a day old and no row naming it gets one too (its target beside it; it may be a save whose
-     * close failed at every step), and only an edit without its target goes. Only for the account signed in.
+     * close failed at every step), and only an edit of the own drive without its target goes: a family's is put aside first
+     * (FamilyCopies.setAside), or waits. Only for the account signed in.
      */
     fun reconcileEdits(context: Context, startup: Boolean) {
         val session = Shared.session(context) ?: return
@@ -1554,7 +1552,11 @@ object TransferQueue {
         // Every delete below is made under the wipe's lock, only while the account it began for is still here: a sign-out
         // (and another sign-in) partway through stops it, so it never deletes what the next account has on disk.
         fun stillItsAccount(body: () -> Unit): Boolean = Reservations.whileAccount(generation) { body(); true } == true
-        if (startup && !stillItsAccount { runCatching { WriteBacks.dropStaged(context) } }) return
+        // Asked before the account's lock: the records are read under the copies lock.
+        val known = if (!startup) null else FamilyCopies.unsent(context.filesDir).takeIf { it.all }?.let { unsent ->
+            FamilyRecords.of(context).namedByAny(session.userId)?.plus(unsent.named.map { it.workspaceId })
+        }
+        if (startup && !stillItsAccount { runCatching { WriteBacks.dropStaged(context); FamilyCopies.dropUnknown(context.filesDir); known?.let { FamilyCopies.setAside(context.filesDir, it) } } }) return
         Reservations.whileAccount(generation) {
             // Numbers that can't be read rebuilt first, so nothing old is published again from what they bounded.
             File(context.filesDir, WriteBacks.NUMBERS).listFiles()?.filter { !it.name.endsWith(".incoming") }?.forEach { runCatching { WriteBacks.repair(context, it.name) } }
@@ -1588,11 +1590,7 @@ object TransferQueue {
                     var moot = false
                     if (!stillItsAccount { moot = WriteBacks.keptAtOrAbove(context, WriteBacks.slotOf(target.workspaceId, target.nodeId), number); if (moot) WriteBacks.discardEdit(file) }) return
                     if (moot) return@forEach
-                    // A family's: made under the folder's revocation count it has now (a revocation would have deleted it).
-                    val epoch = target.familyWorkspace?.let { ws ->
-                        synchronized(FamilyCopies.LOCK) { if (!file.isFile) return@forEach; FamilySessions.of(session).epochs[ws.lowercase()]?.first ?: 0L }
-                    }
-                    stagingFailed(context, target, file, Exception("The save wasn't kept."), generation, number, epoch)
+                    stagingFailed(context, target, file, Exception("The save wasn't kept."), generation, number)
                 }
                 file.name.endsWith(".json") || file.name.endsWith(".incoming") -> {
                     // A target (or a copy being made) goes only once no edit of its name holds a save, whatever form it is in.
@@ -1603,13 +1601,14 @@ object TransferQueue {
                 // An edit never closed, over a day old and no row naming it: no process holds it any more, but its close may
                 // have run with every step failing (the rename, the save, the row), so it may be a save. Never deleted here
                 // while its target is beside it: it gets a staging row (numbered now, above the file's saves so far) to Retry
-                // or Dismiss; an open abandoned partway shows up the same way. Only one without its target goes.
+                // or Dismiss; an open abandoned partway shows up the same way. Only one of the own drive without its target goes.
                 else -> if (startup && file.path !in named && file.lastModified() < dayAgo) {
                     val sidecar = WriteBacks.sidecarOf(file)
                     val written = runCatching { sidecar.readText() }.getOrNull()
                     val target = written?.let(WriteBacks::decodeTarget)
                     if (target == null) {
-                        if (!sidecar.exists() && !stillItsAccount { WriteBacks.discardEdit(file) }) return
+                        val family = file.startsWith(File(context.filesDir, "${WriteBacks.EDITS}/family"))
+                        if (!family && !sidecar.exists() && !stillItsAccount { WriteBacks.discardEdit(file) }) return
                         return@forEach
                     }
                     if (WriteBacks.accountOf(written)?.let { !it.equals(session.userId, ignoreCase = true) } == true) {
@@ -1617,10 +1616,8 @@ object TransferQueue {
                         return@forEach
                     }
                     val slot = WriteBacks.slotOf(target.workspaceId, target.nodeId)
-                    val epoch = target.familyWorkspace?.let { ws ->
-                        synchronized(FamilyCopies.LOCK) { if (!file.isFile) return@forEach; FamilySessions.of(session).epochs[ws.lowercase()]?.first ?: 0L }
-                    }
-                    stagingFailed(context, target, file, Exception("The save wasn't kept."), generation, WriteBacks.reserve(context, slot, generation) ?: return@forEach, epoch)
+                    if (!file.isFile) return@forEach
+                    stagingFailed(context, target, file, Exception("The save wasn't kept."), generation, WriteBacks.reserve(context, slot, generation) ?: return@forEach)
                 }
             }
         }

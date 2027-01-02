@@ -249,15 +249,22 @@ test('without a half, or an answer about somebody, it waits whatever the check w
 test('a file the server has none of decides nothing, and one it can’t reach is asked again', async () => {
     const { drive, item, id } = await unreadableVersion('files');
     vi.stubGlobal('fetch', () => Promise.reject(new TypeError('Failed to fetch')));
-    for (const [url, why] of [
-        [null, 'file'],
-        ['https://store.test/file', 'fetch'],
+    const url = 'https://store.test/file';
+    const from = { url, from: '0', bytes: '100' };
+    for (const [address, why] of [
+        [{ url: null }, 'file'],
+        [{ url }, 'fetch'],
+        [{ pieces: [{ ...from, bytes: '9000000' }] }, 'fetch'],
+        // Pieces that are no file's: no answer about this one either, never that it has no such bytes.
+        [{ pieces: [] }, 'fetch'],
+        [{ pieces: [{ ...from, from: '5' }] }, 'fetch'],
     ] as const) {
         const said = { [DAVE]: { integrity: 'unsigned' } as const };
         const { found, session, workspaceId } = await look(drive, item, {}, said);
         expect(found).toMatchObject({ files: [{ versionId: id }] });
         const { changeSeq } = found;
-        const files = [{ versionId: id, url, contentNonce: encode(keyOf('nonce').slice(0, 16)) }];
+        const contentNonce = encode(keyOf('nonce').slice(0, 16));
+        const files = [{ versionId: id, ...address, contentNonce }];
         // Asked for as it was at another look: what that one found out isn't this one's.
         const older = { workspaceId, id: item.id, changeSeq: changeSeq - 1, files };
         expect(await session.settleFiles(older, () => {})).toEqual({

@@ -26,10 +26,11 @@ public struct BackupOpener: Hashable, Sendable {
     public let who: String
     /* A person's live shares, as the server names them; none for somebody only this phone's list has. */
     public var shares: [String] = []
-    /* A person's address, by the server's word; nil for somebody only this phone's list has. */
+    /*
+     * A person's address, by the server's word; of somebody only this phone's list has, the one the account keeps of its contact.
+     * No name goes with it, a contact's neither: that is what they call themselves, and it may be another's address.
+     */
     public var email: String?
-    /* The same of their name. */
-    public var name: String?
     /* The server lets them in as well, so an upload has to name them. */
     public var served = false
     /* One of this account's devices let them in: its own sealed list has them. */
@@ -85,6 +86,8 @@ public enum BackupSaved: Equatable, Sendable {
     case wait(BackupState)
     /* It would pass the record's limit, so nothing was changed. */
     case full
+    /* A choice whose answer came after backup was turned off: it stays off (`BackupDesk.choose`). */
+    case off
 
     /* No later try helps: the record can't be used, and only a new one can (`Vault.startBackupAgain`). */
     public var wantsNewRecord: Bool { self == .wait(.broken) || self == .wait(.older) }
@@ -116,6 +119,8 @@ struct FolderSharing: Sendable {
     let noted: [Noted]
     /* The family whose folder it is. */
     let family: String?
+    /* The addresses of the account's contacts, by their ids. */
+    var contacts: [String: String] = [:]
 
     /*
      * The folders from `folder` up, by the server's answer. Thrown where that is of another folder, or doesn't lead to the
@@ -151,7 +156,6 @@ struct FolderSharing: Sendable {
                 add("person:\(share.grantee.id.lowercased())") {
                     $0.shares.append(share.id.lowercased())
                     $0.email = share.grantee.email
-                    $0.name = share.grantee.name
                     $0.served = true
                 }
             }
@@ -166,6 +170,7 @@ struct FolderSharing: Sendable {
             let grantee = entry.grantee.lowercased()
             add(grantee.hasPrefix("link:") ? grantee : "person:\(grantee)") { $0.noted = true }
         }
+        for (who, one) in found where one.email == nil && who.hasPrefix("person:") { found[who]?.email = contacts[String(who.dropFirst("person:".count))] }
         return order.compactMap { found[$0] }
     }
 }

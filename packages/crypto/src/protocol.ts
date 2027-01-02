@@ -94,6 +94,8 @@ export const ITEM_CHANGED = 'This item changed since it was opened. Refresh and 
  */
 export const KEY_UNOPENED =
     'This encrypted key could not be opened. It may belong to a different account or version, or it may be damaged.';
+/* Why a file in suite 4 isn't read where nobody has its list of hashes, and nobody asked for it to be made. */
+export const NO_HASHES = 'This file isn’t available here right now.';
 /*
  * What the worker answers a walk handed a key it reached only through one the
  * rotation replaces (design 2.10, F14): the item is not carried into the new
@@ -136,6 +138,8 @@ export const OLDER_CHAIN =
  * chain as a mark reports it as a fork (the hard warning) before this.
  */
 export const SPLIT_CHAIN = 'This family’s member list was shown differently to this device.';
+/* What acceptance answers for a list signed by a kind of key that came after this app. */
+export const LATER_KIND = 'Update HushOS to open this family.';
 
 /*
  * An acceptance whose session was forgotten (a lock, a sign-out) or whose

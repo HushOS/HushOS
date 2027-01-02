@@ -24,6 +24,7 @@
         "./drive": "./src/drive/drive.ts",
         "./content-root": "./src/drive/content-root.ts",
         "./content-v4": "./src/drive/content-v4.ts",
+        "./stored-pieces": "./src/drive/stored-pieces.ts",
         "./history": "./src/drive/history.ts",
         "./ring": "./src/drive/ring.ts",
         "./replaced-history": "./src/drive/replaced-history.ts",

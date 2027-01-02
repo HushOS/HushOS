@@ -535,8 +535,6 @@ fn what_others_took_away_is_no_longer_called_backed_up() {
         for state in ["trashed", "gone"] {
             for own_version in [false, true] {
                 assert_eq!(check(state, true, own_version), Some(PhotoLoss::LostThere), "{state}");
-                // Where nobody else can change anything it was her own doing.
-                assert_eq!(check(state, false, own_version), None, "{state}");
             }
         }
         // Somebody the file alone was shared with, too; not her own edit on another device.
@@ -545,6 +543,29 @@ fn what_others_took_away_is_no_longer_called_backed_up() {
             assert_eq!(check("replaced", shared, true), None);
         }
     }
+}
+
+/// Where nobody else can change anything it was her own doing: it isn't sent again, and once the Trash is empty it is said as
+/// deleted and not as backed up. A photo she has edited since is another one.
+#[test]
+fn what_she_deleted_for_good_is_not_backed_up_and_not_sent() {
+    let row = || sent(Some("7"), Some("a"), false);
+    assert_eq!(lost(row(), "trashed", true, false, true), None, "still in the Trash");
+    assert_eq!(lost(row(), "gone", false, false, true), Some(PhotoLoss::Deleted));
+    let deleted = || with(row(), |sent| sent.lost = Some(PhotoLoss::Deleted));
+    // No later answer but its being there again brings it back.
+    for state in ["gone", "a later server's word"] {
+        assert_eq!(lost(deleted(), state, false, false, true), Some(PhotoLoss::Deleted), "{state}");
+    }
+    assert_eq!(lost(deleted(), "there", true, false, true), None);
+    assert_eq!(photo_look(deleted(), Some("7".into()), true, false), PhotoStep::Leave);
+    // A favourite moves the mark and no byte.
+    let same = photo_compare(deleted(), read("8", "a", true), false);
+    assert_eq!((same.step, same.list.unwrap().lost), (PhotoStep::Same, Some(PhotoLoss::Deleted)));
+    let edit = photo_compare(deleted(), read("8", "b", true), false);
+    assert_eq!(edit.step, PhotoStep::Edited);
+    let there = landed(edit, deleted());
+    assert_eq!((there.lost, there.owed), (None, vec![]));
 }
 
 /// Found lost, it goes up again, and until HushOS has these bytes the loss stays said: whatever becomes of the

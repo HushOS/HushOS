@@ -537,14 +537,14 @@ extension Vault {
         // What the screens know of a write held to it, asked of them past the wait for a guard, during which they may have changed.
         if let permit = SendPermit.current, !(await permit()) { throw FamilyWriteError.notOpen }
         // Nothing awaited from here to the send's start: a proof or a guard landing now is seen.
-        if heldUnderOwedGuard(id) { throw GuardError.unsaved }
+        if heldUnderOwedGuard(id) { throw try guardOwed() }
         // A copy writes only where it was checked to stay within its place, as both sides were classed then (CopyBinding).
         if let bound = CopyBinding.current, !bound.holds(id, isFamily: isFamilyWorkspace) {
             throw DriveAPIError.server(400, FolderCapabilities.copyCrossRefused)
         }
         // Rows opened from this device's copy are for display until this session's pull reached the server's head
         // (`catchUpBeforeWriting`): a key another device replaced meanwhile, wrapped under a new folder, is lost for good.
-        if id == shownWorkspace?.workspaceId.lowercased(), rowsAheadOfServer || workspace == nil { throw CatchingUp() }
+        if id == shownWorkspace?.workspaceId.lowercased(), rowsAheadOfServer || workspace == nil { throw notCaughtUp() }
         guard isFamilyWorkspace(id) else { return }
         guard WriteIntent.decision(id) == true else { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
         _ = try familyTargetNow(id)
@@ -584,14 +584,20 @@ extension Vault {
         guard !familyGuardOwed.isEmpty else { return }
         let id = workspaceId.lowercased()
         // Any family that named it and still owes its guard holds it, the proven family's or not.
-        if heldUnderOwedGuard(id) { throw GuardError.unsaved }
+        if heldUnderOwedGuard(id) { throw try guardOwed() }
         if let groupId = familyAreaGroup[id] {
-            if familyGuardOwed.contains(groupId) { throw GuardError.unsaved }
+            if familyGuardOwed.contains(groupId) { throw try guardOwed() }
             return
         }
         // Named only by families whose guards are stored: written as what it is. Known to none: held while any guard is owed.
         if heldAreaGroups[id] != nil { return }
-        throw GuardError.unsaved
+        throw try guardOwed()
+    }
+
+    /* Why a write held by a guard left owed is refused: after the session's end, that, since it may be owed only for it. */
+    private func guardOwed() throws -> GuardError {
+        try refuseEndedSession()
+        return .unsaved
     }
 
     /*
@@ -646,7 +652,7 @@ extension Vault {
     func familyGuardKept(_ debt: GuardDebt) async {
         familyGuardDebts[debt] = nil
         guard familyGuardDebts.contains(where: { $0.key.groupId == debt.groupId && $0.value.left != nil }),
-              case .held(let stored) = await heldFamilyGuard(debt.groupId) else { return }
+              case .held(let stored)? = try? await heldFamilyGuard(debt.groupId) else { return }
         for case (let other, .left(let pin, let history)) in familyGuardDebts where other.groupId == debt.groupId {
             if Self.guardCovers(debt.groupId, stored, pin, history) { familyGuardDebts[other] = nil }
         }

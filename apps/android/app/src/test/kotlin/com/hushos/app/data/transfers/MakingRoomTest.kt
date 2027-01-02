@@ -12,6 +12,8 @@ import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.UploadWorker
 import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.ItemUnreadable
+import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
@@ -23,6 +25,9 @@ import com.hushos.app.data.trust.Prior
 import com.hushos.app.data.trust.Trust
 import com.hushos.app.data.vault.CopiedInPart
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.PasteBegun
+import com.hushos.app.data.vault.addedMeanwhile
+import com.hushos.app.data.vault.folderStayed
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.forgetWorkspaces
@@ -595,5 +600,264 @@ class MakingRoomTest {
         kept.keep("a", number())
         kept.clear()
         assertNull(kept.take("a"))
+    }
+
+    private fun full() = 402 to JSONObject().put("code", "quota-exceeded").put("message", "Not enough storage. Free some up or upgrade your plan.")
+
+    /* A folder of four files, two of them in a folder of its own, in `parent`. */
+    private fun tree(parent: String, name: String): String = server.folder(parent, name).also { top ->
+        val sub = server.folder(top, "Sub")
+        for ((at, file) in listOf(top to "A.txt", top to "B.txt", sub to "C.txt", sub to "D.txt")) server.file(at, file, file.toByteArray())
+    }
+
+    /* The one folder called `name` in `parent` has all of it, each once. */
+    private fun whole(parent: String, name: String) {
+        val made = server.children(parent).single { it.trashedAt == null && server.record(it.id).name == name }.id
+        assertEquals(name, listOf("A.txt", "B.txt", "Sub"), names(made))
+        assertEquals(name, listOf("C.txt", "D.txt"), names(server.child(made, "Sub").id))
+    }
+
+    /*
+     * The drive is full in the middle of a pasted folder: of a copy in it, of one out of a share, and of a move into a family's folder.
+     * Each goes on once there is room, a second time in the middle of the folder inside. Fails if a second folder is made, or if a file
+     * is sent twice or left out.
+     */
+    @Test
+    fun aFolderThatDidntFitGoesOnWhereItStopped() {
+        server.pinGrace()
+        val (own, moves) = listOf("Own", "Moves").map { tree(server.root, it) }
+        val theirs = tree(server.graceRoot, "Theirs")
+        server.shareWithMe(theirs)
+        val family = inFamily()
+        vault.listChildren(server.root)
+        vault.mountShares()
+        val ways = listOf<Triple<String, String, (PasteBegun) -> Unit>>(
+            Triple("Copied", server.root) { vault.copy(own, server.root, "Copied", room = RoomWait(), begun = it) },
+            Triple("Across", server.root) { vault.copyAcross(theirs, server.root, "Across", begun = it) },
+            Triple("Moves", family.rootId) { vault.moveAcross(moves, family.rootId, begun = it) },
+        )
+        for ((name, parent, go) in ways) {
+            // A move tries the rest of a folder too: there three files are left over at once.
+            val move = name == "Moves"
+            val asked = if (move) answers(null, full(), full(), full()) else answers(null, full(), null, full(), null, full())
+            val begun = PasteBegun()
+            var refused = 0
+            while (true) {
+                try { go(begun); break } catch (error: ApiError) { assertEquals(name, 402, error.status); assertTrue(name, ++refused < 5) }
+            }
+            assertEquals(name, if (move) 1 else 3, refused)
+            assertEquals("$name: each file lands once", 4 + 3, asked.size)
+            whole(parent, name)
+        }
+        assertTrue("the emptied folder", server.node(moves).trashedAt != null)
+    }
+
+    /* The folder that was begun is trashed, or moved, before the rest goes. Fails if the rest lands there, or if the new one lacks what was in it. */
+    @Test
+    fun aFolderThatWasBegunAndIsGoneIsMadeAnew() {
+        val own = tree(server.root, "Own")
+        val other = server.folder(server.root, "Other")
+        vault.list(server.root, fresh = true)
+        for ((name, goes) in listOf<Pair<String, (String) -> Unit>>("Trashed" to { server.trash(it) }, "Moved" to { server.moveAs(it, other) })) {
+            val begun = PasteBegun()
+            answers(null, null, full())
+            assertEquals(402, assertThrows(ApiError::class.java) { vault.copy(own, server.root, name, begun = begun) }.status)
+            goes(server.child(server.root, name).id)
+            vault.copy(own, server.root, name, begun = begun)
+            whole(server.root, name)
+        }
+    }
+
+    /* The folder that was begun is there and doesn't open just now. Fails if all of it is made a second time. */
+    @Test
+    fun aFolderThatWasBegunAndDoesntOpenIsNotMadeTwice() {
+        val own = tree(server.root, "Own")
+        vault.list(server.root, fresh = true)
+        val begun = PasteBegun()
+        answers(null, full())
+        assertThrows(ApiError::class.java) { vault.copy(own, server.root, "Copied", begun = begun) }
+        val (folders, asked) = server.children(server.root).size to copies
+        server.damage(server.child(server.root, "Copied").id)
+        assertThrows(ItemUnreadable::class.java) { vault.copy(own, server.root, "Copied", begun = begun) }
+        assertEquals(folders to asked, server.children(server.root).size to copies)
+    }
+
+    /* The folder it goes into was moved into the very folder that is copied, on another device. Fails if the copy goes on into itself. */
+    @Test
+    fun aFolderIsNeverCopiedIntoItselfWhenItGoesOn() {
+        val own = tree(server.root, "Own")
+        val into = server.folder(server.root, "Into")
+        vault.list(server.root, fresh = true); vault.list(into, fresh = true)
+        val begun = PasteBegun()
+        answers(null, full())
+        assertThrows(ApiError::class.java) { vault.copy(own, into, "Copied", begun = begun) }
+        val asked = copies
+        server.moveAs(into, own)
+        // As it was begun, and with what was begun in the Trash.
+        for (gone in listOf(false, true)) {
+            if (gone) server.trash(server.child(into, "Copied").id)
+            assertEquals("Can’t paste a folder into itself.", assertThrows(Refused::class.java) { vault.copy(own, into, "Copied", begun = begun) }.message)
+            assertEquals(asked, copies)
+        }
+    }
+
+    /*
+     * A file is saved again after it didn't fit, and one that was cut is only renamed. Fails if what is there now goes in place of what
+     * was pasted, and above all if a move has the server delete it.
+     */
+    @Test
+    fun whatChangedSinceItDidntFitDoesntGo() {
+        server.pinGrace()
+        val theirs = server.file(server.graceRoot, "Theirs.txt", "theirs".toByteArray())
+        server.shareWithMe(theirs)
+        val family = inFamily()
+        vault.listChildren(server.root); vault.listChildren(trips)
+        vault.mountShares()
+        val save = { id: String -> server.newVersion(id, "saved since".toByteArray()); Unit }
+        val ways = listOf<Triple<String, (PasteBegun) -> Unit, (String) -> Unit>>(
+            Triple(plan, { vault.copy(plan, server.root, begun = it) }, save),
+            Triple(theirs, { vault.copyAcross(theirs, server.root, begun = it) }, save),
+            Triple(plan, { vault.moveAcross(plan, family.rootId, begun = it) }, save),
+            Triple(plan, { vault.moveAcross(plan, family.rootId, begun = it) }, { server.renameAs(it, "Renamed.txt") }),
+        )
+        for ((at, way) in ways.withIndex()) {
+            val (file, go, change) = way
+            val begun = PasteBegun()
+            val asked = answers(full())
+            assertEquals("$at", 402, assertThrows(ApiError::class.java) { go(begun) }.status)
+            change(file)
+            vault.list(trips, fresh = true); vault.mountShares()
+            val end = assertThrows("$at", Exception::class.java) { go(begun) }
+            assertTrue("$at: $end", (end as? ApiError)?.code == "stale" || end.message!!.contains("changed while it was being moved"))
+            assertEquals("$at: asked for no more", 1, asked.size)
+            assertNull("$at", server.node(file).trashedAt)
+        }
+    }
+
+    /*
+     * Between two tries a file goes into another folder of the one that is pasted. Fails if one that was copied is left out where it is
+     * now, or if a move takes one that was refused as if it had never been asked for.
+     */
+    @Test
+    fun aFileMovedWithinWhatIsPastedGoesByWhereItIsNow() {
+        val family = inFamily()
+        for ((move, trashed) in listOf(false to false, false to true, true to false)) {
+            val own = tree(server.root, "Own $move $trashed")
+            vault.listChildren(server.root); vault.list(own, fresh = true)
+            val sub = server.child(own, "Sub").id
+            vault.list(sub, fresh = true)
+            val begun = PasteBegun()
+            val go = { if (move) vault.moveAcross(own, family.rootId, begun = begun) else vault.copy(own, server.root, "Copied $trashed", begun = begun) }
+            // Of a copy one file lands. Of a move none does.
+            val asked = if (move) answers(*Array(4) { full() }) else answers(null, full())
+            assertEquals(402, assertThrows(ApiError::class.java) { go() }.status)
+            val top = server.children(own).filter { it.kind == "file" }.map { it.id }
+            val versions = asked.map { ask -> if (move) ask.getJSONObject("moveOf").getString("versionId") else ask.getString("sourceVersionId") }
+            val first = (top + server.children(sub).map { it.id }).single { server.node(it).version!!.id == versions[0] }
+            server.moveAs(first, if (first in top) sub else own)
+            vault.list(own, fresh = true); vault.list(sub, fresh = true)
+            if (move) {
+                assertThrows(Refused::class.java) { go() }
+                assertEquals("only the other three", 4 + 3, asked.size)
+                assertNull(server.node(first).trashedAt)
+            } else {
+                // It was copied into the folder inside, which comes first: there still, or in the Trash.
+                assertFalse(first in top)
+                val made = server.child(server.root, "Copied $trashed").id
+                if (trashed) server.trash(server.child(made, "Sub").id)
+                go()
+                fun inside(folder: String): Map<String, List<String>> = mapOf("" to server.children(folder).filter { it.kind == "file" && it.trashedAt == null && it.id != first }.map { server.record(it.id).name }.sorted()) +
+                    server.children(folder).filter { it.kind == "folder" && it.trashedAt == null }.associate { server.record(it.id).name to names(it.id) }
+                val (from, copied) = inside(own) to inside(made)
+                for ((folder, files) in from) assertTrue("$folder: $files of ${copied[folder]}", copied[folder].orEmpty().containsAll(files))
+                val name = server.record(first).name
+                assertTrue("where it is now", name in copied.getValue(""))
+            }
+        }
+    }
+
+    /* A folder inside goes elsewhere and back again, each time between two tries. Fails if it, or its file, is made again where it was made first. */
+    @Test
+    fun whatIsMovedThereAndBackIsNotMadeTwice() {
+        val own = server.folder(server.root, "Own")
+        val sub = server.folder(own, "Sub")
+        val inner = server.folder(sub, "Inner")
+        server.file(inner, "First.txt", "first".toByteArray())
+        server.file(own, "Last.txt", "last".toByteArray())
+        val begun = PasteBegun()
+        val asked = answers(null, full(), null, full())
+        for (next in listOf(own, sub)) {
+            vault.list(server.root, fresh = true)
+            assertEquals(402, assertThrows(ApiError::class.java) { vault.copy(own, server.root, "Copied", begun = begun) }.status)
+            server.moveAs(inner, next)
+            for (folder in listOf(own, sub)) vault.list(folder, fresh = true)
+        }
+        vault.copy(own, server.root, "Copied", begun = begun)
+        val made = server.child(server.root, "Copied").id
+        assertEquals(listOf("Inner", "Last.txt", "Sub"), names(made))
+        assertEquals(listOf("Inner"), names(server.child(made, "Sub").id))
+        for (folder in listOf(made, server.child(made, "Sub").id)) assertEquals(listOf("First.txt"), names(server.child(folder, "Inner").id))
+        assertEquals("First twice, for its two places, and Last three times", 5, asked.size)
+    }
+
+    /*
+     * A folder that didn't fit into a family's gets a file, or a folder, from another device, beside what didn't fit or in a folder of it.
+     * Fails if that moves too, and the family can open it, or if the rest can't go on for it while there is still no room.
+     */
+    @Test
+    fun whatIsAddedToAFolderAfterItsMoveBeganStays() {
+        val family = inFamily()
+        for ((folder, within) in listOf(false to false, true to false, false to true)) {
+            val at = "Own $folder $within"
+            val own = tree(server.root, at)
+            val into = if (within) server.child(own, "Sub").id else own
+            vault.listChildren(server.root); vault.list(own, fresh = true)
+            val begun = PasteBegun()
+            answers(*Array(4) { full() })
+            assertEquals(402, assertThrows(ApiError::class.java) { vault.moveAcross(own, family.rootId, begun = begun) }.status)
+            val added = if (folder) server.folder(into, "Diary").also { server.file(it, "Page.txt", "page".toByteArray()) } else server.file(into, "Diary", "diary".toByteArray())
+            if (within) server.file(into, "Notes", "notes".toByteArray())
+            // One that doesn't open here takes nothing from the rest either.
+            val shut = if (folder) server.file(into, "Shut", "shut".toByteArray()).also { server.damage(it) } else null
+            vault.list(own, fresh = true)
+            // The folder in it comes first: what didn't fit of that goes, what was added to it stays, and the rest still doesn't fit.
+            if (within) answers(null, null, full(), full()) else answers(*Array(4) { full() })
+            assertEquals("$at: still no room", 402, assertThrows(ApiError::class.java) { vault.moveAcross(own, family.rootId, begun = begun) }.status)
+            assertEquals(if (within) folderStayed("Sub", 2) else if (folder) folderStayed(at, 2) else addedMeanwhile("Diary"), assertThrows(Refused::class.java) { vault.moveAcross(own, family.rootId, begun = begun) }.message)
+            if (shut != null) { assertEquals(at, into to null, server.node(shut).let { it.parentId to it.trashedAt }); server.drop(shut) }
+            assertEquals(at, into to null, server.node(added).let { it.parentId to it.trashedAt })
+            assertNull(at, server.node(own).trashedAt)
+            val made = server.child(family.rootId, at).id
+            assertEquals("$at: the rest went", listOf("A.txt", "B.txt", "Sub") to listOf("C.txt", "D.txt"), names(made) to names(server.child(made, "Sub").id))
+            assertEquals("$at: and nothing else stayed", if (within) listOf("Sub") to listOf("Diary", "Notes") else listOf("Diary", "Sub") to emptyList<String>(), names(own) to names(server.child(own, "Sub").id))
+        }
+    }
+
+    /*
+     * A key change drops the rows held here before the rest goes. Fails if a family's own folder, a file in it, or what somebody shared is then
+     * asked for by its id alone, which finds none of them.
+     */
+    @Test
+    fun whatIsPastedIsFoundAgainInItsOwnDrive() {
+        server.pinGrace()
+        val theirs = server.file(server.graceRoot, "Theirs.txt", "theirs".toByteArray())
+        server.shareWithMe(theirs)
+        val family = inFamily()
+        vault.listChildren(server.root); vault.listChildren(trips)
+        vault.mountShares()
+        val root = vault.item(server.root)!!.node.workspaceId
+        val ways = listOf<Triple<Opened, Pair<String, String>, () -> Unit>>(
+            Triple(vault.item(family.workspaceId, family.fileId)!!, family.rootId to family.workspaceId) { vault.copy(family.fileId, family.rootId, "Again.txt") },
+            Triple(vault.item(server.graceWorkspace, theirs)!!, server.root to root) { vault.copyAcross(theirs, server.root, "Again.txt") },
+            Triple(vault.item(plan)!!, family.rootId to family.workspaceId) { vault.moveAcross(plan, family.rootId, root) },
+        )
+        for ((item, into, go) in ways) {
+            vault.nodes.forgetRows()
+            vault.findAgain(item, into.first, into.second)
+            go()
+        }
+        assertEquals(1, names(family.rootId).count { it == "Again.txt" })
+        assertEquals(1, names(server.root).count { it == "Again.txt" })
+        assertTrue("Plan.txt" in names(family.rootId) && "Plan.txt" !in names(trips))
     }
 }

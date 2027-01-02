@@ -20,6 +20,7 @@ test('a name from before names were padded is padded by version 2 too, and vouch
     const locked = await rekeyRecord({
         record: 'metadata',
         statement,
+        contentRoot: null,
         aad,
         envelope: await seal(words, old, aad),
         signer: null,

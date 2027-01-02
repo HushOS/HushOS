@@ -182,9 +182,12 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 
 - The setting: `FamilySync.setSharing`, narrowing asked by `FamiliesModel.askSharing`.
 - `Vault.share` and `Vault.createLink` are family writes (`writing {}` + `familyTarget`), keyed by `writableKey`, their record from `familyShareRecord`. Refusals are worded by `familyShareRefusal`.
-- The list: `listFamilyShare` and `updateFamilyShares` (three tries), over `areaLedger.openDocument`, `familySharesCheck`, `familySharesSign` and `areaLedger.sealDocument`. Keys that moved on are `keysMoved`, then `catchUpFamily`. An entry is `FamilyListEntry { digest, nodeId, grantee }`. One the list didn't take says `FAMILY_UNLISTED`.
-- Ending goes through `endGrant`, in both places people end things. Owed removals are retried by `settleOwedRemovals`, with the next list write or family check, and said as `END_UNLISTED`.
-- `FamilySharesStore` (`noBackupFilesDir/groups/<user>_<workspace>.shares`, wiped with the family records) keeps the folder's mark, removals owed (`Grant.key`) and item key changes this phone started (`node@target`). A file that is there and doesn't read is never written over, and the repair signs nothing without it (`readWhole`); an ordinary check still reads it as nothing kept.
+- A share or link goes through `grantInFamily`, which alone says what the list comes to owe for it: the mark is read right before the request, what it replaces and its look are kept as soon as it is made, and no definite answer owes a look. `listMade` then lists it.
+- The list: `FamilyList` (three tries, one edit of a folder's list at a time in the app), over `areaLedger.openDocument`, `familySharesCheck`, `familySharesSign` and `areaLedger.sealDocument`. Keys that moved on are `keysMoved`, then `catchUpFamily`. An entry is `FamilyListEntry { digest, nodeId, grantee, addedAt }`. One the list didn't take says `FAMILY_UNLISTED`.
+- Ending goes through `endGrant`, in both places people end things. `endsOf` says what an end takes off ([the shared rule](../../../docs/family-sharing-design.md), "What an end takes off") from a look at the list before the end is sent, three seconds at most and never repairing it, or else from the mark and the row's record. One that never went out owes nothing.
+- What the list is owed is `FamilyOwed`: the core's `FamilyEnd`s (`FamilyEnd.kept`; an earlier release's `node|grantee` is the whole pair) and the looks (`FamilyLook`) an end or a share pays by asking what the server serves as live (`FamilyList.compared`, `servedAmong`). It is kept before the list is asked, and every change goes through `FamilySharesStore.pend`: each end once, each look once by its name and for the latest list (`FamilyOwed.once`), and whether that is stored. An edit goes by its own memory only for what couldn't be kept. A share or end pays its own look, `settleOwedRemovals` all of them at each family check; until an end's is paid it is said as `END_UNLISTED`. A share's look carries the document version its list is sent as (`FamilyLook.from`): only a list read or stored at that version or later pays it, and one that waits for that doesn't bring the background pass back sooner (`FamilyOwed.isDue`). `readCheckedList` takes what is owed before each read (`ListRead.owed`); `repairFamilyList` goes by no more than that, and names the records an open end takes off before the repair is sent; where that isn't stored none is, and the next check tries again.
+- `FamilySharesStore` (`noBackupFilesDir/groups/<user>_<workspace>.shares`, wiped with the family records) keeps the folder's mark, what is owed (`pending`, `looks`) and item key changes this phone started (`node@target`). A file that is there and doesn't read is never written over, and the repair signs nothing without it (`readWhole`); an ordinary check still reads it as nothing kept.
+    - A family that ends leaves its mark alone there (`FamilySharesStore.end`, in `FamilySync.wipe` before the record goes), and `FamilySessionState.listsEnded` keeps late answers from owing it again until a check ends accepted.
     - `keepSeen`, from `seeFamilyShares` alone, keeps the list's records whole. `keepMark` is every other read and write (`movedMark`). Never pass a read of the list to `keepSeen` elsewhere.
     - Both merge into what is stored (`mergeMarks`, the web's; on a tie the later records win), under `FamilyCopies.LOCK`.
     - A vault uses its own `Vault.familyShares`, never `FamilySharesStore.of`: it is bound to the session it was made in (the wipe's generation, and the vault not closed), checked under the wipe's lock.
@@ -492,9 +495,10 @@ Then the family's own key: with nothing else due and no folder's key change runn
 - `gather` puts route 29's top folder, as a walk maps it (`rotating`), under the next key version. Its shares and links go whole, with their records (`AreaRotation.familyShares`), and `family-shares` is among the documents carried.
 - The epoch is drawn after it was read (`Vault.drawFamilyEpoch`, a family write decided at its entry).
 - Document kinds come from `folderKinds`, the one answer for staging, rebuilds and rechecks:
-    - `tags`;
+    - `tags`, `family-shares` and `add-links`;
     - every kind the call's rotation of that folder already carries;
     - any kind a 409 names. A kind once named is never dropped by a later rebuild or recheck.
+- The version of `add-links` this phone keeps is `LinksSeen` (`<user>_<workspace>.links-seen` among the family records), by [the shared rule](../../../docs/families-clients.md#the-folders-links-for-adding-files): read first in `gather`, raised after each `build` of the staging gate and each rebuild, a failed one too.
 - Live folders are the committed chain's (`FamilySync.liveAreas`), never route 25's list.
 - The rotating builders get `Vault.accountKeyVersion()`, never the identity's.
 
@@ -724,7 +728,7 @@ Code: `files/ProviderFamilies.kt`.
 - Reads go to the copy kept on this phone when it is the current version, else to `opened/family/<ws>/files/<node>/<version>`.
     - Each download goes into its own `incoming/<random>` in the folder's copies, and is kept under the copies lock.
 - Edits go to `edits/family/<ws>/<node>/<random>` (`FamilyCopies.edits`).
-    - Every forget deletes them with the copies, but no allowlist sweep does: an app vault's first sweep once deleted an edit under way.
+    - They are somebody's unsent work: only the family's end deletes them (`FamilySync.end`), never a forget or a sweep, which take the read copies.
 - Writes (create, rename, move within the folder, Move to Trash) are the vault's family write path.
 - A read or an edit that keeps the contents lists the file's folder again first (`current`).
     - So a version the queue landed from another vault is the one read and built on.
@@ -736,9 +740,9 @@ Code: `files/ProviderFamilies.kt`.
 ### Revocation counts
 
 - Every family plaintext the provider writes reads the folder's invalidation count before its access check, and checks it again with the session under `FamilyCopies.LOCK` before writing.
-    - That covers a read's download, a pending read's copy, an edit, and a save into the queue.
+    - That covers a read's download, a pending read's copy, and an edit.
     - `afterAccessChecked` is the tests' hook between the two.
-- An open carries its count to its save (`epochOf`), so a family let go of between open and close keeps nothing.
+- A save goes by its edit instead: it is kept while the edit is there, whether or not the folder was let go of since the open.
 - That count is the revocation count: removal, refusal, fork, a family no longer accepted, the session's end.
 - The allowlist sweep of read copies moves only the copies count (`FamilySessionState.copyEpochs`).
     - It stops a download into a swept folder, and nothing else.
@@ -749,10 +753,11 @@ Code: `files/ProviderFamilies.kt`.
     - It uses `WriteBacks`, shared with the personal path: one slot per file holding only the newest save, one job per slot with its `Family`.
 - The close asks nothing of the network.
     - Whatever blocks a write only for now (no answer, a guard owed, keys being checked) is the job's to wait out.
-    - A family that let go of the file first deleted its edits, leaving nothing to save.
+    - A family that ended first deleted its edits, leaving nothing to save. The rename at the close is outside the copies lock, which it may have to wait under for another file's copy: that end is over only once the folder itself is gone, so a renamed edit keeps it open.
+    - An edit such an end couldn't delete yet is never published, by the close or by a Retry (`FamilyRecords.ending`).
 - A family save copies and syncs its generation outside the copies lock, as `.bin.staged`/`.json.staged`.
     - No look publishes or removes those.
-    - It then rechecks the folder and publishes under the lock. If revoked meanwhile, the copy goes.
+    - It then looks for the edit again and publishes under the lock. If the family ended meanwhile, the copy goes.
 - A family save tells the folder's plain node id (what its listing watches).
 - The job opens the family in its own vault and finds the file by workspace and node where it is now (`FamilyUploads`).
     - Listed afresh on every look of a key-change wait.
@@ -760,9 +765,8 @@ Code: `files/ProviderFamilies.kt`.
     - A folder gone or in the trash holds nothing, never a failure to answer.
 - It keeps the reservation on the ledger, waits out key changes, and is retried until it lands.
 - A removal ends it and its slot (`endFamily`).
-- A family save that can't be kept in its slot keeps its edit with a retry row (`ProviderFamilies.EditKept`), which records the folder's revocation count.
-    - Its Retry keeps the edit only under `FamilyCopies.LOCK`, while the folder's count is no higher than the row's and the edit is still there.
-    - Otherwise it deletes the edit, and the row says not in family.
+- A family save that can't be kept in its slot keeps its edit with a retry row (`ProviderFamilies.EditKept`).
+    - Its Retry keeps the save under `FamilyCopies.LOCK`, while the edit is still there. Gone with its family, the row says not in family.
 
 ### Proving it live
 

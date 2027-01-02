@@ -1006,6 +1006,52 @@ await add('and the name to go back: that one does, and what waits is still said'
     };
 });
 
+/* Files whose stored pieces are checked (suite 4): compared as any other. */
+await add('a file in suite 4, sealed again as it was', async (drive) => {
+    const { item } = await aFile(drive);
+    await drive.version(item, 'checked', { suite: 4 });
+    for (const by of [CAROL, DAVE]) await drive.batch(item, { by });
+    return [{ item, verdict: confirm }];
+});
+await add('a file in suite 4 and noise over its record', async (drive) => {
+    const item = await drive.make('item', drive.root);
+    const { id } = await drive.version(item, 'checked', { suite: 4 });
+    const { key } = item;
+    await drive.batch(item, { versions: { [id]: garbage('a record', 120) } });
+    return [
+        {
+            item,
+            ask: { versions: [{ id, ...shut }] },
+            keys: { versions: { [id]: key } },
+            settles: [
+                [{ versions: { [id]: 'kept' } }, back({ versions: [id] })],
+                [{ versions: { [id]: 'signed' } }, back({ versions: [id] })],
+                [{ versions: { [id]: 'neither' } }, wait('file')],
+                [{ versions: { [id]: 'unreachable' } }, wait('fetch')],
+            ],
+        },
+    ];
+});
+await add('a file in suite 4 and another record that opens in its place', async (drive) => {
+    const item = await drive.make('item', drive.root);
+    const made = await drive.version(item, 'checked', { suite: 4 });
+    const { key } = item;
+    await drive.batch(item);
+    made.contentKeyEnvelope = await drive.record(item, made, keyOf('another content key'));
+    return [
+        {
+            item,
+            ask: { versions: [{ id: made.id, ...opens }] },
+            keys: { versions: { [made.id]: key } },
+            settles: [
+                [{ versions: { [made.id]: 'kept' } }, back({ versions: [made.id] })],
+                [{ versions: { [made.id]: 'present' } }, confirm],
+                [{ versions: { [made.id]: 'unreachable' } }, wait('fetch')],
+            ],
+        },
+    ];
+});
+
 await writeFile(
     fixture,
     `${JSON.stringify(

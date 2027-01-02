@@ -25,6 +25,8 @@ final class TransferNotices: NSObject, UNUserNotificationCenterDelegate {
         /* nil: the top of Files. */
         case folder(String?)
         case phone
+        /* Photos in Settings, by a notice of photo backup. */
+        case backup
     }
 
     /* Set by a tap on the notification; the drive opens it and clears it. */
@@ -104,6 +106,7 @@ final class TransferNotices: NSObject, UNUserNotificationCenterDelegate {
         opening = nil
         PhonePush.shared.opening = nil
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        BackupNotice.clear()
     }
 
     /*
@@ -142,17 +145,19 @@ final class TransferNotices: NSObject, UNUserNotificationCenterDelegate {
         return .folder(nil)
     }
 
-    private static func encode(_ target: Target) -> String {
+    static func encode(_ target: Target) -> String {
         switch target {
         case .transfers: "transfers"
         case let .folder(id): "folder:" + (id ?? "")
         case .phone: "phone"
+        case .backup: "backup"
         }
     }
 
     private static func decode(_ text: String?) -> Target {
         guard let text else { return .transfers }
         if text == "phone" { return .phone }
+        if text == "backup" { return .backup }
         if text.hasPrefix("folder:") {
             let id = String(text.dropFirst("folder:".count))
             return .folder(id.isEmpty ? nil : id)

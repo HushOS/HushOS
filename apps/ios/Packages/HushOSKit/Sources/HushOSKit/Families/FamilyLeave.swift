@@ -1,4 +1,5 @@
 import Foundation
+import HushOSCore
 
 /*
  * Leaving a family (route 20, docs/groups-mobile-plan.md iOS 4), as the web's family-leave.ts and
@@ -81,13 +82,16 @@ public enum FamilyLeave {
     /*
      * The dialog's body. That leaving ends the family is said only when a member list was read and
      * names exactly one active member; members not loaded, or a list that failed to load, never
-     * reads as alone. `kept`: something of the family is kept on this phone.
+     * reads as alone. `refused`: the server refused it for files that wait in the family's folders, which it does of its last
+     * one only. `kept`: something of the family is kept on this phone.
      */
-    public static func body(family: String, members: [GroupDetail.Member]?, kept: Bool = false) -> String {
-        let alone = members?.filter { $0.state == "active" }.count == 1
-        let goes = alone ? "Nobody else is in \(family), so leaving ends it. You lose the family folders, not your own files." : whatGoes
+    public static func body(family: String, members: [GroupDetail.Member]?, refused: Bool = false, kept: Bool = false) -> String {
+        let goes = ends(members, refused: refused) ? "Nobody else is in \(family), so leaving ends it. You lose the family folders, not your own files." : whatGoes
         return kept ? "\(goes) \(keptGoes(family))" : goes
     }
+
+    /* Whether the family, its folders and what waits in those go with whoever leaves: they stay while somebody else is in it. */
+    public static func ends(_ members: [GroupDetail.Member]?, refused: Bool) -> Bool { refused || members?.filter { $0.state == "active" }.count == 1 }
 
     /* Said when there are any, as signing out says it of everything kept. */
     static func keptGoes(_ family: String) -> String { "Files from \(family) kept on this iPhone are removed." }
@@ -116,6 +120,8 @@ extension FamilySync {
         case left(Revised, dissolved: Bool)
         /* Leaving ends these plans: named, then confirmed by id with the next press. */
         case endsLapsed([FamilyLapsedPlan])
+        /* They are the last one in it, and more files wait in its folders than they were told: asked again. */
+        case filesWaiting(FilesWaiting)
         /* Refused: the words to show; everything on this device stays as it was. */
         case refused(String)
     }
@@ -123,9 +129,9 @@ extension FamilySync {
     /*
      * Route 20, then the not-member wipe in the family's turn (removedNow). A not-member answer is a
      * leave that already happened. Any refusal keeps everything here. A 401 is thrown, as any
-     * request's: the app asks whether the session ended.
+     * request's: the app asks whether the session ended. `waiting` and `endLinks` as the route's (GroupsAPI.leave).
      */
-    public func leave(_ groupId: String, endsLapsed: [String]) async throws -> LeaveOutcome {
+    public func leave(_ groupId: String, endsLapsed: [String], waiting: [WaitingTold] = [], endLinks: Bool = false) async throws -> LeaveOutcome {
         guard FamilyRecords.valid(groupId) else { return .refused("Please try again.") }
         var dissolved = false
         let key = groupId.lowercased()
@@ -137,12 +143,15 @@ extension FamilySync {
         Offline.leaving(family: groupId, true)
         func stays() { Offline.leaving(family: groupId, false) }
         do {
-            dissolved = try await api.leave(groupId, endsLapsed: endsLapsed)
+            dissolved = try await api.leave(groupId, endsLapsed: endsLapsed, waiting: waiting, endLinks: endLinks)
         } catch let error as GroupsAPIError where error.isNotMember {
             // Already out (left elsewhere, or removed): what this device holds goes as for a leave.
         } catch let error as GroupsAPIError where error.code == "ends-lapsed" && !error.plans.isEmpty {
             stays()
             return .endsLapsed(error.plans)
+        } catch let error as GroupsAPIError where error.waiting != nil {
+            stays()
+            return .filesWaiting(error.waiting!)
         } catch {
             if !Self.transient(error) { stays() }
             if case DriveAPIError.notAuthenticated = error { throw error }
@@ -157,7 +166,7 @@ extension FamilySync {
 /*
  * The leave dialog's state, kept by the store rather than the screen, so a scene change or a
  * redraw keeps it as it was: open for a family, a leave in flight (`busy`), the plans an
- * `ends-lapsed` answer named, and a refusal's words. While a leave is in flight nothing asks,
+ * `ends-lapsed` answer named, what goes of what was sent through links (`asked`), and a refusal's words. While a leave is in flight nothing asks,
  * dismisses or sends again: a second press sends nothing.
  */
 public struct LeaveDialog: Sendable, Equatable {
@@ -165,6 +174,7 @@ public struct LeaveDialog: Sendable, Equatable {
     public private(set) var busy = false
     public private(set) var plans: [FamilyLapsedPlan] = []
     public private(set) var error: String?
+    public var asked = AskedLoss()
 
     public init(groupId: String) { self.groupId = groupId }
 
@@ -186,6 +196,11 @@ public struct LeaveDialog: Sendable, Equatable {
         case .left: return true
         case .endsLapsed(let named):
             plans = named
+            return false
+        case .filesWaiting(let refusal):
+            asked.refused(refusal)
+            // Its plans are over by then, as the server's words say.
+            if refusal.planStopped { (plans, error) = ([], refusal.says) }
             return false
         case .refused(let words):
             error = words

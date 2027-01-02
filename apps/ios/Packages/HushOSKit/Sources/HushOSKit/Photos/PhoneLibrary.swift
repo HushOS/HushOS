@@ -51,7 +51,9 @@ public actor PhoneLibrary: PhotoLibrary {
 
     public func unlisted() async -> [PhotoRef] { unnamed.flatMap(Its.names) }
 
-    public func photos() async throws -> [PickedPhoto] {
+    /* `asking`: thrown once it may not be read any more, as behind the lock. A large library takes a while. */
+    public func photos(asking: @Sendable () throws -> Void) async throws -> [PickedPhoto] {
+        try asking()
         guard [.all, .some].contains(Self.access) else { throw PhotosClosed() }
         let at = changes.count
         let options = PHFetchOptions()
@@ -62,7 +64,10 @@ public actor PhoneLibrary: PhotoLibrary {
         let assets = PHAsset.fetchAssets(with: options)
         var now: [String: String] = [:], next: [String: (mark: String?, photos: [PickedPhoto])] = [:], all: [PickedPhoto] = [], without: [String] = []
         for index in 0 ..< assets.count {
-            if index.isMultiple(of: 500) { try Task.checkCancellation() }
+            if index.isMultiple(of: 500) {
+                try Task.checkCancellation()
+                try asking()
+            }
             autoreleasepool {
                 let asset = assets.object(at: index), id = asset.localIdentifier, mark = Self.mark(asset)
                 now[id] = mark

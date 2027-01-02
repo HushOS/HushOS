@@ -106,7 +106,7 @@ export const HASH_MAX_BYTES = 64 * 1024 * 1024;
 export async function reportContentHash(node: DriveNode) {
     if (node.kind !== 'file') return null;
     if ((contentSize(node) ?? 0) > HASH_MAX_BYTES) return null;
-    const reader = openReader(node);
+    const reader = openReader(node, false, true);
     try {
         const { bytes } = await readAll(reader, HASH_MAX_BYTES);
         const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));

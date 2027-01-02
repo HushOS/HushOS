@@ -108,7 +108,7 @@ struct DeletionAskTests {
 
     /* A folder that doesn't open here is still in its place: what waits below it is found by the way down to each link's folder. */
     @Test func aLinkIsInAFolderAnywhereAboveIt() {
-        let count = WaitingCount(workspaceId: "w", nodeId: "inbox", path: ["top", "work", "inbox"], trashed: [], files: 2)
+        let count = WaitingCount(linkId: "l", workspaceId: "w", nodeId: "inbox", path: ["top", "work", "inbox"], trashed: [], files: 2, until: "")
         #expect(count.isIn(NodeRef(workspaceId: "W", nodeId: "Work")))
         #expect(count.isIn(NodeRef(workspaceId: "w", nodeId: "inbox")))
         #expect(!count.isIn(NodeRef(workspaceId: "w", nodeId: "taxes")))

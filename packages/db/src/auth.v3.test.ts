@@ -15,6 +15,7 @@ import { db } from './client';
 import {
     accountIdentities,
     accountIdentityHistory,
+    accountKeys,
     accountRecoveryKeys,
     opaqueCredentials,
 } from './schema';
@@ -76,7 +77,7 @@ async function account() {
     const old = await createIdentity(root, user.id);
     await db.delete(accountIdentities).where(eq(accountIdentities.userId, user.id));
     await db.insert(accountIdentities).values({ ...row(old), userId: user.id });
-    const as = { userId: user.id, credentialVersion: 1, sessionTokenHash };
+    const as = { userId: user.id, credentialVersion: 1, sessionTokenHash, accountKeyVersion: 1 };
     const device = async () => {
         const { identity, link } = await upgradeToV3(root, user.id, old);
         return { identity: row(identity), signature: raw(link.signature), envelope: identity };
@@ -190,6 +191,21 @@ describe('the upgrade to version 3', () => {
         expect((await auth.upgradeToV3({ ...other.as, ...made })).status).not.toBe('ok');
         expect((await stored(user.id)).version).toBe(2);
         expect((await stored(other.user.id)).version).toBe(2);
+    });
+
+    test('is taken only under the account key the account has', async () => {
+        const { user, as, made } = await account();
+        const moveTo = (keyVersion: number) =>
+            db.update(accountKeys).set({ keyVersion }).where(eq(accountKeys.userId, user.id));
+        await moveTo(2);
+        expect(await auth.upgradeToV3({ ...as, ...made })).toEqual({ status: 'stale' });
+        expect((await stored(user.id)).version).toBe(2);
+        // The same once it is done: asked again, it is taken under that key alone.
+        await moveTo(1);
+        expect(await auth.upgradeToV3({ ...as, ...made })).toMatchObject({ status: 'ok' });
+        expect(await auth.upgradeToV3({ ...as, ...made })).toMatchObject({ status: 'ok' });
+        await moveTo(2);
+        expect(await auth.upgradeToV3({ ...as, ...made })).toEqual({ status: 'stale' });
     });
 
     test('refuses another signing key, a version that isn’t the next, and an ended session', async () => {

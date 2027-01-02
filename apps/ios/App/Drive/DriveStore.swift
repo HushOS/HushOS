@@ -101,6 +101,8 @@ final class DriveStore {
     @ObservationIgnored private var loadingAgain: Session?
     /* The newest changes as they are (every type, nothing folded in): what search falls back on before the catalogue. */
     var latest: [Opened] = []
+    /* The folder open from Shared's By me. A family's may be in no list drawn here yet, and what it takes is told by its row (`known`). */
+    var openFromByMe: Opened?
     /*
      * The Trash, one for My files and one for the folders of the family this person is in (TrashPlace), each with its
      * rows and what is under way in it. A family's goes with its family (`clearFamily`, `resetFamilies`).
@@ -123,6 +125,8 @@ final class DriveStore {
         var emptying: (done: Int, total: Int)?
         /* A batch restore where some came back and some didn't: stays on screen until dismissed or retried. */
         var restoreProblem: RestoreProblem?
+        /* What of it waits from links, which keeps a folder longer. */
+        var waits = TrashWaits()
 
         mutating func drop(_ ids: Set<String>) { read.drop(ids) }
     }
@@ -507,6 +511,7 @@ final class DriveStore {
     func empty() {
         (folders, unreadable, names, folderProblems, refusedFolders) = ([:], [:], [:], [:], RefusedFolders())
         (recents, latest, searchShown, deepSiblings) = ([], [], [], [])
+        openFromByMe = nil
         (catalogue, familyIndexed, thumbnails, opening) = ([:], [:], [:], [:])
         (trashes, tagLists, sharing, pins) = ([:], TagLists(), [:], [:])
         (mounts, sharesEnded, sharedFoldersOnScreen, sharedOnScreen) = ([], [], [], nil)
@@ -585,7 +590,7 @@ final class DriveStore {
     var waitingRows: [String: WaitingRow] = [:]
     var inviting: InviteAsk?
     var creatingFolder: NewFolderAsk?
-    var deletingFolder: DeleteFolderAsk?
+    var deletingFolder = DeletionAsk<DeleteFolderAsk>()
     var turningDown: TurnDownAsk?
     var cancellingInvitation: CancelInvitationAsk?
     var managedErrors: [String: String] = [:]
@@ -1552,7 +1557,7 @@ final class DriveStore {
         if let item = catalogue[id] { return item }
         if let item = familyIndexed[id] { return item }
         for list in folders.values { if let item = list.first(where: { $0.id == id }) { return item } }
-        return latest.first { $0.id == id } ?? recents.first { $0.id == id } ?? createdFolders.row(id)
+        return latest.first { $0.id == id } ?? recents.first { $0.id == id } ?? createdFolders.row(id) ?? openFromByMe.flatMap { $0.id == id ? $0 : nil }
     }
 
     /* Everything inside a folder at any depth, as far as this phone knows it: "Search in Lisbon 2026". */
@@ -1616,7 +1621,7 @@ final class DriveStore {
         if let row = catalogue[id], matches(row) { return row }
         for list in folders.values { if let row = list.first(where: matches) { return row } }
         for mount in mounts { if let root = mount.root, matches(root) { return root } }
-        return latest.first(where: matches) ?? recents.first(where: matches)
+        return latest.first(where: matches) ?? recents.first(where: matches) ?? openFromByMe.flatMap { matches($0) ? $0 : nil }
     }
 
     /* Every row of an item this phone holds, a mount's last: also a family's as its feed brought it (search), and never another workspace's. */
@@ -2419,6 +2424,8 @@ final class DriveStore {
             guard stands() else { return false }
             trashes[place, default: TrashState()].read.show(list)
             trashes[place, default: TrashState()].problem = nil
+            // Beside the list, which doesn't wait for it.
+            Task { await readTrashWaits(place, list.rows, session) }
             return true
         } catch {
             guard stands(), !ErrorWords.isCancellation(error), !staleRefusal(error) else { return false }
@@ -2482,7 +2489,7 @@ final class DriveStore {
         return atTop ? trashTop(row).name : row.above.first?.name
     }
 
-    /* "Was in Work · Trashed today": where it was and when it went, so Restore isn't a guess (Android's words). */
+    /* "Was in Work · Trashed today": where it was and when it went, so Restore isn't a guess (Android's words). Under it, what keeps it there longer. */
     func trashLine(_ row: TrashRow) -> String {
         let trashed = parseDate(row.item.node.trashedAt).map { date -> String in
             let calendar = Calendar.current
@@ -2490,7 +2497,9 @@ final class DriveStore {
             if calendar.isDateInYesterday(date) { return "yesterday" }
             return changedLabel(date) ?? ""
         }
-        return [wasIn(row).map { "Was in \($0)" }, trashed.map { "Trashed \($0)" }].compactMap { $0 }.joined(separator: " · ")
+        let line = [wasIn(row).map { "Was in \($0)" }, trashed.map { "Trashed \($0)" }].compactMap { $0 }.joined(separator: " · ")
+        let waits = trashes[isFamily(row.item) ? trashFamily.map { .family($0.id) } ?? .mine : .mine]?.waits
+        return [line, waits.flatMap { AddLinkWords.stays($0.files(in: row)) }].compactMap(\.self).joined(separator: "\n")
     }
 
     /* Every item this session has opened, for search across folders. */
@@ -3461,13 +3470,17 @@ final class DriveStore {
         await settle([folder])
     }
 
-    /* Deleted forever, once asked: only what a look on this phone found nothing opens. */
-    func deleteForever(_ item: UnreadableItem, in folder: String) async {
+    /*
+     * Deleted forever, once asked: only what a look on this phone found nothing opens. `waiting`: what the question said waits in it.
+     * Refused for what came since, it is where it was, and `asking` puts the next question, about it as it is now, or can't.
+     */
+    func deleteForever(_ item: UnreadableItem, in folder: String, waiting: [WaitingTold], asking: (UnreadableItem, AskedAgain) -> Bool) async {
         guard trashingIds.insert(item.id.nodeId).inserted else { return }
         defer { trashingIds.remove(item.id.nodeId) }
         guard let run = beginDelete(in: item.id.workspaceId) else { return }
+        var inside: WaitsInside?
         do {
-            let outcome = try await vault.deleteForever(item, allowed: { [weak self] in await self?.mayDelete(run) ?? false })
+            let outcome = try await vault.deleteForever(item, waiting: waiting, allowed: { [weak self] in await self?.mayDelete(run) ?? false })
             guard stands(run) else { return }
             if outcome != .opens { unreadable[folder]?.removeAll { $0.id == item.id } }
             switch outcome {
@@ -3475,11 +3488,17 @@ final class DriveStore {
             case .opens: notify("It opens again")
             case .inTrash: notify("It opens again. It’s in the Trash.")
             }
+        } catch let waits as WaitsInside {
+            inside = waits
         } catch {
             guard stands(run) else { return }
             if let why = ErrorWords.say(error, otherwise: "Try again.") { notify("Couldn’t delete it. " + why) }
         }
         await settle([folder])
+        guard let inside, stands(run) else { return }
+        trashingIds.remove(item.id.nodeId)
+        if let now = inside.item, asking(now, AskedAgain(inside.refusal, told: waiting)) { return }
+        notify("Couldn’t delete it. \(AddLinkWords.moreCame)")
     }
 
     /* Rows the server agreed are gone: off every folder on screen, Recent and search, without a listing. */
@@ -3489,6 +3508,7 @@ final class DriveStore {
         for (id, rows) in folders where rows.contains(where: { ids.contains($0.id) }) { folders[id] = rows.filter { !ids.contains($0.id) } }
         recents.removeAll { ids.contains($0.id) }
         latest.removeAll { ids.contains($0.id) }
+        if let open = openFromByMe, ids.contains(open.id) { openFromByMe = nil }
         for id in ids { catalogue[id] = nil; familyIndexed[id] = nil }
         catalogueVersion += 1
     }
@@ -3763,6 +3783,7 @@ final class DriveStore {
         } catch {
             if !stands(run) || ErrorWords.isCancellation(error) || staleRefusal(error) { return .stopped }
             if isSessionEnd(error) { report(error); return .stopped }
+            if let refusal = error as? FilesWaiting { return .waiting(refusal) }
             let reason = TrashWords.problem(error) ?? reason(error)
             if case DriveAPIError.transport = error { offline = true; return .offline(reason) }
             return .failed(reason)
@@ -3851,37 +3872,54 @@ final class DriveStore {
         await settleTrash(run, folders: restoredFolders(result), restored: !result.back.isEmpty)
     }
 
-    /* Deletes rows forever, one or several; what sits inside a picked folder goes with it, so it is not asked for twice. */
-    func purge(_ rows: [TrashRow], in place: TrashPlace) async {
+    /*
+     * Deletes rows forever, one or several; what sits inside a picked folder goes with it, so it is not asked for twice. `waiting`: what
+     * the question said waits in them, which every request carries. `asking` puts the next question, about those refused for more, or can't.
+     */
+    func purge(_ rows: [TrashRow], in place: TrashPlace, waiting: [WaitingTold], asking: ([TrashRow], AskedAgain) -> Bool) async {
         let rows = takingTrash(rows, in: place)
         guard !rows.isEmpty, let run = beginTrash(place) else { return }
         trashes[place]?.working.formUnion(rows.map(\.id))
-        let result = await TrashRuns.purge(rows, send: { row in await self.sendTrash(row, run) { try await $0.purge(row.item, from: run.place, allowed: $1) } }, landed: { ids in
+        let result = await TrashRuns.purge(rows, send: { row in await self.sendTrash(row, run) { try await $0.purge(row.item, from: run.place, waiting: waiting, allowed: $1) } }, landed: { ids in
             self.trashes[place]?.working.subtract(ids)
             self.trashes[place]?.drop(ids)
             self.restoredMarks.remove(Set(rows.filter { ids.contains($0.id) }.map(\.item.ref)))
         })
         trashes[place]?.working.subtract(rows.map(\.id))
         if result.stopped { return }
-        let failed = rows.count - result.gone.count
-        if failed == 0 {
+        let failed = result.failed(of: rows)
+        if failed == 0, !result.kept.isEmpty {
+            // The next question says what went.
+        } else if failed == 0 {
             notify(rows.count == 1 ? "Deleted “\(rows[0].item.name)” forever" : "\(rows.count) items deleted forever")
         } else {
             notify((rows.count == 1 ? "Couldn’t delete “\(rows[0].item.name)”. " : "\(failed) of \(rows.count) couldn’t be deleted. ") + (result.reason ?? "Try again."))
         }
         await settleTrash(run)
         await followInfo()
+        askAgain(run, rows, result, told: waiting, asking)
+    }
+
+    /* Once the list is read again: about the rows that stayed for what came in since. Where that can't be asked any more, it is said instead. */
+    private func askAgain(_ run: TrashRun, _ asked: [TrashRow], _ result: TrashRuns.Purged, told: [WaitingTold], _ asking: ([TrashRow], AskedAgain) -> Bool) {
+        guard let again = result.again(told: told), stands(run) else { return }
+        // Put back or deleted elsewhere meanwhile.
+        let still = (trashes[run.place]?.list.rows ?? []).filter { result.kept.contains($0.id) }
+        if still.isEmpty || asking(still, again) { return }
+        let what = asked.count == 1 ? "Couldn’t delete “\(asked[0].item.name)”." : "\(still.count) of \(asked.count) couldn’t be deleted."
+        notify("\(what) \(AddLinkWords.moreCame)")
     }
 
     /* Nil without an answer, as once the session ended. */
     private func trashFigures(_ session: Session) async -> StorageBreakdown? { (try? await inSession(session) { try await $0.storageBreakdown() }) ?? nil }
 
-    /* What emptying My files' Trash asks, by what the server has there now, whatever is listed here. Nil once the session ended. */
-    func askToEmptyTrash() async -> EmptyTrashAsk? {
+    /*
+     * What emptying My files' Trash asks, by what the server has there now, whatever is listed here. Nil once the session ended.
+     * `after`: what the server refused to empty last, for files that came in through links since.
+     */
+    func askToEmptyTrash(after refused: EmptyTrashAsk.Refused? = nil) async -> EmptyTrashAsk? {
         guard let session = beginSession() else { return nil }
-        let asked = await EmptyTrashAsk.of(figures: { await trashFigures(session) }, waiting: {
-            if case .known(let files) = await waitingLoss(trash: nil) { files } else { nil }
-        })
+        let asked = await EmptyTrashAsk.of(after: refused, figures: { await trashFigures(session) }, waiting: { await waitingLoss(emptying: $0) })
         guard current(session) else { return nil }
         if asked.shown.nothing {
             notify(TrashShown.none)
@@ -3899,9 +3937,10 @@ final class DriveStore {
     /*
      * Empties My files' Trash of what was `shown`, in the server's batches: the list here may lack some of it, and hold what came since.
      * It goes on when its screen or sheet closes. Whether none of it is left, and how it went is said: `also` after it went well.
+     * Refused for files that came in through links since, it stops, and `asking` puts the question as it is by then, or can't.
      */
     @discardableResult
-    func emptyOwnTrash(_ shown: TrashShown, also: String = "") async -> Bool {
+    func emptyOwnTrash(_ shown: TrashShown, also: String = "", asking: (EmptyTrashAsk) -> Bool) async -> Bool {
         let place = TrashPlace.mine
         guard !shown.nothing, trashes[place]?.emptying == nil, let run = beginTrash(place) else { return false }
         trashes[place, default: TrashState()].emptying = (0, 0)
@@ -3918,6 +3957,11 @@ final class DriveStore {
         if !marked.isEmpty, stands(run), trashes[place]?.loaded == true, let standings = try? await inSession(run.session, { await $0.standings(of: marked) }), stands(run) {
             restoredMarks.emptied(marked, still: Set(trash.map(\.item.ref)), standings: standings)
         }
+        if let refusal = drained.refused {
+            guard let asked = await askToEmptyTrash(after: .init(shown, refusal, gone: drained.gone)), stands(run) else { return false }
+            if !asked.shown.nothing, !asking(asked) { notify("Some items are still in the Trash. \(AddLinkWords.moreCame)") }
+            return false
+        }
         let now = drained.empty ? await trashFigures(run.session) : nil
         guard stands(run) else { return false }
         // Done, or what is left and why; offline, the offline line already says why.
@@ -3933,16 +3977,16 @@ final class DriveStore {
     /*
      * Empties a family's Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
      * bar can say "4 of 12" and only the row going spins. Nothing is asked for that isn't listed here, nor that the question didn't
-     * count (`counted`).
+     * count (`counted`). `waiting` and `asking` as `purge`'s: what was refused is asked about as picked rows, since that is all that is left.
      */
-    func emptyTrash(inFamily groupId: String, counted: [TrashRow]) async {
+    func emptyTrash(inFamily groupId: String, counted: [TrashRow], waiting: [WaitingTold], asking: ([TrashRow], AskedAgain) -> Bool) async {
         let place = TrashPlace.family(groupId)
         guard trashes[place]?.emptying == nil, let run = beginTrash(place) else { return }
         let ids = Set(counted.map(\.id)), list = trashes[place]?.list ?? TrashList()
         let plan = EmptyTrashPlan(TrashList(rows: list.rows.filter { ids.contains($0.id) }, unopened: list.unopened, unread: list.unread), refused: trashRefused)
         trashes[place, default: TrashState()].emptying = (0, TrashRuns.tops(plan.going).count)
         defer { trashes[place]?.emptying = nil }
-        let result = await TrashRuns.purge(plan.going, send: { row in await self.sendTrash(row, run) { try await $0.purge(row.item, from: run.place, allowed: $1) } }, starting: { row, done, total in
+        let result = await TrashRuns.purge(plan.going, send: { row in await self.sendTrash(row, run) { try await $0.purge(row.item, from: run.place, waiting: waiting, allowed: $1) } }, starting: { row, done, total in
             self.trashes[place]?.working = [row.id]
             self.trashes[place]?.emptying = (done, total)
         }, landed: { ids in
@@ -3953,8 +3997,11 @@ final class DriveStore {
         if result.stopped { return }
         await settleTrash(run)
         guard stands(run) else { return }
-        // Offline, the offline line already says why.
-        if result.gone.count == plan.going.count || !offline { notify(TrashWords.emptied(plan, gone: result.gone)) }
+        let failed = result.failed(of: plan.going)
+        // Offline, the offline line already says why. What is asked about again isn't said to have failed.
+        if failed == 0 ? result.kept.isEmpty : !offline { notify(TrashWords.emptied(plan, gone: result.gone.union(result.kept))) }
+        trashes[place]?.emptying = nil
+        askAgain(run, plan.going, result, told: waiting, asking)
     }
 
     /*

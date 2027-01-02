@@ -12,9 +12,10 @@
 //! opens it, else the newest kept name in its name's place, else the part
 //! carried as it is. One whose key opens under nothing is frozen.
 
+use crate::drive::content_v4::SIGNED_CONTENT_SUITE;
 use crate::drive::drive::{
     metadata_read, node_open_checked, version_context, version_envelope_len, MetadataContext, MetadataRead,
-    NodeKeyContext, VersionContext, CONTENT_SUITE,
+    NodeKeyContext, VersionContext,
 };
 use crate::drive::kept::{
     judge_page, At, FormerName, Item, KeptAnswer, KeptFamily, KeptKeys, KeptWorkspaceKey, Known, Node, Page,
@@ -29,10 +30,10 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-/* Whether what a key change makes of a file in this suite is judged here. Not one in suite 4 while the web can't read
- * it: there such an item waits, and one key change must get the same answer on every device. */
+/* Whether what a key change makes of a file in this suite is judged here: of every one this release reads, as on the
+ * web, since one key change must get the same answer on every device. */
 pub(crate) fn judged_suite(suite: u32) -> bool {
-    (1..=CONTENT_SUITE).contains(&suite)
+    (1..=SIGNED_CONTENT_SUITE).contains(&suite)
 }
 use zeroize::Zeroizing;
 
