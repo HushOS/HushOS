@@ -205,6 +205,7 @@ export function harness(
         begunTaken?: (id: string) => unknown;
         completeAsked?: (id: string) => unknown;
         completeTaken?: (id: string) => unknown;
+        stateAsked?: (id: string) => unknown;
         /* Before the worker signs for all its parts. */
         signing?: () => unknown;
         /* What the worker makes of a published row: it is as it was sent. */
@@ -476,7 +477,7 @@ export function harness(
                 return { versionSignature: 'signed' } as CryptoResults[K];
             }
             case 'driveUploadLanded':
-                return { well: options.well?.() ?? true } as CryptoResults[K];
+                return { well: options.well ? options.well() : true } as CryptoResults[K];
             case 'driveUploadSend': {
                 const { objectId, index, url } = input as CryptoRequests['driveUploadSend'];
                 inFlight++;
@@ -684,6 +685,7 @@ export function harness(
             };
         },
         uploadState: async (_ws: string, id: string) => {
+            await options.stateAsked?.(id);
             const upload = server.uploads.get(id);
             if (!upload) throw new DriveApiError('This upload no longer exists.', 'not-found', 404);
             return {

@@ -601,7 +601,9 @@ type Internal = {
     /* Another file than the one it was begun with, chosen for it since. */
     chosen: UploadFile | null;
     /* Being finished without its file (`finishAlone`). */
-    alone: Promise<void> | null;
+    alone: Promise<unknown> | null;
+    /* It is written down that it may become a file with nobody here (`mayLand`). */
+    landing: Promise<void> | null;
     inFlight: Map<number, { loaded: number; total: number }>;
     attempts: Map<number, number>;
     /* Parts nobody answered for, each until it is known how HushOS stands: not handed out meanwhile. */
@@ -1262,8 +1264,16 @@ export function createTransferManager(options: TransferManagerOptions) {
             random: options.random,
         },
     );
+    /* A part sealed for a begin that came to nothing: the worker holds it for nobody, and the next begin seals anew. */
+    function dropAhead(u: Internal) {
+        if (!u.ahead || u.uploadId) return;
+        u.ahead = null;
+        u.prepared = false;
+        void rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
+    }
     function fail(u: Internal, message: string, code: UploadItem['errorCode'] = null) {
         clearBackoff(u);
+        dropAhead(u);
         // A fed file's producer stops at once: nothing more of it is taken.
         if (u.file && inMemory(u.file)) u.file.feed?.fail(new Error(message));
         // A produced result is never sent again from here (its run decides): its thumbnail's
@@ -1821,6 +1831,21 @@ export function createTransferManager(options: TransferManagerOptions) {
         };
         await asked().catch(asked);
     }
+    /*
+     * In suite 4 what is written down before a completion is due before a part that may be the last one missing: the
+     * server needs no more than that once it has the signature.
+     */
+    function mayLand(u: Internal, generation: number) {
+        const landing = (u.landing ??= (async () => {
+            await journalFinish(u, generation);
+            await u.produced?.beforeComplete?.();
+            u.finishAsked = true;
+        })());
+        return landing.catch((error: unknown) => {
+            if (u.landing === landing) u.landing = null;
+            throw error;
+        });
+    }
     /* Drops the begun row only: the upload is starting over and stays queued. */
     async function journalRemove(u: Internal) {
         // A produced result keeps its row in memory only, and drops it as a journaled one would.
@@ -2064,9 +2089,12 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.generation++;
         clearBackoff(u);
         u.inFlight.clear();
-        await abandon(u);
-        await rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
-        await journalForget(u);
+        // The rows not after its answer: a tab closed meanwhile would have them taken up again.
+        await Promise.all([
+            abandon(u),
+            rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {}),
+            journalForget(u),
+        ]);
         u.uploadId = null;
         u.prepared = false;
         u.file = null;
@@ -2817,6 +2845,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 begun = await request;
                 u.unheard = false;
             } catch (error) {
+                dropAhead(u);
                 // Those ids are taken, by an earlier begin of this very upload most likely.
                 if (u.unheard && (error as Partial<DriveApiError>)?.code === 'conflict')
                     throw new BeginAfresh();
@@ -3089,9 +3118,19 @@ export function createTransferManager(options: TransferManagerOptions) {
         }
         if (signed) {
             if (!(await addressed(() => signed.address(hashedPart(part, encrypted))))) return;
+            u.urls.set(part, entry!);
+            try {
+                if (signed.signed()) await mayLand(u, generation);
+            } catch (error) {
+                return await stopped(error);
+            }
             // It was locked and goes on since: this part with another try, and the worker may not hold it yet.
             if (u.signed !== signed) return unreserve();
-            u.urls.set(part, entry!);
+            if (!sending(u, generation)) {
+                unreserve();
+                void schedule();
+                return;
+            }
         }
         const { url, headers } = entry!;
         let result: UploadPartResult;
@@ -3182,9 +3221,10 @@ export function createTransferManager(options: TransferManagerOptions) {
      * version is there by now, its keys aren't here, or this device is locked. That is no word against a file that the
      * server published.
      */
-    async function isAsSent({ signed, entry, versionId }: Internal, node: NodeView | null) {
+    async function isAsSent(u: Internal, node: NodeView | null) {
+        const { entry, versionId } = u;
         const version = node?.currentVersion;
-        if (!signed || !entry || version?.id !== versionId) return null;
+        if (!inSuite4(u) || !entry || version?.id !== versionId) return null;
         if (version.objectId !== entry.objectId || version.contentNonce !== entry.contentNonce)
             return false;
         const { workspaceId, id: nodeId, keyEpoch } = node!;
@@ -3194,6 +3234,14 @@ export function createTransferManager(options: TransferManagerOptions) {
             ({ well }) => well,
             () => null,
         );
+    }
+    /* The row of one that was published with nobody here: a completion sent again answers with it, and changes nothing. */
+    async function rowOfPublished(u: Internal) {
+        try {
+            return (await api.completeUpload(workspaceOf(u), u.uploadId!, undefined)).node;
+        } catch {
+            return null;
+        }
     }
     /*
      * Published, and in suite 4 looked at once more by its row, while the file is still at hand. One that isn't what was
@@ -3259,7 +3307,9 @@ export function createTransferManager(options: TransferManagerOptions) {
         parts: { partNumber: number; etag: string }[] | undefined,
         record: CompletedNameInput | undefined,
     ) {
-        let recorded = false;
+        // Written down before its last part went, and the server may have finished it since.
+        const before = u.landing !== null;
+        let recorded = before;
         let sent = false;
         let name = record;
         const recordRun = async () => {
@@ -3305,7 +3355,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 check();
             }
         } catch (error) {
-            if (recorded && !sent) u.produced?.onCompleteUnsent?.();
+            if (recorded && !before && !sent) u.produced?.onCompleteUnsent?.();
             throw error;
         }
     }
@@ -3901,6 +3951,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             anews: 0,
             chosen: null,
             alone: null,
+            landing: null,
             backoff: new Set(),
             wakes: new Set(),
             outlasted: false,
@@ -4119,11 +4170,23 @@ export function createTransferManager(options: TransferManagerOptions) {
      */
     type Reconciled = 'ok' | 'conflicted' | 'completed' | 'completing' | 'restart' | 'gone';
     /* What the server has of it, and how it stands by that alone. */
-    async function askState(u: Internal): Promise<{ state: UploadState; stands: Reconciled }> {
+    async function askState(
+        u: Internal,
+    ): Promise<
+        | { state: UploadState; stands: Reconciled }
+        | { state: null; stands: Exclude<Reconciled, 'ok'> }
+    > {
         // Being let go of (letGo): what it is once that is answered, never sent on into.
         await aborts.get(u.uploadId!);
         const { uploadId, generation } = u;
-        const state = await ask(u, generation, () => api.uploadState(workspaceOf(u), uploadId!));
+        let state: UploadState;
+        try {
+            state = await ask(u, generation, () => api.uploadState(workspaceOf(u), uploadId!));
+        } catch (error) {
+            // What it had sent is lost at the store, and the server let go of it.
+            if (refusalAsks(error) === 'anew') return { state: null, stands: 'restart' };
+            throw error;
+        }
         const { status, expiresAt } = state.upload;
         // The complete request got through as the page went away: the server holds
         // the file finished, and sending it again would make a second copy.
@@ -4136,7 +4199,7 @@ export function createTransferManager(options: TransferManagerOptions) {
     async function reconcile(u: Internal): Promise<Reconciled> {
         if (!u.uploadId) return 'restart';
         const { state, stands: how } = await askState(u);
-        if (how !== 'ok') return how;
+        if (!state || how !== 'ok') return how;
         const inFour = state.contentSuite === SIGNED_CONTENT_SUITE;
         const stored = new Map(state.parts.map((part) => [part.partNumber, part]));
         const hashes = partsHashed(state.hashes ?? []);
@@ -4176,7 +4239,8 @@ export function createTransferManager(options: TransferManagerOptions) {
                 return true;
             case 'completed':
                 // Published while this device was away: nothing to send, nothing to abort.
-                await published(u, { node: null });
+                if (inSuite4(u)) await landedAs(u, { node: await rowOfPublished(u) });
+                else await published(u, { node: null });
                 void schedule();
                 return true;
             case 'completing':
@@ -4253,6 +4317,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.endsFirst = false;
         u.spoiled = false;
         u.chosen = null;
+        u.landing = null;
         u.addressesHeldUntil = 0;
         u.uploadId = null;
         u.prepared = false;
@@ -4410,7 +4475,9 @@ export function createTransferManager(options: TransferManagerOptions) {
                 return;
             }
             if (onlyHere(u.item.origin)) {
-                await lost(u);
+                if (!needsNoFile(u)) return await lost(u);
+                u.alone = finishAlone(u).finally(() => (u.alone = null));
+                await u.alone;
                 return;
             }
             if (u.handle) {
@@ -4462,19 +4529,28 @@ export function createTransferManager(options: TransferManagerOptions) {
 
     /*
      * One in suite 4 that was signed before the page went away may need nothing more of its file: the server finished it
-     * meanwhile, or has all its parts and is asked to. Anything else of it waits for the file, as it did.
+     * meanwhile, or has all its parts and is asked to. Anything else of it waits for the file, as it did; a copy that has
+     * none any more is lost then, but not before that was said.
      */
     async function finishAlone(u: Internal) {
         const { generation } = u;
+        const waits = () => stands(u, generation) && u.item.status === 'paused' && !u.checking;
         try {
-            const state = await reconcile(u);
-            if (!stands(u, generation) || u.item.status !== 'paused' || u.checking) return;
-            if (state === 'completed' || state === 'conflicted') await settleReconciled(u, state);
+            // Its keys, to look at what was published, or to put it where a key change moved it. It is finished without.
+            if (!u.prepared) await reopen(u).catch(() => false);
+            const gone = u.finishAsked && onlyHere(u.item.origin) ? 'gone' : 'restart';
+            const state = await standing(u, true, gone);
+            if (!waits()) return;
+            if (['completed', 'conflicted', 'gone'].includes(state))
+                await settleReconciled(u, state);
             else if (state === 'ok' && u.parts.size === u.item.chunkCount) await complete(u);
+            else if (state !== 'completing' && onlyHere(u.item.origin) && !u.stash) await lost(u);
         } catch {
-            // Asked again once the file is there.
+            // Asked again once the file is there, or by Resume.
         }
     }
+    const needsNoFile = (u: Internal) =>
+        u.entry !== null && inSuite4(u) && u.digests.size >= u.item.chunkCount;
     /*
      * Gives a restored upload its file back. The file must be the one that was
      * journaled: same size and modification time, and every chunk that may
@@ -4946,6 +5022,14 @@ export function createTransferManager(options: TransferManagerOptions) {
             const entry = stands === 'gone' ? kept : typeof stands === 'string' ? null : stands;
             if (!again) queuedById.delete(kept.id);
             if (uploads.has(kept.id) || forgottenSince(kept, began)) continue;
+            // Cancelled before the page went away, which the server is told by itself (lateCancels).
+            if (lateCancels.has(kept.uploadId)) {
+                queuedById.delete(kept.id);
+                await journal.forget(kept.id).catch(() => {});
+                if (kept.stash && options.stash)
+                    await options.stash.remove(kept.stash).catch(() => {});
+                continue;
+            }
             // Over, or begun under the previous suite, which nothing here can
             // resume: the server's side is aborted and the file goes back to the person.
             if (!entry) {
@@ -5069,14 +5153,13 @@ export function createTransferManager(options: TransferManagerOptions) {
         for (const id of ids) {
             const u = uploads.get(id);
             if (u && gone.has(id)) await goneSince(u);
-            else if (u && onlyHere(u.item.origin) && !u.stash) await lost(u);
+            else if (u && onlyHere(u.item.origin) && !u.stash && !needsNoFile(u)) await lost(u);
         }
         // A lock while those were let go of: the worker can open nothing.
         if (epoch !== at) return ids;
         for (const id of ids) {
             const u = uploads.get(id);
-            if (!u?.entry || gone.has(id) || !inSuite4(u) || u.digests.size < u.item.chunkCount)
-                continue;
+            if (!u || gone.has(id) || !needsNoFile(u)) continue;
             u.alone = finishAlone(u).finally(() => (u.alone = null));
         }
         // Stashed bytes need nobody: continue from them at once.
@@ -5092,9 +5175,11 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.generation++;
         clearBackoff(u);
         reach.prune();
-        await abandon(u);
-        await rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
-        await journalForget(u);
+        await Promise.all([
+            abandon(u),
+            rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {}),
+            journalForget(u),
+        ]);
         uploads.delete(id);
         order.splice(order.indexOf(id), 1);
         emit();

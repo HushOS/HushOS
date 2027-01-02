@@ -126,6 +126,8 @@ export function createSignedParts(upload: {
     }
     return {
         md5: () => md5,
+        /* The server has its signature: it makes a file of it once every part is there, whoever is here. */
+        signed: () => signed,
         /* From now on, as the server asked. */
         withMd5: () => void (md5 = true),
         address(part: HashedPart) {

@@ -1,7 +1,16 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { DriveApiError } from './api';
 import type { LateCancel, LateCancelStore } from './late-cancels';
-import { CHUNK, fakeFile, harness, node, settle, type Journal } from './transfers.harness';
+import type { EnqueueInput } from './transfers';
+import {
+    CHUNK,
+    fakeFile,
+    fakeStash,
+    harness,
+    node,
+    settle,
+    type Journal,
+} from './transfers.harness';
 
 /*
  * The engine with files in suite 4 (signed-uploads.ts): a part's address is asked for by its hash, and the signature
@@ -12,8 +21,15 @@ afterEach(() => void vi.useRealTimers());
 
 type Options = NonNullable<Parameters<typeof harness>[0]>;
 const signed = (options: Options = {}) => harness({ signsParts: true, ...options });
-const add = ({ manager }: ReturnType<typeof harness>, parts: number, name = 'movie.mp4') =>
-    manager.enqueue([{ file: fakeFile(parts * CHUNK, name), parent: node('root', null) }])[0]!;
+const add = (
+    { manager }: ReturnType<typeof harness>,
+    parts: number,
+    name = 'movie.mp4',
+    row: Partial<EnqueueInput> = {},
+) =>
+    manager.enqueue([
+        { file: fakeFile(parts * CHUNK, name), parent: node('root', null), ...row },
+    ])[0]!;
 const sends = ({ calls }: ReturnType<typeof harness>) =>
     calls.filter((call) => call === 'driveUploadSend').length;
 const unanswered = () =>
@@ -89,7 +105,9 @@ async function interrupted(
         next = {},
         after = 150,
         between,
+        row = {},
     }: {
+        row?: Partial<EnqueueInput>;
         of?: Options;
         next?: Options;
         after?: number;
@@ -97,7 +115,7 @@ async function interrupted(
     } = {},
 ) {
     const first = signed(of);
-    const id = add(first, parts);
+    const id = add(first, parts, 'movie.mp4', row);
     await settle(after);
     await first.manager.pause(id);
     await settle(100);
@@ -174,7 +192,7 @@ describe('after a reload', () => {
         });
         await settle(1_000);
         expect(second.item(id).status).toBe('done');
-        expect(second.server.completed).toEqual([]);
+        expect(second.server.aborted).toEqual([]);
         expect(second.journal.entries.size).toBe(0);
     });
 
@@ -244,6 +262,22 @@ describe('after a reload', () => {
         expect(asked).not.toHaveBeenCalled();
     });
 
+    test('what the store has lost of it is sent again, as a new upload', async () => {
+        const { second, id } = await interrupted(6, {
+            next: {
+                stateAsked: (upload) => {
+                    if (upload !== 'up-1') return;
+                    second.server.uploads.delete(upload);
+                    throw new DriveApiError('No.', 'start-over', 409);
+                },
+            },
+        });
+        await second.manager.attachFile(id, fakeFile(6 * CHUNK, 'movie.mp4'));
+        await settle(3_000);
+        expect(second.item(id)).toMatchObject({ status: 'done', error: null });
+        expect(second.server.completed.map((each) => each.id)).toEqual(['up-2']);
+    });
+
     test('one begun in the format before goes on in it', async () => {
         const { second, id } = await interrupted(6, { of: { signsParts: false } });
         await second.manager.attachFile(id, fakeFile(6 * CHUNK, 'movie.mp4'));
@@ -251,6 +285,91 @@ describe('after a reload', () => {
         expect(second.item(id).status).toBe('done');
         expect(second.server.begins).toEqual([]);
         expect(second.server.partsAsked).toEqual([]);
+    });
+});
+
+describe('what the server may finish by itself', () => {
+    test('is on record before its last part goes: a run that is stopping sends none', async () => {
+        const order: string[] = [];
+        const begun = (parts: number, stops: boolean) => {
+            const bench = signed({
+                send: async (_, index) => {
+                    order.push(`part ${index + 1}`);
+                    return ok(index);
+                },
+            });
+            const beforeComplete = async () => {
+                order.push('on record');
+                if (stops) throw new Error('This save run is stopping.');
+            };
+            const row = { origin: 'result' as const, produced: { beforeComplete } };
+            return { bench, id: add(bench, parts, 'made.zip', row) };
+        };
+        const { bench, id } = begun(3, false);
+        await settle(3_000);
+        expect(bench.item(id).status).toBe('done');
+        expect(order.filter((what) => what === 'on record')).toHaveLength(1);
+        expect(order.at(-1)).not.toBe('on record');
+
+        order.length = 0;
+        const stopped = begun(1, true);
+        await settle(3_000);
+        expect(stopped.bench.item(stopped.id).status).toBe('failed');
+        expect(order).toEqual(['on record']);
+    });
+
+    test('and was deleted since isn’t sent again, though nobody here asked for its end', async () => {
+        const stash = fakeStash();
+        stash.files.set('a', fakeFile(3 * CHUNK, 'movie.mp4'));
+        const { second, id } = await interrupted(3, {
+            row: { origin: 'copy', stash: 'a' },
+            // Its last part arrives as the page goes away.
+            of: { stash, ...upTo(2) },
+            next: { stash },
+            after: 1_000,
+            between: (first) => {
+                first.server.uploads.delete('up-1');
+                for (const row of first.journal.entries.values())
+                    row.expiresAt = new Date(0).toISOString();
+            },
+        });
+        await settle(3_000);
+        expect(second.item(id).status).toBe('failed');
+        expect(second.item(id).error).toContain('deleted since');
+        expect(second.server.begins).toEqual([]);
+    });
+
+    test.each([
+        ['whole', 3, 'done', ['up-1']],
+        ['not whole', 2, 'failed', []],
+    ] as const)(
+        'a copy %s whose bytes are on no device is what the server says',
+        async (_, arrived, status, completed) => {
+            const { second, id } = await interrupted(3, {
+                row: { origin: 'copy' },
+                of: { ...upTo(arrived), completeAsked: () => new Promise(() => {}) },
+                after: 1_000,
+            });
+            await settle(3_000);
+            expect(second.item(id).status).toBe(status);
+            expect(second.server.completed.map((each) => each.id)).toEqual(completed);
+        },
+    );
+
+    test('is looked at once the page is back, like one that was finished here', async () => {
+        const { second, id } = await interrupted(3, {
+            of: { completeAsked: () => new Promise(() => {}) },
+            next: { well: () => false },
+            after: 1_000,
+            between: (first) => {
+                first.server.uploads.get('up-1')!.status = 'completed';
+            },
+        });
+        await settle(3_000);
+        expect(second.item(id)).toMatchObject({
+            status: 'failed',
+            error: 'This didn’t upload whole. Try again.',
+        });
     });
 });
 
@@ -304,6 +423,24 @@ describe('a file of one part', () => {
         expect(bench.server.begins).toHaveLength(1);
         expect(bench.calls.filter((call) => call === 'driveUploadEncrypt')).toHaveLength(2);
     });
+});
+
+test('a part sealed for a begin that is refused isn’t held on to', async () => {
+    const bench = signed();
+    const refuses = vi.spyOn(bench.api, 'beginUpload').mockImplementation(async () => {
+        throw new DriveApiError('Your storage is full.', 'over-quota', 409);
+    });
+    const ids = [1, 2, 3].map((each) => add(bench, 1, `${each}.bin`));
+    await settle(3_000);
+    expect(ids.map((id) => bench.item(id).status)).toEqual(['failed', 'failed', 'failed']);
+    const held = () =>
+        bench.calls.filter((call) => call === 'driveUploadPrepare').length -
+        bench.calls.filter((call) => call === 'driveUploadForget').length;
+    expect(held()).toBe(0);
+    refuses.mockRestore();
+    await bench.manager.retry(ids[0]!);
+    await settle(3_000);
+    expect(bench.item(ids[0]!).status).toBe('done');
 });
 
 describe('a store that has come to ask for MD5 too', () => {
@@ -586,6 +723,39 @@ describe('a cancel nobody answered', () => {
         await settle(0);
         expect(next.server.aborted).toEqual(['up-1']);
         expect(kept).toEqual([]);
+    });
+    test.each([
+        ['before it was answered', true],
+        ['right after', false],
+    ])('is the end of its rows too where the page closed %s', async (_, deaf) => {
+        const { kept, store } = notes();
+        const stash = fakeStash();
+        stash.files.set('a', fakeFile(3 * CHUNK, 'movie.mp4'));
+        const first = signed({
+            stash,
+            lateCancels: store,
+            completeAsked: () => new Promise(() => {}),
+        });
+        const id = add(first, 3, 'movie.mp4', { origin: 'copy', stash: 'a' });
+        await settle(1_000);
+        // The page is gone with the cancel noted, and nothing else of it done.
+        kept.push({ workspaceId: 'ws', uploadId: 'up-1' });
+        const next = signed({
+            journal: first.journal,
+            stash,
+            lateCancels: store,
+            uploadsFrom: 1,
+            cancelAsked: () => {
+                if (deaf) throw unanswered();
+            },
+        });
+        next.server.uploads = first.server.uploads;
+        expect(await next.manager.restore('ws')).not.toContain(id);
+        await settle(3_000);
+        expect(next.server.completed).toEqual([]);
+        expect(next.server.begins).toEqual([]);
+        expect(first.journal.entries.size + first.journal.queued.size).toBe(0);
+        expect(stash.files.size).toBe(0);
     });
     test('goes once more at a sign-out, which doesn’t wait for it', async () => {
         const { bench, kept } = await cancelled({

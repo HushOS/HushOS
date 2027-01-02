@@ -45,15 +45,22 @@ export function createSignedUpload(asked: StoredContent, known: readonly (string
         ): Promise<(SealedPart & { same: true }) | { same: false; hash: string }> {
             const at = { ...file, index, chunkCount };
             const { contentKey, contentNonce } = file;
-            let part = await encryptSignedChunk(plaintext, contentKey, contentNonce, at);
-            const opened = unlistedChunk(part, contentKey, contentNonce, at);
-            const right = sodium.memcmp(opened, plaintext);
-            opened.fill(0);
-            if (!right) throw new CryptoError('This file could not be encrypted. Try again.');
-            if (trailer && index === chunkCount - 1) {
-                const whole = new Uint8Array(part.length + trailer.length);
+            const own = copyOf(plaintext);
+            const behind = trailer && index === chunkCount - 1 ? copyOf(trailer) : null;
+            let part: Uint8Array<ArrayBuffer>;
+            try {
+                part = await encryptSignedChunk(own, contentKey, contentNonce, at);
+                const opened = unlistedChunk(part, contentKey, contentNonce, at);
+                const right = sodium.memcmp(opened, own);
+                opened.fill(0);
+                if (!right) throw new CryptoError('This file could not be encrypted. Try again.');
+            } finally {
+                own.fill(0);
+            }
+            if (behind) {
+                const whole = new Uint8Array(part.length + behind.length);
                 whole.set(part);
-                whole.set(trailer, part.length);
+                whole.set(behind, part.length);
                 part = whole;
             }
             const hash = encode(await chunkHash(part));

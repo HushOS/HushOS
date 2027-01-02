@@ -59,7 +59,7 @@ import {
 } from './drive/history';
 import { halfId, packRecordSignature, type RecordSignature } from './drive/record-signature';
 import { lineOn } from './drive/ring';
-import { isOwnRow } from './drive/signed-upload';
+import { createSignedUpload, isOwnRow } from './drive/signed-upload';
 import { leavesOpen, versionTwoIntegrity } from './drive/row-verdict';
 import {
     keptIntegrity,
@@ -1312,6 +1312,16 @@ function answeringLater() {
         api.close();
     }
 }
+it('an upload seals the part and the thumbnail it was handed', async () => {
+    const { content } = await aSignedFile();
+    const its = { ...content, plaintextSize: 900, thumbnailBytes: 300 };
+    const part = random(contentLength(4, 900, 300));
+    await ask(
+        (plain: Uint8Array, trailer: Uint8Array) =>
+            createSignedUpload(its).seal(0, plain, { trailer }),
+        [part, random(316)],
+    );
+});
 it('is asked of every async function the package has', () => {
     const known: string[] = [];
     for (const [module, functions] of Object.entries(TABLE))

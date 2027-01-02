@@ -32,6 +32,8 @@ export function createLateCancels(
     const kept = new Map<string, LateCancel>();
     /* Being sent, by this or by the cancel itself. */
     const out = new Set<string>();
+    /* Every one there was since this page opened: what is left of its upload here is nothing to go on with. */
+    const noted = new Set<string>();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let tries = 0;
 
@@ -42,6 +44,18 @@ export function createLateCancels(
             // Locked, or storage refused.
         }
     };
+    function note(cancel: LateCancel) {
+        kept.set(cancel.uploadId, cancel);
+        noted.add(cancel.uploadId);
+    }
+    /* Those of before this page, or of a tab that closed since. Whether there were any it didn't know. */
+    function read() {
+        const { size } = noted;
+        stored((at) => {
+            for (const cancel of at.list()) if (!noted.has(cancel.uploadId)) note(cancel);
+        });
+        return noted.size > size;
+    }
     function answered(cancel: LateCancel) {
         kept.delete(cancel.uploadId);
         stored((at) => at.drop(cancel));
@@ -74,16 +88,19 @@ export function createLateCancels(
     return {
         /* Cancels one by `by`: noted first, so that a page that closes now still cancels it at the next start. */
         async cancel(cancel: LateCancel, by: (cancel: LateCancel) => Promise<boolean>) {
-            kept.set(cancel.uploadId, cancel);
+            note(cancel);
             stored((at) => at.add(cancel));
             await ask(cancel, by);
             if (kept.has(cancel.uploadId)) later();
         },
+        /* Whether this upload was cancelled, heard by now or not. */
+        has(uploadId: string) {
+            if (read()) void again();
+            return noted.has(uploadId);
+        },
         /* Those of before this page, at its start. */
         takeUp() {
-            stored((at) => {
-                for (const cancel of at.list()) kept.set(cancel.uploadId, cancel);
-            });
+            read();
             return again();
         },
         /* A sign-out: each goes once more, not waited for, and nothing of them stays. */
