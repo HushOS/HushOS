@@ -51,8 +51,16 @@ import { accountDatabase, type SignedOutOf } from '@/lib/account/account-databas
  * `revision`, and `base`, the stored settings sequence its save was sent over
  * (the server's compare-and-set lands it only while that is still stored).
  * Records from before `base` was kept have none, and are settled as before.
+ * `onlyVersion2` as a pin's: what the act notes of their keys, which the
+ * settings may have had no room for.
  */
-export type PendingAct = { target: string; revision: number; at: string; base?: number };
+export type PendingAct = {
+    target: string;
+    revision: number;
+    at: string;
+    base?: number;
+    onlyVersion2?: string[];
+};
 
 export interface ContactGuardStore {
     /* This device's entry for one person: null when it has none; throws when it could not be read. */
@@ -204,6 +212,7 @@ function checkPending(value: unknown): PendingAct {
         revision: act.revision,
         at: act.at,
         ...(act.base === undefined ? {} : { base: act.base }),
+        ...(act.onlyVersion2 ? { onlyVersion2: withOnlyVersion2(act.onlyVersion2) } : {}),
     };
 }
 
@@ -485,8 +494,12 @@ export function createIndexedDbContactGuard(
         },
         async commit(userId, contactId, entry, revision, keep) {
             const write = open.writing();
-            await migrate(userId);
-            const held = await keyHolds(userId);
+            // Rows that can't be read are no full disk: whoever goes on without a write still stops for them.
+            const held = await migrate(userId)
+                .then(() => keyHolds(userId))
+                .catch((error: unknown) => {
+                    throw new GuardUnreadableError(error);
+                });
             // Sealed first: nothing may await the worker inside the transaction below.
             const [{ id, envelope }, kept] = (await sealer.seal(userId, [
                 { contactId, kind: 'entry', value: checkGuardEntry(entry) },

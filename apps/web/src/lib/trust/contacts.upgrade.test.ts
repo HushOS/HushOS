@@ -34,9 +34,15 @@ import {
     pinOfServed,
     replacementUnseen,
 } from '@hushos/drive/trust';
+import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { firstAccount } from '@/lib/groups/account-testkit';
-import { createIndexedDbContactGuard, type GuardSealer } from './contact-guard';
+import {
+    createIndexedDbContactGuard,
+    GuardUnreadableError,
+    GuardUnsavedError,
+    type GuardSealer,
+} from './contact-guard';
 
 /*
  * A contact's own upgrade to the larger keys (docs/identity-v3-design.md 2), against a real crypto
@@ -92,6 +98,7 @@ vi.mock('@/lib/trust/own-identity', () => ({
 const {
     AccountChangedError,
     addContact,
+    bindContactsToQueries,
     continueWith,
     GranterWaitingError,
     lookupContact,
@@ -153,17 +160,30 @@ async function world() {
             return { settingsVersion: server.version };
         },
     );
+    /* This browser's storage: no room to write, or not the key its rows are under, from the next write on. */
+    const disk = { full: false, otherKeyAtWrite: false, otherKey: false };
     const sealer: GuardSealer = {
         ready: async () => {},
-        ids: async (userId, contactIds) =>
-            (await device.call('contactGuardIds', { userId, contactIds })).ids,
+        ids: async (userId, contactIds) => {
+            if (disk.otherKey) throw new Error('Not under this key.');
+            return (await device.call('contactGuardIds', { userId, contactIds })).ids;
+        },
         seal: async (userId, rows) =>
             (await device.call('contactGuardSeal', { userId, rows })).rows,
         open: async (userId, kind, rows) =>
             (await device.call('contactGuardOpen', { userId, kind, rows })).rows,
     };
+    const store = createIndexedDbContactGuard(sealer, `hushos-upgrade-test-${Math.random()}`);
+    const writing = async () => {
+        if (disk.full) throw new DOMException('No room.', 'QuotaExceededError');
+        disk.otherKey = disk.otherKeyAtWrite;
+    };
     setContactGuard({
-        store: createIndexedDbContactGuard(sealer, `hushos-upgrade-test-${Math.random()}`),
+        store: {
+            ...store,
+            putPending: async (...given) => (await writing(), store.putPending(...given)),
+            commit: async (...given) => (await writing(), store.commit(...given)),
+        },
         persist: async () => true,
     });
     const serve = (contact: Served, links: MemberLink[] = []) => {
@@ -185,7 +205,7 @@ async function world() {
     };
     const pin = async () =>
         (await stored()).contacts[MAYA] as never as Awaited<ReturnType<typeof pinContact>>;
-    return { server, serve, stored, replace, pin };
+    return { server, disk, serve, stored, replace, pin };
 }
 
 async function newKeys(userId: string) {
@@ -856,6 +876,86 @@ describe('a contact who began on version 3', () => {
         await replace({ ...(await stored()), note: '' });
         await trustGrantee(ME, MAYA, contact);
         expect((await pin()).onlyVersion2).toEqual([contact.signingPublicKey]);
+    });
+
+    /* Her keys replaced, over settings that hold `note` too; `lost`: the save lands and its answer doesn't. */
+    const replaced = async (note: string, lost = false) => {
+        const w = await world();
+        const her = await began();
+        const first = her.served();
+        w.serve(first);
+        await addContact(query, ME, MAYA_EMAIL);
+        await w.replace({ ...(await w.stored()), note });
+        const link = await her.replace();
+        const next = her.served();
+        w.serve(next, [link]);
+        const save = auth.saveSettings.getMockImplementation()!;
+        if (lost)
+            auth.saveSettings.mockImplementation(async (input) => {
+                await save(input);
+                throw new TypeError('Failed to fetch');
+            });
+        const followed = trustGrantee(ME, MAYA, next, { follow: true });
+        if (lost) await expect(followed).rejects.toThrow('Failed to fetch');
+        else expect(await followed).toEqual(keysOf(next));
+        auth.saveSettings.mockImplementation(save);
+        return { ...w, first: first.signingPublicKey, next: next.signingPublicKey };
+    };
+    test.each([false, true])(
+        'has her new keys noted here where the settings have no room for it (answer lost: %s)',
+        async (lost) => {
+            const size = async (w: Awaited<ReturnType<typeof world>>) =>
+                new TextEncoder().encode(JSON.stringify(await w.stored())).length;
+            const room = SETTINGS_MAX_BYTES - (await size(await replaced('')));
+            // Ten bytes short for both notes, which leaves enough for her new keys with the first.
+            const { pin, first, next } = await replaced('x'.repeat(room + 10), lost);
+            expect(await pin()).toMatchObject({ signingPublicKey: next, onlyVersion2: [first] });
+            // The links that showed it are asked for no more: lost here, it would be lost for good.
+            expect((await signers()).onlyVersion2).toEqual([first, next]);
+        },
+    );
+
+    test('is trusted and judged by what the settings note where this browser can’t keep it', async () => {
+        const { serve, stored, replace, disk } = await world();
+        const contact = (await began()).served();
+        serve(contact);
+        const held = await stored();
+        const older = await olderPin(contact);
+        const save = (saved: object) => replace({ ...held, contacts: { [MAYA]: saved } });
+        await save(older);
+        // Somebody this browser holds nothing for yet can't go unremembered.
+        disk.full = true;
+        await expect(signers()).rejects.toBeInstanceOf(GuardUnsavedError);
+        disk.full = false;
+        bindContactsToQueries(new QueryClient());
+        try {
+            expect((await signers()).onlyVersion2).toBeUndefined();
+            await save({ ...older, onlyVersion2: [contact.signingPublicKey] });
+            disk.full = true;
+            expect(await trustGrantee(ME, MAYA, contact)).toEqual(keysOf(contact));
+            expect((await signers()).onlyVersion2).toEqual([contact.signingPublicKey]);
+        } finally {
+            bindContactsToQueries(undefined as never);
+        }
+        // With room again it is kept, whatever an older app saves then.
+        disk.full = false;
+        await signers();
+        await save(older);
+        expect((await signers()).onlyVersion2).toEqual([contact.signingPublicKey]);
+    });
+
+    test('waits where what this browser keeps can’t be read any more when a note is written', async () => {
+        const { serve, stored, replace, disk } = await world();
+        const contact = (await began()).served();
+        serve(contact);
+        const held = await stored();
+        const older = await olderPin(contact);
+        await replace({ ...held, contacts: { [MAYA]: older } });
+        await signers();
+        const noted = { ...older, onlyVersion2: [contact.signingPublicKey] };
+        await replace({ ...held, contacts: { [MAYA]: noted } });
+        disk.otherKeyAtWrite = true;
+        await expect(trustGrantee(ME, MAYA, contact)).rejects.toBeInstanceOf(GuardUnreadableError);
     });
 });
 

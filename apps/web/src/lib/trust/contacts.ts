@@ -991,7 +991,7 @@ async function commitGuard(
     try {
         await contactGuard().store.commit(userId, contactId, entry, revision, keep ?? undefined);
     } catch (error) {
-        if (error instanceof GuardRacedError) throw error;
+        if (error instanceof GuardRacedError || error instanceof GuardUnreadableError) throw error;
         throw new GuardUnsavedError(error);
     }
     guardMoved({ userId, contactId });
@@ -1024,7 +1024,8 @@ async function guardFor(
     const revision = entry?.revision ?? 0;
     if (pending.revision === revision) {
         if (pin !== null && (await keyCommitment(pin)) === pending.target) {
-            const next = await nextGuardEntry(entry, pin).catch(() => null);
+            const noted = noting(pin, pending.onlyVersion2);
+            const next = await nextGuardEntry(entry, noted).catch(() => null);
             if (next)
                 return { entry: await commitGuard(userId, contactId, next, revision), kept: null };
         }
@@ -1092,6 +1093,25 @@ async function rememberKeys(
 }
 
 /*
+ * The same for an entry of these keys that only learns a note (withOnlyVersion2). Nobody waits for
+ * one: where this browser can't write it, it is missing, and the next look tries again.
+ */
+async function rememberNotes(
+    userId: string,
+    contactId: string,
+    entry: GuardEntry,
+    pin: Pin,
+    keep: PendingAct | null,
+): Promise<GuardEntry> {
+    try {
+        return await rememberKeys(userId, contactId, entry, pin, keep);
+    } catch (error) {
+        if (error instanceof GuardUnsavedError) return entry;
+        throw error;
+    }
+}
+
+/*
  * The settings pins and this device's guard entries as one view, both read
  * under the account's lock, for the readers that judge from them (who wrote
  * what, and Verified on Contacts). Nothing is judged from a pin read before
@@ -1104,8 +1124,9 @@ async function rememberKeys(
  * signed back into) is written to the guard before it is used, so a later
  * change made on another device is met here as a change, never as first
  * use; what the settings note of keys an entry holds is written to it as well
- * (withOnlyVersion2). A guard that cannot be read or written fails the caller,
- * so nothing is judged or shown as theirs.
+ * (withOnlyVersion2), and where it can't be, holds for this view all the same.
+ * A guard that cannot be read, or not written for a pin it holds nothing for,
+ * fails the caller, so nothing is judged or shown as theirs.
  */
 async function guardedView(userId: string) {
     return withGuardLock(userId, async () => {
@@ -1136,13 +1157,13 @@ async function guardedView(userId: string) {
                 if (pin === null) continue;
                 const trust = await pinTrust(pin);
                 if (trust !== 'verified' && trust !== 'seen') continue;
+                if (entry === null) await rememberKeys(userId, contactId, entry, pin, kept);
                 // Never from a pin of other keys: those the entry holds stay, and so do its notes.
-                if (
-                    entry === null ||
-                    (notesLeft(entry, pin.onlyVersion2) &&
-                        (await agreement(entry, pin)) === 'agrees')
+                else if (
+                    notesLeft(entry, pin.onlyVersion2) &&
+                    (await agreement(entry, pin)) === 'agrees'
                 )
-                    await rememberKeys(userId, contactId, entry, pin, kept);
+                    await rememberNotes(userId, contactId, entry, pin, kept);
             }
             [entries] = await read();
         }
@@ -1156,7 +1177,9 @@ async function guardedView(userId: string) {
  * the guard entry at the next revision with the pending record deleted, in
  * one transaction. Only then is the act done; a lost answer, a crash or a
  * failed write between leaves the pending record for the next attempt to
- * settle. `change` must write a pin of `target`'s keys, or the act stops.
+ * settle. `change` must write a pin of `target`'s keys, or the act stops. What
+ * `target` notes of them (withOnlyVersion2) the guard takes also where the
+ * settings had no room for it.
  * Where another device saved meanwhile and this save then came to nothing, for
  * whatever reason, the act has to be decided again (TrustMovedError).
  * Under the account's lock.
@@ -1188,6 +1211,7 @@ async function commitTrust(
                 revision,
                 at: new Date().toISOString(),
                 base,
+                ...(target.onlyVersion2 ? { onlyVersion2: target.onlyVersion2 } : {}),
             });
         } catch (error) {
             throw new GuardUnsavedError(error);
@@ -1203,8 +1227,9 @@ async function commitTrust(
     ).catch((error: unknown) => {
         throw conflicted ? new TrustMovedError(error) : error;
     });
-    const pin = pinOf(saved.contacts, contactId)?.pin ?? null;
-    if (!pin || (await keyCommitment(pin)) !== keys) throw new TrustMovedError();
+    const stored = pinOf(saved.contacts, contactId)?.pin ?? null;
+    if (!stored || (await keyCommitment(stored)) !== keys) throw new TrustMovedError();
+    const pin = noting(stored, target.onlyVersion2);
     return {
         pin,
         entry: await commitGuard(userId, contactId, await nextGuardEntry(entry, pin), revision),
@@ -1425,13 +1450,17 @@ async function stand(
                 served,
                 loaded.version,
             ));
-        if (
-            act &&
-            (entry === null ||
-                (trust === 'verified' && !entry.verified) ||
-                notesLeft(entry, pin.onlyVersion2))
-        )
-            entry = await rememberKeys(userId, contactId, entry, pin, kept);
+        if (act) {
+            if (entry === null || (trust === 'verified' && !entry.verified))
+                entry = await rememberKeys(userId, contactId, entry, pin, kept);
+            else if (notesLeft(entry, pin.onlyVersion2)) {
+                entry = await rememberNotes(userId, contactId, entry, pin, kept);
+                // What was judged from settings without the note is judged again, also where this
+                // browser couldn't keep it. Once: what is judged next is from these or later ones.
+                const judged = heldSettings(userId)?.version;
+                if (judged !== undefined && judged < loaded.version) forgetSettingsRead();
+            }
+        }
         return { kind: 'ok', pin, entry, followed: false };
     }
     if (comparison !== 'succession') return changed();
@@ -1487,6 +1516,12 @@ async function stand(
         return { kind: 'ok', pin: next, entry, followed: true };
     }
     return { kind: 'ok', pin, entry, followed: true };
+}
+
+/* `pin` with these keys noted beside its own (withOnlyVersion2). */
+function noting(pin: Pin, more: unknown): Pin {
+    const onlyVersion2 = withOnlyVersion2(pin.onlyVersion2, more);
+    return onlyVersion2.length ? { ...pin, onlyVersion2 } : pin;
 }
 
 /* Whether any of these keys isn't noted there yet (withOnlyVersion2), and there is room to. */
