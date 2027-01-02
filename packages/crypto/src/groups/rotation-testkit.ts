@@ -721,6 +721,7 @@ export async function walk(c: RotationCase) {
                     node,
                     judge: rekeyOnly,
                     closer: () => null,
+                    writers: async () => null,
                     old,
                     fresh,
                     parentKey,

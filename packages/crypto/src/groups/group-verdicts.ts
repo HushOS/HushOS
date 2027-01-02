@@ -9,7 +9,7 @@ import {
     type GroupWriterTrust,
     type Vouched,
 } from './group-trust';
-import { groupKeptIntegrity, isKeptInVersion2, type NamedPerson } from './kept-records';
+import { groupKeptIntegrity, isKeptInVersion2, keysHeld, type NamedPerson } from './kept-records';
 import { edAlone, edHalf, isLonger, type ProofOf } from '../drive/row-verdict';
 import type { HeldHalves } from '../drive/held-halves';
 import type { SignedRecord } from '../drive/signed-records';
@@ -257,7 +257,9 @@ export function recordVerdicts(input: VerdictInput) {
         const known = signer && signer !== 'unchecked' ? signer : { keys: [], linksLoaded: false };
         return { ...known, inVersion2 };
     };
-    return Object.assign(check, { rekeyed, listSigner });
+    /* What is known here of somebody who wrote a record that is locked again. */
+    const known = async (userId: string) => keysHeld(await named(userId));
+    return Object.assign(check, { rekeyed, listSigner, known });
 }
 export type RecordVerdicts = ReturnType<typeof recordVerdicts>;
 

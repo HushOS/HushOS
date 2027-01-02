@@ -327,12 +327,13 @@ class LinkVault(origin: String, url: String, val api: PublicApi = PublicApi(orig
     fun contentOpens(item: Opened): Boolean = item.isFolder || item.node.currentVersion == null ||
         try { openVersion(item); true } catch (_: com.hushos.core.CoreException) { false }
 
-    fun download(item: Opened, destination: File, progress: (Float) -> Unit = {}) {
+    /* `within`: what everything is written under (ReadableCopy.write). */
+    fun download(item: Opened, destination: File, within: (() -> Unit) -> Unit = { it() }, progress: (Float) -> Unit = {}) {
         val v = openVersion(item)
         var url = api.linkVersionUrl(token, v.versionId)
         // Resumable like the drive's own downloads: a dropped chunk is fetched again, a `.part` is continued.
         Resumable.download(destination, v.layout.chunkCount, v.layout.chunkBytes.toLong(), progress = progress, fileSize = v.content.plaintextSize.toLong(),
-            onExpired = { url = api.linkVersionUrl(token, v.versionId) },
+            onExpired = { url = api.linkVersionUrl(token, v.versionId) }, guard = { step -> var done: Any = Unit; within { done = step() }; done },
         ) { index -> chunkDecrypt(v.content, index, api.range(url, chunkRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes, index))) }
     }
 

@@ -21,8 +21,6 @@ import com.hushos.core.photoInfo
 import com.hushos.core.photoInfoLocal
 import java.io.File
 import java.io.IOException
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /*
  * A file kept on this phone, for whoever reads it: sealed (KeptStore), and opened piece by piece into memory, or readable, as an
@@ -84,21 +82,32 @@ private fun sealed(context: Context, place: KeptPlace?): KeptFile? {
 
 /*
  * What a kept file is handed on from where only a file will do: a whole copy of it where the copies made to open a file lie, so
- * it goes when they do (DecryptedCopies). Null when it isn't here or doesn't open; PhoneFull where there is no room for it.
+ * it goes when they do (DecryptedCopies), and with the last that has it: whoever asked closes this. Null when it isn't here or doesn't
+ * open; PhoneFull where there is no room for it.
  */
-internal suspend fun Vault.openedCopy(entry: Offline.Entry, room: () -> Long = { context.filesDir.usableSpace }): File? {
+internal suspend fun Vault.openedCopy(entry: Offline.Entry, room: () -> Long = { context.filesDir.usableSpace }): CopyUse? {
     val epoch = entry.workspaceId?.let(::familyEpoch) ?: 0L
     val kept = Offline.kept(context, entry) ?: return null
     // Its place is a share's or this account's own: none before the own drive is known, and one still readable opens from where it is.
     val itself = (kept as? KeptFile.Readable)?.file
-    if (entry.family == null && ownWorkspaceId == null) attempt { loadWorkspace() }.getOrNull() ?: return itself
-    inPlace(kept, room)?.let { return it }
-    val folder = openedCopyFolder(entry.workspaceId ?: return itself, family = entry.family != null) ?: return null
-    val file = File(folder, "${entry.id}/${entry.versionId}/${Offline.leaf(entry.name)}")
-    // One still readable may be sealed, and gone, before it is copied: then it is copied from that.
-    return OneCopy.at(file) { file.takeIf { it.isFile && it.length() == kept.size || copyKept(kept, it, entry.workspaceId, epoch, room) ||
-        (itself != null && copyKept(Offline.kept(context, entry), it, entry.workspaceId, epoch, room)) } }
+    if (entry.family == null && ownWorkspaceId == null) attempt { loadWorkspace() }.getOrNull() ?: return itself?.let { CopyUse(it, null) }
+    inPlace(kept, room)?.let { return CopyUse(it, null) }
+    val folder = openedCopyFolder(entry.workspaceId ?: return itself?.let { CopyUse(it, null) }, family = entry.family != null) ?: return null
+    val use = DecryptedCopies.use(File(folder, "${entry.id}/${entry.versionId}"), Offline.leaf(entry.name))
+    var ready = false
+    try {
+        use.whole { copy ->
+            // One still readable may be sealed, and gone, before it is copied: then it is copied from that.
+            if (!copyKept(kept, copy.file, entry.workspaceId, epoch, room, copy::write) &&
+                (itself == null || !copyKept(Offline.kept(context, entry), copy.file, entry.workspaceId, epoch, room, copy::write))) throw NotKept()
+        }
+        ready = true
+        return use
+    } catch (_: NotKept) { return null } finally { if (!ready) use.close() }
 }
+
+/* It isn't kept here, or doesn't open: whoever can fetch it does (DriveViewModel.fetchOpened). */
+internal class NotKept : Exception()
 
 /* One still readable, itself, while there is no room for a copy of it: it isn't sealed without that room either. */
 internal fun Vault.inPlace(kept: KeptFile?, room: () -> Long = { context.filesDir.usableSpace }): File? =
@@ -106,20 +115,6 @@ internal fun Vault.inPlace(kept: KeptFile?, room: () -> Long = { context.filesDi
 
 /* No room here for a whole copy of a kept file. Said after what couldn't be done ("Couldn’t open …"). */
 internal class PhoneFull : Refused("Not enough room", "Not enough room on this phone.")
-
-/*
- * One copy at a time to a path: who comes second waits for the first one's and finds it whole. Two at once would each take the
- * other's place, under a reader that has the first one open.
- */
-internal object OneCopy {
-    private class Turn { val mutex = Mutex(); var asked = 0 }
-    private val turns = HashMap<String, Turn>()
-
-    suspend fun <T> at(destination: File, work: suspend () -> T): T {
-        val turn = synchronized(turns) { turns.getOrPut(destination.path) { Turn() }.also { it.asked++ } }
-        try { return turn.mutex.withLock { work() } } finally { synchronized(turns) { if (--turn.asked == 0) turns.remove(destination.path) } }
-    }
-}
 
 /* What is kept by its pieces, null for one that doesn't open or can't be read: damaged, or not to be read now. */
 private fun <T> KeptFile.pieces(work: (size: Long, piece: (Long) -> ByteArray?) -> T): T = when (this) {
@@ -135,16 +130,17 @@ private fun <T> KeptFile.pieces(work: (size: Long, piece: (Long) -> ByteArray?) 
 /*
  * A readable copy of a kept file at `destination`, for what takes only a file (another app), there only once it is whole. One
  * still readable is copied too: it goes as soon as it is sealed. False when there is none or a piece of it doesn't open: it is fetched then. Written as a download is, only while this vault's
- * session and account last and the file's folder stands (`workspaceId`, its count as it was at `epoch`).
+ * session and account last and the file's folder stands (`workspaceId`, its count as it was at `epoch`),
+ * and `within` what else it is written under (ReadableCopy.write).
  */
 internal fun Vault.copyKept(kept: KeptFile?, destination: File, workspaceId: String?, epoch: Long = workspaceId?.let { familyEpoch(it) } ?: 0L,
-    room: () -> Long = { context.filesDir.usableSpace }): Boolean {
+    room: () -> Long = { context.filesDir.usableSpace }, within: (() -> Unit) -> Unit = { it() }): Boolean {
     if (kept == null) return false
     if (room() < kept.size) throw PhoneFull()
     fun held(step: () -> Unit) = synchronized(FamilyCopies.LOCK) {
         if (closed) throw SessionEnded()
         workspaceId?.let { requireFamilyEpoch(it, epoch) }
-        Reservations.whileAccount(ledgerGeneration) { step() } ?: throw SessionEnded()
+        Reservations.whileAccount(ledgerGeneration) { within(step) } ?: throw SessionEnded()
     }
     // A name of this run's own: another to the same place writes nothing into it, and deletes nothing of it.
     val part = File(destination.parentFile, "${java.util.UUID.randomUUID()}.part")

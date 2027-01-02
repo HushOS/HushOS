@@ -3,7 +3,6 @@ package com.hushos.app.data.editor
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.VersionView
-import com.hushos.app.data.transfers.FolderCount
 import com.hushos.app.data.transfers.SaveAbortFate
 import com.hushos.app.data.transfers.SaveItemFate
 import com.hushos.app.data.transfers.SaveRoom
@@ -289,11 +288,11 @@ class TextEditingTest {
             return file(id)
         }
         override fun fresh(file: Opened, folder: Opened): Opened? = if (versions.containsKey(file.id)) file(file.id) else null
-        override fun lookFolder(id: String, workspaceId: String): FolderCount? = null
+        override fun isThere(id: String, workspaceId: String) = false
         override fun refreshFolder(folder: Opened): Opened = folder
         override fun abortUpload(uploadId: String, workspaceId: String) = SaveAbortFate.ABORTED
         override fun trash(ids: List<String>, workspaceId: String, told: (String, String) -> Unit) = emptyMap<String, SaveItemFate>()
-        override fun purge(ids: List<String>, made: Map<String, com.hushos.app.data.transfers.MadeAndTrashed>?, workspaceId: String) = emptyMap<String, SaveItemFate>()
+        override fun purge(ids: List<String>, made: Map<String, com.hushos.app.data.transfers.MadeAndTrashed>, workspaceId: String) = emptyMap<String, SaveItemFate>()
         override fun mayPurge(workspaceId: String): Boolean? = true
     }
 

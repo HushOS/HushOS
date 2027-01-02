@@ -444,6 +444,49 @@ describe('an account another device gave new keys', () => {
         expect(w.sealedBy).toEqual(['first', 'second']);
     });
 
+    /* Refused over one item's signature, as the server says it: what came before that item is in. */
+    async function refusedHalfway(moves: boolean) {
+        const w = upgradedElsewhere();
+        const first = await w.api.rotationWork(WS, A, null);
+        const [one] = first.nodes;
+        const all = [one!, { ...one!, id: 'b', parentId: ROOT }];
+        const landed = new Set<string>();
+        w.api.rotationWork = async () => {
+            const nodes = structuredClone(all.filter(({ id }) => !landed.has(id)));
+            return { ...first, done: !nodes.length, nodes };
+        };
+        const sent: string[][] = [];
+        w.api.rotateNodes = (async (_ws: string, _root: string, nodes: { id: string }[]) => {
+            sent.push(nodes.map(({ id }) => id));
+            const last = sent.length === 1 || !moves ? nodes.pop() : null;
+            for (const { id } of nodes) landed.add(id);
+            const results = nodes.map(({ id }) => ({ id, status: 'ok' }));
+            if (!last) return { results };
+            if (moves) w.account.now = 'second';
+            throw new DriveApiError('Not signed by your keys.', 'bad-signature', 403, {
+                identity: 'upgraded',
+                results,
+            });
+        }) as unknown as DriveApi['rotateNodes'];
+        await w.client.open('owner');
+        return { ...w, sent, rotated: w.client.rotate(node(A, ROOT) as never) };
+    }
+
+    test('signs what is left of a key change by those, and what was in stays so', async () => {
+        const { h, sent, sealedBy, rotated } = await refusedHalfway(true);
+        expect(await rotated).toEqual({ rotated: 2 });
+        expect(sent).toEqual([[A, 'b'], ['b']]);
+        expect(sealedBy).toEqual(['first', 'second']);
+        expect(h.settled.commit).toEqual([A, 'b']);
+    });
+
+    test('isn’t asked over and over where its keys are the ones it had', async () => {
+        const { h, sent, rotated } = await refusedHalfway(false);
+        await expect(rotated).rejects.toMatchObject({ code: 'bad-signature' });
+        expect(sent).toEqual([[A, 'b']]);
+        expect(h.settled).toEqual({ commit: [A], drop: ['b'] });
+    });
+
     test('starts no key change while the server can’t say which keys it has', async () => {
         const w = upgradedElsewhere();
         await w.client.open('owner');

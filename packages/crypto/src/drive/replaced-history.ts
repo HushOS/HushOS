@@ -1,6 +1,8 @@
 import { sameBytes } from '../primitives/canonical';
 import { CryptoError } from '../primitives/errors';
 import { decode, encode } from '../primitives/keys';
+import { SIGNED_CONTENT_SUITE } from './drive';
+import { isByLink } from './record-signature';
 import {
     historyKeyId,
     isListed,
@@ -12,7 +14,6 @@ import {
 } from './history';
 import {
     digestOf,
-    LIST_VERSION,
     lineOn,
     lineUntold,
     listOf,
@@ -80,6 +81,14 @@ export type PastInput = {
     checked: (entry: ServedPast['entries'][number]) => Promise<Uint8Array | 'unchecked' | null>;
     /* Whether that person is on the family's member list now. */
     here: (userId: string) => boolean;
+    /* The version of the lists this account signs; 1 if it isn't there. */
+    signs?: 1 | 2;
+    /* The records of every earlier version the file has now: what the lines in an entry's `rest` are of. */
+    records?: readonly UnnamedVersion[];
+};
+const signedByLink = ({ signature, rekey }: UnnamedVersion) => {
+    const on = rekey?.signature ?? signature;
+    return !!on && isByLink(decode(on));
 };
 /* A file's past keys as they opened here, until `close`. */
 export type OpenedPast = {
@@ -98,7 +107,8 @@ export type PastRepair = {
     keys: Map<string, { key: Uint8Array; epoch: number }>;
     /* What an entry has to hold, in place of what the one there does. */
     entries: Map<string, HistoryEntry>;
-    /* The lists to sign again. */
+    /* The lists to sign again, and the version their lines are of. Absent: 1. */
+    list?: 2;
     sign: Map<string, { count: number; digest: Uint8Array }>;
     names: Map<string, { version: UnnamedVersion; key: { id: string; epoch: number } | null }>;
 };
@@ -178,7 +188,7 @@ export async function openPast(
 }
 
 export async function judgePast(input: PastInput, from?: OpenedPast): Promise<PastVerdict> {
-    const { workspaceId, nodeId, past, present, missing } = input;
+    const { workspaceId, nodeId, past, present, missing, signs = 1, records = [] } = input;
     const at = { workspaceId, nodeId };
     const { kept, known, read, ...opened } = from ?? (await openPast(input));
     // What nothing may be written before; and a version nothing here opens, which hinders nothing.
@@ -187,6 +197,7 @@ export async function judgePast(input: PastInput, from?: OpenedPast): Promise<Pa
 
     try {
         const repair: PastRepair = {
+            ...(signs === 2 ? { list: signs } : {}),
             keys: new Map(),
             entries: new Map(),
             sign: new Map(),
@@ -232,6 +243,45 @@ export async function judgePast(input: PastInput, from?: OpenedPast): Promise<Pa
                 });
         }
 
+        /* Each of those records by its line on a list of version 1. */
+        let byLine: Promise<Map<string, UnnamedVersion>> | undefined;
+        const recordsByLine = async () => {
+            // One of a link's, or that can't be read, is on no such list.
+            const lineAs = (record: UnnamedVersion) =>
+                lineOn(record, 1).catch((error: unknown) => {
+                    if (error instanceof CryptoError) return null;
+                    throw error;
+                });
+            const lines = await Promise.all(records.map(lineAs));
+            return new Map(
+                lines.flatMap((line, at) => (line ? [[encode(line), records[at]!] as const] : [])),
+            );
+        };
+        /*
+         * The lines of version 2 for what a list of version 1 has to have, or null where one can't be told. A device
+         * says nothing of a version because the server has a line of it: each is made of the record whose line that is,
+         * and the record is on the list somebody signed, or opens under this key as one named since has to.
+         */
+        const linesAgain = async (
+            key: Uint8Array,
+            has: Uint8Array,
+            listed: Uint8Array | null,
+            ofLinks: readonly Uint8Array[],
+        ) => {
+            const again = [...ofLinks];
+            for (let from = 0; from < has.length; from += LISTED_BYTES) {
+                const line = has.subarray(from, from + LISTED_BYTES);
+                const record = (await (byLine ??= recordsByLine())).get(encode(line));
+                // A line of version 1 has no word for the stored bytes one in suite 4 is signed for, also where the server
+                // gives some.
+                if (!record || record.contentSuite >= SIGNED_CONTENT_SUITE) return null;
+                if (!(listed && isListed(listed, line)) && !(await opensUnder(at, record, key)))
+                    return null;
+                again.push((await lineOn(record, 2))!);
+            }
+            return listOf(new Uint8Array(0), again);
+        };
+
         for (const entry of past.entries) {
             const { keyId } = entry;
             const { own, first, closed } = read.get(keyId)!;
@@ -269,29 +319,40 @@ export async function judgePast(input: PastInput, from?: OpenedPast): Promise<Pa
                 continue;
             }
             const found: Uint8Array[] = [];
+            // Of a link's, which a list of version 1 has no words for: it is signed again with them.
+            const ofLinks: Uint8Array[] = [];
             for (const version of under.get(keyId) ?? []) {
-                const line = await lineOn(version, listVersion);
-                if (line) found.push(line);
+                const byLink = listVersion === 1 && signedByLink(version);
+                const line = await lineOn(version, byLink ? 2 : listVersion);
+                if (line) (byLink ? ofLinks : found).push(line);
             }
             const right = listOf(listedBytes(entry.rest ?? ''), found);
             const listed = listedBytes(entry.listed);
-            let whole = list !== null;
+            let whole = list !== null && !ofLinks.length;
             for (let line = 0; whole && line < right.length; line += LISTED_BYTES)
                 whole = isListed(listed, right.subarray(line, line + LISTED_BYTES));
             if (whole && own && equal(own.list, list) && own.upgrade === null) continue;
             whole &&= input.here(entry.signerId);
             // Nothing is left under it that a list could say: the server drops it once the file is confirmed.
-            if (!whole && !right.length && own) continue;
-            // Only a device that signs lists of that version can make one of these lines.
-            if (!whole && right.length && listVersion !== LIST_VERSION) {
-                wait ??= 'list';
-                continue;
-            }
-            if (!whole && right.length)
+            const some = right.length + ofLinks.length > 0;
+            if (!whole && !some && own) continue;
+            if (!whole && some) {
+                // What was closed by both halves is never closed again by one: that waits for somebody on version 3 keys.
+                const lines =
+                    signs === listVersion && !ofLinks.length
+                        ? right
+                        : signs === 2
+                          ? await linesAgain(key, right, list && listed, ofLinks)
+                          : null;
+                if (!lines) {
+                    wait ??= 'list';
+                    continue;
+                }
                 repair.sign.set(keyId, {
-                    count: right.length / LISTED_BYTES,
-                    digest: await digestOf(right),
+                    count: lines.length / LISTED_BYTES,
+                    digest: await digestOf(lines),
                 });
+            }
             repair.entries.set(keyId, {
                 key: key.slice(),
                 list: whole ? list : null,

@@ -103,6 +103,10 @@ export const NO_HASHES = 'This file isn’t available here right now.';
  */
 export const NOT_CARRIED =
     'This item was added under a key the key change replaces, so it is not carried over.';
+/* A key change was asked for with other keys than this account signs with now: it is asked for again. */
+export const KEYS_MOVED = 'Your keys changed. Try again.';
+/* What goes back of an item in its key change was compared with other keys than this account signs with now. */
+export const COMPARE_AGAIN = 'Your keys changed, so this is compared once more.';
 /*
  * What the worker (and the Rust core) answers a walk handed a family-folder
  * node with a share or link it was not told to carry

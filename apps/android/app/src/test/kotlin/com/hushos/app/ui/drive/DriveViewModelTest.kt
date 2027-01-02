@@ -23,12 +23,15 @@ import com.hushos.app.data.account.SessionUser
 import com.hushos.app.data.photos.photoKeeper
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.copyKept
+import com.hushos.app.data.drive.keptCopy
 import com.hushos.app.data.drive.saveTags
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.drive.tags
 import com.hushos.app.data.trust.addContact
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.familyEpoch
 import com.hushos.app.ui.freshCompose
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -2538,6 +2541,9 @@ class DriveViewModelTest {
         }
     }
 
+    /* What the one copy of this version holds, in the folder of its own. */
+    private fun copyOf(row: Opened): String = java.io.File(model.currentVault!!.openedCopyFolder(row)!!, "${row.id}/${row.node.currentVersion!!.id}").walk().single { it.isFile }.also { assertEquals(row.name, it.name) }.readText()
+
     /*
      * A file is tapped twice before the first tap has brought it down: it comes down once, and both open all of it. Fails if
      * the second begins the same copy again under the first.
@@ -2556,7 +2562,7 @@ class DriveViewModelTest {
             assertEquals(2, both.mapNotNull { it.getCompleted() }.size)
             assertEquals(1, fetched.get())
         } finally { server.beforeAnswer = null }
-        assertEquals("photo", java.io.File(model.currentVault!!.openedCopyFolder(tapped)!!, "${tapped.id}/${tapped.node.currentVersion!!.id}/${tapped.name}").readText())
+        assertEquals("photo", copyOf(tapped))
     }
 
     /*
@@ -2576,9 +2582,16 @@ class DriveViewModelTest {
         val tapped = model.state.value.folders.getValue(trips).single()
         val vault = model.currentVault!!
         if (kept) kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { vault.keepDownloaded(vault.resolve(tapped.id)) }
-        val file = java.io.File(vault.openedCopyFolder(tapped)!!, "${tapped.id}/${tapped.node.currentVersion!!.id}/${tapped.name}")
         val turn = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val first = model.viewModelScope.launch { com.hushos.app.data.drive.OneCopy.at(file) { turn.await() } }
+        val version = java.io.File(vault.openedCopyFolder(tapped)!!, "${tapped.id}/${tapped.node.currentVersion!!.id}")
+        val epoch = vault.familyEpoch(tapped.node.workspaceId)
+        // The first one's work, begun and not writing yet.
+        val first = model.viewModelScope.launch {
+            com.hushos.app.data.drive.DecryptedCopies.use(version, tapped.name).use { use -> runCatching { use.whole { copy ->
+                turn.await()
+                if (!vault.copyKept(vault.keptCopy(tapped), copy.file, tapped.node.workspaceId, epoch, within = copy::write)) vault.download(tapped.id, copy.file, workspaceId = tapped.node.workspaceId, familyEpochAt = epoch, within = copy::write)
+            } } }
+        }
         val second = model.viewModelScope.async { model.downloadOpened(tapped, quiet = true) }
         eventually("the second waits") { tapped.id in model.state.value.opening }
         // As a family's folder opens its rows; only such a folder is ever let go of.
@@ -2587,7 +2600,29 @@ class DriveViewModelTest {
         turn.complete(Unit)
         eventually("both are over") { first.isCompleted && second.isCompleted }
         assertEquals(null, second.getCompleted())
-        assertEquals(emptyList<String>(), file.parentFile!!.list().orEmpty().toList())
+        assertEquals(emptyList<java.io.File>(), version.walk().filter { it.isFile }.toList())
+    }
+
+    /*
+     * A file is tapped while the copy of its kept one is being made, which then doesn't open. Fails if the tap is refused with it: the
+     * server has the file.
+     */
+    @Test
+    fun aTapFetchesWhatTheKeptFileItWaitedForCouldntGive() {
+        servesFiles()
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 1 }
+        val tapped = model.state.value.folders.getValue(trips).single()
+        val version = java.io.File(model.currentVault!!.openedCopyFolder(tapped)!!, "${tapped.id}/${tapped.node.currentVersion!!.id}")
+        val turn = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val kept = model.viewModelScope.launch {
+            com.hushos.app.data.drive.DecryptedCopies.use(version, tapped.name).use { use -> runCatching { use.whole { turn.await(); throw com.hushos.app.data.drive.NotKept() } } }
+        }
+        val tap = model.viewModelScope.async { model.downloadOpened(tapped, quiet = true) }
+        eventually("the tap waits") { tapped.id in model.state.value.opening }
+        turn.complete(Unit)
+        eventually("both are over") { kept.isCompleted && tap.isCompleted }
+        assertTrue("fetched", tap.getCompleted()?.use { true } == true)
     }
 
     /*
@@ -2712,6 +2747,100 @@ class DriveViewModelTest {
         model.addLinks.answerRun(model.addLinks.running!!, true)
         eventually("it went") { shadowOf(app).nextStartedActivity != null }
         assertEquals(listOf("Setup.exe"), copies())
+    }
+
+    /*
+     * A script that came through a link is read in HushOS, and goes to another app from there, which closes the reader. Its copy
+     * waits for the answer and for the notice that offers something else, and stays only for an app that was started. Fails if it
+     * goes from under the question, or stays after a no, a send that was called off, or a notice nobody took.
+     */
+    @Test
+    fun aCopyStaysOnlyForTheAppThatWasStarted() {
+        servesFiles()
+        val app = RuntimeEnvironment.getApplication()
+        val script = server.file(trips, "Report.js", "runs".toByteArray(), mapOf("sent-link" to "a link"))
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 2 }
+        val row = model.state.value.folders.getValue(trips).single { it.id == script }
+        fun here() = model.currentVault!!.openedCopyFolder(row)!!.walk().any { it.isFile }
+        fun read(): com.hushos.app.ui.viewers.Reading {
+            val asked = model.viewModelScope.async { model.downloadOpened(row, quiet = true) }
+            eventually("the copy is made") { asked.isCompleted }
+            asked.getCompleted()!!.use { model.read(it.uri, it.file, row.node.workspaceId) }
+            return model.state.value.reading!!
+        }
+        fun elsewhere() = read().let { com.hushos.app.ui.openElsewhere(app, it.uri, it.file, model); model.closeReading() }
+
+        for (yes in listOf(false, true)) {
+            elsewhere()
+            eventually("asked") { model.addLinks.running != null }
+            assertTrue("while it is asked about", here())
+            model.addLinks.answerRun(model.addLinks.running!!, yes)
+            eventually("answered") { model.addLinks.running == null }
+            main()
+            assertEquals("after $yes", yes to yes, here() to (shadowOf(app).nextStartedActivity != null))
+        }
+        // The same version again, once the app lock took that copy.
+        com.hushos.app.data.drive.DecryptedCopies.dropAll(app.cacheDir)
+        read().let { com.hushos.app.ui.sendFiles(app, listOf(it.uri to it.file), model) { false } }
+        assertTrue("the reader still shows it", here())
+        model.closeReading()
+        assertFalse("called off", here())
+
+        shadowOf(app).checkActivities(true)
+        elsewhere()
+        main()
+        assertTrue("while the notice offers to send it", here())
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(NOTICE_MS + 100))
+        assertFalse("the notice went", here())
+    }
+
+    /*
+     * The folder a file is in is let go of while the question about it is up. Fails if another app is started with a copy that isn't there
+     * any more.
+     */
+    @Test
+    fun aYesStartsNothingWithACopyThatWentMeanwhile() {
+        servesFiles()
+        val app = RuntimeEnvironment.getApplication()
+        val setup = server.file(trips, "Setup.exe", "runs".toByteArray(), mapOf("sent-link" to "a link"), mime = "application/x-msdownload")
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 2 }
+        val row = model.state.value.folders.getValue(trips).single { it.id == setup }
+        val asked = model.viewModelScope.async { model.downloadOpened(row, quiet = true) }
+        eventually("the copy is made") { asked.isCompleted }
+        asked.getCompleted()!!.use { com.hushos.app.ui.sendFiles(app, listOf(it.uri to it.file), model) }
+        eventually("asked") { model.addLinks.running != null }
+        assertTrue(model.currentVault!!.openedCopyFolder(row)!!.deleteRecursively())
+        model.addLinks.answerRun(model.addLinks.running!!, true)
+        eventually("it is said") { model.state.value.notice?.text == "Couldn’t open “Setup.exe”. Try again." }
+        assertEquals(null, shadowOf(app).nextStartedActivity)
+    }
+
+    /*
+     * A file no app here opens, straight from a list, where no reader has it too. Fails if the notice comes too late to have the copy,
+     * so that the one it offers to send is gone, if the end of the notice takes it from a batch that is getting ready, or if it stays after both.
+     */
+    @Test
+    fun theCopyOfAFileNoAppOpensIsThereToBeSent() {
+        servesFiles()
+        val app = RuntimeEnvironment.getApplication()
+        val plan = server.file(trips, "House.plan", "rooms".toByteArray(), mime = "application/x-house-plan")
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 2 }
+        val row = model.state.value.folders.getValue(trips).single { it.id == plan }
+        fun here() = model.currentVault!!.openedCopyFolder(row)!!.walk().any { it.isFile }
+        shadowOf(app).checkActivities(true)
+        model.openInAnotherApp(row)
+        eventually("it is said") { model.state.value.notice?.action == "Send a copy" }
+        assertTrue("while the notice offers to send it", here())
+
+        val batch = model.viewModelScope.async { model.downloadOpened(row, quiet = true) }
+        eventually("a batch has it too") { batch.isCompleted }
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(NOTICE_MS + 100))
+        assertTrue("the notice went, the batch isn't sent yet", here())
+        batch.getCompleted()!!.close()
+        assertFalse("nobody has it", here())
     }
 
     /*
@@ -3132,7 +3261,7 @@ class DriveViewModelTest {
             val asked = model.viewModelScope.async { model.downloadOpened(tapped, quiet = true) }
             eventually("the copy is made") { asked.isCompleted }
             val (_, row) = asked.getCompleted()!!
-            return java.io.File(model.currentVault!!.openedCopyFolder(row)!!, "${row.id}/${row.node.currentVersion!!.id}/${row.name}").readText()
+            return copyOf(row)
         }
         assertEquals("photo", sent())
         val edited = java.io.File.createTempFile("edited", ".txt").apply { writeText("without its location") }
@@ -3240,5 +3369,68 @@ class DriveViewModelTest {
         model.notify(text)
         eventually("it passes") { model.state.value.notice?.whole == false }
         assertEquals(true, cut())
+    }
+
+    private val copies get() = synchronized(server.requests) { server.requests.count { it.startsWith("POST /api/drive/nodes/") && it.endsWith("/copy") } }
+    private fun waitingForRoom() = Thread.getAllStackTraces().values.any { stack -> stack.any { it.className.endsWith(".RoomWait") } }
+
+    /* Two files are pasted, and the server has no room for the second yet: as its row says that. */
+    private fun pasteThatWaits(into: String) {
+        val second = server.file(trips, "Second.txt", "second".toByteArray())
+        model.refresh(server.root)
+        model.refresh(trips)
+        eventually("both are listed") { model.state.value.folders[trips]?.size == 2 && model.state.value.folders[server.root]?.size == 2 }
+        val before = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "POST" && segments.lastOrNull() == "copy" && segments[2] == second) 503 to org.json.JSONObject().put("code", "unavailable")
+                .put("message", "HushOS is making room in this drive.").put("data", org.json.JSONObject().put("retryInSeconds", 600))
+            else before?.invoke(method, segments, query, body)
+        }
+        model.copy(model.state.value.folders[trips]!!.sortedBy { it.id == second })
+        model.paste(into)
+        eventually("the second waits") { model.state.value.transfers.any { it.makingRoom } }
+        assertEquals(2, copies)
+    }
+
+    /*
+     * A pasted file waits for room, which may take hours. Fails if its row doesn't say so, if the rest of the app counts as busy
+     * meanwhile, or if Cancel doesn't end it at once, leave what was copied and say how much that is.
+     */
+    @Test
+    fun aPasteThatWaitsForRoomHoldsNothingUpAndCanBeEnded() {
+        val into = server.folder(server.root, "Into")
+        pasteThatWaits(into)
+        assertEquals("Making room", com.hushos.app.ui.transferHeadline(model.state.value.transfers.filter { !it.done }, offline = false))
+        assertFalse(model.state.value.busy)
+        // The first one's row would have gone by now, if nothing else were under way.
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(5))
+        assertEquals(2, model.state.value.transfers.size)
+        model.state.value.transfers.single { it.makingRoom }.cancel!!()
+        eventually("it ended") { model.state.value.transfers.none { !it.done } && model.state.value.notice != null }
+        assertEquals("Stopped. 1 copied", model.state.value.notice!!.text)
+        assertFalse(model.state.value.transfers.any { it.failed })
+        eventually("what was copied is listed") { model.state.value.folders[into]?.map { it.name } == listOf("Trip.txt") }
+        eventually("no row stays") { model.state.value.transfers.isEmpty() }
+        assertEquals(2, copies)
+    }
+
+    /* A paste waits for room as the person signs out. Fails if it waits on for nobody, or says anything to who comes next. */
+    @Test
+    fun aPasteThatWaitsEndsWithItsSession() {
+        pasteThatWaits(server.folder(server.root, "Into"))
+        assertTrue(waitingForRoom())
+        model.signOut()
+        eventually("it ended") { !waitingForRoom() }
+        repeat(20) { main(); Thread.sleep(20) }
+        assertEquals(emptyList<String>() to null, model.state.value.transfers.map { it.name } to model.state.value.notice)
+        assertEquals(2, copies)
+    }
+
+    @Test
+    fun aPasteThatWaitsEndsWithTheScreensModel() {
+        pasteThatWaits(server.folder(server.root, "Into"))
+        model.viewModelScope.cancel()
+        eventually("it ended") { !waitingForRoom() }
+        assertEquals(2, copies)
     }
 }

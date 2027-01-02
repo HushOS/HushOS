@@ -127,6 +127,8 @@ async function someone() {
         const { call } = await keys.device();
         web.signWith({
             asNow: (signatures) => call('driveSignatures', { signatures }),
+            ofKeyChange: async (signatures) =>
+                (await call('driveRotateHalves', { signatures })).halves,
             keep: (signatures) => call('driveSignaturesKeep', { signatures }),
             renew: () => call('identityOpen', { userId, ...keys.now, refresh: true }),
         });
@@ -153,7 +155,10 @@ async function readBack(who: Someone) {
 }
 const OWN = { metadata: 'verified', version: 'verified' };
 const OWN_FOLDER = { metadata: 'verified', version: null };
-const sizes = async (table: 'drive_nodes' | 'file_versions', column: string) =>
+const sizes = async (
+    table: 'drive_nodes' | 'file_versions' | 'drive_history_keys',
+    column: string,
+) =>
     (
         await edge.db.$client.query(
             `select distinct octet_length(${column}) as size from ${table} where ${column} is not null`,
@@ -303,6 +308,43 @@ test('every write of an account on version 3 keys is taken, and reads as its own
     });
     expect(await sizes('drive_nodes', 'metadata_signature')).toEqual([76]);
     expect(await sizes('file_versions', 'signature')).toEqual([76]);
+});
+
+test('a key change of one’s own drive keeps what was written before the upgrade and after it', async () => {
+    const who = await someone();
+    const tab = await who.tab();
+    await tab.client.createFolderPath(tab.root, ['Work']);
+    const old = await land(tab, tab.root, 'old.txt');
+    await land(tab, tab.root, 'old.txt', old);
+    // Elsewhere, so this tab hears of its new keys as it sends what the old ones signed.
+    await who.upgrade();
+    await land(tab, tab.root, 'new.txt');
+    // This tab's, and then another device's over what this one kept.
+    for (const device of [tab, null]) {
+        const { client, root } = device ?? (await who.tab());
+        await client.rotate(root);
+        const read = await readBack(who);
+        expect(Object.keys(read).sort()).toEqual(['Work', 'new.txt', 'old.txt']);
+        for (const checks of Object.values(read)) {
+            const { metadata, version, rekeyed } = checks!;
+            expect([metadata, version]).toEqual(
+                checks === read.Work ? ['verified', null] : ['verified', 'verified'],
+            );
+            expect(rekeyed!.metadata).toMatchObject({ integrity: 'verified', bound: true });
+        }
+    }
+    // The earlier version stays under the key it had, which a list in version 2 closes.
+    expect(await sizes('drive_history_keys', 'signature')).toEqual([76]);
+    const { client, root } = await who.tab();
+    const { children } = await client.listFolder(root.id);
+    const versions = await client.versions(children.find(({ name }) => name === 'old.txt')!);
+    expect(versions).toHaveLength(2);
+    const look = client.lookAt(
+        children.find(({ name }) => name === 'old.txt')!,
+        versions[1]!,
+    );
+    await look.ask(new AbortController().signal);
+    expect(await look.judge()).toMatchObject({ checks: { version: 'verified' }, whole: true });
 });
 
 /* `count` files sent through a link to the top folder, as its page sends them, and as they wait for `tab`. */
