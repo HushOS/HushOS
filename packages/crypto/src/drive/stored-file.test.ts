@@ -11,15 +11,46 @@ import {
     generateContentNonce,
     generateKey,
     LEGACY_CONTENT_SUITE,
+    SIGNED_CONTENT_SUITE,
 } from './drive';
-import { whichOpens, type FileRecord } from './stored-file';
+import type { FileRecord } from './stored-content';
+import { signedFile } from '../testing';
+import { whichOpens } from './stored-file';
 
 const at = {
     workspaceId: '00000000-0000-4000-8000-000000000001',
     objectId: '00000000-0000-4000-8000-000000000002',
 };
-/* A file as it is stored, and what reads of it cost. */
+/* The bytes as a store answers for them, and what reads of them cost. */
+function kept(bytes: Uint8Array, contentNonce: Uint8Array) {
+    const reads: number[] = [];
+    const file = {
+        ...at,
+        contentNonce,
+        async read(start: number, end: number) {
+            if (start >= bytes.length) return null;
+            const some = bytes.slice(start, end + 1);
+            reads.push(some.length);
+            return some;
+        },
+    };
+    return { file, reads, bytes };
+}
 async function stored(plaintextSize: number, thumbnailBytes: number, suite = CONTENT_SUITE) {
+    if (suite === SIGNED_CONTENT_SUITE) {
+        const ids = { ...at, nodeId: at.objectId, versionId: at.objectId };
+        const thumbnail = thumbnailBytes ? new Uint8Array(thumbnailBytes) : undefined;
+        const made = await signedFile(ids, generateKey(), new Uint8Array(plaintextSize), thumbnail);
+        const { contentKey, thumbnailHash, contentNonce } = made.content;
+        const record: FileRecord = {
+            contentKey,
+            plaintextSize,
+            thumbnailBytes,
+            suite,
+            thumbnailHash,
+        };
+        return { record, ...kept(made.object, contentNonce) };
+    }
     const contentKey = generateKey();
     const contentNonce = generateContentNonce();
     const length = contentLength(suite, plaintextSize, thumbnailBytes);
@@ -48,19 +79,14 @@ async function stored(plaintextSize: number, thumbnailBytes: number, suite = CON
         bytes.set(part, offset);
         offset += part.length;
     }
-    const reads: number[] = [];
-    const record: FileRecord = { contentKey, plaintextSize, thumbnailBytes, suite };
-    const file = {
-        ...at,
-        contentNonce,
-        async read(start: number, end: number) {
-            if (start >= bytes.length) return null;
-            const some = bytes.slice(start, end + 1);
-            reads.push(some.length);
-            return some;
-        },
+    const record: FileRecord = {
+        contentKey,
+        plaintextSize,
+        thumbnailBytes,
+        suite,
+        thumbnailHash: null,
     };
-    return { file, record, reads, bytes };
+    return { record, ...kept(bytes, contentNonce) };
 }
 const other = (record: FileRecord): FileRecord => ({ ...record, contentKey: generateKey() });
 
@@ -70,6 +96,8 @@ describe.each([
     ['an empty file', 0, 0, CONTENT_SUITE],
     ['a file of several chunks', CHUNK_SIZE + 5_000, 0, CONTENT_SUITE],
     ['a file from before thumbnails', 300_000, 0, LEGACY_CONTENT_SUITE],
+    ['a photo in suite 4', 300_000, 20_000, SIGNED_CONTENT_SUITE],
+    ['a file of several chunks in suite 4', CHUNK_SIZE + 5_000, 0, SIGNED_CONTENT_SUITE],
 ])('%s', (_, size, thumbnail, suite) => {
     test('is the record’s whose key opens it, whichever that is', async () => {
         const { file, record } = await stored(size, thumbnail, suite);
@@ -117,4 +145,19 @@ test('a store that can’t be asked decides nothing', async () => {
     const { file, record } = await stored(300_000, 20_000);
     const down = { ...file, read: () => Promise.reject(new TypeError('Failed to fetch')) };
     await expect(whichOpens(down, null, record)).rejects.toThrow('Failed to fetch');
+});
+
+describe('two records of a file in suite 4 with one key', () => {
+    const hash = (fill: number) => new Uint8Array(32).fill(fill);
+    test('that differ in the thumbnail: the one whose thumbnail the file has', async () => {
+        const { file, record } = await stored(300_000, 20_000, SIGNED_CONTENT_SUITE);
+        const wrong = { ...record, thumbnailHash: hash(1) };
+        expect(await whichOpens(file, record, wrong)).toBe('present');
+        expect(await whichOpens(file, wrong, record)).toBe('kept');
+    });
+    test('and neither’s thumbnail is there: the file can’t say, and nothing is put back for it', async () => {
+        const { file, record } = await stored(300_000, 20_000, SIGNED_CONTENT_SUITE);
+        const [one, two] = [1, 2].map((fill) => ({ ...record, thumbnailHash: hash(fill) }));
+        expect(await whichOpens(file, one!, two!)).toBe('unreachable');
+    });
 });

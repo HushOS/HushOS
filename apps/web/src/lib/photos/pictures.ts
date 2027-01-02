@@ -1,4 +1,8 @@
+import type { CryptoRequests } from '@hushos/crypto';
+import type { FileAddress } from '@hushos/crypto/stored-pieces';
+import type { AddressViews } from '@hushos/drive/api';
 import { versionEnvelopeOf, type DriveNode } from '@hushos/drive/client';
+import { addressOf } from '@hushos/drive/file-address';
 import { useSyncExternalStore } from 'react';
 import type { KeptThumbnail, ThumbnailStore } from '@/lib/photos/thumbnail-store';
 
@@ -20,18 +24,8 @@ const RETRY_MOST_MS = 2 * 60_000;
 
 export type Fetched = { plaintext: Uint8Array; sealed?: Uint8Array };
 export type PictureSource = {
-    urls(
-        workspaceId: string,
-        versionIds: string[],
-    ): Promise<{ urls: { versionId: string; url: string }[] }>;
-    open(input: {
-        workspaceId: string;
-        nodeId: string;
-        version: ReturnType<typeof versionEnvelopeOf>;
-        contentNonce: string;
-        url: string | Uint8Array;
-        keep?: true;
-    }): Promise<Fetched>;
+    urls(workspaceId: string, versionIds: string[]): Promise<Pick<AddressViews, 'urls'>>;
+    open(input: CryptoRequests['driveThumbnailFetch']): Promise<Fetched>;
 };
 type Asked = DriveNode & { currentVersion: NonNullable<DriveNode['currentVersion']> };
 
@@ -88,14 +82,14 @@ export function createPictures({
         const here = stillHere(workspaceId);
         const byVersion = new Map(nodes.map((node) => [node.currentVersion.id, node]));
         const keptOnly = onlyKept;
-        const open = async (node: Asked, url: string | Uint8Array, keep?: true) => {
+        const open = async (node: Asked, from: FileAddress | { url: Uint8Array }, keep?: true) => {
             const { currentVersion: version } = node;
             const opened = await source.open({
                 workspaceId,
                 nodeId: node.id,
                 version: versionEnvelopeOf(version),
                 contentNonce: version.contentNonce,
-                url,
+                ...from,
                 ...(keep && { keep }),
             });
             if (here()) hold(version.id, workspaceId, opened.plaintext);
@@ -106,7 +100,7 @@ export function createPictures({
             [...kept].map(async ([versionId, sealed]) => {
                 if (!here()) return;
                 // One that doesn't open (cut short, damaged) is fetched like any other.
-                await open(byVersion.get(versionId)!, sealed).then(
+                await open(byVersion.get(versionId)!, { url: sealed }).then(
                     () => byVersion.delete(versionId),
                     () => {},
                 );
@@ -126,10 +120,10 @@ export function createPictures({
         const { urls } = await source.urls(workspaceId, [...byVersion.keys()]);
         const fresh: KeptThumbnail[] = [];
         await Promise.all(
-            urls.map(async ({ versionId, url }) => {
+            urls.map(async ({ versionId, ...address }) => {
                 const node = byVersion.get(versionId);
                 if (!node || !here()) return;
-                const sealed = await open(node, url, true).catch(() => null);
+                const sealed = await open(node, addressOf(address), true).catch(() => null);
                 if (sealed) fresh.push({ versionId, workspaceId, bytes: sealed });
             }),
         );
