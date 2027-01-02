@@ -374,12 +374,8 @@ struct FolderView: View {
     /* New folders and queued files on their way here, first: drawn at once, inert until the server has them. */
     private var pending: [PendingRow] { searching || tagFilter != nil ? [] : store.pendingRows(in: folderId) }
 
-    /* The nearest shared folder from here up, and what the banner says about it. */
-    private var banner: (folder: String, text: String, link: Bool)? {
-        guard let shared = store.sharedAncestor(from: folderId),
-              let text = store.accessSentence(for: shared, here: shared == folderId) else { return nil }
-        return (shared, text, (store.sharing[shared]?.links ?? 0) > 0)
-    }
+    /* Who can open everything here, by the nearest shared folder from here up. */
+    private var banner: DriveStore.OpenTo? { store.openTo(folderId) }
 
     @Environment(\.dismiss) private var dismiss
 
@@ -598,9 +594,7 @@ struct FolderView: View {
             if store.offline { OfflineCapsule() }
             if ArrivalsLine.shown(store, in: folderId) { ArrivalsLine(folderId: folderId) }
             if let banner, !searching {
-                AccessBanner(text: banner.text, link: banner.link) {
-                    if let folder = store.known(banner.folder) { action = .share(folder) }
-                }
+                AccessBanner(text: banner.text, link: banner.link, manage: banner.manage.map { folder in { () -> Void in action = .share(folder) } })
             } else if let received = store.receivedSentence(for: folderId), !searching {
                 // Someone else's folder: who shared it and what you can do, with nothing to manage.
                 AccessBanner(text: received, manage: nil)

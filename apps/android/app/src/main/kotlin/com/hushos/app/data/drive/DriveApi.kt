@@ -956,7 +956,14 @@ class DriveApi(val session: Shared.Session) : RootApi {
         row.put("grantee", person(row.getString("granteeId")))
     }.let { json ->
         val shares = json.getJSONArray("shares").objects().map { OwnedShare.from(it) to NodeView.from(it.getJSONObject("node")) }
-        val links = json.getJSONArray("links").objects().map { LinkView.from(it) to NodeView.from(it.getJSONObject("node")) }
+        // The list from before (`shareList`), without `people`, doesn't say which links ended, only when they end.
+        val older = !json.has("people")
+        val now = java.time.Instant.now()
+        val links = json.getJSONArray("links").objects().map { row ->
+            val link = LinkView.from(row)
+            val ended = if (older) link.expiresAt?.let { runCatching { !java.time.Instant.parse(it).isAfter(now) }.getOrDefault(false) } ?: false else link.ended
+            link.copy(ended = ended) to NodeView.from(row.getJSONObject("node"))
+        }
         shares to links
     }
 

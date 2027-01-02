@@ -27,10 +27,19 @@ export type AccessIndex = {
 };
 const NOT_KNOWN: AccessIndex = { get: () => null, has: () => false };
 
-/* One's own items. */
+/* One's own items. A link that ended opens nothing, though the server still lists it. */
 export function useAccessIndex(enabled: boolean): AccessIndex {
     const { data } = useQuery({ ...mySharingQueryOptions, enabled });
-    return useMemo(() => (data ? accessIndex(data) : NOT_KNOWN), [data]);
+    return useMemo(
+        () =>
+            data
+                ? accessIndex({
+                      shares: data.shares,
+                      links: data.links.filter(({ ended }) => !ended),
+                  })
+                : NOT_KNOWN,
+        [data],
+    );
 }
 
 /*
@@ -69,9 +78,10 @@ export function useFamilyAccessIndex(workspaceId: string | null): AccessIndex {
 
 /*
  * "You, Sam and anyone with the link can open everything in this folder", said
- * of the folder or a folder above it, in the apps' words: it starts with You.
+ * of the folder or a folder above it, in the apps' words: it starts with You, or
+ * in a family's folder (`family`) with everyone in it.
  */
-export function accessSentence(access: Access) {
+export function accessSentence(access: Access, family?: string) {
     const names = access.people.map((person) => person.name.trim().split(/\s+/)[0]!);
     const others =
         names.length <= 2
@@ -80,7 +90,11 @@ export function accessSentence(access: Access) {
                   ...names.slice(0, 2),
                   `${names.length - 2} ${names.length - 2 === 1 ? 'other' : 'others'}`,
               ];
-    const parts = ['You', ...others, ...(access.links ? ['anyone with the link'] : [])];
+    const parts = [
+        family ? `Everyone in ${family}` : 'You',
+        ...others,
+        ...(access.links ? ['anyone with the link'] : []),
+    ];
     const subject =
         parts.length === 1 ? 'Only you' : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
     return `${subject} can open everything in this folder.`;
@@ -117,22 +131,26 @@ export function AccessBanner({
 }
 
 /*
- * Who can open a folder one shared, beside its title: up to three avatars, "+N" past
- * them, the blue link icon when a link opens it, and "via Family" when the sharing is a
- * folder above's. The full sentence is its label and its tooltip; it opens the sharing.
+ * Who can open a folder one shared, or a family's that is open outside it, beside its title:
+ * up to three avatars, "+N" past them, the blue link icon when a link opens it, and "via Photos"
+ * when the sharing is a folder above's. The full sentence is its label and its tooltip; it opens
+ * the sharing, or Info for someone who may not share there.
  */
 export function AccessMarker({
     access,
+    family,
     via,
     onOpen,
     className,
 }: {
     access: Access;
+    /* The family's name, in its folder. */
+    family?: string;
     via?: string | null;
     onOpen: () => void;
     className?: string;
 }) {
-    const sentence = accessSentence(access) + (via ? ` Shared through “${via}”.` : '');
+    const sentence = accessSentence(access, family) + (via ? ` Shared through “${via}”.` : '');
     const { people, links } = access;
     const more = people.length - 3;
     return (

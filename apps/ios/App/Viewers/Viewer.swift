@@ -919,11 +919,12 @@ struct FileViewer: View {
         guard store.isOwn(current) else {
             return Text("Shared with you").foregroundStyle(Alpine.inkMuted)
         }
+        // A folder above lets somebody in: everyone, whoever it is shared with itself included.
+        if let parent = current.node.parentId, store.sharedAncestor(from: parent) != nil, let who = store.whoCanOpenWithYou(current) {
+            return AccessText.line(who, link: store.sharedWith(current.id, item: current)?.link == true, colour: Alpine.ink)
+        }
         if let line = store.accessLine(for: current) {
             return AccessText.line(line.link ?? line.text, link: line.link != nil, colour: Alpine.ink)
-        }
-        if let parent = current.node.parentId, let shared = store.sharedAncestor(from: parent), let who = store.whoCanOpenWithYou(shared) {
-            return AccessText.line(who, link: (store.sharing[shared]?.links ?? 0) > 0, colour: Alpine.ink)
         }
         return Text("Only you").foregroundStyle(Alpine.inkMuted)
     }

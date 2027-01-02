@@ -150,33 +150,43 @@ struct ShareItemSheet: View {
         return typed
     }
 
-    /* People who reach this item through a folder above it, as the share index knows them. */
-    private var inherited: [(grantee: ShareView.Grantee, folder: Opened)] {
-        var found: [(ShareView.Grantee, Opened)] = []
-        var cursor = item.node.parentId
-        var steps = 0
-        while let id = cursor, steps < 64 {
-            if let entry = store.sharing[id], let folder = store.known(id) {
-                for grantee in entry.people where !found.contains(where: { $0.0.id == grantee.id }) && !sharedIds.contains(grantee.id) {
-                    found.append((grantee, folder))
-                }
-            }
-            cursor = store.known(id)?.node.parentId
-            steps += 1
-        }
-        return found
+    /* People and links that reach this item through a folder above it: each person once, and not who has it here already. */
+    private struct Above: Identifiable {
+        let id: String
+        /* Nil for a link. */
+        let person: String?
+        let folder: Opened
     }
 
-    /* The nearest folder above with a link: its link opens this item too. */
-    private var linkedAbove: Opened? {
-        var cursor = item.node.parentId
-        var steps = 0
-        while let id = cursor, steps < 64 {
-            if let entry = store.sharing[id], entry.links > 0, let folder = store.known(id) { return folder }
-            cursor = store.known(id)?.node.parentId
-            steps += 1
+    private var above: [Above] {
+        let folders = store.sharedFolders(above: item)
+        var seen = Set(shares.map { $0.grantee.id.lowercased() })
+        let people = folders.flatMap { at in
+            at.people.filter { seen.insert($0.id.lowercased()).inserted }.map { Above(id: $0.id, person: $0.name, folder: at.folder) }
         }
-        return nil
+        return people + folders.filter(\.link).map { Above(id: "link \($0.folder.id)", person: nil, folder: $0.folder) }
+    }
+
+    /* Whoever opens it through a folder above: a tap shows that folder's sharing. */
+    private func aboveRow(_ row: Above) -> some View {
+        let folder = row.folder.id == store.rootId ? "Files" : row.folder.name
+        return Button { retarget(to: row.folder) } label: {
+            HStack(spacing: Alpine.Space.s3) {
+                if let person = row.person { PersonAvatar(name: person, seed: row.id) } else {
+                    Image(systemName: "link").font(.system(size: 15, weight: .semibold)).foregroundStyle(Alpine.primary)
+                        .frame(width: Theme.mark, height: Theme.mark).background(Alpine.tint, in: Circle())
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.person ?? "Anyone with the link").foregroundStyle(Alpine.ink).lineLimit(1)
+                    Text("From the folder “\(folder)”").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
+            }
+            .frame(minHeight: Theme.row).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).itemRow()
+        .accessibilityHint("Shows who can open “\(folder)”")
     }
 
     var body: some View {
@@ -227,34 +237,6 @@ struct ShareItemSheet: View {
                         }
                         .frame(minHeight: Theme.row).itemRow()
                     }
-                    ForEach(inherited, id: \.grantee.id) { entry in
-                        HStack(spacing: Alpine.Space.s3) {
-                            PersonAvatar(name: entry.grantee.name, seed: entry.grantee.id)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.grantee.name.isEmpty ? entry.grantee.email : entry.grantee.name).foregroundStyle(Alpine.ink).lineLimit(1)
-                                Text("From the folder “\(entry.folder.name)”").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
-                            }
-                        }
-                        .frame(minHeight: Theme.row).itemRow()
-                    }
-                    // A link on a folder above opens this too: said here, and a tap shows that folder's sharing.
-                    if let folder = linkedAbove {
-                        Button { retarget(to: folder) } label: {
-                            HStack(spacing: Alpine.Space.s3) {
-                                Image(systemName: "link").font(.system(size: 15, weight: .semibold)).foregroundStyle(Alpine.primary)
-                                    .frame(width: Theme.mark, height: Theme.mark).background(Alpine.tint, in: Circle())
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Anyone with the link").foregroundStyle(Alpine.ink)
-                                    Text("From the folder “\(folder.name)”: its link opens everything inside").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
-                                }
-                                Spacer(minLength: 0)
-                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
-                            }
-                            .frame(minHeight: Theme.row).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain).itemRow()
-                        .accessibilityHint("Shows who can open “\(folder.name)”")
-                    }
                     ForEach(shares) { share in
                         let change = changed.contains(share.grantee.id.lowercased())
                         // Always their sheet: Stop sharing never waits on Review (only a new role does), as on the web.
@@ -286,6 +268,7 @@ struct ShareItemSheet: View {
                         }
                         .buttonStyle(.plain).itemRow()
                     }
+                    if loaded { ForEach(above) { aboveRow($0) } }
                 } header: {
                     sectionTitle("People")
                 }
@@ -300,11 +283,11 @@ struct ShareItemSheet: View {
                         }
                         .padding(.vertical, Alpine.Space.s2).alpineRow()
                     }
-                    if loaded && links.isEmpty && adding.links.isEmpty && over.isEmpty {
+                    if loaded && links.isEmpty && adding.links.isEmpty && over.isEmpty && !above.contains(where: { $0.person == nil }) {
                         // On the first line's baseline at the text's size, as the sign-in banner's icon.
                         HStack(alignment: .firstTextBaseline, spacing: Alpine.Space.s3) {
                             Image(systemName: "link").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
-                            Text(linkedAbove != nil ? "No links of its own." : offered == true ? "No links yet." : "No links yet. Anyone with a link can view “\(item.name)”.")
+                            Text(offered == true ? "No links yet." : "No links yet. Anyone with a link can view “\(item.name)”.")
                                 .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
                         }
                         .padding(.vertical, Alpine.Space.s2).alpineRow()

@@ -1875,7 +1875,7 @@ final class DriveStore {
         var cursor: String? = folderId
         var steps = 0
         while let id = cursor, steps < 256 {
-            if sharing[id] != nil { return id }
+            if let entry = sharing[id], !entry.people.isEmpty || entry.openLinks > 0 { return id }
             cursor = known(id)?.node.parentId
             steps += 1
         }
@@ -1906,18 +1906,94 @@ final class DriveStore {
             guard capabilities(of: item).whoCanOpen, let grants = familyGrants[item.node.workspaceId.lowercased()] else { return nil }
             return grants.line(for: item.id)
         }
-        guard isOwn(item), let entry = sharing[item.id], !entry.people.isEmpty || entry.links > 0 else { return nil }
-        if entry.links > 0 { return ("", "Anyone with the link") }
+        guard isOwn(item), let entry = sharing[item.id], !entry.people.isEmpty || entry.openLinks > 0 else { return nil }
+        if entry.openLinks > 0 { return ("", "Anyone with the link") }
         if entry.people.count == 1, let one = entry.people.first {
             return ("\(Self.firstName(one)) can \(entry.roles[one.id] == "editor" ? "edit" : "view")", nil)
         }
         return (Self.names(entry.people.map(Self.firstName)), nil)
     }
 
-    /* The banner over a shared folder: "You, Sam and anyone with the link can open everything in this folder." */
-    func accessSentence(for sharedId: String, here: Bool) -> String? {
-        guard let who = whoCanOpenWithYou(sharedId) else { return nil }
-        return "\(who) can open everything in this folder."
+    /* The banner over a folder: who can open it, and the folder Manage opens (the one that is shared); nil where this account may not share. */
+    struct OpenTo {
+        let text: String
+        let link: Bool
+        let manage: Opened?
+    }
+
+    /*
+     * What the banner over a folder says. In My files, while this account shared it or a folder above it: "You, Sam and
+     * anyone with the link can open everything in this folder." In a family's folder, while anyone outside the family can
+     * open it, by the family's grants, the same for every member: "Everyone in Holm, Sam and …". Nil for none, and while
+     * that isn't known.
+     */
+    func openTo(_ folderId: String) -> OpenTo? {
+        func said(_ who: [String], link: Bool, manage: Opened?) -> OpenTo {
+            OpenTo(text: "\(Self.names(who + (link ? ["anyone with the link"] : []))) can open everything in this folder.", link: link, manage: manage)
+        }
+        if isFamilyFolder(folderId) {
+            guard let workspace = workspace(ofFolder: folderId), let grants = familyGrants[workspace.lowercased()] else { return nil }
+            func row(_ id: String) -> Opened? { familyRow(id, in: workspace) }
+            let groupId = familyAreaGroups[workspace.lowercased()]
+            let top = groupId.flatMap { familyShown[$0]?.areas.first { $0.workspaceId.lowercased() == workspace.lowercased() }?.root?.id.lowercased() }
+            guard let shared = grants.outside(of: folderId, isTop: { $0.lowercased() == top }, parent: { row($0)?.node.parentId }) else { return nil }
+            let family = familyList?.first { $0.id == groupId }?.name ?? "your family"
+            return said(["Everyone in \(family)"] + shared.firstNames, link: shared.link, manage: row(shared.nearest).flatMap { capabilities(of: $0).share ? $0 : nil })
+        }
+        // `sharing` has the family's items this account shared too: never said as one's own.
+        guard known(folderId).map(isOwn) != false, let shared = sharedAncestor(from: folderId), let entry = sharedWith(shared) else { return nil }
+        return said(["You"] + entry.people.map(Self.firstName), link: entry.link, manage: known(shared))
+    }
+
+    /* A family's row by its id, by its index first: the lists are looked through only for one that isn't in it yet. */
+    private func familyRow(_ id: String, in workspace: String) -> Opened? {
+        let ref = NodeRef(workspaceId: workspace, nodeId: id)
+        return familyIndexed[id].flatMap { $0.ref == ref ? $0 : nil } ?? known(id, in: workspace)
+    }
+
+    /*
+     * Everyone this account let open an item of its own, by its sharing and that of every folder above it: each person once,
+     * the nearest first. Nil for nobody. `item`: its row, for one that isn't in a list here.
+     */
+    func sharedWith(_ id: String, item: Opened? = nil) -> (people: [ShareView.Grantee], link: Bool)? {
+        var (people, link): ([ShareView.Grantee], Bool) = ([], false)
+        var (cursor, steps): (String?, Int) = (id, 0)
+        while let at = cursor, steps < 256 {
+            if let entry = sharing[at] {
+                for person in entry.people where !people.contains(where: { $0.id == person.id }) { people.append(person) }
+                link = link || entry.openLinks > 0
+            }
+            cursor = (known(at) ?? (at == id ? item : nil))?.node.parentId
+            steps += 1
+        }
+        return people.isEmpty && !link ? nil : (people, link)
+    }
+
+    /*
+     * The folders above `item` that let somebody in, the nearest first, with whom and whether a link does: by this account's
+     * own sharing, or in a family's folder by the family's grants, whoever made them.
+     */
+    func sharedFolders(above item: Opened) -> [(folder: Opened, people: [(id: String, name: String)], link: Bool)] {
+        let workspace = item.node.workspaceId
+        let grants = familyGrants[workspace.lowercased()]
+        let family = isFamily(item)
+        var found: [(folder: Opened, people: [(id: String, name: String)], link: Bool)] = []
+        var (cursor, steps): (String?, Int) = (item.node.parentId, 0)
+        while let id = cursor, steps < 256, let folder = family ? familyRow(id, in: workspace) : known(id) {
+            let people: [(id: String, name: String)]
+            let link: Bool
+            if family {
+                people = (grants?.shares ?? []).filter { $0.nodeId.lowercased() == id.lowercased() }.map { ($0.grantee.id, $0.grantee.name) }
+                link = grants?.of(id).link ?? false
+            } else {
+                people = (sharing[id]?.people ?? []).map { ($0.id, $0.name.isEmpty ? $0.email : $0.name) }
+                link = (sharing[id]?.openLinks ?? 0) > 0
+            }
+            if !people.isEmpty || link { found.append((folder, people, link)) }
+            cursor = folder.node.parentId
+            steps += 1
+        }
+        return found
     }
 
     /*
@@ -1940,10 +2016,10 @@ final class DriveStore {
         return nil
     }
 
-    /* "You, Sam and anyone with the link": everyone a shared item opens to, you first. */
-    func whoCanOpenWithYou(_ sharedId: String) -> String? {
-        guard let entry = sharing[sharedId], !entry.people.isEmpty || entry.links > 0 else { return nil }
-        return Self.names(["You"] + entry.people.map(Self.firstName) + (entry.links > 0 ? ["anyone with the link"] : []))
+    /* "You, Sam and anyone with the link": everyone an item opens to, by its own sharing and that of the folders it is in, you first. */
+    func whoCanOpenWithYou(_ item: Opened) -> String? {
+        guard let entry = sharedWith(item.id, item: item) else { return nil }
+        return Self.names(["You"] + entry.people.map(Self.firstName) + (entry.link ? ["anyone with the link"] : []))
     }
 
     private var refreshingKept: Set<String> = []

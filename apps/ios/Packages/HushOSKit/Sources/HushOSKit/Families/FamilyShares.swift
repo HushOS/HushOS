@@ -1530,6 +1530,31 @@ public struct WorkspaceGrants: Codable, Sendable, Equatable {
 
 extension WorkspaceGrants {
     /*
+     * Everyone outside the family who can open `folderId`, by its own grants and those of every folder above it up to the
+     * top one: first names, each person once and the nearest first, whether a link that hasn't ended does, and the nearest
+     * folder that is shared. Nil for nobody, and while a folder above isn't known (`parent`).
+     */
+    public func outside(of folderId: String, now: Date = Date(), isTop: (String) -> Bool, parent: (String) -> String?) -> (nearest: String, firstNames: [String], link: Bool)? {
+        guard !shares.isEmpty || !links.isEmpty else { return nil }
+        var (id, path, people): (String, Set<String>, Set<String>) = (folderId, [], [])
+        var (nearest, names, linked): (String?, [String], Bool) = (nil, [], false)
+        while path.insert(id.lowercased()).inserted {
+            let own = of(id, now: now)
+            if nearest == nil, !own.names.isEmpty || own.link { nearest = id }
+            for share in shares where share.nodeId.lowercased() == id.lowercased() && people.insert(share.grantee.id.lowercased()).inserted {
+                names.append(Self.first(share.grantee.name))
+            }
+            linked = linked || own.link
+            if isTop(id) { return nearest.map { ($0, names, linked) } }
+            guard let up = parent(id) else { return nil }
+            id = up
+        }
+        return nil
+    }
+
+    private static func first(_ name: String) -> String { name.split(separator: " ").first.map(String.init) ?? name }
+
+    /*
      * A family item's line in a list, as My files' rows say an own item's (DriveStore.accessLine): "Anyone with the
      * link" while a link that hasn't ended opens it, else the first names it is shared with ("Sam", "Sam and Priya");
      * nil when it has none of its own.
@@ -1537,7 +1562,7 @@ extension WorkspaceGrants {
     public func line(for nodeId: String, now: Date = Date()) -> (text: String, link: String?)? {
         let (names, link) = of(nodeId, now: now)
         if link { return ("", FamilyOutside.anyoneWithTheLink) }
-        let firsts = names.map { $0.split(separator: " ").first.map(String.init) ?? $0 }
+        let firsts = names.map(Self.first)
         switch firsts.count {
         case 0: return nil
         case 1: return (firsts[0], nil)

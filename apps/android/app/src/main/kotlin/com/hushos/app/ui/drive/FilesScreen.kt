@@ -104,8 +104,7 @@ import com.hushos.app.ui.families.FamilyProblem
 import com.hushos.app.ui.families.FamilyRoute
 import com.hushos.app.ui.rememberSavedItem
 import com.hushos.app.ui.sharing.ShareSheet
-import com.hushos.app.ui.sharing.bannerText
-import com.hushos.app.ui.sharing.sharedAbove
+import com.hushos.app.ui.sharing.openTo
 import com.hushos.app.ui.sortItems
 import com.hushos.app.ui.sortLabel
 import com.hushos.app.ui.viewers.ConvertSheet
@@ -448,12 +447,10 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
                                     trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, "Clear search") } },
                                     modifier = Modifier.fillMaxWidth().padding(start = AlpineSpace.S4, end = AlpineSpace.S4, bottom = AlpineSpace.S3),
                                 )
-                                // Who can open everything here, once, for a folder this account shared (or one inside it).
-                                val access = state.access
-                                val own = state.rootId?.let { model.item(it) }?.node?.workspaceId
+                                // Who can open everything here, once, for a folder this account shared or a family's open outside it (or one inside it).
                                 val shown = current ?: state.rootId?.let { model.item(it) }
-                                if (shown != null && access != null && shown.node.workspaceId == own && words.isEmpty()) {
-                                    sharedAbove(model, access, shown, self = true)?.let { (folder, who) -> AccessBanner(bannerText(who), onManage = { sharing = folder }, linked = who.links > 0) }
+                                if (shown != null && words.isEmpty()) openTo(model, state, shown)?.let { who ->
+                                    AccessBanner(who.text, onManage = if (who.mayManage) ({ sharing = who.folder }) else null, linked = who.linked)
                                 }
                                 if (words.isEmpty() && loaded && (here.isNotEmpty() || tagFilter != null)) Row(
                                     Modifier.fillMaxWidth().height(48.dp).padding(horizontal = AlpineSpace.S2),

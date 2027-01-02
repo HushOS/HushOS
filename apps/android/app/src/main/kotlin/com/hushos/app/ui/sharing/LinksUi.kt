@@ -297,7 +297,6 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     var pending by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var person by retain { mutableStateOf<OwnedShare?>(null) }
-    var inherited by retain { mutableStateOf<Triple<String, String, Opened>?>(null) }
     // Review or Check it's Maya, in the sheet's place; the act a changed account stopped, and whether Review settled it.
     var step by retain { mutableStateOf<ContactStep?>(null) }
     var interrupted by retain { mutableStateOf<Interrupted?>(null) }
@@ -551,6 +550,8 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     val me = state.user
     // In a family folder (docs/family-sharing-design.md 4, 5): what is shared here is the family's, so the family sees it.
     val familyGroup = model.families.familyOf(item)
+    // The folders above that let somebody in too: in a family's folder by the family's grants, whoever made them.
+    val above = (if (familyGroup != null) state.familyGrants[item.node.workspaceId.lowercase()] else state.access)?.let { sharedFolders(model, it, item) }.orEmpty()
     val rights = ShareRights(me?.id, inFamily = familyGroup != null, manager = familyGroup != null && model.families.manages(familyGroup))
     val already = shares.orEmpty().map { it.granteeId.lowercase() }.toSet()
     val typed = query.trim()
@@ -636,29 +637,21 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
                 PersonRow(share.granteeName.ifEmpty { share.granteeEmail }, share.granteeEmail, share.granteeId, trailing = if (share.role == "editor") "Can edit" else "Can view",
                     changed = share.granteeId.lowercase() in changed) { person = share }
             }
-            // People (and links) that have it through a folder above: said once, pointing to that folder.
-            state.access?.let { access -> sharedAbove(model, access, item) }?.let { (folder, who) ->
-                val folderName = if (folder.id == state.rootId) "Files" else folder.name
-                for ((name, edit) in who.people) {
-                    val seed = who.ids[name] ?: "${folder.id}:$name"
-                    PersonRow(name, "From “$folderName”", seed, trailing = if (edit) "Can edit" else "Can view") { inherited = Triple(name, seed, folder) }
+            // Whoever has it through a folder above, under those it is shared with itself: each person once, and each folder's
+            // link. A tap opens that folder's sheet.
+            if (shares != null) {
+                val here = shares.orEmpty().map { it.granteeId }.toSet()
+                for ((account, folder) in above.flatMap { (folder, who) -> who.accounts.map { it to folder } }.distinctBy { (account) -> account.id }) {
+                    if (account.id !in here) AboveRow(account.name, if (folder.id == state.rootId) "Files" else folder.name, enabled = !busy, onClick = { moveTo(folder) }) { PersonAvatar(account.name, account.id) }
                 }
-                if (who.links > 0) Row(
-                    Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(enabled = !busy) { moveTo(folder) }.padding(horizontal = AlpineSpace.S4),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                for ((folder, who) in above) if (who.links > 0) AboveRow("Anyone with the link", if (folder.id == state.rootId) "Files" else folder.name, enabled = !busy, onClick = { moveTo(folder) }) {
                     Box(Modifier.size(40.dp).background(alpine.tint, CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Link, null, tint = alpine.primary) }
-                    Column(Modifier.weight(1f).padding(start = AlpineSpace.S4)) {
-                        Text("Anyone with the link", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                        Text("From “$folderName”: its link opens everything inside", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
-                    }
-                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = alpine.inkMuted)
                 }
             }
 
             LinksSection(model, item, links, making = making, busy = busy || offers == null, onNew = { if (offers == true) asksNewLink = true else newLink(choiceNow()) }, mayEnd = rights::mayEnd,
                 adding = { AddingLinks(model, state, item, adding, addUrls, ending, offers == true, offersFailed, again = { scope.launch { loadAdding() } }, ask = { turningOff = it }, changed = ::loadAdding) },
-                addingAny = adding.links.isNotEmpty() || adding.ended.isNotEmpty(), offers = offers == true,
+                addingAny = adding.links.isNotEmpty() || adding.ended.isNotEmpty(), linkedAbove = above.any { (_, who) -> who.links > 0 }, offers = offers == true,
                 onChanged = { scope.launch { links = model.links(model.item(target.id) ?: target) ?: emptyList(); model.refreshAccess() } })
         }
     }
@@ -737,18 +730,6 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
             person = null; scope.launch { load(people = false); model.refreshAccess() }
         }
     }
-    inherited?.let { (name, seed, folder) ->
-        Sheet(onDismissRequest = { inherited = null }) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S6), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    PersonAvatar(name, seed, 48.dp)
-                    Text(name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = AlpineSpace.S4))
-                }
-                Text("$name gets in through “${folder.name}”. Change it there.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
-                androidx.compose.material3.FilledTonalButton(enabled = !busy, onClick = { inherited = null; moveTo(folder) }, modifier = Modifier.fillMaxWidth()) { Text("Open “${folder.name}”") }
-            }
-        }
-    }
 }
 
 /*
@@ -816,6 +797,20 @@ private fun ShareHeader(model: DriveViewModel, state: DriveState, item: Opened) 
             Text("Who can open this?", style = MaterialTheme.typography.titleLarge)
             Text(if (item.id == state.rootId) "Files" else item.name, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+    }
+}
+
+/* Someone, or anyone with a link, who opens an item through a folder above it. */
+@Composable
+private fun AboveRow(name: String, folder: String, enabled: Boolean, onClick: () -> Unit, mark: @Composable () -> Unit) {
+    val alpine = Alpine.colors
+    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(enabled = enabled, onClick = onClick).padding(horizontal = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
+        mark()
+        Column(Modifier.weight(1f).padding(start = AlpineSpace.S4, top = 6.dp, bottom = 6.dp)) {
+            Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("From the folder “$folder”", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = alpine.inkMuted)
     }
 }
 
@@ -979,7 +974,7 @@ private fun PersonSheet(model: DriveViewModel, item: Opened, share: OwnedShare, 
  */
 @Composable
 private fun LinksSection(model: DriveViewModel, item: Opened, links: List<Pair<LinkView, String?>>?, making: Boolean, busy: Boolean, onNew: () -> Unit,
-                         mayEnd: (String?) -> Boolean, adding: @Composable () -> Unit = {}, addingAny: Boolean = false, offers: Boolean = false, onChanged: () -> Unit) {
+                         mayEnd: (String?) -> Boolean, adding: @Composable () -> Unit = {}, addingAny: Boolean = false, linkedAbove: Boolean = false, offers: Boolean = false, onChanged: () -> Unit) {
     val alpine = Alpine.colors
     Row(Modifier.fillMaxWidth().padding(start = AlpineSpace.S4, end = AlpineSpace.S4, top = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
         Text("Links", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = alpine.ink, modifier = Modifier.weight(1f).semantics { heading() })
@@ -989,6 +984,8 @@ private fun LinksSection(model: DriveViewModel, item: Opened, links: List<Pair<L
     }
     when {
         links == null -> Box(Modifier.fillMaxWidth().padding(AlpineSpace.S4), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp)) }
+        // A link on a folder above has its row with the people: nothing more to say here.
+        links.isEmpty() && !addingAny && linkedAbove -> Unit
         links.isEmpty() && !addingAny -> Row(
             Modifier.padding(AlpineSpace.S4).fillMaxWidth().background(alpine.fill, RoundedCornerShape(AlpineRadius.Card)).padding(AlpineSpace.S4),
             verticalAlignment = Alignment.CenterVertically,

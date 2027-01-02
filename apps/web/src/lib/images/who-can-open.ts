@@ -28,7 +28,7 @@ export function accessIndex(mine: {
 /* The people on a file and every folder above it, once each, and the links on any of them. */
 export function mergeAccess(
     entries: readonly ({ people: { id: string; name: string }[]; links: number } | undefined)[],
-): WhoCanOpen {
+): Extract<WhoCanOpen, { kind: 'known' }> {
     const people = new Map<string, { id: string; name: string }>();
     let links = 0;
     for (const entry of entries) {

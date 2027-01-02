@@ -257,6 +257,8 @@ vi.mock('@/lib/drive/drive', () => {
         driveClient,
         // My files' own client: the sheet asks for the item's folder's (a family folder has its own).
         clientFor: () => driveClient,
+        clientHere: () => null,
+        useCataloguesVersion: () => 0,
         refusedIn: (workspaceId: string, own: string) => {
             if (workspaceId === own) return null;
             const told = workspaceId === FAMILY_WS && known.family;

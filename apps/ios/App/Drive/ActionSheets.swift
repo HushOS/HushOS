@@ -10,10 +10,10 @@ import UniformTypeIdentifiers
  */
 
 extension DriveStore {
-    /* "Sam and anyone with the link": who besides you opens a shared item, in Android's words. */
+    /* "Sam and anyone with the link": who besides you opens an item that is shared itself, through the folders above it too. */
     func whoCanOpen(_ sharedId: String) -> String? {
-        guard let entry = sharing[sharedId], !entry.people.isEmpty || entry.links > 0 else { return nil }
-        let who = Self.names(entry.people.map(Self.firstName) + (entry.links > 0 ? ["anyone with the link"] : []))
+        guard sharing[sharedId] != nil, let entry = sharedWith(sharedId) else { return nil }
+        let who = Self.names(entry.people.map(Self.firstName) + (entry.link ? ["anyone with the link"] : []))
         return who.prefix(1).uppercased() + who.dropFirst()
     }
 }
@@ -160,7 +160,7 @@ struct MovePicker: View {
                     }
                     ForEach(folders) { folder in
                         Button { at = folder.id } label: {
-                            pickerRow(folder, detail: store.whoCanOpen(folder.id), link: (store.sharing[folder.id]?.links ?? 0) > 0)
+                            pickerRow(folder, detail: store.whoCanOpen(folder.id), link: store.sharing[folder.id] != nil && store.sharedWith(folder.id)?.link == true)
                         }
                             .buttonStyle(.plain).itemRow()
                     }
@@ -813,10 +813,8 @@ struct InfoSheet: View {
             let mount = store.mounts.first { $0.share.workspaceId == item.node.workspaceId }
             return mount.map { "Shared by \($0.share.granter.name.isEmpty ? $0.share.granter.email : $0.share.granter.name)" } ?? "Shared with you"
         }
-        // Everyone it opens to, you first: its own people and links, or the folder's it sits in.
-        if let who = store.whoCanOpenWithYou(item.id) { return who }
-        if let parent = item.node.parentId, let shared = store.sharedAncestor(from: parent), let who = store.whoCanOpenWithYou(shared) { return who }
-        return "Only you"
+        // Everyone it opens to, you first: its own people and links, and those of the folders it sits in.
+        return store.whoCanOpenWithYou(item) ?? "Only you"
     }
 
     /*

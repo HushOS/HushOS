@@ -694,10 +694,12 @@ struct SharedByMeResponse: Codable, Sendable {
         let lastUsedAt: String?
         let createdAt: String
         var kdfVersion: Int? = nil
+        /* Past its end by the server's clock: it opens nothing any more. */
+        var ended: Bool? = nil
         let node: NodeView
     }
     let shares: [Share]
-    let links: [Link]
+    var links: [Link]
 }
 
 /* GET /shares/given: what `GET /shares/mine` lists, with its people beside the rows. */
@@ -735,7 +737,11 @@ extension DriveAPI {
             return try await performPublic(try requestPublic("/shares/given"), as: SharesGiven.self, certain: true).response()
         } catch DriveAPIError.server(501, _) {
             // Its own `unsupported`: a server from before that list, where nobody has upgraded their keys.
-            return try await performPublic(try requestPublic("/shares/mine"), as: SharedByMeResponse.self)
+            var mine = try await performPublic(try requestPublic("/shares/mine"), as: SharedByMeResponse.self)
+            // It doesn't say which links ended, only when they end.
+            let now = Date()
+            for at in mine.links.indices { mine.links[at].ended = parseDate(mine.links[at].expiresAt).map { $0 <= now } }
+            return mine
         }
     }
 }
@@ -778,6 +784,8 @@ public struct SharingIndex: Sendable {
         /* Grantee id to role ("viewer" or "editor"). */
         public var roles: [String: String] = [:]
         public var links = 0
+        /* Those that hadn't ended when the server answered: the others open nothing now. */
+        public var openLinks = 0
     }
     public var entries: [String: Entry] = [:]
     /* What By me lists (`SharingRefresh.listing`). */
@@ -805,7 +813,10 @@ extension Vault {
             index.entries[share.node.id, default: .init()].people.append(share.grantee)
             index.entries[share.node.id, default: .init()].roles[share.grantee.id] = share.role
         }
-        for link in reply.links { index.entries[link.node.id, default: .init()].links += 1 }
+        for link in reply.links {
+            index.entries[link.node.id, default: .init()].links += 1
+            if link.ended != true { index.entries[link.node.id, default: .init()].openLinks += 1 }
+        }
         index.listed = SharingRefresh.listing(shares: reply.shares.map { ($0.id, $0.role) }, links: reply.links.map { SharingRefresh.link($0.id, hasPassword: $0.hasPassword, expiresAt: $0.expiresAt) })
         return index
     }

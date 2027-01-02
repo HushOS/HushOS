@@ -13,6 +13,7 @@ import {
     placeOf,
     selectionCapabilities,
 } from '@/lib/drive/folder-capabilities';
+import { mergeAccess } from '@/lib/images/who-can-open';
 import { CreateFolderDialog } from '@/components/drive/dialogs/create-folder-dialog';
 import { toolRunRows } from '@/lib/drive/runs/tool-run-rows';
 import { isPendingRow, markPendingShown, usePendingRows } from '@/lib/drive/pending-rows';
@@ -1019,15 +1020,31 @@ export function FolderView({
     const canMakeFolder = thisFolder.makeFolder && !fromDevice && !area?.device && !lost;
     useHotkey('Shift+N', () => canMakeFolder && setCreating(true), { enabled });
     const title = folder ? crumbName(folder) : crumbs.length ? crumbName(crumbs.at(-1)!) : '';
-    // Who can open what, from everything this person shares; a folder in the path that is
+    // Who can open what, from everything this person shares; each folder in the path that is
     // shared means everything here is open to the same people. A family folder is open to
-    // the family, which its space page says.
+    // the family, which its space page says; who outside the family can open it is said here,
+    // to every member, and is managed by those who may share there.
     const ownIndex = useAccessIndex(ownAccess);
     const familyIndex = useFamilyAccessIndex(
         area && !area.device && showAccess ? area.workspaceId : null,
     );
     const access = area ? familyIndex : ownIndex;
-    const inheritedFrom = [...crumbs].reverse().find((crumb) => access.has(crumb.id)) ?? null;
+    // Info of a folder on the path (from who can open it) says what is above it.
+    const infoAt = crumbs.findIndex((crumb) => crumb.id === infoOf?.id);
+    const infoLocation = crumbs
+        .slice(0, infoAt < 0 ? undefined : infoAt)
+        .map(crumbName)
+        .join(' / ');
+    const sharedPath = [...crumbs].reverse().filter((crumb) => access.has(crumb.id));
+    const inheritedFrom = sharedPath[0] ?? null;
+    const openTo =
+        showAccess && inheritedFrom
+            ? mergeAccess(sharedPath.map((crumb) => access.get(crumb.id)!))
+            : null;
+    const manageAccess =
+        inheritedFrom && (!area || (!fromDevice && capsOf([inheritedFrom]).share))
+            ? () => setSharing(inheritedFrom)
+            : undefined;
     const sharedBy = shared
         ? (mounts?.find((mount) => mount.node.id === crumbs[0]?.id) ?? null)
         : null;
@@ -1671,11 +1688,16 @@ export function FolderView({
                         crumbName={crumbName}
                     />
                     {/* Beside the path where there is room for both; narrower, the banner below says it. */}
-                    {ownAccess && inheritedFrom && (
+                    {openTo && inheritedFrom && (
                         <AccessMarker
-                            access={access.get(inheritedFrom.id)!}
-                            via={inheritedFrom.id === folder?.id ? null : crumbName(inheritedFrom)}
-                            onOpen={() => setSharing(inheritedFrom)}
+                            access={openTo}
+                            family={area?.family}
+                            via={
+                                inheritedFrom.id === folder?.id || sharedPath.length > 1
+                                    ? null
+                                    : crumbName(inheritedFrom)
+                            }
+                            onOpen={manageAccess ?? (() => setInfoOf(inheritedFrom))}
                             className="max-lg:hidden"
                         />
                     )}
@@ -1719,12 +1741,12 @@ export function FolderView({
                     {folder && <UploadInputs folder={folder} known={rows} handle={picker} />}
                 </div>
             </div>
-            {ownAccess && inheritedFrom && (
+            {openTo && (
                 <div className="lg:hidden">
                     <AccessBanner
-                        text={accessSentence(access.get(inheritedFrom.id)!)}
-                        action="Manage access"
-                        onAction={() => setSharing(inheritedFrom)}
+                        text={accessSentence(openTo, area?.family)}
+                        action={manageAccess && 'Manage access'}
+                        onAction={manageAccess}
                     />
                 </div>
             )}
@@ -2195,7 +2217,7 @@ export function FolderView({
             />
             <InfoDialog
                 node={infoOf}
-                location={crumbs.map(crumbName).join(' / ')}
+                location={infoLocation}
                 onShare={
                     infoOf && capsOf([infoOf]).share
                         ? (node) => {

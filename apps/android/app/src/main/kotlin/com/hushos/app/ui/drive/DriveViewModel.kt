@@ -3104,12 +3104,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     private suspend fun readAccess(): Pair<Map<String, Access>, Set<String>>? {
         val asked = vault ?: return null
-        val now = java.time.Instant.now()
         val mine = quietly { it.api.sharedByMe() } ?: return null
         // Signed out (or into another account) while it was on its way: the answer was for the last session.
         if (vault !== asked) return null
         val (shares, links) = mine
-        val access = accessOf(shares, links, now)
+        val access = accessOf(shares, links)
         return access to listingOf(shares.map { it.first }, links.map { it.first })
     }
 

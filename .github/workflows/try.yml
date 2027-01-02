@@ -1,0 +1,229 @@
+{
+ "name": "Try",
+ "on": {
+  "push": {
+   "branches": [
+    "try/open-through-above"
+   ]
+  }
+ },
+ "permissions": {
+  "contents": "read"
+ },
+ "concurrency": {
+  "group": "try-${{ github.ref }}",
+  "cancel-in-progress": true
+ },
+ "jobs": {
+  "android0": {
+   "name": "Phone, Linux 1",
+   "runs-on": "ubuntu-latest",
+   "env": {
+    "CARGO_PROFILE_RELEASE_LTO": "off",
+    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": 16
+   },
+   "continue-on-error": true,
+   "timeout-minutes": 90,
+   "steps": [
+    {
+     "uses": "actions/checkout@v7",
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "The state to test",
+     "run": "git log -1 --format=%H && mv .try \"$RUNNER_TEMP/try\" && rm .github/workflows/try.yml && git -c user.name=try -c user.email=try@localhost commit -qam try"
+    },
+    {
+     "name": "What the core is built with",
+     "id": "with",
+     "run": "ndk=$(sed -n 's/^[[:space:]]*ndkVersion = \"\\([0-9.]*\\)\".*/\\1/p' apps/android/app/build.gradle.kts)\necho \"tools=rust-$(rustc --version | cut -d' ' -f2)-ndk-$ndk\" >> \"$GITHUB_OUTPUT\"\n"
+    },
+    {
+     "name": "Restore Gradle's downloads",
+     "id": "gradle",
+     "uses": "actions/cache/restore@v6",
+     "with": {
+      "path": "~/.gradle/caches/modules-2\n~/.gradle/wrapper\n~/.m2/repository/org/robolectric\n",
+      "key": "android-gradle-${{ hashFiles('apps/android/gradle/**') }}",
+      "restore-keys": "android-gradle-"
+     }
+    },
+    {
+     "name": "Whether this part is to save them",
+     "if": "github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true' && 'unit tests, others' == 'unit tests, others'",
+     "run": "echo DOWNLOADS=true >> \"$GITHUB_ENV\""
+    },
+    {
+     "name": "Restore the built core",
+     "id": "core",
+     "uses": "actions/cache/restore@v6",
+     "with": {
+      "path": "apps/android/core/src/main/kotlin\n${{ 'unit tests, others' == 'app' && 'apps/android/core/src/main/jniLibs' || 'target/release/libhushos_native.so' }}\n",
+      "key": "android-core-no-lto-${{ 'unit tests, others' == 'app' && 'phone' || 'host' }}-${{ steps.with.outputs.tools }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**', 'crates/**', '!crates/hushos-push/**', '!crates/hushos-core/fuzz/**', 'apps/android/scripts/build-core.sh', '.github/actions/android-toolchain/**') }}"
+     }
+    },
+    {
+     "uses": "Swatinem/rust-cache@v2",
+     "if": "steps.core.outputs.cache-hit != 'true'",
+     "with": {
+      "key": "android-${{ 'unit tests, others' == 'app' && 'phone' || 'host' }}-${{ steps.with.outputs.tools }}-android",
+      "add-job-id-key": false,
+      "save-if": false
+     }
+    },
+    {
+     "uses": "./.github/actions/android-toolchain",
+     "with": {
+      "native": "${{ 'unit tests, others' == 'app' && steps.core.outputs.cache-hit != 'true' || env.DOWNLOADS == 'true' }}"
+     }
+    },
+    {
+     "name": "Build the Rust core and its Kotlin bindings",
+     "if": "steps.core.outputs.cache-hit != 'true'",
+     "run": "(timeout 120 apps/android/gradlew -p apps/android :app:processDebugResources > /tmp/early.log 2>&1 || pkill -9 -f gradle) &\napps/android/scripts/build-core.sh ${{ 'unit tests, others' == 'app' && 'arm64-v8a' || 'host' }} || { pkill -9 -f gradle; exit 1; }\nwait\necho \"::group::Gradle beside it\"; cat /tmp/early.log; echo \"::endgroup::\"\n"
+    },
+    {
+     "name": "Save the built core",
+     "if": "steps.core.outputs.cache-hit != 'true' && ('unit tests, others' == 'app' || 'unit tests, others' == 'unit tests, others')",
+     "uses": "actions/cache/save@v6",
+     "with": {
+      "path": "apps/android/core/src/main/kotlin\n${{ 'unit tests, others' == 'app' && 'apps/android/core/src/main/jniLibs' || 'target/release/libhushos_native.so' }}\n",
+      "key": "${{ steps.core.outputs.cache-primary-key }}"
+     }
+    },
+    {
+     "name": "Restore what Gradle compiled",
+     "id": "compiled",
+     "uses": "actions/cache/restore@v6",
+     "with": {
+      "path": "~/.gradle/caches/build-cache-1\n~/.gradle/caches/*/kotlin-dsl\n",
+      "key": "android-compiled-${{ hashFiles('apps/android/core/src/main/kotlin/**', 'apps/android/**/*.kts', 'apps/android/gradle/**', 'apps/android/gradle.properties') }}",
+      "restore-keys": "${{ (github.ref != 'refs/heads/main' || 'unit tests, others' != 'unit tests, others') && 'android-compiled-' || '' }}"
+     }
+    },
+    {
+     "name": "Compile the core's Kotlin",
+     "if": "github.ref == 'refs/heads/main' && steps.compiled.outputs.cache-hit != 'true' && 'unit tests, others' == 'unit tests, others'",
+     "working-directory": "apps/android",
+     "run": "./gradlew :core:bundleLibCompileToJarDebug :core:bundleLibRuntimeToJarDebug :core:compressDebugJavaRes"
+    },
+    {
+     "name": "Save what Gradle compiled",
+     "if": "github.ref == 'refs/heads/main' && steps.compiled.outputs.cache-hit != 'true' && 'unit tests, others' == 'unit tests, others'",
+     "uses": "actions/cache/save@v6",
+     "with": {
+      "path": "~/.gradle/caches/build-cache-1\n~/.gradle/caches/*/kotlin-dsl\n",
+      "key": "${{ steps.compiled.outputs.cache-primary-key }}"
+     }
+    },
+    {
+     "name": "The phone's core for it",
+     "if": "env.DOWNLOADS == 'true'",
+     "run": "apps/android/scripts/build-core.sh arm64-v8a"
+    },
+    {
+     "name": "Build the debug app and compile the device tests",
+     "if": "'unit tests, others' == 'app' || env.DOWNLOADS == 'true'",
+     "working-directory": "apps/android",
+     "run": "./gradlew :app:assembleDebug :app:compileDebugAndroidTestKotlin -PcoreAbis=arm64-v8a"
+    },
+    {
+     "name": "Keep the debug app",
+     "if": "'unit tests, others' == 'app' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository",
+     "uses": "actions/upload-artifact@v7",
+     "with": {
+      "name": "hushos-android-debug-${{ github.event.pull_request.head.sha }}",
+      "path": "apps/android/app/build/outputs/apk/debug/app-debug.apk",
+      "if-no-files-found": "error",
+      "overwrite": true,
+      "compression-level": 0,
+      "retention-days": 3
+     }
+    },
+    {
+     "name": "Say where it is",
+     "if": "'unit tests, others' == 'app' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository",
+     "env": {
+      "HEAD_SHA": "${{ github.event.pull_request.head.sha }}"
+     },
+     "run": "echo \"The debug app (arm64) of $HEAD_SHA, merged with its base, is among this run's artifacts for three days.\" >> \"$GITHUB_STEP_SUMMARY\""
+    },
+    {
+     "name": "Run",
+     "run": "python3 \"$RUNNER_TEMP/try/run.py\" phone android0"
+    },
+    {
+     "if": "always()",
+     "uses": "actions/upload-artifact@v7",
+     "with": {
+      "name": "android0",
+      "path": "${{ runner.temp }}/out",
+      "retention-days": 2,
+      "if-no-files-found": "ignore"
+     }
+    }
+   ]
+  },
+  "kit0": {
+   "name": "Phone, Mac 1",
+   "runs-on": "xcode-27",
+   "concurrency": {
+    "group": "try-mac-3"
+   },
+   "continue-on-error": true,
+   "timeout-minutes": 90,
+   "steps": [
+    {
+     "uses": "actions/checkout@v7",
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "The state to test",
+     "run": "git log -1 --format=%H && mv .try \"$RUNNER_TEMP/try\" && rm .github/workflows/try.yml && git -c user.name=try -c user.email=try@localhost commit -qam try"
+    },
+    {
+     "uses": "./.github/actions/ios-toolchain",
+     "id": "toolchain"
+    },
+    {
+     "name": "Fail without the project's Xcode",
+     "if": "steps.toolchain.outputs.ready != 'true'",
+     "run": "echo \"::error title=Apps not compiled::This runner lacks the Xcode apps/ios/project.yml names.\"\nexit 1\n"
+    },
+    {
+     "uses": "./.github/actions/ios-toolchain/core",
+     "with": {
+      "slice": "ios-sim",
+      "keep": true
+     }
+    },
+    {
+     "name": "Fetch the Swift packages (ios)",
+     "run": "bun run \"$FOLDER:project\"\ncd \"apps/$FOLDER\"\nfor try in 1 2 3; do\n    xcodebuild -resolvePackageDependencies -project *.xcodeproj -scheme HushOS -derivedDataPath DerivedData -quiet && exit 0\n    echo \"Try $try failed.\"\n    sleep 10\ndone\necho \"::error title=Apps not compiled::The Swift packages couldn't be fetched in three tries.\"\nexit 1\n",
+     "env": {
+      "FOLDER": "ios"
+     }
+    },
+    {
+     "name": "Run",
+     "run": "python3 \"$RUNNER_TEMP/try/run.py\" phone kit0"
+    },
+    {
+     "if": "always()",
+     "uses": "actions/upload-artifact@v7",
+     "with": {
+      "name": "simulator-app",
+      "path": "${{ runner.temp }}/app/HushOS.app.zip",
+      "retention-days": 1,
+      "compression-level": 0,
+      "if-no-files-found": "ignore"
+     }
+    }
+   ]
+  }
+ }
+}

@@ -112,6 +112,7 @@ import {
     mayShareNow,
 } from '@/lib/drive/drive';
 import { answerSince, ASK_AGAIN, dataSince } from '@/components/drive/sharing/fresh';
+import { OpenAboveRows, useOpenAbove } from '@/components/drive/sharing/open-above';
 import { useFamilyGrants } from '@/components/drive/family-access';
 import { folderCapabilities } from '@/lib/drive/folder-capabilities';
 import { currentNode, rotateAfterRevoke } from '@/lib/drive/rotation';
@@ -160,8 +161,9 @@ export function ShareDialog({
     // While a step of its own fills the sheet (a notice, a check, a stop), closing comes back here.
     const [over, setOver] = useState<Over | null>(null);
     /*
-     * A cleaned copy shared or linked from this sheet: the sheet goes on as the copy's (it is what
-     * was shared), until it closes or opens for another item.
+     * A cleaned copy shared or linked from this sheet, or a folder above that lets somebody in: the
+     * sheet goes on as the copy's (it is what was shared) or the folder's, until it closes or opens
+     * for another item.
      */
     const [copy, setCopy] = useState<{ of: string; node: DriveNode; made: Made } | null>(null);
     const shown = node && copy && copy.of === node.id ? copy.node : node;
@@ -187,6 +189,7 @@ export function ShareDialog({
                             onOpenChange(next);
                         }}
                         onCopy={(made, links) => setCopy({ of: node.id, node: made, made: links })}
+                        onFolder={(folder) => setCopy({ of: node.id, node: folder, made: {} })}
                         over={over}
                         setOver={setOver}
                     />
@@ -254,6 +257,7 @@ function ShareForm({
     made: madeBefore,
     onOpenChange,
     onCopy,
+    onFolder,
     over,
     setOver: show,
 }: {
@@ -262,6 +266,8 @@ function ShareForm({
     onOpenChange: (open: boolean) => void;
     /* A cleaned copy was shared or linked: the sheet becomes the copy's. */
     onCopy: (copy: DriveNode, made: Made) => void;
+    /* A folder above that lets somebody in, to change it there. */
+    onFolder: (folder: DriveNode) => void;
     over: Over | null;
     setOver: (over: Over | null) => void;
 }) {
@@ -277,6 +283,7 @@ function ShareForm({
         staleTime: 0,
     });
     useAccountChanges();
+    const above = useOpenAbove(node);
     const addLinks = useAddLinksOffered(node);
     const turnOffAddLink = useTurnOffAddLink(node);
     // Switched off meanwhile, a step of theirs gives way to the sheet.
@@ -1285,10 +1292,19 @@ function ShareForm({
                         }
                     />
                 ))}
+                {shares.data && above && (
+                    <OpenAboveRows
+                        above={above}
+                        here={shares.data.map((share) => share.grantee.id)}
+                        disabled={busy}
+                        onFolder={onFolder}
+                    />
+                )}
             </div>
 
             <LinksSection
                 node={node}
+                above={above?.some(({ links }) => links > 0) ?? null}
                 made={made}
                 creating={creating}
                 busy={pending !== null || cleaning}
@@ -1854,6 +1870,7 @@ export function alreadyOpened(names: readonly string[], linked: boolean, family?
  */
 function LinksSection({
     node,
+    above,
     made,
     creating,
     busy,
@@ -1866,6 +1883,8 @@ function LinksSection({
     setOver,
 }: {
     node: DriveNode;
+    /* A link on a folder above opens it, and has a row of its own over this. Null while that isn't known. */
+    above: boolean | null;
     /* Addresses of links made here, known without asking the server to rebuild them. */
     made: Made;
     creating: boolean;
@@ -1940,7 +1959,7 @@ function LinksSection({
                     </Button>
                 </div>
             )}
-            {links.data && (offered === false || adding.data) && rows === 0 && (
+            {links.data && (offered === false || adding.data) && rows === 0 && above === false && (
                 <div className="rounded-xl bg-muted p-4">
                     <p className="text-sm text-muted-foreground">
                         No links yet.
