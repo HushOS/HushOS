@@ -681,7 +681,8 @@ object SaveRuns {
             if (!journal.live) return
             if (!there) continue
             // Compared and written in one hold of the journal's lock (swap): a Keep in between is never undone.
-            journal.swap(row, row.copy(chosenDelete = false))
+            // It is there, so no longer uncertain: an answer given to an older read of the row isn't one to this.
+            journal.swap(row, row.copy(chosenDelete = false, uncertain = row.uncertain - id))
             return
         }
         if (row.uncertain.values.all { now - it >= CREATION_SETTLE_MS }) journal.swap(row, null)

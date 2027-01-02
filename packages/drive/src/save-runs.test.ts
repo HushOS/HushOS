@@ -2381,6 +2381,11 @@ describe('a save run', () => {
         const [again] = await reopen();
         expect(again).toMatchObject({ id: row!.id, nodeIds: ['slow'] });
         expect(again!.chosen).toBeUndefined();
+        // Still named there, which is how the question knows to say where it goes.
+        expect(again!.uncertain?.map(({ id }) => id)).toEqual(['slow']);
+        // A Delete pressed in a tab that still asks from before it was found does nothing.
+        expect(await cleanUpInterrupted(w.deps, row!)).toBe('changed');
+        expect(w.server.trash.has('slow')).toBe(false);
         // Delete: what someone put in it was never the run's, so it all stays in the Trash.
         expect(await cleanUpInterrupted(w.deps, again!)).toBe('kept-in-trash');
         expect(w.server.trash.has('slow')).toBe(true);
@@ -2389,7 +2394,7 @@ describe('a save run', () => {
 
         // Not found once CREATION_SETTLE_MS has passed: never made, and the row goes quietly.
         w.server.trash.delete('slow');
-        await w.runs.put({ ...again!, chosen: 'delete' });
+        await w.runs.put({ ...row!, chosen: 'delete' });
         clock += CREATION_SETTLE_MS;
         expect(await reopen()).toEqual([]);
         await quietlySettled();

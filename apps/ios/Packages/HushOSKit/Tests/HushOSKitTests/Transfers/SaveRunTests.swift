@@ -1580,13 +1580,17 @@ let own = SaveSources.ownWriting
         #expect(await writer.trashed.isEmpty)
         let again = try #require(await SaveRuns.interrupted(writer: writer, journal: later, now: start.addingTimeInterval(150), launch: "a-later-launch").first)
         #expect(again.nodeIds == ["made-Out"] && again.chosen == nil)
+        // A Delete pressed on the question from before it was found does nothing: it was about a folder not there yet.
+        #expect(await SaveRuns.cleanUp(row, writer: writer, journal: later, now: start.addingTimeInterval(150)) == .left)
+        #expect(await writer.trashed.isEmpty)
+        #expect(later.list() == [again])
         #expect(await SaveRuns.cleanUp(again, writer: writer, journal: later, now: start.addingTimeInterval(150)) == .keptInTrash)
         #expect(await writer.trashed.contains("made-Out"))
         #expect(await writer.purged.isEmpty)
         #expect(later.list().isEmpty)
         // Not found once creationSettle has passed: never made, and the row goes quietly.
         await writer.makeGone("made-Out")
-        var answered = again
+        var answered = row
         answered.chosen = "delete"
         try later.put(answered)
         #expect(await SaveRuns.interrupted(writer: writer, journal: later, now: start.addingTimeInterval(SaveRuns.creationSettle), launch: "a-later-launch").isEmpty)

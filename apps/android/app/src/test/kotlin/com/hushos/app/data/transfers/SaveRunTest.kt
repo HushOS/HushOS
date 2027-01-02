@@ -1312,12 +1312,15 @@ class SaveRunTest {
         val again = SaveRuns.interrupted(later, writer, now = 3_500L).single()
         assertEquals(listOf("made-Out"), again.nodeIds)
         assertFalse(again.chosenDelete)
+        // A Delete pressed on the question from before it was found does nothing: it was about a folder not there yet.
+        assertEquals(SaveCleanup.LEFT, SaveRuns.cleanUp(left, writer, later, now = 3_500L))
+        assertTrue(writer.trashed.isEmpty() && later.list() == listOf(again))
         assertEquals(SaveCleanup.KEPT_IN_TRASH, SaveRuns.cleanUp(again, writer, later, now = 3_500L))
         assertTrue("made-Out" in writer.trashed && writer.purged.isEmpty())
         assertTrue(later.list().isEmpty())
         // Not found once CREATION_SETTLE_MS has passed: never made, and the row goes quietly.
         writer.trashed -= "made-Out"
-        later.put(again.copy(chosenDelete = true))
+        later.put(left.copy(chosenDelete = true))
         assertTrue(SaveRuns.interrupted(later, writer, now = 1_000L + SaveRuns.CREATION_SETTLE_MS).isEmpty())
         SaveRuns.quietlySettled()
         assertTrue(later.list().isEmpty())

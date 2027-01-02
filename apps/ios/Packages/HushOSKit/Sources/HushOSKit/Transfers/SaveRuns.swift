@@ -875,6 +875,8 @@ public enum SaveRuns {
             // Compared and written in one hold of the journal's lock (swap): a Keep in between is never undone.
             var again = row
             again.chosen = nil
+            // It is there, so no longer uncertain: an answer given to an older read of the row isn't one to this.
+            again.uncertain?.removeValue(forKey: id)
             journal.swap(row, again)
             return
         }
