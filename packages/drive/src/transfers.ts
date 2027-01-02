@@ -350,6 +350,8 @@ export type OwedPhoto = {
     parentId: string | null;
     versionId: string;
     photo: string;
+    /* Until when its version may still be published, by the server alone too; null where its completion says it. */
+    landsBy?: string | null;
 };
 export type OwedPhotos = {
     /* In place of what the file was owed before. Throws where it can't be kept. */
@@ -603,7 +605,7 @@ type Internal = {
     /* Being finished without its file (`finishAlone`). */
     alone: Promise<unknown> | null;
     /* It is written down that it may become a file with nobody here (`mayLand`). */
-    landing: Promise<void> | null;
+    landing: { generation: number; done: boolean; work: Promise<void> } | null;
     inFlight: Map<number, { loaded: number; total: number }>;
     attempts: Map<number, number>;
     /* Parts nobody answered for, each until it is known how HushOS stands: not handed out meanwhile. */
@@ -1118,8 +1120,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         return (
             // An upload pausing for a key change or for room holds no slot: others go meanwhile. Looking its
             // folder up again and sealing afresh between pauses is work, and takes one.
-            ((u.item.status === 'preparing' || u.item.status === 'completing') && !u.pausing) ||
-            u.item.status === 'uploading'
+            ['preparing', 'uploading', 'completing'].includes(u.item.status) && !u.pausing
         );
     }
     /* Uploads leaving such a pause, each waiting for a slot to seal again in. */
@@ -1242,14 +1243,13 @@ export function createTransferManager(options: TransferManagerOptions) {
         return asked;
     }
     /* The same of an upload that nobody wants any more, whatever becomes of it: no answer is asked about again. */
-    async function abandon(u: Internal, rows?: Promise<unknown>) {
+    async function abandon(u: Internal, rows?: Promise<boolean>) {
         const { uploadId } = u;
         if (!uploadId || !inSuite4(u)) return abort(u);
         let answer: CancelAnswer = 'unheard';
         await lateCancels.cancel({ workspaceId: workspaceOf(u), uploadId }, async () => {
             answer = await abort(u);
-            await rows;
-            return answer !== 'unheard';
+            return (await rows) !== false && answer !== 'unheard';
         });
         return answer;
     }
@@ -1272,10 +1272,14 @@ export function createTransferManager(options: TransferManagerOptions) {
             random: options.random,
         },
     );
-    /* A part sealed for a begin that came to nothing: the worker holds it for nobody, and the next begin seals anew. */
+    /* The part sealed for a begin that came to nothing, or went no further: the worker holds it for nobody. */
     function dropAhead(u: Internal) {
-        if (!u.ahead || u.uploadId) return;
+        if (!u.ahead) return;
         u.ahead = null;
+        if (u.uploadId) {
+            void rpc('driveUploadCancel', { objectId: u.objectId, index: 0 }).catch(() => {});
+            return;
+        }
         u.prepared = false;
         void rpc('driveUploadForget', { objectId: u.objectId, sealedOnly: true }).catch(() => {});
     }
@@ -1655,7 +1659,7 @@ export function createTransferManager(options: TransferManagerOptions) {
     }
     function inFlightTotal() {
         let total = 0;
-        for (const u of uploads.values()) total += u.inFlight.size;
+        for (const u of uploads.values()) if (!u.pausing) total += u.inFlight.size;
         return total;
     }
 
@@ -1713,38 +1717,44 @@ export function createTransferManager(options: TransferManagerOptions) {
     ) {
         const { generation, objectId, signAs } = u;
         const workspaceId = workspaceOf(u);
+        /* Kept back while the feed is behind or this tab changes keys, as its completion is (completeWhenCaughtUp). */
+        const onceWritable = async <T>(write: () => Promise<T>) => {
+            for (;;)
+                try {
+                    const answer = await write();
+                    keyChangeOver(u);
+                    return answer;
+                } catch (error) {
+                    if (!isBehind(error) && !isKeyChangePending(error)) throw error;
+                    if (!(await admitted(u, generation, workspaceId)))
+                        throw new Error('Cancelled.');
+                }
+        };
         return createSignedParts({
             chunkCount: u.item.chunkCount,
             md5: upload.partMd5 === true,
             known: has?.known ?? [],
             signed: has?.signed ?? false,
-            sign: async () =>
-                (
-                    await seal(u, generation, 'driveUploadSign', {
-                        workspaceId,
-                        objectId,
-                        signAs: signAs.version,
-                    })
-                ).versionSignature,
+            sign: async () => {
+                const input = { workspaceId, objectId, signAs: signAs.version };
+                const sign = () => seal(u, generation, 'driveUploadSign', input);
+                return (await onceWritable(sign)).versionSignature;
+            },
             ask: async (input) => {
-                for (;;)
-                    try {
-                        const answer = await dispatch(
-                            async () => {},
-                            () => api.uploadParts(workspaceId, upload.id, input),
-                            { check: () => checkWanted(u, generation) },
-                        );
-                        if (answer.uploadExpiresAt)
-                            await lastsUntil(u, upload.id, answer.uploadExpiresAt);
-                        return answer;
-                    } catch (error) {
-                        const waitMs = passing(error)?.waitMs;
-                        if (waitMs) u.addressesHeldUntil = now() + waitMs;
-                        // Kept back while the feed was behind, as its completion is (completeWhenCaughtUp).
-                        if (!isBehind(error)) throw error;
-                        if (!(await admitted(u, generation, workspaceId)))
-                            throw new Error('Cancelled.');
-                    }
+                const check = () => checkWanted(u, generation);
+                const send = () => api.uploadParts(workspaceId, upload.id, input);
+                try {
+                    const answer = await onceWritable(() =>
+                        dispatch(async () => {}, send, { check }),
+                    );
+                    if (answer.uploadExpiresAt)
+                        await lastsUntil(u, upload.id, answer.uploadExpiresAt);
+                    return answer;
+                } catch (error) {
+                    const waitMs = passing(error)?.waitMs;
+                    if (waitMs) u.addressesHeldUntil = now() + waitMs;
+                    throw error;
+                }
             },
         });
     }
@@ -1843,20 +1853,29 @@ export function createTransferManager(options: TransferManagerOptions) {
      * In suite 4 what is written down before a completion is due before a part that may be the last one missing: the
      * server needs no more than that once it has the signature.
      */
-    function mayLand(u: Internal, generation: number) {
-        const landing = (u.landing ??= (async () => {
+    async function mayLand(u: Internal, generation: number) {
+        // One that is done holds for the upload, whatever it went through since. One under way ends with its generation.
+        if (u.landing && (u.landing.done || u.landing.generation === generation))
+            return u.landing.work;
+        const work = async () => {
             await journalFinish(u, generation);
             // The server may leave its record out: what the version is owed then, or a save that can't say it.
             if (u.replaces) await recordAtEnd(u, generation);
-            if (!stands(u, generation)) return;
+            if (!stands(u, generation)) throw new Error('Cancelled.');
             owe(u);
             await u.produced?.beforeComplete?.();
+            if (!stands(u, generation)) throw new Error('Cancelled.');
             u.finishAsked = true;
-        })());
-        return landing.catch((error: unknown) => {
+        };
+        const landing = { generation, done: false, work: work() };
+        u.landing = landing;
+        try {
+            await landing.work;
+            landing.done = true;
+        } catch (error) {
             if (u.landing === landing) u.landing = null;
             throw error;
-        });
+        }
     }
     /* Drops the begun row only: the upload is starting over and stays queued. */
     async function journalRemove(u: Internal) {
@@ -2034,20 +2053,23 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.thumbnail = null;
         u.unverified = null;
         await releaseSource(u);
-        await forgetRows(u);
+        return forgetRows(u);
     }
-    /* What outlives the tab: its journal rows and its stash, so a reload never brings it back. */
+    /* What outlives the tab: its journal rows and its stash, so a reload never brings it back. False where any stayed. */
     async function forgetRows(u: Internal) {
         const journal = journalOf(u);
-        if (u.entry || u.queued) await journal?.forget(u.item.id).catch(() => {});
+        let gone = true;
+        const stays = () => void (gone = false);
+        if (u.entry || u.queued) await journal?.forget(u.item.id).catch(stays);
         u.entry = null;
         u.queued = null;
         if (u.stash && options.stash) {
-            await options.stash.remove(u.stash).catch(() => {});
+            await options.stash.remove(u.stash).catch(stays);
             u.stash = null;
         }
         // Nothing of it is left on disk for another tab to take up.
         letHoldGo(u);
+        return gone;
     }
     function letHoldGo(u: Internal) {
         if (!options.claim) return;
@@ -2244,7 +2266,11 @@ export function createTransferManager(options: TransferManagerOptions) {
             clearTimeout(timer);
             if (!current()) return false;
             if (now() >= deadline) throw new Error(KEY_CHANGE_GAVE_UP);
-            while ([...uploads.values()].filter(isActive).length >= maxActiveFiles) {
+            // One whose parts are on their way goes on with them: queued for a slot, it would keep theirs from the rest.
+            while (
+                u.item.status !== 'uploading' &&
+                [...uploads.values()].filter(isActive).length >= maxActiveFiles
+            ) {
                 await slotFreed();
                 if (!current()) return false;
             }
@@ -3140,7 +3166,6 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (signed) {
             held = true;
             if (!(await addressed(() => signed.address(hashedPart(part, encrypted))))) return;
-            u.urls.set(part, entry!);
             try {
                 if (signed.signed()) await mayLand(u, generation);
             } catch (error) {
@@ -3154,6 +3179,8 @@ export function createTransferManager(options: TransferManagerOptions) {
             }
         }
         held = false;
+        // Kept for another try only now: one that was overtaken leaves no address that goes round the above.
+        u.urls.set(part, entry!);
         const { url, headers } = entry!;
         let result: UploadPartResult;
         try {
@@ -3277,7 +3304,15 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (u.generation !== generation) return;
         if (well !== false) return published(u, result, generation);
         if (onlyHere(u.item.origin) && !u.produced) return lost(u);
-        if (u.replaces || u.entry?.newNode === false) u.expected = u.versionId;
+        if (u.replaces || u.entry?.newNode === false) {
+            u.expected = u.versionId;
+            if (u.queued) {
+                u.queued = { ...u.queued, expectedVersionId: u.versionId };
+                await journalOf(u)
+                    ?.putQueued(u.queued)
+                    .catch(() => {});
+            }
+        }
         // As one never begun, so that after a reload it is asked for and not taken for done.
         await journalRemove(u);
         if (u.generation !== generation) return;
@@ -3341,7 +3376,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         record: CompletedNameInput | undefined,
     ) {
         // Written down before its last part went, and the server may have finished it since.
-        const before = u.landing !== null;
+        const before = u.landing?.done === true;
         let recorded = before;
         let sent = false;
         let name = record;
@@ -3461,6 +3496,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             parentId: replaces.parentId,
             versionId: u.versionId,
             photo: value,
+            ...(u.signed && { landsBy: u.entry?.expiresAt ?? null }),
         };
         // On record before it can land, so a tab closed right after leaves the note.
         if (u.generation === generation && (u.removes || unsealed)) owe(u);
@@ -3804,6 +3840,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.uploadId !== null &&
         u.prepared &&
         u.file !== null &&
+        !u.pausing &&
         !u.endsFirst;
     /* While something is held back for an outage, HushOS is asked for; once it is there, all of it goes on. */
     let awaiting = false;
@@ -4816,6 +4853,9 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (!u || u.item.status === 'done' || u.item.status === 'cancelled') return;
         u.generation++;
         clearBackoff(u);
+        // On record before anything is waited for: a page that closes now has it cancelled all the same.
+        if (u.uploadId && inSuite4(u) && (releasing || sessionStill(u)))
+            lateCancels.note({ workspaceId: workspaceOf(u), uploadId: u.uploadId });
         set(u, { status: 'cancelled', finishedAt: now() });
         reach.prune();
         options.onEvent?.({ type: 'cancelled', item: u.item });
@@ -4843,7 +4883,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         else void worker.catch(() => {});
     }
     /* Its reservation let go once (a cancel's abort, or this tab's sign-out releasing it). */
-    async function release(u: Internal, rows?: Promise<unknown>) {
+    async function release(u: Internal, rows?: Promise<boolean>) {
         if (!u.uploadId || u.released) return;
         u.released = true;
         await abandon(u, rows);

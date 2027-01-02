@@ -95,14 +95,19 @@ export function createLateCancels(
         await Promise.all(Array.from(kept.values(), (cancel) => ask(cancel, send, cleared)));
         later();
     }
+    const noteIt = (cancel: LateCancel) => {
+        note(cancel);
+        stored((at) => at.add(cancel));
+    };
     return {
+        /* Ahead of `cancel`, where something is waited for before it. */
+        note: noteIt,
         /*
          * Cancels one by `by`, which also waits for what this device has of it to go: noted first, so that a page that
          * closes now still cancels it at the next start.
          */
         async cancel(cancel: LateCancel, by: (cancel: LateCancel) => Promise<boolean>) {
-            note(cancel);
-            stored((at) => at.add(cancel));
+            noteIt(cancel);
             await ask(cancel, by);
             if (kept.has(cancel.uploadId)) later();
         },

@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { DriveApiError } from './api';
 import type { LateCancel, LateCancelStore } from './late-cancels';
+import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
+import type { DriveApi } from './api';
 import type { EnqueueInput } from './transfers';
+import { WriteRefused } from './write-gate';
 import {
     CHUNK,
     fakeFile,
@@ -482,6 +485,62 @@ describe('a file of one part', () => {
     });
 });
 
+test.each(['its signature', 'its addresses'])(
+    'a change of keys by this tab meanwhile holds back %s, and nothing but that file',
+    async (what) => {
+        let changing = false;
+        let release!: () => void;
+        const settled = new Promise<void>((done) => (release = done));
+        const elsewhere = { ...node('mine', null), workspaceId: 'own' };
+        const refuse = (workspaceId: string) => {
+            if (changing && workspaceId === 'ws') throw new WriteRefused(KEY_CHANGE_PENDING);
+        };
+        const bench = signed({
+            slots: 1,
+            writable: async (workspaceId) => refuse(workspaceId),
+            keysSettled: () => settled,
+            openNodes: async (row) => ({
+                parent: row.workspaceId === 'ws' ? node('root', null) : elsewhere,
+            }),
+            encryptHold: async (index) =>
+                void (changing ||= what === 'its signature' && index === 11),
+        });
+        const api = bench.api as DriveApi;
+        const ask = api.uploadParts.bind(api);
+        let asked = 0;
+        api.uploadParts = async (workspaceId, ...rest) => {
+            changing ||= what === 'its addresses' && ++asked === 2;
+            refuse(workspaceId);
+            return ask(workspaceId, ...rest);
+        };
+        const id = add(bench, 12);
+        await settle(20 * 60_000);
+        expect(bench.item(id)).toMatchObject({ status: 'uploading', error: null });
+        // As many pieces as are on their way at once, and no more of them.
+        expect(bench.unsent.size).toBeLessThan(5);
+        const [other] = bench.manager.enqueue([{ file: fakeFile(CHUNK, 'b'), parent: elsewhere }]);
+        await settle(2_000);
+        expect(bench.item(other!).status).toBe('done');
+        changing = false;
+        release();
+        await settle(5_000);
+        expect(bench.item(id)).toMatchObject({ status: 'done', waitingFor: null });
+    },
+);
+
+test('a part sealed for a begin that can’t be written down isn’t held on to', async () => {
+    const bench = signed();
+    const full = vi.spyOn(bench.journal, 'put').mockRejectedValue(new Error('Full.'));
+    const id = add(bench, 1);
+    await settle(1_000);
+    expect(bench.item(id).status).toBe('failed');
+    expect(bench.unsent.size).toBe(0);
+    full.mockRestore();
+    await bench.manager.retry(id);
+    await settle(1_000);
+    expect(bench.item(id).status).toBe('done');
+});
+
 test('a part whose address is refused isn’t held on to either', async () => {
     const bench = signed({
         partsTaken: () => {
@@ -658,6 +717,30 @@ describe('a completion', () => {
         await settle(1_000);
         expect(bench.item(id).status).toBe('done');
         expect(bench.server.begins).toHaveLength(2);
+    });
+    test('and in place of a file, it goes after the one that is there by then, after a reload too', async () => {
+        const replaces = {
+            ...node('doc'),
+            kind: 'file' as const,
+            currentVersion: { id: 'before' } as never,
+        };
+        const row = { replaces };
+        const first = signed({ well: () => false });
+        const id = add(first, 1, 'movie.mp4', row);
+        await settle(1_000);
+        expect(first.item(id).status).toBe('failed');
+        const landed = first.server.begins[0]!.versionId;
+        const next = signed({
+            journal: first.journal,
+            uploadsFrom: 1,
+            openNodes: async () => ({ parent: node('root', null), replaces }),
+        });
+        await next.manager.restore('ws');
+        await next.manager.attachFile(id, fakeFile(CHUNK, 'movie.mp4'));
+        await settle(1_000);
+        expect(next.server.begins[0]).toMatchObject({
+            node: { expectedVersionId: landed },
+        });
     });
     test('can’t be looked at: the server published it, so it is done', async () => {
         const bench = signed({ well: () => null });
@@ -858,6 +941,24 @@ describe('a cancel nobody answered', () => {
         expect(next.server.begins).toEqual([]);
         expect(first.journal.entries.size + first.journal.queued.size).toBe(0);
         expect(stash.files.size).toBe(0);
+    });
+    test('is noted before anything is waited for', async () => {
+        const { kept } = await cancelled({ cancelHold: () => new Promise(() => {}) });
+        expect(kept).toEqual([{ workspaceId: 'ws', uploadId: 'up-1' }]);
+    });
+    test('stays noted while its rows couldn’t be deleted here', async () => {
+        const { kept, store } = notes();
+        const bench = signed({ lateCancels: store, send: () => new Promise(() => {}) });
+        const id = add(bench, 3);
+        await settle(500);
+        const forgets = vi.spyOn(bench.journal, 'forget').mockRejectedValue(new Error('No.'));
+        await bench.manager.cancel(id);
+        expect(bench.server.aborted).toContain('up-1');
+        expect(kept).toHaveLength(1);
+        forgets.mockRestore();
+        await settle(120_000);
+        expect(kept).toEqual([]);
+        expect(bench.journal.entries.size).toBe(0);
     });
     test('stays noted until what this device has of it is gone too', async () => {
         const { kept, store } = notes();

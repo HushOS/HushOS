@@ -76,6 +76,18 @@ test('for a version not there yet waits for it to land, and goes once another to
     expect(owedPhotos.has('a')).toBe(false);
 });
 
+test('for a version the server may still publish by itself waits for as long as it can', async () => {
+    const landsBy = new Date(Date.now() + 120 * MINUTE).toISOString();
+    owedPhotos.add({ ...owed('a'), landsBy });
+    drive.payPhoto.mockResolvedValue('other');
+    vi.advanceTimersByTime(110 * MINUTE);
+    await payOwedPhotos();
+    expect(owedPhotos.has('a')).toBe(true);
+    vi.advanceTimersByTime(25 * MINUTE);
+    await payOwedPhotos();
+    expect(owedPhotos.has('a')).toBe(false);
+});
+
 test('of a family’s folder is asked for only of that folder, open and accepted here', async () => {
     family.refuses = null;
     owedPhotos.add(owed('a'));

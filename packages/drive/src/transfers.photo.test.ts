@@ -677,6 +677,57 @@ describe('the record sent with a completion', () => {
         expect(kept).toEqual([]);
     });
 
+    test('and by the try that sends that piece, where the one before was cut off', async () => {
+        const { kept, owedPhotos, takesOut } = owing();
+        const { sealPhotoRecord: seals } = sealer();
+        const stash = fakeStash();
+        stash.bytes.set('a', memory(1, 2 * CHUNK).parts[0]!);
+        let cutOff!: () => void;
+        const held = new Promise<void>((done) => (cutOff = done));
+        let sealed = 0;
+        let gone = false;
+        const atLast: number[] = [];
+        const h = harness({
+            signsParts: true,
+            readPhoto,
+            takesOut,
+            owedPhotos,
+            openNodes: async () => ({ parent: node('root', null), replaces: replaced() }),
+            stash,
+            // The first is still at its record when the first piece has to go again, whose bytes are gone by then.
+            sealPhotoRecord: async (...its) => {
+                if (!sealed++) await held;
+                return seals(...its);
+            },
+            encryptHold: async (index) => {
+                if (index !== 0 || !sealed || gone) return;
+                gone = true;
+                throw new Error('This file is no longer on this device.');
+            },
+            send: async (_, index) => {
+                if (index === 0 && !gone)
+                    return { ok: false, status: 503, retryable: true, message: 'Busy.' };
+                if (index === 1) atLast.push(kept.length);
+                return { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 };
+            },
+        });
+        const [id] = h.manager.enqueue([
+            {
+                file: memory(1, 2 * CHUNK),
+                parent: node('root', null),
+                replaces: replaced(),
+                origin: 'copy',
+                stash: 'a',
+            },
+        ]);
+        await settle(20_000);
+        expect(gone).toBe(true);
+        cutOff();
+        await settle(20_000);
+        expect(h.item(id!)).toMatchObject({ status: 'done', error: null });
+        expect(atLast).toEqual([1]);
+    });
+
     test('any other save lands without it, and is owed the value sealed for its own version', async () => {
         const { kept, owedPhotos, takesOut, save } = owing();
         const h = harness({ readPhoto, sealPhotoRecord: unsure, takesOut, owedPhotos });

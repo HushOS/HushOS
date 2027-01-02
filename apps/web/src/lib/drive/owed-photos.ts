@@ -93,9 +93,10 @@ export async function payOwedPhotos() {
                 .then(() => clientFor(note.workspaceId).payPhoto(note))
                 .catch((error: unknown) => (refused(error) ? ('refused' as const) : 'waits'));
             if (!stands()) return;
-            const limit = { paid: 0, refused: 0, other: LANDS_WITHIN_MS, waits: GIVEN_UP_MS }[
-                became
-            ];
+            // The server may still publish it, with nobody here.
+            const mayLand = note.landsBy ? Math.max(0, Date.parse(note.landsBy) - note.at) : 0;
+            const other = mayLand + LANDS_WITHIN_MS;
+            const limit = { paid: 0, refused: 0, other, waits: GIVEN_UP_MS }[became];
             if (Date.now() - note.at >= limit) owedPhotos.drop(note);
         }
     };
