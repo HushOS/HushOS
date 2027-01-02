@@ -1,4 +1,5 @@
 import { newId } from '@hushos/crypto/ids';
+import { packRecordSignature } from '@hushos/crypto/record-signature';
 import type { NodeView } from '@hushos/drive/api';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { db } from '../../../../../packages/db/src/client';
@@ -208,6 +209,48 @@ describe('a key change in a family', () => {
         expect(await signedLonger()).toEqual([{ both: true, items: 3 }]);
         for (const checked of Object.values(await read(f.b, f)))
             expect(said(checked)).toEqual(by(f.alice, f.alice));
+    });
+
+    test('leaves what somebody wrote through a link to a manager on version 3 keys, and takes the rest', async () => {
+        const f = await family();
+        for (const name of ['One', 'Through a link']) await make(f.b, f, name);
+        const at = await f.b.open(f.groupId);
+        const { id } = await named(at, 'Through a link');
+        const signature = packRecordSignature({
+            form: 'written',
+            writer: 'link',
+            version: 1,
+            linkId: crypto.randomUUID(),
+            originVersion: null,
+            held: false,
+            signature: crypto.getRandomValues(new Uint8Array(64)),
+        });
+        await db.$client.query(
+            'update drive_nodes set metadata_signer = null, metadata_signature = $2 where id = $1',
+            [id, Buffer.from(signature)],
+        );
+        await expect(remove(f.a, f, f.mallory)).rejects.toThrow();
+        expect(await signedLonger()).toEqual([{ both: false, items: 1 }]);
+        await f.alice.upgradeKeys(f.a);
+        await walk(f.a, f.groupId);
+        expect(await signedLonger()).toEqual(
+            expect.arrayContaining([
+                { both: false, items: 1 },
+                { both: true, items: 1 },
+            ]),
+        );
+        // And the next change takes it along as it was: opened by whoever reads it, still nobody's of the family.
+        await remove(f.a, f, f.bob);
+        expect(await signedLonger()).toEqual([{ both: true, items: 2 }]);
+        const now = await f.a.open(f.groupId);
+        const look = now.client.lookAt(await named(now, 'Through a link'));
+        await look.ask(new AbortController().signal);
+        const { rekeyed } = (await look.judge()).checks;
+        expect(rekeyed!.metadata).toMatchObject({
+            by: { id: f.alice.userId },
+            integrity: 'verified',
+            bound: true,
+        });
     });
 
     test('isn’t held up by a record whose half the server keeps back, and says so', async () => {

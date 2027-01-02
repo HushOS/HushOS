@@ -1,5 +1,6 @@
 import { readdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import sodium from 'libsodium-wrappers';
 import { API, SignatureKind, SymbolFlags, type Type } from 'typescript/unstable/sync';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import linkCases from '../../../crates/hushos-core/fixtures/link-writer-cases.json';
@@ -84,6 +85,7 @@ import {
     type AcceptedRosters,
 } from './groups/group-trust';
 import { groupKeptIntegrity } from './groups/kept-records';
+import { keptWriter, versionItHolds } from './groups/kept-writer';
 import { remembered, replacementsOf } from './groups/succession-path';
 import {
     acceptedOf,
@@ -118,6 +120,7 @@ import {
 import {
     digest,
     integrityOf,
+    metadataStatement,
     rekeyerIntegrityOf,
     signHybrid,
     signStatement,
@@ -761,6 +764,48 @@ const TABLE: Record<string, Record<string, Asked>> = {
                 [record, nodeKey, idOf(writer), named, proofFor],
                 (said) => said.origin.integrity === 'verified' && said.bound && said,
             );
+        },
+    },
+    'groups/kept-writer': {
+        keptWriter: async () => {
+            const [signed, { writer }, signature, , by] = record();
+            if (writer.kind !== 'account') throw new Error('Not this case.');
+            const own = { signerId: writer.userId, signature: packed(signature!, writer) };
+            const keys = {
+                keyVersion: writer.keyVersion,
+                signingPublicKey: encode(by!.current.signingPublicKey),
+                mlDsaPublicKey: encode(by!.current.mlDsaPublicKey),
+            };
+            const known = {
+                signer: { current: by!.current.signingPublicKey, retired: [] },
+                keys: { current: keys, retired: [] },
+            };
+            await ask(keptWriter, [signed, own, async () => known], (said) => said?.held && said);
+        },
+        versionItHolds: async () => {
+            const pair = sodium.crypto_sign_keypair();
+            const statement = {
+                workspaceId: uuid(1),
+                nodeId: uuid(2),
+                kind: 'file' as const,
+                metadataVersion: 1,
+            };
+            const envelope = random(80);
+            const signature = sodium.crypto_sign_detached(
+                await metadataStatement(statement, envelope),
+                pair.privateKey,
+            );
+            const keys = {
+                keyVersion: 3,
+                signingPublicKey: encode(pair.publicKey),
+                mlDsaPublicKey: null,
+            };
+            await ask(versionItHolds, [
+                { record: 'metadata' as const, statement, envelope },
+                signature,
+                { signer: { current: pair.publicKey, retired: [], onlyVersion2: [] } },
+                { current: keys, retired: [] },
+            ]);
         },
     },
     'groups/group-trust': {

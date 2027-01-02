@@ -127,6 +127,16 @@ export function namedVersion(signature: Uint8Array) {
     }
 }
 
+/* Whether a link signed it, as its own word: no account is beside such a one in its row. */
+export function isByLink(signature: Uint8Array) {
+    try {
+        const by = readRecordSignature(signature);
+        return by.is === 'v2' && by.writer === 'link';
+    } catch {
+        return false;
+    }
+}
+
 /* Under which the lattice half of a record is kept and asked for: its Ed25519 half's digest. */
 export async function halfId(signature: Uint8Array) {
     if (signature.length !== SIZES.ed25519.signature) throw new CryptoError('Invalid signature.');

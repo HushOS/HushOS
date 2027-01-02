@@ -24,6 +24,7 @@ import { edHalf } from '../drive/half-id';
 import { FORMS, type InVersion2, type SignedAgain } from '../drive/own-signatures';
 import { longerSignature } from '../drive/row-verdict';
 import { recordOfRow, recordStatement } from '../drive/signed-records';
+import { isByLink } from '../drive/record-signature';
 import { keptWriter } from './kept-writer';
 import type { Vouched } from './group-trust';
 import { openPastKey } from '../drive/past-versions';
@@ -339,6 +340,9 @@ const writerOf = ({ userId, keyVersion }: ReturnType<RotationSigner>) => ({
     userId: userId.toLowerCase(),
     keyVersion,
 });
+/* Whether its writer can be named in what `by` signs. A link is named by its own signature alone, for version 2 to say. */
+const isNamed = (by: RotationSigner, signerId: string | null, signature: string) =>
+    !!signerId || (!!by().inVersion2 && isByLink(decode(signature)));
 /* The statement of `form` (see SignatureForm) over a record, signed by the rotation's identity. */
 async function signMetadata(
     signer: RotationSigner,
@@ -609,12 +613,13 @@ export async function rekeyRecord(
                   kind: 'version' as const,
                   versionId: (statement as VersionStatement).versionId,
               };
-    let origin: RecordOrigin;
+    let origin: Omit<RecordOrigin, 'signerId'> & { signerId: string | null };
     if (input.rekey) {
         const served = input.rekey.origin;
         // The rekeyed statement names the writer: an origin whose writer is gone, or that names a
         // writer with no signature (no state an honest server serves), is dropped.
-        if (!served.signerId || !served.signature) return resealed(true);
+        if (!served.signature || !isNamed(by, served.signerId, served.signature))
+            return resealed(true);
         const carried: RekeyedRecord = {
             record,
             statement,
@@ -637,12 +642,12 @@ export async function rekeyRecord(
             signature: carried.origin.signature!,
             keyEnvelope: wrapped,
         };
-    } else if (input.signer && input.signature) {
+    } else if (input.signature && isNamed(by, input.signer, input.signature)) {
         const opening = originOpeningKey(envelope, old);
         try {
             origin = {
                 envelope,
-                signerId: input.signer,
+                signerId: input.signer ?? null,
                 signature: decode(input.signature),
                 keyEnvelope: await wrapOriginKey(opening, fresh, {
                     workspaceId: statement.workspaceId,
@@ -660,7 +665,7 @@ export async function rekeyRecord(
     if (me.inVersion2) {
         const kept = await keptWriter(
             recordOfRow(record, statement, origin.envelope),
-            { signerId: origin.signerId!, signature: origin.signature! },
+            { signerId: origin.signerId, signature: origin.signature },
             input.writers,
         );
         // Nobody who can be named in words that are signed: it says that it was locked again, and no more.
@@ -672,7 +677,7 @@ export async function rekeyRecord(
             origin: {
                 writer,
                 envelope: origin.envelope,
-                signature: edHalf(origin.signature!),
+                signature: edHalf(origin.signature),
                 keyEpoch: targetEpoch,
                 keyEnvelope: origin.keyEnvelope,
                 held,
@@ -692,17 +697,18 @@ export async function rekeyRecord(
             },
         };
     }
+    const named = { ...origin, signerId: origin.signerId! };
     const bytes =
         record === 'metadata'
             ? await metadataRekeyedStatement(
                   { ...(statement as MetadataStatement), keyEpoch: targetEpoch },
                   next,
-                  origin,
+                  named,
               )
             : await versionRekeyedStatement(
                   { ...(statement as VersionStatement), keyEpoch: targetEpoch },
                   next,
-                  origin,
+                  named,
               );
     // Judged on the writer's record, the origin, never on what a previous re-keyer signed.
     const legacy = await input.judge({
@@ -831,7 +837,11 @@ export async function rekeyNode(input: {
      * record is made of that again (`againAt`), as if that batch had never been.
      */
     const before = (rekey: ServedRekey | null | undefined) =>
-        node.againAt && rekey?.origin.signerId && rekey.origin.signature ? rekey.origin : null;
+        node.againAt &&
+        rekey?.origin.signature &&
+        isNamed(by, rekey.origin.signerId, rekey.origin.signature)
+            ? rekey.origin
+            : null;
     // The one switch (rekeyedFor): outside it, exactly what rotations wrote before.
     const inScope = rekeyedFor({ ownerKind: input.ownerKind });
     /*

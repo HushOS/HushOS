@@ -1,5 +1,10 @@
 import { readRecordSignature, rowWriter } from '../drive/record-signature';
-import { recordIntegrity, type SignedRecord, type SignedVerdict } from '../drive/signed-records';
+import {
+    recordCopy,
+    recordIntegrity,
+    type SignedRecord,
+    type SignedVerdict,
+} from '../drive/signed-records';
 import { CryptoError } from '../primitives/errors';
 import { copyOf, decode } from '../primitives/keys';
 import type { Writer } from '../primitives/signature-batch';
@@ -20,18 +25,19 @@ const GOOD: ReadonlySet<SignedVerdict> = new Set([
  * Who wrote a record that a key change locks again, as version 2 names them (docs/identity-v3-design.md 4). `signed`
  * is the record as they signed it. Theirs in version 2 says under which key version, or through which link. One in
  * version 1 doesn't, so that is found out here: the one it holds under, or else the one this device knows them by now,
- * or 1 of somebody it knows nothing of. Null where the signature is none this app reads.
+ * or 1 of somebody it knows nothing of. `signerId`: null where no account is named, and then only a link can be. Null
+ * where nobody is, or the signature is none this app reads.
  *
  * `held`: theirs is good by keys this device has for them, not by what others alone say. It is a word to whoever reads
  * the record later, and never decides whether the record goes along: a key change ends somebody's access.
  */
 export async function keptWriter(
-    signed: SignedRecord,
-    origin: { signerId: string; signature: Uint8Array },
+    given: SignedRecord,
+    origin: { signerId: string | null; signature: Uint8Array },
     writers: (userId: string) => Promise<Vouched | null>,
 ): Promise<{ writer: Writer; version: number; held: boolean } | null> {
-    const signature = copyOf(origin.signature);
-    const userId = origin.signerId.toLowerCase();
+    const [signed, signature] = [recordCopy(given), copyOf(origin.signature)];
+    const userId = origin.signerId?.toLowerCase() ?? null;
     let own;
     try {
         own = readRecordSignature(signature);
@@ -41,7 +47,7 @@ export async function keptWriter(
     }
     if (own.is === 'newer' || (own.is === 'v2' && own.form === 'rekeyed')) return null;
     // What can't be found out about somebody is nothing known of them.
-    const known = await writers(userId).catch(() => null);
+    const known = userId === null ? null : await writers(userId).catch(() => null);
     const keys = known?.keys ?? null;
     if (own.is === 'v2') {
         const { version } = own;
@@ -50,12 +56,13 @@ export async function keptWriter(
         const form = own.form as Exclude<typeof own.form, 'rekeyed'>;
         const pairs =
             keys && writer.kind === 'account' && !isClaimed(keys, version)
-                ? pairsIn(userId, withAnyLarger(keys))
+                ? pairsIn(writer.userId, withAnyLarger(keys))
                 : null;
         const verdict =
             pairs && (await recordIntegrity(signed, { form, writer }, own.signature, pairs));
         return { writer, version, held: !!verdict && GOOD.has(verdict) };
     }
+    if (userId === null) return null;
     const as = (keyVersion: number): Writer => ({ kind: 'account', userId, keyVersion });
     if (!known || !keys) return { writer: as(1), version: 1, held: false };
     const at = await versionItHolds(signed, signature, known, keys);
@@ -65,18 +72,22 @@ export async function keptWriter(
 
 /* The present one first: an upgrade keeps the Ed25519 key, and that is the version most readers know. */
 export async function versionItHolds(
-    signed: SignedRecord,
-    signature: Uint8Array,
-    { signer: { onlyVersion2 } }: Vouched,
+    given: SignedRecord,
+    by: Uint8Array,
+    { signer }: Vouched,
     { current, retired }: PersonKeys,
 ): Promise<number | null> {
+    const [signed, signature] = [recordCopy(given), copyOf(by)];
+    const onlyVersion2 = signer.onlyVersion2?.map(copyOf);
+    const all = [current, ...retired].map(({ keyVersion, signingPublicKey }) => ({
+        keyVersion,
+        key: { current: decode(signingPublicKey, 32), retired: [], onlyVersion2 },
+    }));
     const statements = async () =>
         signed.record === 'metadata'
             ? metadataStatements(signed.statement, signed.envelope)
             : versionStatements(signed.statement, signed.envelope);
-    for (const { keyVersion, signingPublicKey } of [current, ...retired]) {
-        const key = { current: decode(signingPublicKey, 32), retired: [], onlyVersion2 };
+    for (const { keyVersion, key } of all)
         if (GOOD.has(await integrityOf(statements, signature, key))) return keyVersion;
-    }
     return null;
 }

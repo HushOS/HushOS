@@ -13,6 +13,7 @@ import {
     unchecked,
 } from '../test/helpers';
 import * as signed from '../test/signed';
+import { onSigningVersion3, penV2 } from '../test/writing';
 import * as links from './add-links';
 import { db } from './client';
 import * as drive from './drive';
@@ -21,6 +22,7 @@ import {
     driveObjectDeletions,
     driveObjects,
     driveSentFiles,
+    driveSignatureHalves,
     fileVersions,
 } from './schema';
 import * as rotations from './rotations';
@@ -199,6 +201,53 @@ describe('taking in', () => {
         await drive.purgeNode(at(won.node.id));
         expect(await signed.takeIn(won)).toEqual({ status: 'gone' });
         expect(await files).toMatchObject([{ id: won.node.id, purgedAt: expect.any(Date) }]);
+    });
+
+    test('asked for again after the maker got new keys, it is the same file, and keeps the signatures it has', async () => {
+        const given = await asked(await waiting(await link()));
+        expect((await signed.takeIn(given)).status).toBe('ok');
+        const kept = async () => {
+            const [node] = await db.select().from(driveNodes).where(eq(driveNodes.kind, 'file'));
+            const versions = await db.select().from(fileVersions);
+            return [node!.metadataSignature, ...versions.map(({ signature }) => signature)];
+        };
+        const first = await kept();
+        // The answer was lost, and the same file goes again as the new keys sign it.
+        await onSigningVersion3(owner.userId);
+        const pen = penV2(owner.userId, { form: 'saved' });
+        const { objectId, ...rest } = given;
+        const { workspaceId } = owner;
+        const [nodeId, versionId] = [given.node.id, given.version.id];
+        const { metadataEnvelope } = given.node.envelopes;
+        const { contentKeyEnvelope } = given.version;
+        const again = {
+            ...rest,
+            node: {
+                ...given.node,
+                envelopes: {
+                    ...given.node.envelopes,
+                    metadataSignature: await pen.name(
+                        { workspaceId, nodeId, kind: 'file', metadataVersion: 1 },
+                        metadataEnvelope,
+                    ),
+                },
+            },
+            version: {
+                ...given.version,
+                signature: await pen.version(
+                    { workspaceId, nodeId, versionId, objectId, contentSuite: 3 },
+                    contentKeyEnvelope,
+                ),
+            },
+            halves: await pen.halves(),
+        };
+        const taken = { status: 'taken', node: { id: nodeId } };
+        expect(await taking.takeInSentFile(again)).toMatchObject(taken);
+        expect(await signed.takeIn(given)).toMatchObject(taken);
+        expect(await kept()).toEqual(first);
+        // Nothing stays of what signed a record that isn't there.
+        expect(await db.select().from(driveSignatureHalves)).toEqual([]);
+        expect(await storage()).toEqual({ used: MB, reserved: 0n });
     });
 
     test('a folder that can’t have it, or not as it was sealed, says why; the file waits, and another can', async () => {
