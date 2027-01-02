@@ -3,6 +3,7 @@ import {
     admittedKeys,
     outboxStep,
     readOutboxEntry,
+    type AreaRotationInput,
     type CreateGroupBody,
     type CryptoResults,
     type GroupStageOp,
@@ -456,7 +457,7 @@ async function refetchReplaced(
     const areas = [...byArea].map(([workspaceId, kinds]) => ({ workspaceId, kinds: [...kinds] }));
     const rotations = await ctx.rotations.read(groupId, areas);
     const writers = await ctx.rotations.writers(groupId);
-    return withCommitted(ctx, groupId, () =>
+    const again = await withCommitted(ctx, groupId, () =>
         ctx.rpc('groupRestage', {
             groupId,
             stagedEnvelope,
@@ -464,6 +465,23 @@ async function refetchReplaced(
             rebuild: { rotations, writers },
         }),
     );
+    noteLinks(ctx, rotations, again.replaced);
+    return again;
+}
+
+/* What the worker opened for a key change counts as read on this device too, whether or not that lands. */
+function noteLinks(
+    { rotations: source }: GroupContext,
+    rotations: readonly AreaRotationInput[],
+    replaced: readonly { workspaceId: string; kind: string }[],
+) {
+    const shut = new Set(
+        replaced.flatMap((one) => (one.kind === ADD_LINKS_DOCUMENT ? [one.workspaceId] : [])),
+    );
+    for (const { workspaceId, documents } of rotations)
+        for (const { kind, version } of documents)
+            if (kind === ADD_LINKS_DOCUMENT && !shut.has(workspaceId))
+                source?.linksRead?.(workspaceId, version);
 }
 
 /* The list of a folder's links comes back by itself (`tidyAddLinks`): nobody has anything to do. */
@@ -503,6 +521,7 @@ async function rebuild(
             rebuild: { rotations, writers },
         }),
     );
+    noteLinks(ctx, rotations, first.replaced);
     const restaged = await refetchReplaced(ctx, entry.groupId, entry.stagedEnvelope, first);
     // The roster, the succession, the seals, the grants and the rest are the signed call.
     if (signedPart(restaged.body) !== signedPart(body))
@@ -1121,6 +1140,11 @@ async function stageLocked(
         const blocked = all && needsCheck.length > 0 ? { blocked: true as const } : {};
         return { status: 'nothing', needsCheck, view: sync.view, ...blocked };
     }
+    noteLinks(
+        ctx,
+        'rotations' in op ? (op.rotations ?? []) : 'rotation' in op ? [op.rotation] : [],
+        staged.replaced,
+    );
     const owed = stillOwed(detail, staged.body, op);
     if (owed.size > 0) {
         const taken =

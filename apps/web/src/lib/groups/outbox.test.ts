@@ -1211,4 +1211,46 @@ describe('review round 1', () => {
             );
         }
     });
+
+    test.each([
+        ['as it is staged', 'staged'],
+        ['as it is made again for the server', 'rebuilt'],
+    ])(
+        'a folder’s list of links a key change opened %s counts as read on this device, one that stayed shut doesn’t',
+        async (_, when) => {
+            for (const opens of [true, false]) {
+                const h = harness();
+                await synced(h);
+                const replaced = opens ? [] : [{ workspaceId: AREA, kind: 'add-links' }];
+                const read: [string, number][] = [];
+                h.ctx.rotations!.linksRead = (...one) => void read.push(one);
+                const restage = h.results.groupRestage!;
+                h.results.groupRestage = (input) => ({ ...(restage(input) as object), replaced });
+                if (when === 'rebuilt') {
+                    const stale = { stale: [{ workspaceId: AREA, kind: 'add-links' }] };
+                    h.server.script.push(refusal(409, 'document-stale', stale));
+                    await sendChainCall(h.ctx, entry());
+                } else {
+                    h.results.groupStage = (input) => ({
+                        outboxId: 'staged-rotate',
+                        body: { ...rosterBody('rotate'), expectedRevision: input.expectedRevision },
+                        stagedEnvelope: 'staged-secrets',
+                        joinCode: null,
+                        needsCheck: [],
+                        replaced,
+                    });
+                    await stageChange(h.ctx, GROUP, {
+                        kind: 'rotate',
+                        rotation: {
+                            workspaceId: AREA,
+                            targetEpoch: 9,
+                            root: {} as never,
+                            documents: [{ kind: 'add-links', version: 3, envelope: 'list' }],
+                        },
+                    });
+                }
+                expect(read).toEqual(opens ? [[AREA, 3]] : []);
+            }
+        },
+    );
 });

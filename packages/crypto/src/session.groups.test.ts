@@ -7839,6 +7839,11 @@ describe('a link that lets people add files, on a family folder', () => {
         ]);
         const hers = { userId: ALICE, links: [recordOf(f, link)], files: [file] };
         expect((await alice.call('driveSentOpen', hers)).files).toMatchObject([{ size: 5 }]);
+        // Without her settings key the folder's list opens it, and what only her record opens waits.
+        const keyless = { ...hers, userId: BOB };
+        const both = { ...keyless, families: [list] };
+        expect((await bob.call('driveSentOpen', both)).files).toMatchObject([{ size: 5 }]);
+        expect((await bob.call('driveSentOpen', keyless)).files).toEqual([{ error: 'wait' }]);
         const [byBob, byAlice] = [
             await takenIn(f, bob.call, object as Uint8Array<ArrayBuffer>),
             await takenIn(f, alice.call, object as Uint8Array<ArrayBuffer>),
@@ -8245,7 +8250,7 @@ describe('a link that lets people add files, on a family folder', () => {
     test('a key change carries the list’s text untouched, and none older than was read here', async () => {
         const f = await family();
         const { alice, bob, groupId, ws, area } = f;
-        const carried = async (row: At['row']) => {
+        const carried = async (row: At['row'], linksSeen?: number) => {
             const { version, envelope } = row!;
             const staged = await alice.call('groupStage', {
                 groupId,
@@ -8257,6 +8262,7 @@ describe('a link that lets people add files, on a family folder', () => {
                         targetEpoch: 5,
                         root: f.rootInput(),
                         documents: [{ kind: 'add-links', version, envelope }],
+                        linksSeen,
                     },
                 },
                 kems: { [BOB]: bob.served.kemPublicKey },
@@ -8273,6 +8279,10 @@ describe('a link that lets people add files, on a family folder', () => {
             });
             return { text, replaced: staged.replaced.length };
         };
+        // Nothing was read since the unlock: what the app kept from before counts.
+        const first = await planted(f, { format: 1, links: {}, of: 'first' }, 1);
+        const none = '{"format":1,"links":{}}';
+        expect(await carried(first.row, 2)).toEqual({ text: none, replaced: 1 });
         // A key twice, which no device reads: parsed and written again, it would read as the last one.
         const twice = `{"format": 1, "links":{"${LINK}":["${area.root.id}"], "${LINK}":[]}}`;
         const odd = await plantedText(f, twice, 3);

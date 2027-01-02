@@ -96,6 +96,9 @@ import { followOnce } from '@/lib/families/area-follow';
 import { createKeptKeys, longerNamed } from '@/lib/groups/kept-keys';
 import { groupWriters } from '@/lib/groups/writers';
 
+/* The highest version of each folder's list of its links read here: by its client, and for a key change. */
+const seenLinks = linksSeen(() => authClient.store.getState().unlockedUserId);
+
 /*
  * Family folders in Drive (groups 1c step 6; the 1c plan, section 2 "Drive
  * integration"). Each family folder has a Drive client of its own: opened
@@ -215,7 +218,7 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
         onKept: saidKept,
         trustAt: () => lookedAt.trustAt(),
         openSettingsKey: (account, create) => marksKeyReady(account, create, null),
-        linksSeen: linksSeen(() => authClient.store.getState().unlockedUserId),
+        linksSeen: seenLinks,
         mirror:
             typeof indexedDB === 'undefined'
                 ? undefined
@@ -849,6 +852,7 @@ provideRotations({
         areaRoot: (groupId, workspaceId) => groupsApi.areaRoot(groupId, workspaceId),
         allocateEpochs: (workspaceId, count) => driveApi.allocateEpochs(workspaceId, count),
         document: (workspaceId, kind) => driveApi.document(workspaceId, kind),
+        linksSeen: seenLinks,
         writers: (groupId) => writersFor(unlockedUser(), groupId),
         // A walk of the folder already under way here is joined as it is: one that stopped for the
         // list goes again, ending what the list can't vouch for.

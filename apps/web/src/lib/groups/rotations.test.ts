@@ -32,3 +32,14 @@ test('a share of the top folder goes to the worker with the version its recipien
     const { shares } = rootInput(AREA, served as unknown as Parameters<typeof rootInput>[1]);
     expect(shares[0]).toMatchObject({ granteeKeyVersion: 2, granteeKemPublicKey: 'k' });
 });
+
+test('a folder’s list of links goes with the highest version this device has read', async () => {
+    const source = createRotationSource({
+        areaRoot: async () => ({ id: 'root', versions: [], shares: [], links: [], changeSeq: 1 }),
+        allocateEpochs: async () => ({ from: 5 }),
+        document: async () => ({ document: null }),
+        linksSeen: { read: (workspaceId: string) => (workspaceId === AREA ? 7 : 0), raise() {} },
+    } as unknown as RotationDeps);
+    const [rotation] = await source.read('g1', [{ workspaceId: AREA, kinds: [] }]);
+    expect(rotation!.linksSeen).toBe(7);
+});

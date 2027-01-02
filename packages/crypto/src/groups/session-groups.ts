@@ -442,6 +442,8 @@ export type AreaRotationInput = {
      * key the rotation takes away.
      */
     documents: RotatedDocumentWire[];
+    /* The highest version of the folder's list of its links that the app kept (AddLinksAt.seen), where it has one. */
+    linksSeen?: number;
     /*
      * The root's shares and links, carried as a family's key change carries
      * them (docs/family-sharing-design.md 3): the rosters their records name
@@ -2705,7 +2707,8 @@ export function createGroupSession(host: GroupHost) {
                         }
                 }
             } else {
-                const seen = (read: number) => host.linksSeen(workspaceId, read);
+                const seen = (read: number) =>
+                    host.linksSeen(workspaceId, Math.max(read, rotation.linksSeen ?? 0));
                 const opened = await openOrReplace(document, fromKey, workspaceId, seen);
                 if (opened.replaced) replaced.push({ workspaceId, kind: document.kind });
                 text = opened.text;
