@@ -2,6 +2,7 @@ package com.hushos.app.foreign
 
 import com.hushos.app.UnconfinedScopes
 import com.hushos.app.data.FakeDrive
+import com.hushos.app.data.PastShelf
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.editor.CloseStep
@@ -510,6 +511,36 @@ class ImageEditSaveTest {
         edit.acknowledged()
         eventually("held for nothing") { edit.keepNow() }
         assertTrue(vault.keptPicture(drafts, photo) is PictureLookup.Absent)
+    }
+
+    /*
+     * Replace and delete, confirmed over a photo as its question found it: one request, and the saved version is the only one.
+     * Another device saved and put the photo's version back while the question was up: the save lands, nothing is deleted, and it
+     * is said. Fails if theirs goes with the rest, or the versions go one by one.
+     */
+    @Test
+    fun aReplaceDeletesOnlyWhatItsQuestionWasAbout() {
+        server.past = PastShelf()
+        val bytes = File("../../../e2e/fixtures/images/edit/details/camera.jpg").readBytes()
+        fun deletes() = synchronized(server.requests) { server.requests.count { it.startsWith("DELETE") } }
+        for (theirs in listOf(true, false)) {
+            val id = server.file(trip, "photo $theirs.jpg", bytes)
+            server.newVersion(id, bytes)
+            server.linked.add(id)
+            val edit = editing(vault.listChildren(trip).single { it.id == id })
+            edit.save()
+            eventually("the save never asked") { edit.question != null }
+            edit.answer(ImageEditing.Answer.REPLACE)
+            if (theirs) { server.newVersion(id, "theirs".encodeToByteArray()); server.restore(id, 1) }
+            val (before, sent) = server.node(id).version!!.id to deletes()
+            edit.confirmReplace()
+            eventually("it was never replaced: ${edit.failure} ${edit.status}") { server.node(id).version!!.id != before && edit.free }
+            assertEquals(theirs, edit.purgeLeft)
+            assertEquals(if (theirs) ImageEditing.PURGE_LEFT else ImageEditing.PURGED, edit.status)
+            assertEquals(if (theirs) 4 else 1, server.node(id).versions.size)
+            assertEquals(if (theirs) 0 else 1, deletes() - sent)
+            edit.end()
+        }
     }
 
     /* The session ends while the picture is being sealed. Fails if it is blanked under the writer: the draft would never open again. */
