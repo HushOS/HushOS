@@ -4,7 +4,7 @@ import type { FamilyEnd, GroupRole } from '@hushos/crypto';
 import type { FamilySharesMark } from '@hushos/crypto/family-shares';
 import { publicIdentityOf } from '@hushos/crypto/identity-v3';
 import { groupsRepository } from '@hushos/db';
-import { DriveApiError, type DriveApi } from '@hushos/drive/api';
+import { DriveApiError, type DriveApi, type SignatureHalves } from '@hushos/drive/api';
 import {
     createDriveClient,
     type FamilyCarried,
@@ -14,6 +14,7 @@ import {
     type Rpc,
 } from '@hushos/drive/client';
 import * as drive from '@hushos/drive/server';
+import { signedWrites } from '@hushos/drive/signed-writes';
 import * as groups from '@hushos/groups/server';
 import { expect } from 'vitest';
 import {
@@ -143,14 +144,19 @@ export async function deviceOf(who: Person, pins: Person[]) {
         ),
         postSuccession: asGroup((id: string, call: never) => groups.postSuccession(me, id, call)),
     } as unknown as GroupsApi;
-    const driveApi = {
+    // As the web sends them (lib/drive/drive-api.ts): signed as the request leaves.
+    const own = {
+        asNow: (signatures: string[]) => opened.call('driveSignatures', { signatures }),
+        renew: () => opened.call('identityOpen', { userId: me, ...who.now, refresh: true }),
+    };
+    const served = {
         capabilities: async () => drive.capabilities(),
         allocateEpochs: asDrive((ws: string, count: number) => drive.allocateEpochs(me, ws, count)),
         children: asDrive((ws: string, id: string, query: never) =>
             drive.listChildren(me, ws, id, query),
         ),
-        createFolders: asDrive((ws: string, folders: never) =>
-            drive.createFolders(me, ws, folders),
+        createFolders: asDrive((ws: string, folders: never, halves?: SignatureHalves) =>
+            drive.createFolders(me, ws, folders, halves),
         ),
         share: asDrive((ws: string, id: string, input: never) =>
             drive.shareNode(me, ws, id, input),
@@ -174,6 +180,8 @@ export async function deviceOf(who: Person, pins: Person[]) {
         rotationItems: asDrive((ws: string, id: string, items: string[]) =>
             drive.rotationItems(me, ws, id, items),
         ),
+        signatureHalves: asDrive((ws: string, ids: string[]) => drive.signatureHalves(me, ws, ids)),
+        writers: asDrive((ws: string, records: never) => drive.recordWriters(me, ws, records)),
         lookAt: asDrive((ws: string, ask: never) => drive.lookAt(me, ws, ask)),
         freezeNodes: asDrive((ws: string, id: string, nodes: never) =>
             drive.freezeNodes(me, ws, id, nodes),
@@ -186,6 +194,7 @@ export async function deviceOf(who: Person, pins: Person[]) {
             drive.confirmReplaced(me, ws, items),
         ),
     } as unknown as DriveApi;
+    const driveApi = signedWrites(served, () => own);
     const guard = createMemoryFamilyGuard();
     const marks = new Map<string, FamilySharesMark>();
     const pending = new Map<string, FamilyEnd[]>();
@@ -265,11 +274,12 @@ export async function deviceOf(who: Person, pins: Person[]) {
         drafts: noDrafts,
         rotations,
     };
-    async function open(id: string) {
+    /* `folder`: which of the family's, as its sync lists them. */
+    async function open(id: string, folder = 0) {
         groupId = id;
         const synced = await syncGroup(ctx, id);
         if (synced.status !== 'accepted') throw new Error(synced.status);
-        const state = synced.areas[0]!;
+        const state = synced.areas[folder]!;
         if (state.write !== 'writable') throw new Error(`${state.write}: ${state.error}`);
         client = createDriveClient(opened.call as unknown as Rpc, driveApi, {
             view: async () => ({
@@ -279,13 +289,20 @@ export async function deviceOf(who: Person, pins: Person[]) {
                 root: state.view.root as never,
                 rotation: state.view.rotation as never,
             }),
-            verify: async (ws: string, nodes: unknown) =>
+            verify: async (
+                ws: string,
+                nodes: unknown,
+                signs: boolean,
+                given?: { halves?: SignatureHalves },
+            ) =>
                 (
                     await opened.call('groupVerify', {
                         groupId,
                         workspaceId: ws,
                         writers: await writers(),
                         nodes: nodes as never,
+                        signs: signs === true,
+                        ...(given?.halves ? { halves: given.halves } : {}),
                     })
                 ).nodes as never,
             signers: async () => [],

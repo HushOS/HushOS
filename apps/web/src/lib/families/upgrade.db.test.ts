@@ -6,7 +6,7 @@ import { deviceOf, family, person, type Device, type Person } from '@/lib/famili
 import { pinOf } from '@/lib/groups/worker-testkit';
 import { invitedRolesFor, signedInvitation } from '@/lib/families/family-trust';
 import { GroupApiError } from '@/lib/groups/api';
-import { loadOutbox, offerContinue, stageChange } from '@/lib/groups/outbox';
+import { createFamily, loadOutbox, offerContinue, stageChange } from '@/lib/groups/outbox';
 import { continueFoldIn, removeMember, runDue, takeLargerKey } from '@/lib/groups/removal';
 import { activeEntry, keepRemoval, type KeptRemoval } from '@/lib/groups/kept-removals';
 import { syncGroup, type AreaState } from '@/lib/groups/sync';
@@ -72,6 +72,24 @@ const manages = async (f: Family, who: Person) =>
             roles: ['members'],
         }),
     ).toMatchObject(landed);
+
+test('somebody who upgraded makes a family and a second folder, and both names read as theirs', async () => {
+    const alice = await person();
+    const a = await deviceOf(alice, []);
+    await alice.upgradeKeys(a);
+    const { groupId, outcome } = await createFamily(a.ctx, 'Lindqvist');
+    expect(outcome.status).toBe('landed');
+    expect(await stageChange(a.ctx, groupId, { kind: 'area', name: 'Papers' })).toMatchObject(
+        landed,
+    );
+    // On a device that made neither.
+    const other = await deviceOf(alice, []);
+    for (const folder of [0, 1]) {
+        const { client, state } = await other.open(groupId, folder);
+        const checked = await client.checkToSign(state.view.root as never);
+        expect(checked).toMatchObject({ metadata: 'verified' });
+    }
+});
 
 describe('members who upgraded', () => {
     test('go on the list before the next change to it, the one who makes it first', async () => {
@@ -894,10 +912,10 @@ describe('the family’s key', () => {
 
     test('waits for a folder’s key change that is running', async () => {
         const f = await family();
+        await f.alice.upgradeKeys(f.a);
         const a = await f.a.open(f.groupId);
         const { folder } = await a.client.listFolder(a.rootId);
         const [one] = await a.client.createFolderPath(folder, ['One']);
-        await f.alice.upgradeKeys(f.a);
         await drive.startRotation(f.alice.userId, a.ws, one!.id);
         expect((await due(f.a, f.groupId)).done).not.toContain('larger-key');
         const at = await f.b.open(f.groupId);

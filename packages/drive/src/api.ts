@@ -1694,6 +1694,10 @@ export type UploadState = {
     hashes?: { from: number; hashes: string }[];
 };
 
+/*
+ * A write that brings records takes their lattice halves last, where they are signed in version 2. Nobody who
+ * seals passes any: `signedWrites` adds them as the request leaves.
+ */
 export interface DriveApi {
     beginUpload(
         workspaceId: string,
@@ -1721,6 +1725,7 @@ export interface DriveApi {
             /* The file this one moves here, in another workspace of the same pool (MoveOf). */
             moveOf?: MoveOf;
         },
+        halves?: SignatureHalves,
     ): Promise<{ upload: UploadView } & PartUrls>;
     uploadState(workspaceId: string, uploadId: string): Promise<UploadState>;
     uploadPartUrls(
@@ -1745,11 +1750,13 @@ export interface DriveApi {
          * meanwhile: only the answered node's `metadataVersion` says that it landed.
          */
         name?: CompletedNameInput,
+        halves?: SignatureHalves,
     ): Promise<{ status: 'completed'; published?: boolean; node: NodeView | null }>;
     attachUpload(
         workspaceId: string,
         uploadId: string,
         input: UploadAttachInput,
+        halves?: SignatureHalves,
     ): Promise<{ status: 'completed'; published?: boolean; node: NodeView | null }>;
     abortUpload(workspaceId: string, uploadId: string): Promise<{ aborted: boolean }>;
     /*
@@ -1813,6 +1820,7 @@ export interface DriveApi {
     createRoot(
         workspaceId: string,
         input: { id: string; idSeed: string } & NodeEnvelopes,
+        halves?: SignatureHalves,
     ): Promise<{ created: boolean; root: NodeView }>;
     /*
      * `link`: the link this listing is read through, or null for none, as it was when the listing
@@ -1827,6 +1835,7 @@ export interface DriveApi {
     createFolders(
         workspaceId: string,
         folders: ({ id: string; idSeed: string; parentId: string } & NodeEnvelopes)[],
+        halves?: SignatureHalves,
     ): Promise<{ nodes: NodeView[]; changeSeq: number | null }>;
     rename(
         workspaceId: string,
@@ -1845,6 +1854,7 @@ export interface DriveApi {
              */
             quiet?: boolean;
         },
+        halves?: SignatureHalves,
     ): Promise<{ node: NodeView }>;
     move(
         workspaceId: string,
@@ -1911,7 +1921,12 @@ export interface DriveApi {
     versionTime(workspaceId: string): Promise<VersionTimeView>;
     shorterVersionTime(workspaceId: string, keep: VersionTime): Promise<ShorterTimeView>;
     chooseVersionTime(workspaceId: string, keep: VersionTime): Promise<VersionTimeView>;
-    copy(workspaceId: string, sourceNodeId: string, input: CopyInput): Promise<{ node: NodeView }>;
+    copy(
+        workspaceId: string,
+        sourceNodeId: string,
+        input: CopyInput,
+        halves?: SignatureHalves,
+    ): Promise<{ node: NodeView }>;
     versions(workspaceId: string, nodeId: string): Promise<{ versions: VersionListView[] }>;
     restoreVersion(workspaceId: string, versionId: string): Promise<{ node: NodeView }>;
     /* `listsOnce`: a past key's list only on the first page that has a version under it. */
@@ -1935,6 +1950,7 @@ export interface DriveApi {
     restoreVersions(
         workspaceId: string,
         files: RestoreVersionInput[],
+        halves?: SignatureHalves,
     ): Promise<{ results: RestoreVersionResult[] }>;
     /*
      * Removes a copy this device made and didn't share, only while `versionId`, the version it
@@ -2172,7 +2188,11 @@ export interface DriveApi {
         workspaceId: string;
         upTo?: string;
     }): Promise<{ links: WaitingLinkView[] }>;
-    takeIn(workspaceId: string, files: TakeInInput[]): Promise<{ results: TakenInView[] }>;
+    takeIn(
+        workspaceId: string,
+        files: TakeInInput[],
+        halves?: SignatureHalves,
+    ): Promise<{ results: TakenInView[] }>;
     deleteWaiting(workspaceId: string, linkId: string, id: string): Promise<{ deleted: boolean }>;
     /* Everything the caller shares out, by account and by link, with the nodes to name them. */
     sharedByMe(): Promise<{

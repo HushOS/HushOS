@@ -1298,6 +1298,7 @@ const OPERATIONS: { [K in DriveOperation]: KindOf<K> } = {
     drivePhotoIndexSeal: 'own',
     driveSealPageReport: 'own',
     driveSentPrepare: 'own',
+    driveSignatures: 'own',
     driveStashSeal: 'own',
     driveAddLinkAddress: 'reads',
     driveAddLinkSecret: 'reads',

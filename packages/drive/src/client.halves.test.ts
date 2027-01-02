@@ -68,7 +68,7 @@ const onTheClock = () => vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clea
 
 describe('records signed in version 1', () => {
     test('are listed, renamed, copied, put back and given new keys with nothing asked of the server', async () => {
-        const drive = await driveInVersionTwo();
+        const drive = await driveInVersionTwo(undefined, { before: true });
         const { client, put, save, top, owner, friend } = drive;
         const folder = await put('folder', 'Trip', top, owner, 1);
         const file = await put('file', 'plan.txt', folder, friend, 1);
