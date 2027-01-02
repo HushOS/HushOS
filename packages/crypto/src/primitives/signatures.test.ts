@@ -527,6 +527,14 @@ describe('signatures', () => {
         expect(copyForm(null, true)).toBe('saved');
         expect(copyForm('unchecked', true)).toBe('saved');
         expect(() => resealForm('unchecked')).toThrow('couldn’t check');
+        // In suite 4 trying again would never help, and a key change may not wait for it.
+        const locked = (contentSuite: number) => ({
+            record: 'version',
+            statement: { contentSuite },
+        });
+        expect(resealForm('unchecked', locked(4))).toBe('resealed');
+        expect(() => resealForm('unchecked', locked(3))).toThrow('couldn’t check');
+        expect(() => resealForm('newer-app', locked(4))).toThrow('couldn’t check');
         expect(() => copyForm('unchecked', false)).toThrow('couldn’t check');
         expect(() => copyForm(null, false)).toThrow('couldn’t check');
     });

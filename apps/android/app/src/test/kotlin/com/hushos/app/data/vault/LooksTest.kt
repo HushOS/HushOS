@@ -5,6 +5,7 @@ import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.KeptShelf
 import com.hushos.app.data.Wrapped
 import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.asJson
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.Shared
@@ -580,6 +581,33 @@ class LooksTest {
         opens = true
         assertEquals(DeletedForever.OPENS, vault.deleteForever(row(f)) { true })
         assertEquals(null, server.node(f).trashedAt)
+    }
+
+    /*
+     * More files came in through a link since the question. Fails if the folder is left in the Trash it was only put in to be deleted,
+     * if what the next answer is about isn't the row as it is now, so that its delete is refused as one of something changed, or if
+     * either delete doesn't carry what was said.
+     */
+    @Test
+    fun oneThatGotMoreFilesIsBackWhereItWas() {
+        setAside(keyKept = false)
+        for (folder in listOf(server.root, a)) vault.listChildren(folder)
+        assertEquals(TriedAgain.SHUT, vault.tryAgain(row(f)))
+        fun told(files: UInt, until: String) = listOf(com.hushos.core.WaitingTold("5f0c0b1e-0000-4000-8000-000000000001", files, until))
+        val (before, after) = told(1u, "2026-12-30T10:11:12.123456Z") to told(4u, "2026-12-30T10:11:12.123457Z")
+        val sent = ArrayList<String>()
+        server.extraRoutes = { _, path, _, body ->
+            if (path.last() != "purge-batch") null else {
+                sent += body.getJSONArray("waiting").toString()
+                if (sent.size > 1) null else 409 to JSONObject().put("code", "files-waiting").put("message", "More files came in.").put("data", JSONObject().put("waiting", after.asJson()))
+            }
+        }
+        val refused = assertThrows(WaitsInside::class.java) { vault.deleteForever(row(f), before) { true } }
+        assertEquals(null, server.node(f).trashedAt)
+        assertEquals(a, server.node(f).parentId)
+        assertEquals(after, refused.refusal.waiting)
+        assertEquals(DeletedForever.GONE, vault.deleteForever(refused.row!!, refused.refusal.waiting) { true })
+        assertEquals(listOf(before, after).map { it.asJson().toString() }, sent)
     }
 
     /*

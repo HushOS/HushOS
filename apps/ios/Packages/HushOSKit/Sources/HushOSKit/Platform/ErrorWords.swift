@@ -59,6 +59,7 @@ public enum ErrorWords {
 }
 
 extension DriveAPIError: WordedError {}
+extension FilesWaiting: WordedError {}
 extension AuthError: WordedError {}
 extension GranterTrust: WordedError {}
 extension ContactError: WordedError {}

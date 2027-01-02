@@ -12,6 +12,7 @@ import com.hushos.app.data.drive.FolderAt
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.TakingIn
+import com.hushos.app.data.drive.WaitingCount
 import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.platform.Problems
@@ -23,35 +24,23 @@ import com.hushos.app.data.vault.MyAddLinkEntry
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.TrashItem
 import com.hushos.app.data.vault.Vault
-import com.hushos.app.data.vault.WaitingCount
 import com.hushos.app.data.vault.addLinkUrlOf
 import com.hushos.app.data.vault.addLinks
 import com.hushos.app.data.vault.addLinksOffered
 import com.hushos.app.data.vault.createAddLink
 import com.hushos.app.data.vault.myAddLinks
+import com.hushos.app.data.vault.servedCounts
 import com.hushos.app.data.vault.stopAddLink
 import com.hushos.app.data.vault.undoAddLink
 import com.hushos.app.data.vault.updateAddLink
 import com.hushos.app.data.vault.waitingCounts
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.Leaving
-import com.hushos.app.ui.drive.TrashPlace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
-
-/* Files sent through this person's links and not added yet, that go with a folder: asked each time, before the question. */
-sealed interface WaitingLoss {
-    data class Known(val files: Int) : WaitingLoss
-    data object Failed : WaitingLoss
-
-    /* Beside what else the question says. `through`: "its link". */
-    fun words(through: String): String? = when (this) {
-        is Known -> AddLinkWords.lost(files, through)
-        Failed -> "Couldn’t check for files sent through $through."
-    }
-}
+import java.util.Optional
 
 /* Before something that came through a link, and that can run on a computer, leaves HushOS. */
 class RunAsk internal constructor(val files: List<Leaving>, val way: Way) {
@@ -196,37 +185,75 @@ class AddLinksModel(private val model: DriveViewModel) {
         running?.answer?.complete(false)
         running = null
         making = null
+        trashedReads++
+        trashed = emptyList()
+        keepsTrash = null
     }
 
     // What a deletion takes with it.
 
-    private suspend fun loss(goes: (WaitingCount) -> Boolean): WaitingLoss = try {
-        WaitingLoss.Known(ask { it.waitingCounts() }.filter(goes).sumOf { it.files })
+    /* With nothing known to wait, where the server has no such links or can't be asked. */
+    private suspend fun loss(goes: suspend (List<WaitingCount>) -> List<WaitingCount>): WaitingLoss = try {
+        WaitingLoss.of(goes(ask { it.waitingCounts() }.orEmpty()).map { it.told })
     } catch (error: Exception) { error.rethrowIfCancelled(); WaitingLoss.Failed }
 
-    suspend fun lossOfFolder(workspaceId: String): WaitingLoss = workspaceId.lowercase().let { id -> loss { it.workspaceId == id } }
+    suspend fun lossOfFolder(workspaceId: String): WaitingLoss = workspaceId.lowercase().let { id -> loss { all -> all.filter { it.workspaceId == id } } }
 
-    /* Of these rows of the Trash; null for the whole of one's own, which the server empties with what the list doesn't show. */
-    suspend fun lossOfTrash(rows: List<TrashItem>?): WaitingLoss {
-        if (rows == null) {
-            val own = model.state.value.ownWorkspace?.lowercase() ?: return WaitingLoss.Failed
-            return loss { it.workspaceId == own && it.trashed.isNotEmpty() }
-        }
+    /* Of these rows of the Trash. */
+    suspend fun lossOfTrash(rows: List<TrashItem>): WaitingLoss {
         val folders = rows.filter { it.item.isFolder }.mapTo(HashSet()) { it.item.id.lowercase() }
-        return if (folders.isEmpty()) WaitingLoss.Known(0) else loss { one -> one.trashed.any { it in folders } }
+        return if (folders.isEmpty()) WaitingLoss.NONE else loss { all -> all.filter { it.goesWith(folders) } }
     }
 
+    /*
+     * Of the whole of one's own Trash, which the server empties with what the list doesn't show: by the mark its emptying goes by, so a
+     * folder put in since is in neither. Null where the server can't be asked.
+     */
+    suspend fun lossOfOwnTrash(upTo: String?): WaitingLoss? = try {
+        val own = model.state.value.ownWorkspace?.lowercase()
+        if (own == null) WaitingLoss.Failed else ask { it.waitingCounts(own, upTo) }?.let { all -> WaitingLoss.of(all.map { it.told }) }
+    } catch (error: Exception) { error.rethrowIfCancelled(); WaitingLoss.Failed }
+
     /* With an item that doesn't open here: it is still in its folder, so by the way down to each link's. */
-    suspend fun lossWith(item: NodeView): WaitingLoss = if (item.isFolder) loss { it.isIn(item) } else WaitingLoss.Known(0)
+    suspend fun lossWith(item: NodeView): WaitingLoss = if (item.isFolder) loss { all -> all.filter { it.isIn(item) } } else WaitingLoss.NONE
 
     /* In a family's folders, by the family's own list of them: one may not be open on this phone. */
-    suspend fun lossOfFamily(groupId: String): WaitingLoss = try {
-        val waiting = ask { it.waitingCounts() }
-        if (waiting.isEmpty()) WaitingLoss.Known(0) else {
-            val folders = ask { it.families.folderWorkspaces(groupId) }
-            WaitingLoss.Known(waiting.filter { it.workspaceId in folders }.sumOf { it.files })
+    suspend fun lossOfFamily(groupId: String): WaitingLoss = loss { all ->
+        if (all.isEmpty()) all else ask { it.families.folderWorkspaces(groupId) }.let { folders -> all.filter { it.workspaceId in folders } }
+    }
+
+    /* With the account: in its own drive, and in the folders of a family nobody else is in. */
+    suspend fun lossOfAccount(): WaitingLoss = loss { all ->
+        if (all.isEmpty()) all else ask { it.families.sharedFolderWorkspaces() }.let { stay -> all.filter { it.workspaceId !in stay } }
+    }
+
+    // What keeps a folder in the Trash.
+
+    /* What waits in every folder in a Trash, as it was asked when that was last read; whether the server has such links, once known. */
+    private var trashed by mutableStateOf<List<WaitingCount>>(emptyList())
+    var keepsTrash by mutableStateOf<Boolean?>(null)
+        private set
+    private var trashedReads = 0
+
+    /* With each read of a Trash. Without an answer no row says anything. */
+    suspend fun readTrashed(rows: List<TrashItem>) {
+        val read = ++trashedReads
+        val folders = rows.any { it.mayDelete && it.item.isFolder }
+        val answer = try { ask { vault -> Optional.ofNullable(if (vault.addLinksOffered()) (if (folders) vault.servedCounts() else emptyList()) else null) } } catch (error: Exception) {
+            error.rethrowIfCancelled()
+            if (read == trashedReads) trashed = emptyList()
+            return
         }
-    } catch (error: Exception) { error.rethrowIfCancelled(); WaitingLoss.Failed }
+        if (read != trashedReads) return
+        trashed = answer.orElse(emptyList())
+        keepsTrash = answer.isPresent
+    }
+
+    /* How many files sent through links keep this folder in the Trash. */
+    fun waitingIn(row: TrashItem): Int = if (!row.mayDelete || !row.item.isFolder) 0 else {
+        val (drive, id) = row.item.node.workspaceId.lowercase() to setOf(row.item.id.lowercase())
+        trashed.filter { it.workspaceId == drive && it.goesWith(id) }.sumOf { it.files }
+    }
 
     // A file that can run.
 

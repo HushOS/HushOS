@@ -2571,6 +2571,36 @@ class FamilyRemovalTest {
     }
 
     /*
+     * A folder's deletion gets no answer, and is sent again after a relaunch; more files came in to it by then. Fails if it doesn't
+     * carry what was said as it was asked, each time, if the refused one is kept or said to have gone, or if the folder isn't there
+     * again, open, as the server has it.
+     */
+    @Test
+    fun aKeptDeletionCarriesWhatWasSaidAndRefusedLeavesTheFolder() {
+        val first = phone()
+        val told = listOf(com.hushos.core.WaitingTold("5f0c0b1e-0000-4000-8000-000000000001", 3u, "2026-12-30T10:11:12.123456Z"))
+        repeat(6) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
+        assertTrue(first.sync.deleteFolder(summary, family.workspaceId, told) is FolderEnd.Pending)
+        val before = bodies("delete").size
+        family.rotatingAnswers.clear()
+        family.rotatingAnswers.add { _, _ -> refuse("files-waiting", JSONObject().put("waiting", JSONArray().put(JSONObject().put("linkId", told[0].linkId).put("files", 5).put("until", "2026-12-30T10:11:12.123457Z")))) }
+        val next = phone(first.folder)
+        val words = ArrayList<String?>()
+        next.sync.resumeOutbox(summary, told = { route, end -> words += KeptEnd.of("", route, end)?.notice(summary.name) { null } })
+        assertEquals(listOf("A family folder wasn’t deleted: more files came in."), words)
+        assertEquals(before + 1, bodies("delete").size)
+        for (body in bodies("delete")) {
+            val sent = body.getJSONArray("waiting")
+            assertEquals(1, sent.length())
+            assertEquals(Triple(told[0].linkId, 3, told[0].until), sent.getJSONObject(0).let { Triple(it.getString("linkId"), it.getInt("files"), it.getString("until")) })
+        }
+        assertTrue(kept(next).isEmpty())
+        assertTrue(view(next).areas.single { it.workspaceId.equals(family.workspaceId, ignoreCase = true) }.openable)
+        // Deleted by hand then, with nothing kept in its way.
+        assertEquals(FolderEnd.Landed, next.sync.deleteFolder(summary, family.workspaceId, emptyList()))
+    }
+
+    /*
      * Codex #281 1: a removal kept unanswered, then the next open's due work (a folder owed new keys) while the server still
      * doesn't answer: the kept removal goes first and, still unanswered, nothing new is staged (DueDone.deferred). Answered, it
      * lands, and its rotation was what was due. Fails if a due roster overtakes a kept removal, leaving the person in.

@@ -3905,7 +3905,7 @@ extension OnFakeDrive {
             }
         }
 
-        /* The server's refusals of a family share say what happened, in the owner's words. */
+        /* The server's refusals of a family share say what happened, in the owner's words; which cap on links was met is the server's to say. */
         @Test func aShareToAMemberOrOverAnothersIsSaidInItsWords() async throws {
             let m = try await FamilyManageTests.managed()
             defer { m.phone.done() }
@@ -3913,8 +3913,9 @@ extension OnFakeDrive {
             for (code, words) in [("member", "They’re in your family, so they can already open this."),
                                   ("shared-by-other", "Someone in your family already shared this with them. Only they or a family manager can change it."),
                                   ("too-many-shares", "It’s shared with as many people as it can be. Stop sharing with someone first."),
-                                  ("too-many-links", "This has as many links as it can have. Turn one off first.")] {
-                m.server.lock.withLock { m.server.manage.shareAnswer = (409, ["code": code, "message": "Refused."]) }
+                                  ("too-many-links", "This family has 1,000 links that change files. Turn one off first.")] {
+                let sent = code == "too-many-links" ? words : "Refused."
+                m.server.lock.withLock { m.server.manage.shareAnswer = (409, ["code": code, "message": sent]) }
                 do {
                     _ = try await m.phone.vault.api.createShare(nodeId: m.family.fileId, body: ["workspaceId": elsewhere], kept: DriveAPI.Dispatch())
                     Issue.record("not refused")

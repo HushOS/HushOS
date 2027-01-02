@@ -322,8 +322,18 @@ export async function versionStatements(
  * record into one this person vouches for. A record whose check did not run
  * is not re-signed at all, nor one in a form that came after this app. Rotations move to the rekeyed form and compatForm
  * (docs/integrity-design.md, "Re-keyed records"); renames and copies keep this.
+ *
+ * `locked`: the record a key change seals again. A file in suite 4 is signed
+ * re-sealed when that is `unchecked`: there a version 1 signature is never
+ * anything else (`covered`), so trying again would mend nothing, and the key
+ * change would never get past the file. The core's version_reseal_sign.
  */
-export function resealForm(prior: Integrity | 'newer-app'): SignatureForm {
+export function resealForm(
+    prior: Integrity | 'newer-app',
+    locked?: { record: string; statement: object },
+): SignatureForm {
+    const suite = (locked?.statement as Partial<VersionStatement> | undefined)?.contentSuite;
+    if (prior === 'unchecked' && suite === SIGNED_CONTENT_SUITE) return 'resealed';
     if (prior === 'unchecked' || prior === 'newer-app')
         throw new CryptoError(
             'HushOS couldn’t check who wrote this, so it was not locked again. Try again.',

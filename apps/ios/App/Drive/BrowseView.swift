@@ -308,9 +308,9 @@ struct FolderView: View {
     @State private var selecting = false
     @State private var selection: Set<String> = []
     @State private var movingMany = false
-    /* An item nothing opens, asked about before it is deleted for good. */
     /* An item that doesn't open here, to be deleted for good, with what goes of what came through links into it. */
-    @State private var deletingForever = DeletionAsk<(item: UnreadableItem, loss: WaitingLoss)>()
+    @State private var deletingForever = DeletionAsk<(item: UnreadableItem, loss: WaitingLoss, after: AskedAgain?)>()
+    @State private var onScreen = false
 
     private var selectedItems: [Opened] { children.filter { selection.contains($0.id) } }
 
@@ -397,7 +397,7 @@ struct FolderView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         // A list's section header sets the headline font on what has none (the search field); so does this.
                         // Only with something in it, as over rows, so the first card starts where the list's does.
-                        if headerShown { header.font(Theme.Text.headline).padding(.top, Alpine.Space.s2).padding(.bottom, Alpine.Space.s3) }
+                        if headerShown { header.font(Theme.Text.headline).padding(.bottom, Alpine.Space.s3) }
                         if !places.isEmpty { placesCard.padding(.bottom, Alpine.Space.s4) }
                         grid
                     }
@@ -484,14 +484,16 @@ struct FolderView: View {
         .onAppear { store.sawRestored(folder: folderId) }
         .alert("Delete this item forever?", isPresented: $deletingForever.shown) {
             Button("Cancel", role: .cancel) {}
-            if let (item, loss) = deletingForever.what {
-                if loss == .failed { Button("Try again") { askDeleteForever(item) } } else {
-                    Button("Delete forever", role: .destructive) { Task { await store.deleteForever(item, in: folderId) } }
+            if let (item, loss, _) = deletingForever.what {
+                if loss == .failed { Button("Try again") { askDeleteForever(item) } } else if loss.isKnown {
+                    Button("Delete forever", role: .destructive) { deleteForever(item, loss.told) }
                 }
             }
         } message: {
-            Text(["It and everything in it are deleted. This can’t be undone.", deletingForever.what?.loss.words("its links")].compactMap(\.self).joined(separator: " "))
+            Text(["It and everything in it are deleted. This can’t be undone.", deletingForever.what.flatMap { $0.loss.words(after: $0.after) }].compactMap(\.self).joined(separator: " "))
         }
+        .onAppear { onScreen = true }
+        .onDisappear { onScreen = false }
         .sheet(isPresented: $movingMany) {
             MovePicker(items: selectedItems).environment(store)
                 .onDisappear { endSelecting() }
@@ -579,10 +581,10 @@ struct FolderView: View {
         .background(Alpine.surface, in: RoundedRectangle(cornerRadius: Theme.listCorner, style: .continuous))
     }
 
-    /* The header over a list's first card, only with something in it, so the first row starts at the list's own
+    /* The header over a list's first card, only with something in it. It starts where a first row does, at the list's own
        first-section margin, as on Home, Shared and Account. */
     @ViewBuilder private var listHeader: some View {
-        if headerShown { header.listRowInsets(EdgeInsets(top: Alpine.Space.s2, leading: 0, bottom: Alpine.Space.s3, trailing: 0)) }
+        if headerShown { header.listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: Alpine.Space.s3, trailing: 0)) }
     }
 
     /* Whether `header` has anything to show (it is the offline line, who can open the folder and the tag filter). */
@@ -701,7 +703,16 @@ struct FolderView: View {
         let token = deletingForever.begin(), session = store.sessionKey
         Task {
             let loss = await store.waitingLoss(with: item)
-            if session == store.sessionKey { deletingForever.counted((item, loss), token) }
+            if session == store.sessionKey { deletingForever.counted((item, loss, nil), token) }
+        }
+    }
+
+    /* Refused for files that came in since, it is where it was: asked again here, about it as it is now. */
+    private func deleteForever(_ item: UnreadableItem, _ told: [WaitingTold]) {
+        Task {
+            await store.deleteForever(item, in: folderId, waiting: told) { item, again in
+                onScreen && deletingForever.follow((item, .of(again.refusal.waiting), again))
+            }
         }
     }
 

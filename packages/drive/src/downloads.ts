@@ -1,6 +1,14 @@
 import type { DownloadChunkProgress, DownloadChunkResult } from '@hushos/crypto';
-import { CHUNK_SIZE, chunkCount, chunkRange, contentLength } from '@hushos/crypto/drive';
-import { passing, type DriveApi } from './api';
+import {
+    CHUNK_SIZE,
+    chunkCount,
+    contentLength,
+    SIGNED_CONTENT_SUITE,
+    UnknownSuiteError,
+} from '@hushos/crypto/drive';
+import { NO_HASHES } from '@hushos/crypto/protocol';
+import { hashesLeftOut, placeOf, type FileAddress } from '@hushos/crypto/stored-pieces';
+import { passing, type AddressView, type DriveApi } from './api';
 import {
     lastChanged,
     contentSize,
@@ -9,6 +17,7 @@ import {
     type FolderListing,
     type Rpc,
 } from './client';
+import { addressOf } from './file-address';
 import { fromRowNow } from './row-now';
 import { backoffDelay, nobodyAnswered, type Reach } from './reach';
 
@@ -18,6 +27,10 @@ import { backoffDelay, nobodyAnswered, type Reach } from './reach';
  * supplies: the service worker stream, a picked file, or a blob. The plaintext
  * exists only in the worker's decrypt call and in the sink's write; the engine
  * itself keeps no chunk longer than it takes to hand it on.
+ *
+ * A file in content suite 4 comes with a list of its stored chunks' hashes. The worker takes it with the key, holds
+ * it to what the file's writer signed, and opens no chunk that isn't on it: one that doesn't match is fetched once
+ * more, and then the file is said to be damaged.
  *
  * Several files, or a folder, become one zip: the app supplies the zip function
  * and the engine feeds it one plaintext stream per file, in order.
@@ -126,6 +139,11 @@ export type DownloadManagerOptions = {
         stream: ReadableStream<Uint8Array>;
         size: number | null;
     };
+    /*
+     * Who saved the version a node names, as the person knows them ('you' for themselves), where its check says so;
+     * null for anybody who can't be named. For the words about a file that isn't as they left it.
+     */
+    savedBy?: (node: DriveNode) => Promise<string | null>;
     maxAttempts?: number;
     lookahead?: number;
     now?: () => number;
@@ -189,6 +207,30 @@ export async function fetchCiphertextRange(
     }
 }
 
+/* Of a file whose stored bytes aren't what its writer signed for. `who` only where that one is known. */
+export const damagedWords = (who: string | null) =>
+    who
+        ? `This file was changed or damaged after ${who} saved it.`
+        : 'This file is damaged or was changed.';
+
+/* A file's address as it was given, and the list of its hashes where the answer had one. */
+type Given = {
+    address: FileAddress;
+    expiresAt: number;
+    hashes?: string;
+    /* The server has none: it isn't asked for again. */
+    noHashes?: true;
+};
+function givenBy(answer: AddressView, urlExpiresAt: string): Given {
+    const { hashes, hashesLeftOut: why } = answer as { hashes?: string; hashesLeftOut?: string };
+    return {
+        address: addressOf(answer),
+        expiresAt: new Date(urlExpiresAt).getTime(),
+        ...(hashes !== undefined && { hashes }),
+        ...(why !== undefined && hashesLeftOut(why) === 'none' && { noHashes: true as const }),
+    };
+}
+
 /* A tool's reader fetches at most this many times its object's chunks. */
 const TOOL_FETCH_FACTOR = 4;
 
@@ -203,8 +245,8 @@ type Internal = {
     sink: DownloadSink | null;
     /* Readers opened in the worker for this download; closed on the way out. */
     open: Set<string>;
-    /* Download URLs minted in one request for every file of a zip, by version id. */
-    urls: Map<string, { url: string; expiresAt: number }>;
+    /* Addresses minted in one request for every file of a zip, by version id. */
+    urls: Map<string, Given>;
     /* Folders listed again for files whose key didn't open, one listing each for the whole download. */
     listings: Map<string, Promise<FolderListing>>;
     completedBytes: number;
@@ -383,18 +425,25 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         track: Internal | null,
         /* Bytes of one chunk fetched so far, for a reader that reports progress. */
         onChunk?: (index: number, loaded: number) => void,
+        /* A person asked for the file: where its list of hashes is lost, it is read once over to make one. */
+        asked = track !== null,
     ) {
         const generation = track?.generation ?? 0;
         const version = node.currentVersion;
         if (!version) throw new Error(`“${node.name}” has no content yet.`);
+        // Stored in a way only a later app knows, whether or not its record opened here.
+        contentLength(version.contentSuite, 0, 0);
+        const signed = version.contentSuite === SIGNED_CONTENT_SUITE;
+        if (signed && version.chunkSize !== CHUNK_SIZE) throw new UnknownSuiteError();
         // The size comes from the version envelope, opened when the folder was listed.
         const size = contentSize(node);
         if (size === null) throw new Error(`“${node.name}” could not be opened on this device.`);
         const plaintextSize = size;
+        const thumbnailBytes = node.content?.thumbnailBytes ?? 0;
         // Every chunk of the object, padding included (suite 3): a reader that stopped at the
         // file's last chunk would show the store where the file ends. Past it, chunks are empty.
         const total = chunkCount(
-            contentLength(version.contentSuite, plaintextSize, node.content?.thumbnailBytes ?? 0),
+            contentLength(version.contentSuite, plaintextSize, thumbnailBytes),
         );
         /* The chunks that hold the file; the rest of `total` is padding. */
         const fileChunks = chunkCount(plaintextSize);
@@ -403,10 +452,9 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         // preview reopened for it, a download beside it) opens and closes a key of its own.
         const reader = crypto.randomUUID();
         // A zip minted URLs for all its files up front; a single file mints its own.
-        const minted = track?.urls.get(version.id);
-        let url = minted?.url ?? '';
-        let urlExpiresAt = minted?.expiresAt ?? 0;
-        let issuing: Promise<string> | null = null;
+        let given = track?.urls.get(version.id);
+        let issuing: Promise<Given> | null = null;
+        let keyed: Promise<boolean> | null = null;
         let opened: Promise<void> | null = null;
         let closed = false;
         const inFlightKey = (index: number) => `${objectId}:${index}`;
@@ -414,82 +462,130 @@ export function createDownloadManager(options: DownloadManagerOptions) {
             closed || (track !== null && (!isActive(track) || track.generation !== generation));
         const live = () => !cancelled();
 
-        // One URL per file, refreshed when it nears expiry; chunks asking at the
+        /*
+         * In suite 4 the worker opens the file with the list of its hashes, asked for with the address until it came:
+         * alone where a batch left it out. A file of one chunk needs none, the worker makes it of that chunk.
+         */
+        let listWanted = signed && total > 1;
+        // One address per file, refreshed when it nears expiry; chunks asking at the
         // same moment share one request rather than each fetching their own.
-        function freshUrl() {
-            if (url && urlExpiresAt - now() > 60_000) return Promise.resolve(url);
-            issuing ??= asking(track, live, () => api.downloadUrl(node.workspaceId, version!.id))
-                .then((issued) => {
-                    url = issued.url;
-                    urlExpiresAt = new Date(issued.urlExpiresAt).getTime();
-                    return url;
-                })
+        const stillGood = () => given !== undefined && given.expiresAt - now() > 60_000;
+        function issue() {
+            issuing ??= asking(track, live, () =>
+                api.downloadUrl(node.workspaceId, version!.id, ...(listWanted ? [true] : [])),
+            )
+                .then((issued) => (given = givenBy(issued, issued.urlExpiresAt)))
                 .finally(() => {
                     issuing = null;
                 });
             return issuing;
         }
+        const freshAddress = async () => (stillGood() ? given! : await issue()).address;
+        async function hashesNow() {
+            if (!listWanted) return undefined;
+            const has = given?.hashes !== undefined || (given?.noHashes && stillGood());
+            const { hashes } = has ? given! : await issue();
+            listWanted = false;
+            // The worker has it from here on.
+            if (given) given = { address: given.address, expiresAt: given.expiresAt };
+            return hashes;
+        }
+        /* The key and, where the server has it, the list: in the worker, until `close`. */
+        async function openKey() {
+            await asking(track, live, () => options.ensureOpen(node));
+            // Closed while the folder opened: the key is never asked for, so nothing is
+            // left open under a reader no one will close.
+            if (closed) throw new Error('Cancelled.');
+            const hashes = await hashesNow();
+            if (closed) throw new Error('Cancelled.');
+            const opened = await fromRowNow(
+                node,
+                // A second look lists afresh: the key change may have gone on since the first.
+                async (row, look) => {
+                    if (closed) return undefined;
+                    const shared = look === 0 ? track?.listings : undefined;
+                    const now = await asking(track, live, async () =>
+                        options.versionNow?.(row, shared),
+                    );
+                    const same =
+                        now?.currentVersion?.contentKeyEnvelope ===
+                        row.currentVersion?.contentKeyEnvelope;
+                    // Listed for another file before the change reached this one: listed again.
+                    if (!shared || !same || closed) return now;
+                    shared.delete(row.parentId ?? '');
+                    return options.versionNow?.(row, shared);
+                },
+                ({ currentVersion }) => {
+                    if (closed) throw new Error('Cancelled.');
+                    return rpc('driveDownloadOpen', {
+                        reader,
+                        workspaceId: node.workspaceId,
+                        nodeId: node.id,
+                        version: versionEnvelopeOf(currentVersion!),
+                        contentNonce: currentVersion!.contentNonce,
+                        ...(hashes !== undefined && { hashes }),
+                    });
+                },
+            );
+            if (opened.plaintextSize !== plaintextSize || opened.chunkCount !== total) {
+                await rpc('driveDownloadClose', { reader }).catch(() => {});
+                throw new Error(`“${node.name}” changed while it was being opened.`);
+            }
+            track?.open.add(reader);
+            void freshAddress().catch(() => {});
+            return !signed || opened.listed;
+        }
         function open() {
             opened ??= (async () => {
-                await asking(track, live, () => options.ensureOpen(node));
-                // Closed while the folder opened: the key is never asked for, so nothing is
-                // left open under a reader no one will close.
-                if (closed) throw new Error('Cancelled.');
-                const opened = await fromRowNow(
-                    node,
-                    // A second look lists afresh: the key change may have gone on since the first.
-                    async (row, look) => {
-                        if (closed) return undefined;
-                        const shared = look === 0 ? track?.listings : undefined;
-                        const now = await asking(track, live, async () =>
-                            options.versionNow?.(row, shared),
-                        );
-                        const same =
-                            now?.currentVersion?.contentKeyEnvelope ===
-                            row.currentVersion?.contentKeyEnvelope;
-                        // Listed for another file before the change reached this one: listed again.
-                        if (!shared || !same || closed) return now;
-                        shared.delete(row.parentId ?? '');
-                        return options.versionNow?.(row, shared);
-                    },
-                    ({ currentVersion }) => {
-                        if (closed) throw new Error('Cancelled.');
-                        return rpc('driveDownloadOpen', {
-                            reader,
-                            workspaceId: node.workspaceId,
-                            nodeId: node.id,
-                            version: versionEnvelopeOf(currentVersion!),
-                            contentNonce: currentVersion!.contentNonce,
-                        });
-                    },
-                );
-                if (opened.plaintextSize !== plaintextSize || opened.chunkCount !== total) {
-                    await rpc('driveDownloadClose', { reader }).catch(() => {});
-                    throw new Error(`“${node.name}” changed while it was being opened.`);
-                }
-                track?.open.add(reader);
-                void freshUrl().catch(() => {});
+                keyed = openKey();
+                if (await keyed) return;
+                if (!asked) throw new Error(NO_HASHES);
+                await listAll();
             })();
             return opened;
         }
-        async function fetchChunk(index: number): Promise<Uint8Array> {
+        /* The list made of the file itself, no more of it held at once than a download holds. */
+        async function listAll() {
+            let next = 0;
+            let failed = false;
+            const some = async () => {
+                try {
+                    while (next < total && !failed) await readChunk(next++, true);
+                } catch (error) {
+                    failed = true;
+                    throw error;
+                }
+            };
+            await Promise.all(Array.from({ length: lookahead + 1 }, some));
+        }
+        /* Asked once for the file, whichever of its chunks it is about: what came by then is what every one says. */
+        let whoSaved: Promise<string | null> | null = null;
+        const damaged = async () => {
+            whoSaved ??= (options.savedBy?.(node) ?? Promise.resolve(null)).catch(() => null);
+            return new Error(damagedWords(await whoSaved));
+        };
+        const fetchChunk = (index: number) => readChunk(index);
+        /* `hash`: read for the list alone, which nothing on the screen counts. */
+        async function readChunk(index: number, hash?: true): Promise<Uint8Array> {
             const key = inFlightKey(index);
             const lock = locks;
+            let mismatched = false;
             for (let attempt = 1; ; attempt++) {
                 if (track?.gate) await track.gate.wait;
                 if (cancelled()) throw new Error('Cancelled.');
                 track?.inFlight.set(key, 0);
-                const before = url;
-                let used = '';
+                const before = given?.address;
+                let used: FileAddress;
                 let result: DownloadChunkResult;
                 try {
-                    used = await freshUrl();
+                    used = await freshAddress();
                     result = await rpc(
                         'driveDownloadChunk',
-                        { reader, url: used, index },
+                        { reader, ...used, index, ...(hash && { hash }) },
                         {
                             idleTimeoutMs: 120_000,
                             onProgress: (raw) => {
+                                if (hash) return;
                                 const progress = raw as DownloadChunkProgress;
                                 if (progress.objectId === objectId && progress.index === index)
                                     onChunk?.(index, progress.loaded);
@@ -505,6 +601,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                 } finally {
                     track?.inFlight.delete(key);
                 }
+                if (result.ok && hash) return result.plaintext;
                 if (result.ok) {
                     onChunk?.(index, result.plaintext.byteLength);
                     if (track) {
@@ -514,10 +611,19 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                     return result.plaintext;
                 }
                 if (cancelled()) throw new Error('Cancelled.');
+                // Not what its writer stored: fetched once more, from the store itself, before anything is said of
+                // the file. A list just made of the whole file isn't made again: who saved it isn't named then.
+                if (result.damaged) {
+                    if (hash) throw new Error(damagedWords(null));
+                    if (mismatched) throw await damaged();
+                    mismatched = true;
+                    attempt--;
+                    continue;
+                }
                 if (result.status === 403) {
                     // Handed out before an outage it may have run out, whatever this device's clock says
                     // of it: one new one is asked for. The store refusing that one too means it.
-                    if (url === used) url = '';
+                    if (given?.address === used) given = undefined;
                     if (used === before) {
                         attempt--;
                         continue;
@@ -541,29 +647,26 @@ export function createDownloadManager(options: DownloadManagerOptions) {
          * renewed once; a short or failed answer fails it.
          */
         async function fetchCiphertext(index: number, live: () => boolean = () => true) {
-            const range = chunkRange(
-                version!.contentSuite,
-                plaintextSize,
-                node.content?.thumbnailBytes ?? 0,
-                index,
-            );
+            const file = { suite: version!.contentSuite, plaintextSize, thumbnailBytes };
             const fetchRange = options.fetchCiphertext ?? fetchCiphertextRange;
-            const wanted = range.end - range.start + 1;
             const lock = locks;
             for (let attempt = 1; ; attempt++) {
                 let status = 0;
                 let length = 0;
-                try {
-                    ({ status, length } = await fetchRange(
-                        await freshUrl(),
-                        range.start,
-                        range.end,
-                    ));
-                } catch {
-                    // No answer at all (no network, a reset, the idle timeout): retried like a 0.
-                }
+                let wanted = -1;
+                const used = await freshAddress().catch(() => null);
+                // Outside the try: an address this app can't read is no store that didn't answer.
+                const place = used && placeOf(file, used, index);
+                if (place)
+                    try {
+                        const { start, end } = place.range;
+                        wanted = end - start + 1;
+                        ({ status, length } = await fetchRange(place.url, start, end));
+                    } catch {
+                        // No answer at all (no network, a reset, the idle timeout): retried like a 0.
+                    }
                 if ((status === 206 || status === 200) && length === wanted) return;
-                if (status === 403) url = ''; // expired: a fresh one next time
+                if (status === 403) given = undefined; // expired: a fresh one next time
                 const failure = new Error('The file could not be read to its end.');
                 // After the reader closed: each chunk once, an expired address renewed once.
                 if (!live()) {
@@ -597,10 +700,11 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         async function close() {
             closed = true;
             reach.prune();
-            if (!opened) return;
-            // After the open, never before it: a close that overtook it would find nothing, and
-            // the key the open then made would stay until the device locks.
-            await opened.catch(() => {});
+            if (!keyed) return;
+            // After the key's open, never before it: a close that overtook it would find nothing, and
+            // the key the open then made would stay until the device locks. A list that is being made
+            // isn't waited for: the worker's close is what ends its reads.
+            await keyed.catch(() => {});
             await rpc('driveDownloadClose', { reader }).catch(() => {});
             track?.open.delete(reader);
         }
@@ -678,18 +782,27 @@ export function createDownloadManager(options: DownloadManagerOptions) {
          * reads have no end a tool's would. `onFetch` hears each chunk of the file about to be
          * fetched and decrypted, with its plaintext size, and refuses it by throwing: a caller
          * then charges what is fetched, not the bytes a read asked for (one byte can fetch 8 MiB).
+         * `asked`: a person opens or saves the file, so that it is read even where the list of its
+         * hashes is lost and has to be made of the whole of it. Never for what the app fetches by itself. `onFetch`
+         * doesn't hear that: the worker keeps the list, so it is once for the file and not for each of its readers.
          */
-        options: { tool?: boolean; uncapped?: boolean; onFetch?: (bytes: number) => void } = {},
+        options: {
+            tool?: boolean;
+            uncapped?: boolean;
+            asked?: boolean;
+            onFetch?: (bytes: number) => void;
+        } = {},
     ): FileReader {
         // Per chunk, the most fetched so far: a chunk fetched again after eviction counts once.
         const fetched = new Map<number, number>();
         const listeners = new Set<(fetched: number) => void>();
-        const source = chunkSource(node, null, (index, loaded) => {
+        const progress = (index: number, loaded: number) => {
             fetched.set(index, Math.max(fetched.get(index) ?? 0, loaded));
             let total = 0;
             for (const value of fetched.values()) total += value;
             for (const listener of listeners) listener(Math.min(total, source.plaintextSize));
-        });
+        };
+        const source = chunkSource(node, null, progress, options.asked);
         const cache = new Map<number, Promise<Uint8Array>>();
         let closed = false;
         /*
@@ -913,21 +1026,26 @@ export function createDownloadManager(options: DownloadManagerOptions) {
     async function mintUrls(d: Internal, files: PlannedFile[]) {
         if (!api.downloadUrls) return;
         // A zip may span workspaces (a shared folder beside one's own); URLs are minted per workspace.
-        const byWorkspace = new Map<string, string[]>();
+        const byWorkspace = new Map<string, PlannedFile[]>();
         for (const file of files) {
             const list = byWorkspace.get(file.node.workspaceId) ?? [];
-            list.push(file.node.currentVersion!.id);
+            list.push(file);
             byWorkspace.set(file.node.workspaceId, list);
         }
-        for (const [workspaceId, ids] of byWorkspace)
-            for (let i = 0; i < ids.length; i += 100) {
+        // As its reader counts them: what is stored of a smaller file can come to a second chunk.
+        const needsList = ({ node: { currentVersion, content }, size }: PlannedFile) =>
+            currentVersion!.contentSuite === SIGNED_CONTENT_SUITE &&
+            chunkCount(contentLength(SIGNED_CONTENT_SUITE, size, content?.thumbnailBytes ?? 0)) > 1;
+        for (const [workspaceId, those] of byWorkspace)
+            for (let i = 0; i < those.length; i += 100) {
+                const some = those.slice(i, i + 100);
+                const ids = some.map((file) => file.node.currentVersion!.id);
                 const batch = await api
-                    .downloadUrls(workspaceId, ids.slice(i, i + 100))
+                    .downloadUrls(workspaceId, ids, ...(some.some(needsList) ? [true] : []))
                     .catch(() => null);
                 if (!batch) return;
-                const expiresAt = new Date(batch.urlExpiresAt).getTime();
-                for (const entry of batch.urls)
-                    d.urls.set(entry.versionId, { url: entry.url, expiresAt });
+                for (const { versionId, ...answer } of batch.urls)
+                    d.urls.set(versionId, givenBy(answer, batch.urlExpiresAt));
             }
     }
 

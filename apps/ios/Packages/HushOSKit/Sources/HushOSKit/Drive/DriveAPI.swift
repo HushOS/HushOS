@@ -379,6 +379,7 @@ public final class DriveAPI: Sendable {
             let message = body?["message"] as? String
             if let sent, DriveAPI.isItsOwn(status, body) { sent.refuse() }
             if let kept, DriveAPIError.saysNothing(status, code: DriveAPIError.ownCode(body)) { kept.saidNothing() }
+            if let waits = FilesWaiting(status: status, body: body) { throw waits }
             // Only this server says `ended`.
             if status == 404, request.httpMethod == "DELETE", body?["code"] as? String == "ended" { throw GrantEnded() }
             // `certain`: a no takes something away here (the drive's rows, a kept copy), so only the server's own is one.
@@ -421,9 +422,9 @@ public final class DriveAPI: Sendable {
             // A family share to someone in the family, or over another member's live share (docs/family-sharing-design.md).
             if status == 409, body?["code"] as? String == "member" { throw DriveAPIError.server(409, FamilySharingWords.member) }
             if status == 409, body?["code"] as? String == "shared-by-other" { throw DriveAPIError.server(409, FamilySharingWords.sharedByOther) }
-            // The caps on one item (1,000 active shares, 1,000 active links).
+            // The caps: 1,000 active shares on one item, and on links, of an item or a whole family: the server says which.
             if status == 409, body?["code"] as? String == "too-many-shares" { throw DriveAPIError.server(409, FamilySharingWords.tooManyShares) }
-            if status == 409, body?["code"] as? String == "too-many-links" { throw DriveAPIError.server(409, FamilySharingWords.tooManyLinks) }
+            if status == 409, body?["code"] as? String == "too-many-links" { throw DriveAPIError.server(409, message ?? "Turn a link off first.") }
             if status == 409, body?["code"] as? String == "stale" {
                 // `data.move`: true, or why it only has to wait. A server from before it says so in its words alone.
                 let move = (body?["data"] as? [String: Any])?["move"]
@@ -706,9 +707,12 @@ public final class DriveAPI: Sendable {
         return try await perform(try mutation("/nodes/\(nodeId)/restore", body: body), as: NodeResponse.self).node
     }
 
-    public func purge(nodeId: String, workspaceId: String) async throws {
+    /* `waiting`: what the person was told waits in it, sent through links; nil where nobody was asked. With more there the server refuses (`FilesWaiting`). */
+    func purge(nodeId: String, workspaceId: String, waiting: [WaitingTold]?) async throws {
         struct Purged: Decodable { let purged: Bool }
-        _ = try await perform(try mutation("/nodes/\(nodeId)", method: "DELETE", body: ["workspaceId": workspaceId]), as: Purged.self)
+        var body: [String: Any] = ["workspaceId": workspaceId]
+        if let waiting { body["waiting"] = waiting.wire }
+        _ = try await perform(try mutation("/nodes/\(nodeId)", method: "DELETE", body: body), as: Purged.self)
     }
 
     /*
@@ -722,17 +726,16 @@ public final class DriveAPI: Sendable {
         }
         let (status, data) = try await send(try mutation("/workspaces/\(workspaceId)/purge-batch", body: ["made": items]))
         if status == 413 || status == 422 { throw TrashBatch.Unsupported() }
-        if status == 409, (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "files-waiting" { throw TrashBatch.FilesWaiting() }
         return try TrashBatch.answers(status: status, data: data, session: session.tag)
     }
 
     /*
      * Deletes forever one item set aside and in the trash, only while the server still has it so, at the change number given.
-     * Like `purgeMade`, refused by a server from before it.
+     * Like `purgeMade`, refused by a server from before it. `waiting` as `purge`'s.
      */
-    func purgeFrozen(workspaceId: String, frozen: ItemAt) async throws -> TrashBatch.Answer? {
+    func purgeFrozen(workspaceId: String, frozen: ItemAt, waiting: [WaitingTold]) async throws -> TrashBatch.Answer? {
         let item = ["id": frozen.id, "changeSeq": frozen.changeSeq] as [String: Any]
-        let (status, data) = try await send(try mutation("/workspaces/\(workspaceId)/purge-batch", body: ["frozen": [item]]))
+        let (status, data) = try await send(try mutation("/workspaces/\(workspaceId)/purge-batch", body: ["frozen": [item], "waiting": waiting.wire]))
         if status == 413 || status == 422 { throw TrashBatch.Unsupported() }
         return try TrashBatch.answers(status: status, data: data, session: session.tag).first
     }
@@ -744,7 +747,9 @@ public final class DriveAPI: Sendable {
 
     /* One batch of what was `shown` of the Trash. A page that isn't HushOS's is no answer here either. */
     func emptyTrash(workspaceId: String, _ shown: TrashShown) async throws -> EmptyTrashResult {
-        try await perform(try mutation("/workspaces/\(workspaceId)/trash/empty", body: shown.upTo.map { ["upTo": $0] } ?? [:]), as: EmptyTrashResult.self, worded: true)
+        var body: [String: Any] = ["waiting": shown.waiting.wire]
+        if let upTo = shown.upTo { body["upTo"] = upTo }
+        return try await perform(try mutation("/workspaces/\(workspaceId)/trash/empty", body: body), as: EmptyTrashResult.self, worded: true)
     }
 
     /* Deletes an earlier version now rather than when its time is over; the current one is never touched. */

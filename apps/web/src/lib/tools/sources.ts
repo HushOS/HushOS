@@ -19,7 +19,7 @@ export function driveSource(node: DriveNode): RangeReader {
         void fileNow(node).catch(() => {});
         throw new Error(`“${node.name}” was just saved. Try again in a moment.`);
     }
-    const reader = downloads.openReader(node, 2, { tool: true });
+    const reader = downloads.openReader(node, 2, { tool: true, asked: true });
     return {
         size: reader.size,
         fresh: true,

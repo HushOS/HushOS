@@ -177,6 +177,8 @@ public enum ManageWords {
         case "root-mid-rotation": return "A family folder is stuck in a key change. Contact the server’s operator."
         case "not-rotating", "area-moved": return "A family folder changed meanwhile. Try again."
         case "no-seal": return noSeal
+        // Only a folder's deletion is refused with this, and only one sent again later says it: the question comes up again otherwise.
+        case FilesWaiting.code: return "A family folder wasn’t deleted: more files came in."
         case "area-limit":
             if let limit = detail["limit"] as? Int { return "A family can have at most \(limit) folders here." }
             return "This family can’t have more folders here."

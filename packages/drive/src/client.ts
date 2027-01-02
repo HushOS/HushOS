@@ -207,6 +207,9 @@ export type DriveNode = NodeView & {
     integrity: NodeIntegrity | Pending | null;
 };
 
+/* Of a file in suite 4: the root its version's signature is over, and its stored bytes are held to. */
+const rootOf = ({ contentRoot }: { contentRoot?: string }) =>
+    contentRoot === undefined ? {} : { contentRoot };
 /* A version as Versions lists it: an earlier one with the past key it is under, where the server names one. */
 type ListedVersion = VersionView & { pastKey?: PastKey };
 /* The version as the worker wants it: envelope, suite, and suite 1's row size. */
@@ -216,6 +219,7 @@ export function versionEnvelopeOf(version: ListedVersion): DriveVersionEnvelope 
         objectId: version.objectId,
         contentKeyEnvelope: version.contentKeyEnvelope,
         contentSuite: version.contentSuite,
+        ...rootOf(version),
         plaintextSize: version.plaintextSize === null ? null : Number(version.plaintextSize),
         // A key change carried it as it was: the worker tries no key on it.
         ...(version.unopened ? { unopened: true } : {}),
@@ -234,6 +238,7 @@ export function versionsOfWork(node: Pick<RotationWorkNode, 'versions' | 'histor
         objectId: v.objectId,
         contentKeyEnvelope: v.contentKeyEnvelope,
         contentSuite: v.contentSuite,
+        ...rootOf(v),
         plaintextSize: v.plaintextSize === null ? null : Number(v.plaintextSize),
         signer: v.signer?.id ?? null,
         signature: v.signature ?? null,
@@ -346,6 +351,7 @@ export function replacedInput(page: ReplacedPage): CryptoRequests['driveJudgeRep
         id: version.id,
         objectId: version.objectId,
         contentSuite: version.contentSuite,
+        ...rootOf(version),
         contentKeyEnvelope: version.contentKeyEnvelope,
         plaintextSize: version.plaintextSize === null ? null : Number(version.plaintextSize),
         ...(version.unopened ? { unopened: true } : {}),
@@ -421,6 +427,7 @@ function signedVersionOf(version: ListedVersion): DriveSignedVersion {
         id: version.id,
         objectId: version.objectId,
         contentSuite: version.contentSuite,
+        ...rootOf(version),
         contentKeyEnvelope: version.contentKeyEnvelope,
         signer: version.signer?.id ?? null,
         signature: version.signature ?? null,
