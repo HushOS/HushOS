@@ -1,6 +1,6 @@
 import { CryptoError, UnknownSuiteError, UnopenedError } from '../primitives/errors';
 import type { NewId } from '../primitives/ids';
-import { decode, encode } from '../primitives/keys';
+import { copyOf, decode, encode } from '../primitives/keys';
 import {
     addFilesKeys,
     addFilesPass,
@@ -225,7 +225,8 @@ export type AddLinkResults = {
     driveSealPageReport: { envelopes: { userId: string; keyEnvelope: string }[] };
     /* In the order given. `link`: nothing here opens its link, which says nothing of the file. */
     /* `later`: only a later version of HushOS can open it, which says nothing of the file. */
-    driveSentOpen: { files: (OpenedSentFile | { error: 'link' | 'file' | 'later' })[] };
+    /* `wait`: only its link's record opens it, for which the settings key has to be open. */
+    driveSentOpen: { files: (OpenedSentFile | { error: 'link' | 'file' | 'later' | 'wait' })[] };
     /* `proven`: its last chunk opened already, and it was listed as it was since. */
     driveSentRead: { chunkCount: number; proven: boolean };
     driveSentForget: { forgotten: number };
@@ -699,7 +700,13 @@ export function createAddLinksSession(session: {
         families = [],
         files,
     }: AddLinkRequests['driveSentOpen']) {
-        if (links.some((link) => 'record' in link)) session.settingsKey(userId);
+        const waits = new Set<string>();
+        try {
+            session.settingsKey(userId);
+        } catch (error) {
+            if (!(error instanceof CryptoError)) throw error;
+            for (const link of links) if ('record' in link) waits.add(link.linkId);
+        }
         const lists = new Map<string, AddLinks>();
         for (const at of families)
             try {
@@ -721,7 +728,7 @@ export function createAddLinksSession(session: {
             for (const file of files) {
                 const from = opened.get(file.linkId);
                 if (!from) {
-                    out.push({ error: 'link' });
+                    out.push({ error: waits.has(file.linkId) ? 'wait' : 'link' });
                     continue;
                 }
                 try {
@@ -740,6 +747,19 @@ export function createAddLinksSession(session: {
         const file = held.get(objectId);
         if (!file) throw new CryptoError('This file isn’t open here. Try again.');
         return file;
+    }
+    /* What was sent, and the ids it has in the drive, its key a copy for the caller to wipe. Null where it isn't held. */
+    function sentRecord(workspaceId: string, objectId: string) {
+        const file = held.get(objectId);
+        if (!file || file.workspaceId !== workspaceId) return null;
+        const { record, ids } = file;
+        return {
+            ...record,
+            contentKey: copyOf(record.contentKey),
+            suite: CONTENT_SUITE,
+            nodeId: ids.node.id,
+            versionId: ids.version.id,
+        };
     }
     /* Whether its last chunk opened, for the very record that was read, if that is still held. */
     function proved(file: HeldFile, opened: boolean) {
@@ -763,6 +783,7 @@ export function createAddLinksSession(session: {
         openSent,
         linksSeen,
         heldFile,
+        sentRecord,
         proved,
         forgetSent: ({ objectIds }: AddLinkRequests['driveSentForget']) => ({
             forgotten: objectIds.filter(forgetFile).length,

@@ -8859,6 +8859,7 @@ export type DocumentRow = {
     envelopeSuite: number;
     updatedAt: Date;
 };
+/* With the workspace's key version, which each of its documents is under: a change of that key seals them all again. */
 export async function getWorkspaceDocument(workspaceId: string, kind: string) {
     const [row] = await db
         .select({
@@ -8867,12 +8868,14 @@ export async function getWorkspaceDocument(workspaceId: string, kind: string) {
             envelope: workspaceDocuments.envelope,
             envelopeSuite: workspaceDocuments.envelopeSuite,
             updatedAt: workspaceDocuments.updatedAt,
+            workspaceKeyVersion: workspaces.workspaceKeyVersion,
         })
         .from(workspaceDocuments)
+        .innerJoin(workspaces, eq(workspaces.id, workspaceDocuments.workspaceId))
         .where(
             and(eq(workspaceDocuments.workspaceId, workspaceId), eq(workspaceDocuments.kind, kind)),
         );
-    return (row as DocumentRow | undefined) ?? null;
+    return (row as (DocumentRow & { workspaceKeyVersion: number }) | undefined) ?? null;
 }
 export type PutDocument = {
     workspaceId: string;

@@ -1,7 +1,9 @@
-import type { DropDetails, OpenedSentFile, PhotoDetails } from '@hushos/crypto';
+import type { DropDetails, DriveNodeEnvelopes, OpenedSentFile, PhotoDetails } from '@hushos/crypto';
+import { ADD_LINKS_DOCUMENT } from '@hushos/crypto/add-links-document';
 import { newId } from '@hushos/crypto/ids';
 import {
     DriveApiError,
+    servedDocument,
     type PartUrls,
     type AddLinkView,
     type AddPageApi,
@@ -18,7 +20,7 @@ import {
     type WaitingFileView,
 } from './api';
 import type { DriveNode, Rpc } from './client';
-import { CONTENT_SUITE } from './protocol';
+import { CONTENT_SUITE, DRIVE_ENVELOPE_SUITE } from './protocol';
 import { SignedTooLongAgo } from './signed-writes';
 import { holdFolder } from './walk-holds';
 import { grantRefused } from './write-gate';
@@ -46,6 +48,8 @@ export type WaitingFile = { file: WaitingFileView; workspaceId: string } & (
      * `later`: only a later version of HushOS can open it.
      */
     | { opened?: undefined; error: 'link' | 'file' | 'later' }
+    /* Only the link's record opens it, and the settings key for that isn't open now: for another time. */
+    | { opened?: undefined; error: 'wait' }
 );
 
 /*
@@ -53,13 +57,41 @@ export type WaitingFile = { file: WaitingFileView; workspaceId: string } & (
  * `unsealed`: this device couldn't make a file of it, where it could of others beside it.
  */
 export type TakenIn =
-    | TakenInView
+    /* `name`: of one that this very request made, what it was called. */
+    | (TakenInView & { name?: string })
     | Unanswered
     | { id: string; status: 'here'; nodeId: string }
     | { id: string; status: 'unsealed' };
 
-/* Answers after which it waits no more. */
-const LANDED: ReadonlySet<string | undefined> = new Set(['taken', 'gone']);
+/*
+ * A file that was made of one that waited, to be read back: `name` where this device made it. `same`: it is
+ * what was sent, and what was sent has gone. `wrong`: it isn't, or doesn't open. `unknown`: no answer.
+ */
+export type ReadBackFile = {
+    file: Pick<WaitingFileView, 'id' | 'linkId' | 'objectId'>;
+    nodeId: string;
+    versionId: string;
+    takenSeq: number;
+    name?: string;
+};
+export type ReadBack = 'same' | 'wrong' | 'unknown';
+
+/* Where a file goes that is sealed anew, as the person knows who can open it there, and what it is called. */
+export type MendAt = {
+    folder: Pick<DriveNode, 'id' | 'workspaceId' | 'keyEpoch'>;
+    audience: AudienceDigest;
+    name: string;
+    photo: Omit<PhotoDetails, 'fingerprint'>;
+};
+
+/* The highest version of each family folder's list of links that this device has read, kept for the next time. */
+export type LinksSeen = {
+    read(workspaceId: string): number;
+    raise(workspaceId: string, version: number): void;
+};
+
+/* A file's row as the server has it, with the form it is sealed in. */
+type ServedRow = DriveNodeEnvelopes & { envelopeSuite: number };
 /* A batch's requests, by object: null for one that couldn't be sealed. */
 type Sealed = Map<string, TakeInInput | null>;
 /* One of them. None: whoever sealed them saw it in the drive, which has changed again. */
@@ -80,6 +112,10 @@ const makers = (workspaceId: string, link: AddLinkView) => {
         title,
     };
 };
+/* What a list that a later version of HushOS wrote says to whoever needs it. */
+const LINKS_LATER = 'Update HushOS to use this folder’s links.';
+/* How often a change is made on the list as it is, before it is somebody's to ask for again. */
+const LIST_TRIES = 3;
 const decimal = (bytes: bigint | null) => bytes?.toString() ?? null;
 
 /* The maker's half, for `createDriveClient`, which lends it the ways it asks and writes. */
@@ -103,6 +139,33 @@ export function createMakersLinks(drive: {
      * from the device's own copy of the drive. Throws while that isn't whole.
      */
     filed(workspaceId: string): Promise<Map<string, string>>;
+    /*
+     * This device's copy of the drive brought up to the server's, then a file's row in it as it was served,
+     * wherever it is by now, with that version of it: null for one that isn't there, or not yet.
+     */
+    rows(workspaceId: string): Promise<
+        (
+            nodeId: string,
+            versionId: string,
+        ) => Promise<{
+            changeSeq: number;
+            row: ServedRow;
+        } | null>
+    >;
+    /*
+     * The same row asked of the server at this moment, past any copy this device keeps, with its current
+     * version: null unless it is still as it was at `changeSeq`.
+     */
+    rowNow(
+        workspaceId: string,
+        nodeId: string,
+        changeSeq: number,
+    ): Promise<{ parentId: string | null; row: ServedRow } | null>;
+    /* The account here, without its settings key. */
+    account(): string;
+    /* This account's own drive, where no list of links is kept. */
+    own(): string | undefined;
+    seen: LinksSeen | undefined;
 }) {
     const { rpc, api } = drive;
     /*
@@ -111,8 +174,16 @@ export function createMakersLinks(drive: {
      * from the first moment, the sealing still to come, so that two batches at once ask for a file in
      * one way, a batch's in one entry. `lost`: those sent of which it isn't known what came.
      */
-    type Asked = { folderId: string; sealed: Promise<Sealed>; lost: Set<string> };
+    type Asked = {
+        folderId: string;
+        sealed: Promise<Sealed>;
+        /* What each is called in there. */
+        names: ReadonlyMap<string, string>;
+        lost: Set<string>;
+    };
     let asked = new Map<string, Asked>();
+    /* Files sealed anew here, by object: once each, or two devices that differ would do it in turns for ever. */
+    const mended = new Set<string>();
 
     async function createAddLink(
         folder: DriveNode,
@@ -120,16 +191,58 @@ export function createMakersLinks(drive: {
         /* Throws to send nothing: asked again where the request leaves. */
         beforeSend?: () => void,
     ) {
+        const { workspaceId } = folder;
+        if (workspaceId === drive.own()) return makeAddLink(folder, choices, beforeSend);
+        return overAgain(async () => {
+            // The list before the links: one made in between is then on the newer list, and this is refused.
+            const list = await linksOf(workspaceId);
+            const over = list.at ? await overIn(workspaceId, list) : [];
+            return makeAddLink(folder, choices, beforeSend, { list, over });
+        });
+    }
+    /*
+     * A change to a family's folder's list, made again on the newer one where another device was first:
+     * never what was made of the older list, nor the two put together.
+     */
+    async function overAgain<T>(change: () => Promise<T>) {
+        for (let tries = 1; ; tries++)
+            try {
+                return await change();
+            } catch (error) {
+                const first = error instanceof DriveApiError && error.code === 'stale';
+                if (!first || tries === LIST_TRIES) throw error;
+            }
+    }
+    /* Those on the list that need it no more: the server names every link that does. */
+    async function overIn(workspaceId: string, { links }: FolderLinks) {
+        if (!links.length) return [];
+        const now = await api.driveAddLinks(workspaceId);
+        const needed = new Set([...now.links, ...now.ended].map(({ id }) => id));
+        return links.map(({ linkId }) => linkId).filter((linkId) => !needed.has(linkId));
+    }
+    async function makeAddLink(
+        folder: DriveNode,
+        choices: AddLinkChoices,
+        beforeSend?: () => void,
+        { list, over }: { list?: FolderLinks; over?: string[] } = {},
+    ) {
+        if (list && !list.at) throw new Error(LINKS_LATER);
         const userId = await drive.keyholder(true);
         const { workspaceId } = folder;
         const { id: linkId, seed: linkIdSeed } = await newId('link', workspaceId);
-        const { token, secret, ...seal } = await rpc('driveAddLinkMake', {
+        const {
+            token,
+            secret,
+            links: document,
+            ...seal
+        } = await rpc('driveAddLinkMake', {
             userId,
             workspaceId,
             nodeId: folder.id,
             linkId,
             password: choices.password,
             title: choices.title,
+            ...(list?.at ? { links: { ...list.at, over } } : {}),
         });
         const { link } = await drive.send(
             workspaceId,
@@ -141,9 +254,11 @@ export function createMakersLinks(drive: {
                     token,
                     spaceLimit: decimal(choices.spaceLimit),
                     expiresAt: choices.expiresAt,
+                    ...(document ? { document } : {}),
                 }),
             beforeSend,
         );
+        if (document) drive.seen?.raise(workspaceId, document.over + 1);
         return { link, token, secret };
     }
     /* A folder's live links, and what each it has or had could undo. */
@@ -162,8 +277,22 @@ export function createMakersLinks(drive: {
         });
         return titles;
     }
-    /* The whole address of one's own link. */
+    /*
+     * The whole address of one's own link; in a family's folder of anybody's, by the folder's list, and of one's
+     * own that a manager gave another password.
+     */
     async function addLinkUrl(workspaceId: string, link: AddLinkView, origin: string) {
+        const inFamily = workspaceId !== drive.own();
+        if (inFamily && (!link.maker || link.maker.recordGeneration !== undefined)) {
+            const { at } = await linksOf(workspaceId);
+            if (!at) throw new Error(LINKS_LATER);
+            const { token, secret } = await rpc('driveAddLinkAddress', {
+                ...at,
+                linkId: link.id,
+                nodeId: link.nodeId,
+            });
+            return addPageUrl(origin, token, secret);
+        }
         const userId = await drive.keyholder(false);
         const { at } = makers(workspaceId, link);
         const { token, secret } = await rpc('driveAddLinkSecret', { userId, ...at });
@@ -223,10 +352,120 @@ export function createMakersLinks(drive: {
     const undoAddLink = (workspaceId: string, linkId: string, waitingUntil: string | null) =>
         drive.send(workspaceId, (server) => server.undoAddLink(workspaceId, linkId, waitingUntil));
 
-    /* A page of what waits in every drive, opened in the worker, which holds it until it is let go. */
-    async function waitingFiles(after?: string) {
-        const page = await api.waitingFiles(after);
-        return { files: await openWaiting(page), links: page.links, after: page.after };
+    /*
+     * A page of what waits in every drive, opened in the worker, which holds it until it is let go.
+     * `family` says which family folders stand open here: with it, what came through anybody's links to
+     * those is there too, opened by the folder's list. What is for another folder is left out, as is
+     * what is for one whose list this device is behind on: nothing can be said of it here.
+     */
+    async function waitingFiles(after?: string, family?: (workspaceId: string) => boolean) {
+        if (!family) {
+            const page = await api.waitingFiles(after);
+            return { files: await openWaiting(page), links: page.links, after: page.after };
+        }
+        const page = await api.waitingFiles(after, true);
+        const own = drive.own();
+        const theirs = new Set(
+            page.links.flatMap(({ workspaceId }) => (workspaceId === own ? [] : [workspaceId])),
+        );
+        const lists = new Map<string, FolderLinks>();
+        for (const workspaceId of theirs)
+            if (family(workspaceId)) {
+                const list = await linksOf(workspaceId).catch(() => null);
+                if (list) lists.set(workspaceId, list);
+            }
+        const links = page.links.filter(
+            ({ workspaceId }) => workspaceId === own || lists.has(workspaceId),
+        );
+        const here = new Set(links.map(({ id }) => id));
+        const files = page.files.filter(({ linkId }) => here.has(linkId));
+        const opened = await openWaiting({ ...page, links, files }, lists);
+        return { files: opened, links, after: page.after };
+    }
+    /* A family's folder's list of links as the server has it now, as the worker takes it, and what it is. */
+    async function linksOf(workspaceId: string) {
+        const served = servedDocument(await api.document(workspaceId, ADD_LINKS_DOCUMENT));
+        // Sealed in a way that only a later version knows.
+        if (served && served.envelopeSuite !== DRIVE_ENVELOPE_SUITE)
+            return { at: null, state: 'later' as const, links: [] };
+        if (served && served.workspaceKeyVersion === undefined)
+            throw new Error('The server’s answer was incomplete. Try again.');
+        const at = {
+            workspaceId,
+            row: served && {
+                version: served.version,
+                workspaceKeyVersion: served.workspaceKeyVersion!,
+                envelope: served.envelope,
+            },
+            seen: drive.seen?.read(workspaceId) ?? 0,
+        };
+        const read = await rpc('driveAddLinksRead', at);
+        drive.seen?.raise(workspaceId, read.seen);
+        return { at, state: read.state, links: read.links };
+    }
+    type FolderLinks = Awaited<ReturnType<typeof linksOf>>;
+    /*
+     * Keeps a family's folder's list: takes out the links that need it no more, and puts back what this account's own
+     * records say of links that are missing or aren't what they were. Then a live link that isn't on it takes
+     * nothing any more, where whoever made it is gone: nobody could open what it brings. That is for a manager's
+     * device alone (`gone`, who is in the family no more by its member list asked for now), and only by a list it
+     * read whole.
+     */
+    async function tidyAddLinks(
+        workspaceId: string,
+        {
+            gone,
+            beforeSend,
+        }: { gone?: () => Promise<(userId: string) => boolean>; beforeSend?: () => void },
+    ) {
+        await overAgain(async () => {
+            // Once more after a write, on the list as it is then: what is left to do waits for no other time.
+            for (let tries = 1; tries <= LIST_TRIES; tries++) {
+                const list = await linksOf(workspaceId);
+                if (!list.at) return;
+                const now = await api.driveAddLinks(workspaceId);
+                const needed = new Set([...now.links, ...now.ended].map(({ id }) => id));
+                const own = now.links.flatMap((link) => {
+                    if (!link.maker) return [];
+                    const { at } = makers(workspaceId, link);
+                    return [{ ...at, generation: link.maker.recordGeneration ?? at.generation }];
+                });
+                // Without the settings key the rest is done all the same.
+                const userId = own.length ? await drive.keyholder(false).catch(() => null) : null;
+                const { write } = await rpc('driveAddLinksWrite', {
+                    ...list.at,
+                    over: list.links.map(({ linkId }) => linkId).filter((id) => !needed.has(id)),
+                    ...(userId ? { own: { userId, links: own } } : {}),
+                });
+                if (write) {
+                    const { over: version, envelope, workspaceKeyVersion: keyVersion } = write;
+                    const input = { version, envelope, keyVersion };
+                    await drive.send(
+                        workspaceId,
+                        (server) => server.putDocument(workspaceId, ADD_LINKS_DOCUMENT, input),
+                        beforeSend,
+                    );
+                    drive.seen?.raise(workspaceId, version + 1);
+                    continue;
+                }
+                if (!gone || list.state !== 'here') return;
+                const { version } = list.at.row!;
+                const listed = new Set(list.links.map(({ linkId }) => linkId));
+                const missing = now.links.filter(
+                    (link) => !listed.has(link.id) && !link.maker && link.choice?.after !== 'lost',
+                );
+                if (!missing.length) return;
+                const isGone = await gone();
+                for (const link of missing)
+                    if (isGone(link.madeById))
+                        await drive.send(
+                            workspaceId,
+                            (server) => server.loseAddLink(workspaceId, link.id, version),
+                            beforeSend,
+                        );
+                return;
+            }
+        });
     }
     /*
      * How many wait by link, everybody's, where this account may delete: for what is said
@@ -234,30 +473,37 @@ export function createMakersLinks(drive: {
      */
     const waitingCounts = async (trash?: { workspaceId: string; upTo?: string }) =>
         (await api.waitingCounts(trash)).links;
-    async function openWaiting({ links, files }: WaitingFilesView): Promise<WaitingFile[]> {
+    async function openWaiting(
+        { links, files }: WaitingFilesView,
+        lists: ReadonlyMap<string, FolderLinks> = new Map(),
+    ): Promise<WaitingFile[]> {
         if (!files.length) return [];
-        const userId = await drive.keyholder(false);
+        // The settings key is for the records of one's own links alone: without it, what a folder's list opens
+        // is opened all the same, and the worker says what has to wait.
+        if (links.some(({ record }) => record !== undefined))
+            await drive.keyholder(false).catch(() => {});
         const { files: opened } = await rpc('driveSentOpen', {
-            userId,
+            userId: drive.account(),
             links: links.map(({ id, workspaceId, nodeId, generation, record }) => ({
                 linkId: id,
                 workspaceId,
                 nodeId,
-                generation,
-                record,
+                // Only its maker is given these.
+                ...(generation === undefined || record === undefined ? {} : { generation, record }),
             })),
+            families: [...lists.values()].flatMap(({ at }) => at ?? []),
             files,
         });
         const drives = new Map(links.map(({ id, workspaceId }) => [id, workspaceId]));
-        return files.flatMap((file, at) => {
+        return files.flatMap((file, at): WaitingFile[] => {
             const workspaceId = drives.get(file.linkId);
             const said = opened[at];
             if (!workspaceId || !said) return [];
-            return [
-                'error' in said
-                    ? { file, workspaceId, ...said }
-                    : { file, workspaceId, opened: said },
-            ];
+            if (!('error' in said)) return [{ file, workspaceId, opened: said }];
+            // A list that a later version wrote: what opens this is in there, for that version.
+            const later = said.error === 'link' && lists.get(workspaceId)?.state === 'later';
+            const error = later ? 'later' : said.error;
+            return [error === 'wait' ? { file, workspaceId, error } : { file, workspaceId, error }];
         });
     }
     /*
@@ -322,7 +568,12 @@ export function createMakersLinks(drive: {
         );
         // Heard below, unless something before it failed.
         sealed.catch(() => {});
-        const mine: Asked = { folderId: folder.id, sealed, lost: new Set() };
+        const mine: Asked = {
+            folderId: folder.id,
+            sealed,
+            names: new Map(fresh.map(({ file, name }) => [file.objectId, name])),
+            lost: new Set(),
+        };
         for (const { file } of fresh) held.set(file.objectId, mine);
         const batch = files.map(({ file }) => ({ file, entry: held.get(file.objectId)! }));
         const forget = (some: typeof batch) => {
@@ -365,7 +616,7 @@ export function createMakersLinks(drive: {
             try {
                 const send = (server: DriveApi) => {
                     left = true;
-                    return server.takeIn(workspaceId, sending);
+                    return server.takeIn(workspaceId, workspaceId !== drive.own(), sending);
                 };
                 answers = (await drive.send(workspaceId, send, beforeSend)).results;
             } catch (error) {
@@ -386,20 +637,165 @@ export function createMakersLinks(drive: {
                 throw error;
             }
         const said = new Map(coming.map(({ file }, at) => [file.objectId, answers[at]!]));
+        // As it was sealed, which for one that went again is the name of the first time.
+        const names = new Map<string, string>();
+        for (const { file, entry } of coming) {
+            const name = entry.names.get(file.objectId);
+            if (name !== undefined) names.set(file.objectId, name);
+        }
         const saidOf = ({ file }: (typeof batch)[number]) => said.get(file.objectId)?.status;
         forget(coming.filter((one) => saidOf(one) === 'refused'));
         mayHaveLanded(coming.filter((one) => saidOf(one) === 'unanswered'));
         await forgetWaiting(
-            files.filter(
-                ({ file }) =>
-                    filed.has(file.objectId) || LANDED.has(said.get(file.objectId)?.status),
-            ),
+            files.filter(({ file: { objectId } }) => {
+                const answer = said.get(objectId);
+                return (
+                    filed.has(objectId) ||
+                    answer?.status === 'gone' ||
+                    // What is to be read back is held against what was sent first (`readBack`).
+                    (answer?.status === 'taken' && answer.takenSeq === undefined)
+                );
+            }),
         );
         return files.map(({ file }) => {
             const nodeId = filed.get(file.objectId);
             if (nodeId) return { id: file.id, status: 'here', nodeId };
-            return said.get(file.objectId) ?? { id: file.id, status: 'unsealed' };
+            const answer = said.get(file.objectId);
+            if (!answer) return { id: file.id, status: 'unsealed' };
+            const sent = requests.get(file.objectId);
+            const ours =
+                answer.status === 'taken' && answer.node.keyEnvelope === sent?.node.keyEnvelope;
+            return ours ? { ...answer, name: names.get(file.objectId)! } : answer;
         });
+    }
+    /*
+     * Reads files back that were made of what was sent, as every device gets them, and holds each against what was
+     * sent. What was sent goes only for one that opens as the same: without an answer, or where this
+     * device can't tell, nothing does, and somebody's device looks at it again later.
+     *
+     * One that isn't what was sent, asked of the server once more, is sealed anew in its place, once, where
+     * `mendAt` says how, and read back again. One that this fails for holds up none of the others: it stays, for
+     * the next time it is listed, and the error is thrown once all have been looked at.
+     */
+    async function readBack<F extends ReadBackFile>(
+        workspaceId: string,
+        files: F[],
+        beforeSend?: () => void,
+        mendAt?: (file: F, folderId: string) => Promise<MendAt | null>,
+    ): Promise<ReadBack[]> {
+        if (!files.length) return [];
+        try {
+            const first = await compare(workspaceId, files);
+            await close(
+                workspaceId,
+                files.filter((_, index) => first[index] === 'same'),
+                beforeSend,
+            );
+            const failed: unknown[] = [];
+            for (const [index, file] of files.entries()) {
+                if (first[index] !== 'wrong' || !mendAt) continue;
+                try {
+                    const again = await mend(workspaceId, file, beforeSend, mendAt);
+                    if (!again) continue;
+                    const [now] = await compare(workspaceId, [again]);
+                    if (now === 'same') await close(workspaceId, [again], beforeSend);
+                    first[index] = now!;
+                } catch (error) {
+                    failed.push(error);
+                }
+            }
+            if (failed.length) throw failed[0];
+            return first;
+        } finally {
+            await forgetWaiting(files);
+        }
+    }
+    /* Each against what was sent, by the row this device's feed brings. */
+    async function compare(workspaceId: string, files: readonly ReadBackFile[]) {
+        const rowOf = await drive.rows(workspaceId);
+        const out: ReadBack[] = [];
+        for (const one of files) {
+            const found = await rowOf(one.nodeId, one.versionId);
+            // From before it was sealed as this names it.
+            const known = found && found.changeSeq >= one.takenSeq;
+            out.push(known ? await isWhatWasSent(workspaceId, one, found.row) : 'unknown');
+        }
+        return out;
+    }
+    async function isWhatWasSent(
+        workspaceId: string,
+        { file, name }: ReadBackFile,
+        node: ServedRow,
+    ): Promise<ReadBack> {
+        const { is } = await rpc('driveSentCheck', {
+            workspaceId,
+            objectId: file.objectId,
+            node,
+            ...(name !== undefined && node.metadataVersion === 1 ? { name } : {}),
+        });
+        return is === 'same' || is === 'unknown' ? is : 'wrong';
+    }
+    async function close(
+        workspaceId: string,
+        files: readonly ReadBackFile[],
+        beforeSend?: () => void,
+    ) {
+        if (!files.length) return;
+        const closing = files.map(({ file: { id, linkId, objectId }, takenSeq }) => ({
+            id,
+            linkId,
+            objectId,
+            takenSeq,
+        }));
+        await drive.send(
+            workspaceId,
+            (server) => server.closeTaken(workspaceId, closing),
+            beforeSend,
+        );
+    }
+    /*
+     * Seals one anew under the same ids, in its place. Null where it is left: done here before, changed by
+     * anybody since (the server asks that too), or it opens after all from the server's own answer. Refused,
+     * it wasn't done, and may be at another time.
+     */
+    async function mend<F extends ReadBackFile>(
+        workspaceId: string,
+        file: F,
+        beforeSend: (() => void) | undefined,
+        mendAt: (file: F, folderId: string) => Promise<MendAt | null>,
+    ): Promise<ReadBackFile | null> {
+        const { objectId } = file.file;
+        if (mended.has(objectId)) return null;
+        const now = await drive.rowNow(workspaceId, file.nodeId, file.takenSeq);
+        if (!now?.parentId || (await isWhatWasSent(workspaceId, file, now.row)) !== 'wrong')
+            return null;
+        const at = await mendAt(file, now.parentId);
+        if (!at) return null;
+        const { folder, audience, name, photo } = at;
+        const sealed = await sealTakeIn(folder, [{ file: file.file, name, photo }], audience);
+        const request = { ...sealed.get(objectId)!, mends: now.row.keyEnvelope };
+        const { results } = await drive
+            .send(
+                workspaceId,
+                (server) => {
+                    mended.add(objectId);
+                    return server.takeIn(workspaceId, true, [request]);
+                },
+                beforeSend,
+            )
+            .catch((error: unknown) => {
+                if (grantRefused(error) || error instanceof SignedTooLongAgo)
+                    mended.delete(objectId);
+                throw error;
+            });
+        const [answer] = results;
+        if (answer?.status === 'refused') mended.delete(objectId);
+        if (answer?.status !== 'taken' || answer.takenSeq === undefined) return null;
+        // Another device's, maybe, which had another name for it.
+        const ours = answer.node.keyEnvelope === request.node.keyEnvelope;
+        const { file: sent, nodeId, versionId } = file;
+        const { takenSeq } = answer;
+        return { file: sent, nodeId, versionId, takenSeq, ...(ours ? { name } : {}) };
     }
     async function sealTakeIn(
         folder: Parameters<typeof takeIn>[0],
@@ -422,7 +818,7 @@ export function createMakersLinks(drive: {
                     keyEpoch: from + at,
                 };
                 // Its ids are the worker's to say: the same on every device that takes this file in.
-                const { node, version, contentKeyEnvelope, versionSignature, ...envelopes } =
+                const { node, version, contentKeyEnvelope, versionSignature, keyId, ...envelopes } =
                     await rpc('driveSentTakeIn', {
                         workspaceId,
                         objectId: file.objectId,
@@ -438,6 +834,7 @@ export function createMakersLinks(drive: {
                     versionId: version.id,
                     versionIdSeed: version.seed,
                     contentKeyEnvelope,
+                    keyId,
                     versionSignature,
                 });
             };
@@ -481,10 +878,15 @@ export function createMakersLinks(drive: {
         waitingCounts,
         proveWaiting,
         takeIn,
+        readBack,
+        tidyAddLinks,
         deleteWaiting,
         forgetWaiting,
         /* A lock: what was asked for is another session's. */
-        forgetAsked: () => void (asked = new Map()),
+        forgetAsked: () => {
+            asked = new Map();
+            mended.clear();
+        },
     };
 }
 

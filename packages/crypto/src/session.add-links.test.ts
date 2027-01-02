@@ -521,9 +521,9 @@ describe('a link that lets people add files', () => {
         ).rejects.toThrow(/isn’t open here/);
 
         const other = await maker(uuid(77));
-        await expect(
-            other.call('driveSentOpen', { userId: USER, links, files: [waits] }),
-        ).rejects.toThrow(/Unlock your account first/);
+        expect(await other.call('driveSentOpen', { userId: USER, links, files: [waits] })).toEqual({
+            files: [{ error: 'wait' }],
+        });
         expect(
             await other.call('driveSentOpen', { userId: uuid(77), links, files: [waits] }),
         ).toEqual({ files: [{ error: 'link' }] });

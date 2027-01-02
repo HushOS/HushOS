@@ -52,5 +52,6 @@ pub(crate) mod signed_records;
 pub(crate) mod stored_file;
 pub(crate) mod stored_pieces;
 pub(crate) mod upload_sealing;
+pub(crate) mod upload_steps;
 pub(crate) mod upload_times;
 pub(crate) mod walk_looks;

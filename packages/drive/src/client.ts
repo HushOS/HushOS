@@ -7,6 +7,7 @@ import type {
     Listed,
     PastKey,
     DriveSigners,
+    DriveNodeEnvelopes,
     DriveVersionEnvelope,
     FamilyEnd,
     FamilyListEntry,
@@ -54,7 +55,7 @@ import {
 import { CREATED_METADATA_VERSION } from '@hushos/crypto/made';
 import { chosenCover, COVER_ATTRIBUTE, withCover } from './album';
 import { COLOUR_ATTRIBUTE, toColour } from './colour';
-import { createMakersLinks } from './add-links-client';
+import { createMakersLinks, type LinksSeen } from './add-links-client';
 import type { DatabaseId, TreeMirror } from './mirror';
 import type { OwedPhoto } from './transfers';
 import { foldersOver, openersOf, type Noted, type Opener } from './openers';
@@ -663,6 +664,11 @@ export type DriveClientOptions = {
      * with `create`, making a first one where the account has none. Without it there are no such links here.
      */
     openSettingsKey?: (userId: string, create: boolean) => Promise<unknown>;
+    /*
+     * What this device keeps of the lists of links in the family folders it reads, so that none older is taken
+     * for the present one. Without it, only for as long as it is unlocked.
+     */
+    linksSeen?: LinksSeen;
     /*
      * Decides which keys the granters of a listing's shares are trusted with, each on
      * their own and answered in the order asked: the pinned ones
@@ -1354,6 +1360,7 @@ const OPERATIONS: { [K in DriveOperation]: KindOf<K> } = {
     driveRotateHalves: 'reads',
     driveRotateDrop: 'reads',
     driveSentForget: 'reads',
+    driveSentCheck: 'reads',
     driveSentOpen: 'reads',
     driveSentRead: 'reads',
     driveSettleReplaced: 'reads',
@@ -1386,6 +1393,7 @@ const READS: ReadonlySet<string> = new Set([
     'changes',
     'children',
     'document',
+    'driveAddLinks',
     'nodeLinks',
     'nodeShares',
     'kept',
@@ -1576,6 +1584,26 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         );
     }
 
+    /* A row as the worker opens it, with that version of it. */
+    const envelopesOf = (node: NodeView, version: ListedVersion | null): DriveNodeEnvelopes => ({
+        id: node.id,
+        parentId: parentRef(node),
+        parentKeyEpoch: node.parentKeyEpoch,
+        keyEpoch: node.keyEpoch,
+        keyEnvelope: node.keyEnvelope,
+        metadataVersion: node.metadataVersion,
+        metadataEnvelope: node.metadataEnvelope,
+        ...(node.metadataUnopened ? { metadataUnopened: true } : {}),
+        prevKeyEnvelope: node.prevKeyEnvelope,
+        prevKeyEpoch: node.prevKeyEpoch,
+        prevParentKeyEpoch: node.prevParentKeyEpoch,
+        version: version ? versionEnvelopeOf(version) : null,
+    });
+    /* The same with the form it is sealed in, for what is to tell a later version's from one that doesn't open. */
+    const servedRowOf = (node: NodeView, version: ListedVersion | null) => ({
+        ...envelopesOf(node, version),
+        envelopeSuite: node.envelopeSuite ?? DRIVE_ENVELOPE_SUITE,
+    });
     /*
      * Opens node keys and metadata in the worker. Callers pass parents before children. `defer`:
      * the rows come back as soon as they open, their checks PENDING, for the caller to settle once
@@ -1619,22 +1647,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                       'driveOpenNodes',
                       {
                           workspaceId: nodes[0]!.workspaceId,
-                          nodes: known.map((node) => ({
-                              id: node.id,
-                              parentId: parentRef(node),
-                              parentKeyEpoch: node.parentKeyEpoch,
-                              keyEpoch: node.keyEpoch,
-                              keyEnvelope: node.keyEnvelope,
-                              metadataVersion: node.metadataVersion,
-                              metadataEnvelope: node.metadataEnvelope,
-                              ...(node.metadataUnopened ? { metadataUnopened: true } : {}),
-                              prevKeyEnvelope: node.prevKeyEnvelope,
-                              prevKeyEpoch: node.prevKeyEpoch,
-                              prevParentKeyEpoch: node.prevParentKeyEpoch,
-                              version: node.currentVersion
-                                  ? versionEnvelopeOf(node.currentVersion)
-                                  : null,
-                          })),
+                          nodes: known.map((node) => envelopesOf(node, node.currentVersion)),
                       },
                       { build: defer },
                   )
@@ -9280,10 +9293,44 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     ),
             );
         },
+        async rows(workspaceId) {
+            await ready(workspaceId);
+            // Anything but the whole news: what it holds may be from before.
+            if ((await ingest(workspaceId)) !== 'filed')
+                throw new Error('Your files aren’t all here yet. Try again.');
+            return async (nodeId, versionId) => {
+                const node = catalogue.get(nodeId);
+                if (!node || node.workspaceId !== workspaceId || node.changeSeq === null)
+                    return null;
+                const version =
+                    node.currentVersion?.id === versionId
+                        ? node.currentVersion
+                        : (await listVersions(node)).listed.find(({ id }) => id === versionId);
+                return version
+                    ? { changeSeq: node.changeSeq, row: servedRowOf(node, version) }
+                    : null;
+            };
+        },
+        async rowNow(workspaceId, nodeId, changeSeq) {
+            const { changes } = await api.changes(workspaceId, changeSeq - 1, 1);
+            const [first] = changes;
+            if (first?.kind !== 'node' || first.changeSeq !== changeSeq || first.node.id !== nodeId)
+                return null;
+            const { node } = first;
+            return { parentId: node.parentId, row: servedRowOf(node, node.currentVersion) };
+        },
+        account() {
+            if (!currentUserId) throw new Error('Open Drive first.');
+            return currentUserId;
+        },
+        own: () => (options.view ? undefined : ownWorkspaceId()),
+        seen: options.linksSeen,
     });
 
     return {
         ...makersLinks,
+        /* Whether this account manages the family whose folder this is, by its member list as last accepted here. */
+        manages: () => options.manages?.() === true,
         open,
         /* What `open` answered, at once, while this client is open: for a page's first frame. */
         openedHere,
