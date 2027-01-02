@@ -1,0 +1,47 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyPolicies.swift
+  s_4677cab5ae2f49::t_5be8f14a8e6a6f 87-88,90,92,117
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySessions.kt
+  s_4677cab5ae2f49::t_edcd787943238a 50-54
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharingTest.kt
+  s_4677cab5ae2f49::t_a9af0311bbc12c 947,1084-1085,1091-1122
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_ef69958ce85573 259-262,381
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharesListTest.kt
+  s_4677cab5ae2f49::t_67a0c4f7d93987 297,360-382
+apps/ios/docs/families.md
+  s_4677cab5ae2f49::t_d1ea7eb03de2ec 367-368
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_778cbc43c3ec85 689,1137-1139
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_39529bce315cee 709
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_f0a427a964e1f9 190
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_57bf8b45bdc801 950,1539
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyShares.kt
+  s_4677cab5ae2f49::t_f7784a6c3255d6 75-80,132,134-135,257-265,302,304-305,643-644
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySharingTests.swift
+  s_4677cab5ae2f49::t_a5ca10c6120b27 141,353,496-500,505-508,1921-1922,1931-1968,2818,2856-2857,2862
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyShares.swift
+  s_4677cab5ae2f49::t_6d0ce95aa0c0ba 524-525,789,893-906,916,919,925,1252,1292
+docs/family-sharing-design.md
+  s_4677cab5ae2f49::t_cf8a4ce78851e3 199,201
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Unbacked.swift
+  s_4677cab5ae2f49::t_2c9a01310742e0 588,591-592
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "827613405290d5bf00623080cfa59a3a9faa88c8",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
