@@ -7,7 +7,13 @@ import { UNKNOWN_PHOTO } from '@hushos/crypto/photo-details';
 import type { driveRepository } from '@hushos/db';
 import { openAddPage } from '@hushos/drive/add-links-client';
 import type { DriveApi } from '@hushos/drive/api';
-import { createDriveClient, type DriveNode, type Rpc } from '@hushos/drive/client';
+import {
+    createDriveClient,
+    versionEnvelopeOf,
+    type DriveNode,
+    type Rpc,
+} from '@hushos/drive/client';
+import { createMemoryJournal } from '@hushos/drive/journal';
 import { createMemoryMirror } from '@hushos/drive/mirror';
 import { createReach } from '@hushos/drive/reach';
 import { createTransferManager } from '@hushos/drive/transfers';
@@ -472,7 +478,7 @@ test('files taken in from a link go in one batch, each with both of its records'
 });
 
 /* `bytes` put into the top folder by the queue as the app has it (transfers.ts), until it says it is done or failed. */
-function queue({ client, call }: Tab) {
+function queue({ client, call }: Tab, journal = createMemoryJournal()) {
     const over = new Map<string, (how: string | null) => void>();
     const transfers = createTransferManager({
         rpc: call as unknown as Rpc,
@@ -481,7 +487,15 @@ function queue({ client, call }: Tab) {
         reach: createReach({ ask: async () => true }),
         signsParts: async () => ({ md5: false }),
         random: () => 0,
-        openNodes: async ({ parentId }) => ({ parent: (await client.listFolder(parentId)).folder }),
+        journal,
+        // As the app looks them up (lib/drive/transfers/transfers.ts).
+        openNodes: async (row) => {
+            const { folder, children } = await client.listFolder(row.parentId);
+            const begun = 'uploadId' in row ? row : null;
+            const replacesId = 'uploadId' in row ? null : row.replacesId;
+            if (begun?.node) await client.openNode({ ...begun, ...begun.node, id: begun.nodeId });
+            return { parent: folder, replaces: children.find(({ id }) => id === replacesId) };
+        },
         onEvent: ({ type, item }) => {
             if (type === 'done' || type === 'failed') over.get(item.id)?.(item.error);
         },
@@ -498,7 +512,14 @@ function queue({ client, call }: Tab) {
             over.set(id, done);
             void transfers.retry(id);
         });
-    return { put, again };
+    /* Another file chosen for the one there is, after a reload. */
+    const choose = async (name: string, bytes: Uint8Array<ArrayBuffer>) => {
+        const { id } = transfers.getState().uploads[0]!;
+        const ended = new Promise<string | null>((done) => over.set(id, done));
+        await transfers.attachFile(id, new File([bytes], name, { lastModified: 2_000 }));
+        return ended;
+    };
+    return { put, again, choose, restore: transfers.restore };
 }
 describe('a file of three parts, each signed for', () => {
     const MB = 1024 * 1024;
@@ -570,6 +591,61 @@ describe('a file of three parts, each signed for', () => {
         expect(version.contentSuite).toBe(4);
         expect(checks).toMatchObject(OWN);
     });
+});
+
+test('another file chosen for an upload that had finished unheard is what the file holds afterwards', async () => {
+    const who = await someone();
+    await who.upgrade();
+    const tab = await who.tab();
+    const { root } = tab;
+    const journal = createMemoryJournal();
+    const { fetch } = globalThis;
+    let landed!: () => void;
+    const first = new Promise<void>((done) => (landed = done));
+    let away = false;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+        // Only its end is lost, and nobody can say so for a while.
+        if (away) return Response.json({ code: 'unavailable', message: 'No.' }, { status: 500 });
+        const answer = await fetch(url, init);
+        if (!String(url).endsWith('/complete')) return answer;
+        landed();
+        return new Promise(() => {});
+    });
+    const text = (of: string) => new TextEncoder().encode(of);
+    void queue(tab, journal).put(root, 'plan.txt', text('the first plan'));
+    await first;
+    // The page is opened again.
+    const later = queue(tab, journal);
+    away = true;
+    await later.restore(root.workspaceId);
+    await new Promise((done) => setTimeout(done, 200));
+    vi.stubGlobal('fetch', fetch);
+    expect(await later.choose('plan.txt', text('the plan as it is now'))).toBeNull();
+
+    const { client, call } = await who.tab();
+    const { children } = await client.listFolder(root.id);
+    expect(children.map(({ name }) => name)).toEqual(['plan.txt']);
+    const { id: nodeId, workspaceId, currentVersion } = children[0]!;
+    expect(await client.versions(children[0]!)).toHaveLength(2);
+    const { contentNonce, objectId } = currentVersion!;
+    const [url, part] = [...store].find(([address]) => address.includes(objectId))!;
+    const reader = randomUUID();
+    await call('driveDownloadOpen', {
+        reader,
+        workspaceId,
+        nodeId,
+        version: versionEnvelopeOf(currentVersion!),
+        contentNonce,
+        hashes: createHash('sha256').update(part).digest('base64url'),
+    });
+    const read = await call('driveDownloadChunk', {
+        reader,
+        index: 0,
+        url,
+    });
+    expect(new TextDecoder().decode(read.ok ? read.plaintext : undefined)).toBe(
+        'the plan as it is now',
+    );
 });
 
 describe('a tab that signed before the account was upgraded elsewhere', () => {

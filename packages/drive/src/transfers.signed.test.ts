@@ -849,6 +849,53 @@ describe('begun again', () => {
         expect(second.item(id)).toMatchObject({ status: 'done', size: 3 * CHUNK });
         expect(second.server.completed).toEqual([{ id: 'up-2', parts: [1, 2, 3] }]);
     });
+    /* The first was whole, and only its end went unheard; no answer comes until another file was chosen for it. */
+    const unheard = async (status: 'completed' | 'conflicted') => {
+        let deaf = true;
+        const refuse = () => {
+            if (deaf) throw new DriveApiError('Try again.', 'unavailable', 500);
+        };
+        let cancels = 0;
+        const { first, second, id } = await interrupted(3, {
+            of: { completeAsked: () => new Promise(() => {}) },
+            after: 1_000,
+            between: (bench) => void (bench.server.uploads.get('up-1')!.status = status),
+            next: {
+                stateAsked: refuse,
+                completeAsked: refuse,
+                cancelAsked: () => {
+                    if (status === 'conflicted' && !cancels++) throw unanswered();
+                },
+                openNodes: async (row) => {
+                    const replaces = 'replacesId' in row ? row.replacesId : null;
+                    return {
+                        parent: node('root', null),
+                        ...(replaces && { replaces: { ...node(replaces), kind: 'file' as const } }),
+                    };
+                },
+            },
+        });
+        await settle(60_000);
+        deaf = false;
+        await second.manager.attachFile(id, fakeFile(2 * CHUNK, 'movie.mp4'));
+        await settle(10_000);
+        expect(second.item(id)).toMatchObject({ status: 'done', size: 2 * CHUNK });
+        expect(second.server.completed).toEqual([{ id: 'up-2', parts: [1, 2] }]);
+        return { begun: second.server.begins[0]!, before: first.server.begins[0]!, second };
+    };
+    test('another file chosen for one that had landed goes in as its next version', async () => {
+        const { begun, before } = await unheard('completed');
+        expect(begun.node).toMatchObject({
+            existing: true,
+            id: before.node.id,
+            expectedVersionId: before.versionId,
+        });
+    });
+    test('and for one that hadn’t quite, in its place: that one is never put there', async () => {
+        const { begun, second } = await unheard('conflicted');
+        expect(begun.node.existing).toBe(false);
+        expect(second.server.attached).toEqual([]);
+    });
 });
 
 describe('a cancel nobody answered', () => {
@@ -894,6 +941,54 @@ describe('a cancel nobody answered', () => {
         const asked = bench.server.aborted.length;
         await settle(600_000);
         expect(bench.server.aborted).toHaveLength(asked);
+    });
+    describe('for one that had become a file', () => {
+        const late = async (of: Options = {}) => {
+            const told = vi.fn();
+            let heard = false;
+            const asked = () => {
+                if (!heard) throw unanswered();
+            };
+            const shared = await cancelled({
+                send: async (_, index) => ok(index),
+                completeAsked: () => new Promise(() => {}),
+                onCancelledTooLate: told,
+                cancelAsked: asked,
+                ...of,
+            });
+            return { ...shared, told, asked, hear: () => (heard = true) };
+        };
+        test('is told once, by one tab', async () => {
+            const { bench, kept, store, told, hear, asked } = await late();
+            const other = signed({
+                lateCancels: store,
+                onCancelledTooLate: told,
+                cancelAsked: asked,
+            });
+            other.server.uploads = bench.server.uploads;
+            await other.manager.restore('ws');
+            bench.server.uploads.get('up-1')!.status = 'completing';
+            hear();
+            await settle(120_000);
+            expect(told).not.toHaveBeenCalled();
+            expect(kept).toHaveLength(1);
+            bench.server.uploads.get('up-1')!.status = 'completed';
+            await settle(600_000);
+            expect(told).toHaveBeenCalledOnce();
+            expect(kept).toEqual([]);
+        });
+        test('is told nobody whose session ended before the answer came', async () => {
+            let open = true;
+            let answer!: () => void;
+            const held = new Promise<void>((done) => (answer = done));
+            const session = { open: () => open, generation: () => 1 };
+            const { bench, told } = await late({ session, cancelAsked: () => held });
+            bench.server.uploads.get('up-1')!.status = 'completed';
+            open = false;
+            answer();
+            await settle(600_000);
+            expect(told).not.toHaveBeenCalled();
+        });
     });
     test('is asked at the next start, and is over once the server doesn’t know it', async () => {
         const { kept, store } = await cancelled({ cancelAsked: () => new Promise(() => {}) });

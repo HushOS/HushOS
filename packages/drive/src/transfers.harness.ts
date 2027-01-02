@@ -211,6 +211,7 @@ export function harness(
         /* What the worker makes of a published row: it is as it was sent. */
         well?: () => boolean | null;
         lateCancels?: TransferManagerOptions['lateCancels'];
+        onCancelledTooLate?: () => void;
         /* How many files go at once; two without it. */
         slots?: number;
         /* The account's session (a sign-out closes it). */
@@ -683,6 +684,7 @@ export function harness(
             if (versionSignature && all.size !== upload.count) refused('parts-due');
             upload.hashes = all;
             upload.signed = all.size === upload.count;
+            if (options.endsAt) upload.expiresAt = options.endsAt();
             await options.partsTaken?.(numbers);
             return {
                 parts: numbers.map((partNumber) => ({
@@ -693,6 +695,7 @@ export function harness(
                 })),
                 urlExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
                 signed: upload.signed,
+                ...(options.endsAt && { uploadExpiresAt: options.endsAt() }),
             };
         },
         uploadState: async (_ws: string, id: string) => {
@@ -847,6 +850,7 @@ export function harness(
         keysSettled: options.keysSettled,
         ...(options.signsParts && { signsParts: async () => ({ md5: options.md5 === true }) }),
         lateCancels: options.lateCancels,
+        onCancelledTooLate: options.onCancelledTooLate,
         dispatch: options.gate?.dispatch,
         onPublished: (n) => published.push(n.id),
         // Ids as the server derives them, minted without Web Crypto's real-time digest,

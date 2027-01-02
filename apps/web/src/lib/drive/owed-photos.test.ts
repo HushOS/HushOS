@@ -76,16 +76,48 @@ test('for a version not there yet waits for it to land, and goes once another to
     expect(owedPhotos.has('a')).toBe(false);
 });
 
-test('for a version the server may still publish by itself waits for as long as it can', async () => {
-    const landsBy = new Date(Date.now() + 120 * MINUTE).toISOString();
-    owedPhotos.add({ ...owed('a'), landsBy });
+const HOUR = 60 * MINUTE;
+const inHours = (hours: number) => new Date(Date.now() + hours * HOUR).toISOString();
+const lookAfter = async (hours: number) => {
+    vi.advanceTimersByTime(hours * HOUR);
+    await payOwedPhotos();
+};
+test('for a version the server may still publish by itself waits for a day past its end, when that job may still be behind', async () => {
+    owedPhotos.add({ ...owed('a'), landsBy: inHours(2) });
     drive.payPhoto.mockResolvedValue('other');
-    vi.advanceTimersByTime(110 * MINUTE);
-    await payOwedPhotos();
+    await lookAfter(25);
     expect(owedPhotos.has('a')).toBe(true);
-    vi.advanceTimersByTime(25 * MINUTE);
-    await payOwedPhotos();
+    await lookAfter(2);
     expect(owedPhotos.has('a')).toBe(false);
+});
+test('and for longer where its upload was given more time, also while it is looked up', async () => {
+    owedPhotos.add({ ...owed('a'), landsBy: inHours(2) });
+    owedPhotos.add({ ...owed('b', 'v2'), landsBy: inHours(2) });
+    vi.advanceTimersByTime(HOUR);
+    owedPhotos.lasts('v1', inHours(24));
+    drive.payPhoto.mockImplementation(async ({ versionId }: OwedPhoto) => {
+        if (versionId === 'v2') owedPhotos.lasts('v2', inHours(24));
+        return 'other';
+    });
+    await lookAfter(26);
+    expect([owedPhotos.has('a'), owedPhotos.has('b')]).toEqual([true, true]);
+    drive.payPhoto.mockResolvedValue('other');
+    await lookAfter(49);
+    expect([owedPhotos.has('a'), owedPhotos.has('b')]).toEqual([false, false]);
+});
+test('of a version on its way outlives a later save that came to nothing, and goes once a later one is in', async () => {
+    const asked = () => drive.payPhoto.mock.calls.map(([note]) => (note as OwedPhoto).versionId);
+    owedPhotos.add({ ...owed('a', 'v1'), landsBy: inHours(24) });
+    owedPhotos.add({ ...owed('a', 'v2'), landsBy: inHours(24) });
+    owedPhotos.drop('v2');
+    await look();
+    expect(asked()).toEqual(['v1']);
+    for (const version of ['v2', 'v3'])
+        owedPhotos.add({ ...owed('a', version), landsBy: inHours(24) });
+    owedPhotos.paid(owed('a', 'v2'));
+    drive.payPhoto.mockClear();
+    await look();
+    expect(asked()).toEqual(['v3']);
 });
 
 test('of a family’s folder is asked for only of that folder, open and accepted here', async () => {
@@ -135,7 +167,7 @@ test('is given up where this person may no longer write, not where a manager pau
     }
 });
 
-test('of a later save stands in place of the one before, whose answer never takes it away', async () => {
+test('of a later save is never taken away by the answer for the one before', async () => {
     owedPhotos.add(owed('a', 'v1'));
     drive.payPhoto.mockImplementation(async () => {
         owedPhotos.add(owed('a', 'v2'));

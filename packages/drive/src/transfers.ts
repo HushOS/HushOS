@@ -354,9 +354,14 @@ export type OwedPhoto = {
     landsBy?: string | null;
 };
 export type OwedPhotos = {
-    /* In place of what the file was owed before. Throws where it can't be kept. */
+    /* Beside what versions before it are owed, which may land yet. Throws where it can't be kept. */
     add(owed: OwedPhoto): void;
-    drop(owed: OwedPhoto): void;
+    /* Its version may be published until then, where it is owed anything. Throws nothing. */
+    lasts(versionId: string, landsBy: string): void;
+    /* It won't land. */
+    drop(versionId: string): void;
+    /* Its version landed with its record: nothing noted for the file before it can land any more. */
+    paid(owed: OwedPhoto): void;
     has(nodeId: string): boolean;
 };
 
@@ -384,6 +389,8 @@ export type TransferManagerOptions = {
     signsParts?: () => Promise<{ md5: boolean } | null>;
     /* Where cancels nobody answered outlast the page (late-cancels.ts). */
     lateCancels?: LateCancelStore;
+    /* An upload in suite 4 that was cancelled had become a file before the server heard of it: once for each. */
+    onCancelledTooLate?: () => void;
     /*
      * What an upload into `workspaceId` waits for before anything is allocated, held or sealed for
      * it: that workspace's own client ready to write there (DriveClient.ready: the server's
@@ -744,18 +751,21 @@ function isItemChanged(error: unknown) {
     return error instanceof Error && error.message === ITEM_CHANGED;
 }
 /*
- * What a cancel's answer says of an upload: that nothing of it is left and nothing will come of it, that it is a file or
- * about to be one, that it can't be told (this person may not ask), or nothing, where nobody answered.
+ * What a cancel's answer says of an upload: that nothing of it is left and nothing will come of it, that it is a file,
+ * that it is about to be one, that it can't be told (this person may not ask), or nothing, where nobody answered.
  */
-type CancelAnswer = 'over' | 'there' | 'refused' | 'unheard';
+type CancelAnswer = 'over' | 'there' | 'finishing' | 'refused' | 'unheard';
 function cancelAnswer(failure: unknown): CancelAnswer {
     if (!(failure instanceof DriveApiError)) return 'unheard';
     if (failure.status === 404) return 'over';
     const { upload } = (failure.data ?? {}) as { upload?: unknown };
-    if (failure.status === 409 && (upload === 'completing' || upload === 'completed'))
-        return 'there';
+    if (failure.status === 409 && upload === 'completed') return 'there';
+    if (failure.status === 409 && upload === 'completing') return 'finishing';
     return abortSettled(failure) ? 'refused' : 'unheard';
 }
+/* What that is to a late cancel: one the server is making a file of by now is asked about again, until it is one. */
+const heardAs = (answer: CancelAnswer) =>
+    answer === 'there' ? 'there' : answer === 'over' || answer === 'refused' ? 'over' : null;
 /* The server finishes one by itself once it is signed and whole, so it may become a file with nobody here. */
 const inSuite4 = (u: Internal) =>
     u.signed !== null || u.entry?.contentSuite === SIGNED_CONTENT_SUITE;
@@ -1228,12 +1238,15 @@ export function createTransferManager(options: TransferManagerOptions) {
      */
     const aborts = new Map<string, Promise<CancelAnswer>>();
     function abort(u: Internal): Promise<CancelAnswer> {
-        const { uploadId } = u;
+        const { uploadId, versionId } = u;
         if (!uploadId) return Promise.resolve('over');
         const asked =
             aborts.get(uploadId) ??
             api.abortUpload(workspaceOf(u), uploadId).then(
-                () => 'over' as const,
+                () => {
+                    options.owedPhotos?.drop(versionId);
+                    return 'over' as const;
+                },
                 (failure: unknown) => {
                     if (!abortSettled(failure)) aborts.delete(uploadId);
                     return cancelAnswer(failure);
@@ -1249,18 +1262,19 @@ export function createTransferManager(options: TransferManagerOptions) {
         let answer: CancelAnswer = 'unheard';
         await lateCancels.cancel({ workspaceId: workspaceOf(u), uploadId }, async () => {
             answer = await abort(u);
-            return (await rows) !== false && answer !== 'unheard';
+            return (await rows) !== false ? heardAs(answer) : null;
         });
         return answer;
     }
     const lateCancels = createLateCancels(
         ({ workspaceId, uploadId }) =>
             api.abortUpload(workspaceId, uploadId).then(
-                () => true,
-                (failure: unknown) => cancelAnswer(failure) !== 'unheard',
+                () => 'over' as const,
+                (failure: unknown) => heardAs(cancelAnswer(failure)),
             ),
         {
             store: options.lateCancels,
+            tooLate: options.onCancelledTooLate,
             async clear(uploadIds) {
                 for (const kept of (await journal?.listAll()) ?? []) {
                     if (!uploadIds.has(kept.uploadId)) continue;
@@ -1667,6 +1681,7 @@ export function createTransferManager(options: TransferManagerOptions) {
     async function lastsUntil(u: Internal, uploadId: string, expiresAt: string) {
         if (u.entry?.uploadId !== uploadId) return;
         u.entry = { ...u.entry, expiresAt };
+        if (inSuite4(u)) options.owedPhotos?.lasts(u.versionId, expiresAt);
         await journalUpdate(u, (row) => ({ ...row, expiresAt })).catch(() => {});
     }
     async function ensureUrls(u: Internal, from: number) {
@@ -1851,7 +1866,8 @@ export function createTransferManager(options: TransferManagerOptions) {
     }
     /*
      * In suite 4 what is written down before a completion is due before a part that may be the last one missing: the
-     * server needs no more than that once it has the signature.
+     * server needs no more than that once it has the signature. Not the record of a large new file, which only its
+     * completion brings (recordAtEnd): one that lands alone is whole, and its record says no more than its kind.
      */
     async function mayLand(u: Internal, generation: number) {
         // One that is done holds for the upload, whatever it went through since. One under way ends with its generation.
@@ -3496,7 +3512,6 @@ export function createTransferManager(options: TransferManagerOptions) {
             parentId: replaces.parentId,
             versionId: u.versionId,
             photo: value,
-            ...(u.signed && { landsBy: u.entry?.expiresAt ?? null }),
         };
         // On record before it can land, so a tab closed right after leaves the note.
         if (u.generation === generation && (u.removes || unsealed)) owe(u);
@@ -3505,7 +3520,9 @@ export function createTransferManager(options: TransferManagerOptions) {
     function owe(u: Internal) {
         if (!u.owed) return;
         try {
-            options.owedPhotos?.add(u.owed);
+            // By now: its addresses may have been renewed since it was sealed.
+            const landsBy = u.entry?.expiresAt ?? null;
+            options.owedPhotos?.add({ ...u.owed, ...(u.signed && { landsBy }) });
         } catch {
             if (u.removes && u.produced) throw new Error(RECORD_UNSURE);
         }
@@ -3540,7 +3557,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 result = await completeWhenCaughtUp(u, generation, parts, record);
                 keyChangeOver(u);
                 if (u.owed && record && result.node?.metadataEnvelope === record.metadataEnvelope)
-                    options.owedPhotos?.drop(u.owed);
+                    options.owedPhotos?.paid(u.owed);
             } catch (error) {
                 if (!isConflicted(error)) throw error;
                 // A produced version whose file moved on is stale, never attached as a copy.
@@ -3701,7 +3718,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (versionUnchanged) {
             // An attach brings no record: what this save took out would stay in it (recordOver).
             if (u.removes && u.produced) {
-                if (u.owed) options.owedPhotos?.drop(u.owed);
+                options.owedPhotos?.drop(u.versionId);
                 throw new Error(RECORD_UNSURE);
             }
             const { contentKeyEnvelope, versionSignature, keyId } = await seal(
@@ -4349,7 +4366,12 @@ export function createTransferManager(options: TransferManagerOptions) {
             }
             if (!stands(u, generation)) return true;
             if (state === 'restart') return false;
-            if (state !== 'ok') return settleReconciled(u, state);
+            // Another file was chosen for it: that is what the person wants there, not the one before.
+            const other = u.chosen !== null && !onlyHere(u.item.origin);
+            if (state === 'completed' && other) return !(await goesAfter(u));
+            // Not published yet, and so not to be: it is cancelled again.
+            if (state !== 'ok' && !(state === 'conflicted' && other))
+                return settleReconciled(u, state);
             // It is open, and only the cancel was lost.
             if (tries < maxAttempts) {
                 if ((await abort(u)) === 'over') return false;
@@ -4357,6 +4379,31 @@ export function createTransferManager(options: TransferManagerOptions) {
             } else fail(u, 'The upload could not resume.');
             return true;
         }
+    }
+    /*
+     * The upload is a file by now, and what was chosen since is another: it begins as the next version of that one, and
+     * is refused like any other where somebody saved a newer one meanwhile. False where it doesn't go on.
+     */
+    async function goesAfter(u: Internal) {
+        const { generation, nodeId, versionId } = u;
+        u.expected = versionId;
+        if (!u.queued || !openNodes) return true;
+        const queued = { ...u.queued, replacesId: nodeId, expectedVersionId: versionId };
+        try {
+            const look = () => openNodes(queued, { fresh: true });
+            const { parent, replaces } = await ask(u, generation, look);
+            if (!stands(u, generation)) return false;
+            Object.assign(u, { parent, replaces, queued });
+        } catch (error) {
+            if (!stands(u, generation)) return false;
+            if (isLockError(error)) locked(u, error);
+            else fail(u, wordsOf(u, error, 'The upload could not resume.'));
+            return false;
+        }
+        await journalOf(u)
+            ?.putQueued(queued)
+            .catch(() => {});
+        return true;
     }
     /*
      * Throws everything away and begins again with a fresh object, key and nonce: once it is told to go

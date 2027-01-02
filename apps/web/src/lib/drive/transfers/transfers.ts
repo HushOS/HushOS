@@ -12,6 +12,7 @@ import {
 } from '@hushos/drive/transfers';
 import type { QueryClient } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
+import { toast } from '@/components/ui/toast';
 import { authClient } from '@/lib/auth/auth-client';
 import { onSignedOutElsewhere } from '@/lib/account/device-data';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
@@ -281,6 +282,7 @@ export const transfers = createTransferManager({
         return contentSuites.includes(SIGNED_CONTENT_SUITE) ? { md5: partMd5 === true } : null;
     },
     lateCancels,
+    onCancelledTooLate: () => toast.add({ title: 'An upload you cancelled had already finished.' }),
     api: driveApi,
     reach,
     // A run's record, and the cancel and lock checks, made where the request leaves the write gate.

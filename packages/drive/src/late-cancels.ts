@@ -4,7 +4,8 @@ import { backoffDelay } from './reach';
  * Cancels of uploads in suite 4 whose answer isn't here yet. The server finishes such an upload by itself once it is
  * signed and whole, so one that was cancelled while nobody answered would be a file again later. What is kept is its
  * ids and nothing of the file. They are sent again until they are answered: on after each pause while the page is open,
- * and at the next start. Any answer ends it, that the upload isn't known any more as well.
+ * and at the next start. Any answer ends it, that the upload isn't known any more as well, but not that the server is
+ * just finishing it. That it had become a file by then is told, once.
  */
 export type LateCancel = { workspaceId: string; uploadId: string };
 /* Where they outlast the page. Any of it may throw, and then they are kept as long as the page is open. */
@@ -13,18 +14,23 @@ export type LateCancelStore = {
     add(cancel: LateCancel): void;
     drop(cancel: LateCancel): void;
 };
+/* What a cancel heard: that nothing comes of the upload, or not for this person to ask; that it is a file; or nothing yet. */
+type Heard = 'over' | 'there' | null;
 export type LateCancels = ReturnType<typeof createLateCancels>;
 
 export function createLateCancels(
-    /* Asks once, and says whether that was answered. */
-    send: (cancel: LateCancel) => Promise<boolean>,
+    /* Asks once. */
+    send: (cancel: LateCancel) => Promise<Heard>,
     {
         store,
+        tooLate,
         clear = async () => {},
         stands = () => true,
         random,
     }: {
         store?: LateCancelStore;
+        /* One of them had become a file. */
+        tooLate?: () => void;
         /* Lets go of what this device still has of those uploads; rejects where it can't. */
         clear?: (uploadIds: Set<string>) => Promise<void>;
         /* Whether the session they are of goes on. */
@@ -59,16 +65,22 @@ export function createLateCancels(
         });
         return noted.size > size;
     }
-    function answered(cancel: LateCancel) {
+    function answered(cancel: LateCancel, heard: Heard) {
+        // By the tab that takes its note away: another one may have asked as well.
+        let here = !store && kept.has(cancel.uploadId);
         kept.delete(cancel.uploadId);
-        stored((at) => at.drop(cancel));
+        stored((at) => {
+            here = at.list().some(({ uploadId }) => uploadId === cancel.uploadId);
+            at.drop(cancel);
+        });
+        if (heard === 'there' && here && stands()) tooLate?.();
     }
     async function ask(cancel: LateCancel, by = send, cleared = true) {
         if (out.has(cancel.uploadId)) return;
         out.add(cancel.uploadId);
-        const heard = await by(cancel).catch(() => false);
+        const heard = await by(cancel).catch(() => null);
         out.delete(cancel.uploadId);
-        if (heard && cleared) answered(cancel);
+        if (heard && cleared) answered(cancel, heard);
     }
     function later() {
         clearTimeout(timer);
@@ -106,7 +118,7 @@ export function createLateCancels(
          * Cancels one by `by`, which also waits for what this device has of it to go: noted first, so that a page that
          * closes now still cancels it at the next start.
          */
-        async cancel(cancel: LateCancel, by: (cancel: LateCancel) => Promise<boolean>) {
+        async cancel(cancel: LateCancel, by: (cancel: LateCancel) => Promise<Heard>) {
             noteIt(cancel);
             await ask(cancel, by);
             if (kept.has(cancel.uploadId)) later();
