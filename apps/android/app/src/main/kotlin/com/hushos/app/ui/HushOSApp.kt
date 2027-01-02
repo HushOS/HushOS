@@ -838,6 +838,7 @@ fun transferHeadline(list: List<TransferItem>, offline: Boolean): String {
 fun transferReason(item: TransferItem): String =
     // A paste's own words may name its file, which says nothing of room.
     if (item.unpasted != null && !item.noRoom && com.hushos.app.data.TransferQueue.isNoRoom(item.message)) item.message.orEmpty()
+    else if (item.noRoom && item.unpasted?.item?.isFolder == true) "Not enough room for this folder."
     else com.hushos.app.data.TransferQueue.reasonWords(item.message)
 
 /* A row's own line: waiting, how far, or how it ended. */
