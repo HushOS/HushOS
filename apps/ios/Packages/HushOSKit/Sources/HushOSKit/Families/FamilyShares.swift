@@ -686,7 +686,7 @@ struct FamilySharesMarks: Sendable {
      */
     func write(_ workspaceId: String, _ mark: FamilySharesMark, seen: Bool = false) throws {
         guard let session else { return try store(workspaceId, mark, seen: seen) }
-        guard try session.whileOpen({ try store(workspaceId, mark, seen: seen); return true }) == true else { throw GuardError.unsaved }
+        guard try session.whileOpen({ try store(workspaceId, mark, seen: seen); return true }) == true else { throw SessionOver() }
     }
 
     /* What the core keeps of a mark, and refuses one past: rows, and record digests over all of them (family_shares.rs). */
@@ -912,7 +912,7 @@ struct FamilySharesPending: Sendable {
 
     private func change(_ edit: (inout [String: [String]]) -> Void) throws {
         guard let session else { return try store(edit) }
-        guard try session.whileOpen({ try store(edit, ended: session.account.listsEnded); return true }) == true else { throw GuardError.unsaved }
+        guard try session.whileOpen({ try store(edit, ended: session.account.listsEnded); return true }) == true else { throw SessionOver() }
     }
 
     private func store(_ edit: (inout [String: [String]]) -> Void, ended: [String: String] = [:]) throws {
@@ -1318,6 +1318,7 @@ extension Vault: FamilySharesLedger {
             try await FamilySharesList.update(workspaceId, on: self, change: change)
             return true
         } catch {
+            try refuseEndedSession()
             if endsSession(error) { throw error }
             return false
         }

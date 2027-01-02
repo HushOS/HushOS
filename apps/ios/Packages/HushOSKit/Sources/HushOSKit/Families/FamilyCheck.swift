@@ -123,7 +123,10 @@ extension FamilySync {
         let (state, revision) = (revised.state, revised.revision)
         if let ended = takeEnded() { throw ended }
         if let problem = Self.checkProblem(state) { return CheckStart(state: state, code: nil, problem: problem, revision: revision) }
-        guard let chain = acceptedChain(summary.id) else { return CheckStart(state: state, code: nil, problem: GuardWords.unreadable, revision: revision) }
+        guard let chain = acceptedChain(summary.id) else {
+            try await vault.refuseEndedSession()
+            return CheckStart(state: state, code: nil, problem: GuardWords.unreadable, revision: revision)
+        }
         let code: FamilyCheckCode
         do {
             let served = try await fetchServed(summary.id, after: 0)

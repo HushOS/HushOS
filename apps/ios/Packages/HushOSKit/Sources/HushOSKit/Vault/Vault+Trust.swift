@@ -200,6 +200,7 @@ extension Vault {
             let store = contactGuard
             return (try store.entry(contactId), try store.pending(contactId))
         } catch {
+            try refuseEndedSession()
             throw GuardError.unreadable
         }
     }
@@ -210,6 +211,7 @@ extension Vault {
         } catch GuardError.raced {
             throw GuardError.raced
         } catch {
+            try refuseEndedSession()
             throw GuardError.unsaved
         }
         forgetSigners()
@@ -242,6 +244,7 @@ extension Vault {
         do {
             try contactGuard.dropPending(contactId)
         } catch {
+            try refuseEndedSession()
             throw GuardError.unsaved
         }
         return (entry, nil)
@@ -273,6 +276,7 @@ extension Vault {
                 // The store as of now: the save just made (or opened) the settings key the guard is sealed under.
                 try self.contactGuard.putPending(contactId, PendingAct(target: keys, revision: revision, at: ISO8601DateFormatter().string(from: Date()), base: base))
             } catch {
+                try self.refuseEndedSession()
                 throw GuardError.unsaved
             }
         }
@@ -789,7 +793,10 @@ extension Vault {
             let settings = try await loadSettings()
             let store = contactGuard
             func read() throws -> ([String: GuardEntry], [String: PendingAct]) {
-                do { return (try store.entries(), try store.pendingAll()) } catch { throw GuardError.unreadable }
+                do { return (try store.entries(), try store.pendingAll()) } catch {
+                    try refuseEndedSession()
+                    throw GuardError.unreadable
+                }
             }
             var (entries, pending) = try read()
             var due = Set(pending.keys)

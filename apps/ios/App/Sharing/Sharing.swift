@@ -1476,23 +1476,35 @@ struct PeopleView: View {
     }
 
     private func load() async {
+        let vault = store.vault
+        // Signed in again meanwhile, this screen stays: who was verified is no longer known, and the new session is asked.
+        func replaced() -> Bool {
+            if store.vault !== vault { standings = nil }
+            return store.vault !== vault
+        }
         do {
-            pins = try await store.vault.contacts().sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            let found = try await vault.contacts().sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            if replaced() { return await load() }
+            pins = found
             store.accountContacts = pins.count
             error = nil
         } catch {
+            if replaced() { return await load() }
             // A session that ended is the store's to say (it closes People); anything else is said here.
             if endsSession(error) { store.report(error); return }
             if let words = ErrorWords.say(error, otherwise: "Try again.") { self.error = "This list couldn’t be opened. " + words }
         }
         do {
-            var found = try await store.vault.contactStandings()
+            var found = try await vault.contactStandings()
             // A change met this session (sharing, a share they made) is said too, until Continue or a check.
-            for change in await store.vault.accountChanges().values { found[change.id] = (false, true) }
+            for change in await vault.accountChanges().values { found[change.id] = (false, true) }
+            if replaced() { return await load() }
             standings = found
             standingsError = nil
         } catch {
+            if replaced() { return await load() }
             standings = nil
+            if endsSession(error) { store.report(error); return }
             standingsError = ErrorWords.say(error, otherwise: GuardWords.unreadable)
         }
         loaded = true
