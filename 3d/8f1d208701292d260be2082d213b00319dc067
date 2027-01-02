@@ -1,0 +1,285 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_e19bd17f85c1ab 1412,1427-1432
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/AccountStore.kt
+  s_4677cab5ae2f49::t_3da6fa8397d519 152
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DecryptedCopies.kt
+  s_4677cab5ae2f49::t_cf7f5e4fd4bc4b 5,7-14,22-23,37-122,139-140,153,178-226
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/KeptFile.kt
+  s_4677cab5ae2f49::t_c1894c3bc3e4e1 85-86,88,93-106,109-111,133-134,137,143
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Links.kt
+  s_4677cab5ae2f49::t_98658b89576f22 330-331,336
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_4677cab5ae2f49::t_f340542eea8347 533-537
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyShares.kt
+  s_4677cab5ae2f49::t_c6f5c48fba42a7 958-968,971-980
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyStandIn.kt
+  s_4677cab5ae2f49::t_dfa865f1e94f83 1-56
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/Resumable.kt
+  s_4677cab5ae2f49::t_d4f55b87f6f2f2 134-135
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveRuns.kt
+  s_4677cab5ae2f49::t_1eb2c72721683a 78,122,124,404-405,407,415-416,672-673,680,682-685,722,732,783,787,847,872,875,916-917,942,1736-1741,1743,1745-1746,1932,1934,1956-1957
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_cff3b6a24cf5ab 3437-3438,3441-3442,3474
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_a5caec8a290fe7 299
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Screens.kt
+  s_4677cab5ae2f49::t_e87cfe9702aebd 150,160,170-173,176,180,185-186,195
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_bb8423b3aa0275 644-645,2089,5170-5174,5179,5183-5201,5210-5211,5257-5264,5271,5363,5372,5400,5621-5622,6308,6312-6325,6331-6334,6364,6646-6660,7567-7569,7656-7694,7720-7722
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_e0dccbef92d92f 133,170,661-663,666,670,675-676,679-680,805
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/Leaving.kt
+  s_4677cab5ae2f49::t_66065dedce1203 4,31,33-37
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_4677cab5ae2f49::t_03e9367d160938 286,406,722
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_98cb2ddb0213b9 57-58,60,228-231,758-773,825-826,851-852,2631
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/StandIn.kt
+  s_4677cab5ae2f49::t_5bf80de1864655 1-28
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/AddLinksModel.kt
+  s_4677cab5ae2f49::t_a6f1bedaa1e4a7 248-249,251-258
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_4677cab5ae2f49::t_71ae773cbbc70a 155,1606-1608,1610,1625-1627,1695-1708
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_81fb13078f42ae 889-890,1791-1794,1802-1806
+apps/android/app/src/test/kotlin/com/hushos/app/data/FamilyFixture.kt
+  s_4677cab5ae2f49::t_b877d0ff56418b 700-712
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/ImageEditingTest.kt
+  s_4677cab5ae2f49::t_7d6d853ed54c7d 484,493
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/TextEditingTest.kt
+  s_4677cab5ae2f49::t_06d5bf83d51770 291,295
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyKeepsTest.kt
+  s_4677cab5ae2f49::t_9afa5b8d55f192 745,767-768,774-775,777-778,807,809-811
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/StandInTest.kt
+  s_4677cab5ae2f49::t_36799d9d4533c7 1-110
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ImagesPdfTest.kt
+  s_4677cab5ae2f49::t_7ff51d906e1f2a 139,143
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ResumableTest.kt
+  s_4677cab5ae2f49::t_7449162dbbddaf 5,60-70
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunFaultTest.kt
+  s_4677cab5ae2f49::t_13d634efa1c602 146-147,151,164,241,249
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunTest.kt
+  s_4677cab5ae2f49::t_16e6cf332e6e9c 155,265,268,315,320,322,760,763-766,775,780-781,1279-1280,1283,1306,1308,1315-1320,1322-1323,1434,1436,2676,2688-2691,2766,2770,2772-2774
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/KeptReadableTest.kt
+  s_4677cab5ae2f49::t_ebdcf8d104645f 9,37-43,45,323,325,632,634-635,637,639-641,643,645-764,891,901,911
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/SharedTextEditTest.kt
+  s_4677cab5ae2f49::t_7272ae3f849b97 243,548,550-554
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_0ea9534005cac4 26-27,34,2544-2546,2565,2586-2594,2603-2625,2752-2845,3264,3421-3422
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/StandInMenuTest.kt
+  s_4677cab5ae2f49::t_bbc299aa36ce4c 1-137
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_9e5b082aea2199 214
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_d2309268590006 160-167,1375
+apps/ios/App/Account/AppLockScreens.swift
+  s_4677cab5ae2f49::t_25fb9e071784ce 92-93
+apps/ios/App/Drive/ActionSheets.swift
+  s_4677cab5ae2f49::t_972ccf13c263c6 351,356-357,366,372-373
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_4b5389686ba979 650-651,671-674,4190-4193,4195,4200-4207,4209-4215,4217-4232,4237-4239,4242-4255
+apps/ios/App/Drive/NodeActions.swift
+  s_4677cab5ae2f49::t_d2a1950c2d758b 486,488-490,557-560,562-563,565-566,569-570,575-578,582-584,593-602
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_e160052bfaa08f 113,1540,1919-1921
+apps/ios/App/Families/FamilyManaging.swift
+  s_4677cab5ae2f49::t_ca29874c04e281 95,101-102,257-258,291-292,1270-1272,1282-1285,1294
+apps/ios/App/Families/FamilyStandIn.swift
+  s_4677cab5ae2f49::t_1e40b2c7eaec1d 1-45
+apps/ios/App/Photos/PhotosView.swift
+  s_4677cab5ae2f49::t_e2f08aeb9e28a2 17-18,94-99,101,106,117
+apps/ios/App/Sharing/Arrivals.swift
+  s_4677cab5ae2f49::t_5aa55ad32b8e4c 412-413,415-416,422,429-431,433-458,460
+apps/ios/App/Sharing/Received.swift
+  s_4677cab5ae2f49::t_fc529b1fe6d2a5 571-572,664-669,753,755-756,830-840,844,847-859
+apps/ios/App/Theme.swift
+  s_4677cab5ae2f49::t_ea61c2f0401595 111-112
+apps/ios/App/Viewers/ArchiveView.swift
+  s_4677cab5ae2f49::t_d7359a27ccb59c 354,357
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_58cf216c03e1b5 30-31,80,276-279,323-326,334-340,1000-1008,1010,1012,1016,1022-1023,1025,1028-1029,1031-1032,1037-1038,1041,1047-1059,1063-1064,1066-1067,1086,1088-1089,1092,1099-1101,1103,1119,1124,1155-1158,1171,1194-1195,1202,1208-1211,1214,1216,1222-1226,1229,1243,1253-1254,1256-1257
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/AddLinks.swift
+  s_4677cab5ae2f49::t_d0c68c454d490b 109-110
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_dc46900c74ff40 720
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/KeptFile.swift
+  s_4677cab5ae2f49::t_63c2bc1d47dff5 93,97-106,109-111
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Links.swift
+  s_4677cab5ae2f49::t_ae99844b490edf 449,451
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/ReadableCopy.swift
+  s_4677cab5ae2f49::t_30f312fe05114d 1-308
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/TrashBatch.swift
+  s_4677cab5ae2f49::t_dfce2b8c7d247e 271-273
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Unbacked.swift
+  s_4677cab5ae2f49::t_7f8a240eb5b1ea 257-259,288-289,293-294,317,642-643,660
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_4677cab5ae2f49::t_5dc1f2f6389cf4 149-154
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyPolicies.swift
+  s_4677cab5ae2f49::t_a24544a08418fc 22-30,35,47,50
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyStandIn.swift
+  s_4677cab5ae2f49::t_c6d572b5c95d39 1-52
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveRuns.swift
+  s_4677cab5ae2f49::t_d146ca586716d6 522-523,525,542-543,850-851,871-872,874-875,878-879,919,1000,1004,1072,1099,1102,1151-1154,1181,2091-2093,2095-2096,2098,2100,2235,2238,2260-2263
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_e8c6e9a57e0a03 1731-1741,1744,1754
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_4677cab5ae2f49::t_0db4920d38cddc 2328-2331
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/KeptReadableTests.swift
+  s_4677cab5ae2f49::t_d8df4853d1987c 452,455
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/KeptStoreTests.swift
+  s_4677cab5ae2f49::t_732837d064ba71 1077-1078,1101,1104,1106,1126-1149,1161-1162
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/LeavingTests.swift
+  s_4677cab5ae2f49::t_34e20e1e08fdf8 69,76-77
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/ReadableCopyTests.swift
+  s_4677cab5ae2f49::t_fa02434d63a1ea 1-348
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/TextEditingTests.swift
+  s_4677cab5ae2f49::t_eb156dd2f4fc6e 375,382
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyTrashTests.swift
+  s_4677cab5ae2f49::t_f856c185b97a2f 308-309
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/StandInTests.swift
+  s_4677cab5ae2f49::t_a1de30a6f55642 1-113
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Platform/DownloadCurrent.swift
+  s_4677cab5ae2f49::t_33643f9cbd4d92 1-14
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunFaultTests.swift
+  s_4677cab5ae2f49::t_16875d07c195f8 170-171,176,196,288-289,304
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunTests.swift
+  s_4677cab5ae2f49::t_71a30bbfe8ff94 236,239-243,245,250,253,297,303,308,997,999-1000,1010,1015-1016,1547-1548,1550,1574,1576,1582-1590,1593,1691,2761,2777-2778,2827,2831,2834,2836-2837,2839
+apps/ios/docs/families.md
+  s_4677cab5ae2f49::t_c309c8a09547ab 206
+apps/web/src/components/families/members.test.tsx
+  s_4677cab5ae2f49::t_8b75447ca77e26 206-216,218,228-229,326-380
+apps/web/src/components/families/members.tsx
+  s_4677cab5ae2f49::t_93072b3e5c6c34 73,870-879,1144-1148,1230
+apps/web/src/components/families/stand-in.tsx
+  s_4677cab5ae2f49::t_0e08c728e99a80 1-191
+apps/web/src/lib/api/web-writes.db.test.ts
+  s_4677cab5ae2f49::t_33b22286f44257 130-131,158-161,313-349
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_730a431a7c0e87 510,514-517
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_e9993aa796bcf5 20,101-102,130
+apps/web/src/lib/families/db-testkit.ts
+  s_4677cab5ae2f49::t_4ef25752f5c2be 101-120,171-172,174,179-188,209,211-212,215,228,361-363
+apps/web/src/lib/families/key-changes.db.test.ts
+  s_4677cab5ae2f49::t_3e41da96fe34f8 1-383
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_3243ea36a480ea 23,288
+apps/web/src/lib/families/stand-in.db.test.ts
+  s_4677cab5ae2f49::t_f789358dd228b5 1-167
+apps/web/src/lib/families/stand-in.ts
+  s_4677cab5ae2f49::t_0fba4b0bb9cd89 1-68
+apps/web/src/lib/families/upgrade.db.test.ts
+  s_4677cab5ae2f49::t_726f5dd51372f1 375,962
+apps/web/src/lib/groups/copy.ts
+  s_4677cab5ae2f49::t_942f9e73ff0254 109-112
+apps/web/src/lib/groups/outbox.ts
+  s_4677cab5ae2f49::t_51ea4dbbf8761f 1033-1034,1046,1068,1074-1075
+apps/web/src/lib/trust/contacts.ts
+  s_4677cab5ae2f49::t_dc2dd20394dd4f 115,184,199-200
+docs/families-clients.md
+  s_4677cab5ae2f49::t_4c9f936c640a5c 145-148
+docs/groups-design.md
+  s_4677cab5ae2f49::t_4d20b4ebf111f0 1780
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_dd75a741de6f7d 429,445
+docs/phone-lock-design.md
+  s_4677cab5ae2f49::t_e8d981a9c07594 180
+e2e/links.spec.ts
+  s_4677cab5ae2f49::t_4b2d3f26de05ef 205-212
+packages/crypto/src/asked.test.ts
+  s_4677cab5ae2f49::t_93828fcc146c5a 3,88,123,773-814
+packages/crypto/src/drive/half-id.ts
+  s_4677cab5ae2f49::t_be86e377de85c2 58-73
+packages/crypto/src/drive/own-signatures.ts
+  s_4677cab5ae2f49::t_24e839abdd9483 12,47-60,74-78,167-219
+packages/crypto/src/drive/record-signature.ts
+  s_4677cab5ae2f49::t_22b3b42777a150 130-139
+packages/crypto/src/drive/replaced-history.test.ts
+  s_4677cab5ae2f49::t_82d33d25cb6d16 14,591-652
+packages/crypto/src/drive/replaced-history.ts
+  s_4677cab5ae2f49::t_93d142a5da294e 4-5,84-91,110-111,191,200,246-284,322-323,325-327,331,337-350,352-353,355
+packages/crypto/src/drive/replaced.ts
+  s_4677cab5ae2f49::t_70811f6d7c8f3b 73-76,103,430-438
+packages/crypto/src/drive/ring.test.ts
+  s_4677cab5ae2f49::t_668016f5ac63e4 150-168,279
+packages/crypto/src/drive/ring.ts
+  s_4677cab5ae2f49::t_282cb3f2c805e9 3,24,48-49,127-133,144-148,206,263,268,274-279,367-368
+packages/crypto/src/groups/family-v3.test.ts
+  s_4677cab5ae2f49::t_d2171433591f61 1085-1089,1117,1299-1325
+packages/crypto/src/groups/group-verdicts.ts
+  s_4677cab5ae2f49::t_6ddbbcf0ed2b7b 12,260-262
+packages/crypto/src/groups/kept-records.ts
+  s_4677cab5ae2f49::t_ad4dd6b827e15d 16,20,99-100,208-215,218-221
+packages/crypto/src/groups/kept-writer.test.ts
+  s_4677cab5ae2f49::t_bbdff31a551709 1-150
+packages/crypto/src/groups/kept-writer.ts
+  s_4677cab5ae2f49::t_8c03ce38c9121d 1-93
+packages/crypto/src/groups/replaced-session.ts
+  s_4677cab5ae2f49::t_a60bb985cbe615 139-140,399
+packages/crypto/src/groups/roster-calls-testkit.ts
+  s_4677cab5ae2f49::t_230cdf76eb7bc6 294-295
+packages/crypto/src/groups/rotation-records.test.ts
+  s_4677cab5ae2f49::t_891c6be54f66fc 1-54
+packages/crypto/src/groups/rotation-records.ts
+  s_4677cab5ae2f49::t_78018506d48900 4,24-30,34,323-324,331-346,354-361,369-372,434-435,480,485-506,601-604,610-613,640-641,646-647,670,675,689-725,731,736,809-810,865-869,872-887
+packages/crypto/src/groups/rotation-testkit.ts
+  s_4677cab5ae2f49::t_5f44f883881ec1 724
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_80cb06d05a8396 98,307-308,1347-1348,1381,2809-2819,2822,2876
+packages/crypto/src/protocol.ts
+  s_4677cab5ae2f49::t_00845a949bface 104-107
+packages/crypto/src/session.identity-v3.test.ts
+  s_4677cab5ae2f49::t_a5c01c5533ce7c 23,448,460-461,463-484,527,530-531,533,535,575-578,584-585,593,595-596,603,605,619-620,631,633,647,653-654,666,675,686-719,721-735,755,764-765,769-777,781,783-791,802-814,816
+packages/crypto/src/session.own-signatures.test.ts
+  s_4677cab5ae2f49::t_2c5da8f81b8df4 5-11,15-16,272-331
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_6633135cf3ce72 234,236-241,301,745-749,1462,2267,2929-2937,2963,2969,2972-2973,2980,3241,3268,3292,3371,3410-3421,4345,4358-4360,4452,4675-4681,4685
+packages/db/src/rotations.ts
+  s_4677cab5ae2f49::t_d327847da20c46 429-430,536
+packages/db/src/take-in.test.ts
+  s_4677cab5ae2f49::t_f2a3a4072da20f 16,25,206-252
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_d1696ccc56c8fd 2157-2158
+packages/drive/src/client.halves.test.ts
+  s_4677cab5ae2f49::t_20e41cdc9cb111 4,906,908-923,926-931,937-940,942,982-1053
+packages/drive/src/client.test.ts
+  s_4677cab5ae2f49::t_8910b163a3ebdc 447-489
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_3d426b94daec60 43-44,120,144,255-259,757-758,1362,1928-1929,7184-7186,7193-7197,7199-7201,7256-7269,7311-7312,8005-8010,8020-8021,8075-8085,8174-8183,8186-8188,8196-8204,8207-8208,8225-8226,8309-8317
+packages/drive/src/evidence.ts
+  s_4677cab5ae2f49::t_3bdea5bbc09b9d 13,208,210-225,235-253,255,284,301,312,314,316
+packages/drive/src/journal.ts
+  s_4677cab5ae2f49::t_ce4b23d21d8f3f 220-221
+packages/drive/src/named-records.ts
+  s_4677cab5ae2f49::t_d123d17543839f 6,85-93
+packages/drive/src/rotation-parts.test.ts
+  s_4677cab5ae2f49::t_5e853e64c47766 2,55-90
+packages/drive/src/rotation-parts.ts
+  s_4677cab5ae2f49::t_37ad4fe7d75736 1-2,6-16,19-21,32,35,37-41,45,48,54-59
+packages/drive/src/save-runs.test.ts
+  s_4677cab5ae2f49::t_c3fe9ca693f971 2384-2388,2397
+packages/drive/src/save-runs.ts
+  s_4677cab5ae2f49::t_56d97b76732ac0 2110-2113
+packages/drive/src/signed-writes.test.ts
+  s_4677cab5ae2f49::t_2959d1365621b8 3-9,44-46,338-381
+packages/drive/src/signed-writes.ts
+  s_4677cab5ae2f49::t_64f1f5383bca61 3,5,25-29,36-42,64-65,89-104,106,195
+packages/drive/test/version-two.ts
+  s_4677cab5ae2f49::t_17724d1a2aae3b 283-284,482-486,519-520
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3d8f1d208701292d260be2082d213b00319dc067",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
