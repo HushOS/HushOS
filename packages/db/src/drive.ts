@@ -26,7 +26,14 @@ import { dropSentFiles, endAddLinks, holdsAddLinks } from './add-links-end';
 import { copyWhenRetired, publishedWhenRetired } from './retire-objects';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
-import { asked, FilesWaitingError, lookAtFolders, settle, type WaitingTold } from './waiting';
+import {
+    asked,
+    FilesWaitingError,
+    lookAtFolders,
+    lookAtTrash,
+    settle,
+    type WaitingTold,
+} from './waiting';
 import {
     checkShareRecord,
     familySharing,
@@ -5931,13 +5938,15 @@ async function purgeOne(
  * trash root past retention. The node itself must carry `trashed_at`; anything
  * merely inside a trashed folder goes with that folder. A person's (`writer`) only
  * for what they may delete (deletes.ts), and as part of emptying the Trash (`emptying`) only
- * while they hold the drive, their own items too; the sweep asks nobody.
+ * while they hold the drive, their own items too; the sweep asks nobody. `unchangedSince`: only while
+ * neither it nor anything in it has a change number above that one.
  */
 export async function purgeNode(input: {
     workspaceId: string;
     nodeId: string;
     writer?: string;
     emptying?: boolean;
+    unchangedSince?: number;
     /* The sweep's: refused where something in it is still to be compared (purgeExpiredTrash). */
     expired?: boolean;
     /* What the person was told waits, in it at least (waiting.ts). */
@@ -5961,6 +5970,12 @@ export async function purgeNode(input: {
                 : (await mayDelete(tx, input.workspaceId, input.writer, [input.nodeId])).size > 0)
         )
             return { status: 'forbidden' as const };
+        if (input.unchangedSince !== undefined) {
+            const { rows } = await tx.execute<{ one: number }>(sql`
+                with recursive ${changedSince(input.workspaceId, input.unchangedSince)}
+                select 1 as one from changed where id = ${input.nodeId}`);
+            if (rows.length) return { status: 'changed' as const };
+        }
         if (input.expired) {
             if (await hasReplacedIn(tx, input.workspaceId, input.nodeId))
                 return { status: 'waits' as const };
@@ -5979,12 +5994,30 @@ const foldersOf = (chains: (Walk | null | undefined)[]) =>
 async function askAboutWaiting(
     tx: Tx,
     workspaceId: string,
-    which: ReadonlySet<string> | 'trash',
+    folders: ReadonlySet<string>,
     told: WaitingTold[] | undefined,
 ) {
-    if (which !== 'trash' && !which.size) return;
+    if (!folders.size) return;
     const ask = asked(told);
-    await lookAtFolders(tx, ask, workspaceId, which);
+    await lookAtFolders(tx, ask, workspaceId, folders);
+    settle(ask);
+}
+/* The same of all that emptying the Trash takes: with `upTo`, what liveTrashRoots leaves out stays. */
+async function askAboutTrash(
+    tx: Tx,
+    workspaceId: string,
+    upTo: number | undefined,
+    told: WaitingTold[] | undefined,
+) {
+    const ask = asked(told);
+    await lookAtTrash(tx, ask, workspaceId, async (ids) => {
+        if (upTo === undefined) return new Set();
+        const { rows } = await tx.execute<{ id: string }>(sql`
+            with recursive ${changedSince(workspaceId, upTo)}
+            select id from changed
+            where id = any(string_to_array(${ids.join(',')}, ',')::uuid[])`);
+        return new Set(rows.map(({ id }) => id));
+    });
     settle(ask);
 }
 
@@ -6339,26 +6372,30 @@ export async function removeUnsharedCopy(input: {
  * and no purged ancestor, oldest first. A trashed item inside a folder that was
  * since deleted forever is not one of them: the fan-out purges it, purgeNode
  * refuses it, and counting it would leave the trash "not empty" until then.
+ * `upTo`: only those that are as they were at that change number, with all that is in them. `at` is the
+ * number they were read at.
  */
-async function liveTrashRoots(workspaceId: string, limit: number) {
-    const result = await db.execute<{ root: string }>(sql`
-        with recursive up as (
+async function liveTrashRoots(workspaceId: string, limit: number, upTo?: number) {
+    const { rows } = await db.execute<{ root: string; at: string }>(sql`
+        with recursive ${changedSince(workspaceId, upTo)},
+        up as (
             select n.id as root, n.parent_id, n.trashed_at as root_trashed_at, false as gone
             from drive_nodes n
             where n.workspace_id = ${workspaceId}
               and n.trashed_at is not null and n.purged_at is null
+              and not exists (select 1 from changed c where c.id = n.id)
             union all
             select u.root, p.parent_id, u.root_trashed_at, p.purged_at is not null
             from up u join drive_nodes p on p.id = u.parent_id
             where not u.gone
         )
-        select root from up
+        select root, (select change_seq from workspaces where id = ${workspaceId}) as at from up
         group by root, root_trashed_at
         having not bool_or(gone)
         order by root_trashed_at asc, root asc
         limit ${limit}
     `);
-    return result.rows.map((row) => row.root);
+    return { roots: rows.map((row) => row.root), at: Number(rows[0]?.at ?? 0) };
 }
 
 /*
@@ -6366,22 +6403,28 @@ async function liveTrashRoots(workspaceId: string, limit: number) {
  * own transactions, and the caller learns how many remain, so a trash holding
  * a hundred thousand roots is drained by repeated requests rather than one.
  * Somebody who stops holding the drive on the way empties no more: `forbidden`, with
- * what went before it gone. Where more files wait in it than they were told of (`waiting`), it is
- * refused with all that waits there: asked of all of it before anything goes, and of each as it goes.
- * One put in the Trash in between ends the batch before it, and the next request is the one refused.
+ * what went before it gone.
+ * `upTo`: the change number the question was read at (getStorageBreakdown). Only what was there then and is as it
+ * was goes: what came in since stays, and so does a folder or file with something newer in it, and neither is
+ * counted as remaining. Without it, as apps from before it ask, whatever is there.
+ * Where more files wait in what goes, sent through links, than they were told of (`waiting`), it is refused with
+ * all that waits there: asked of all of it before anything goes, and of each as it goes. One that holds more only
+ * by then ends the batch before it, and the next request is the one refused.
  */
 export async function emptyTrash(
     workspaceId: string,
-    limit = 100,
-    writer?: string,
-    waiting?: WaitingTold[],
+    {
+        limit = 100,
+        writer,
+        upTo,
+        waiting,
+    }: { limit?: number; writer?: string; upTo?: number; waiting?: WaitingTold[] } = {},
 ) {
     const askOfAll = async () => {
-        if (writer)
-            await db.transaction((tx) => askAboutWaiting(tx, workspaceId, 'trash', waiting));
+        if (writer) await db.transaction((tx) => askAboutTrash(tx, workspaceId, upTo, waiting));
     };
     await askOfAll();
-    const roots = await liveTrashRoots(workspaceId, limit);
+    const { roots, at } = await liveTrashRoots(workspaceId, limit, upTo);
     let purged = 0;
     for (const root of roots) {
         let result;
@@ -6391,6 +6434,8 @@ export async function emptyTrash(
                 nodeId: root,
                 writer,
                 emptying: true,
+                // Up to that read they are as asked about; from there on it is looked at under the lock.
+                unchangedSince: upTo === undefined ? undefined : at,
                 waiting,
             });
         } catch (error) {
@@ -6403,7 +6448,7 @@ export async function emptyTrash(
         if (result.status === 'ok') purged++;
     }
     // Bounded like the batch itself: the caller only needs zero or not.
-    const remaining = (await liveTrashRoots(workspaceId, limit + 1)).length;
+    const remaining = (await liveTrashRoots(workspaceId, limit + 1, upTo)).roots.length;
     return { status: 'ok' as const, purged, remaining };
 }
 
@@ -6549,6 +6594,19 @@ export async function deleteExpiredTombstones(tombstoneDays: number, limit = 100
 /* Whether an earlier version was replaced by then, or, where nobody says when, at all. */
 const replacedBy = (version: SQL, upTo: string | undefined) =>
     upTo === undefined ? sql`true` : sql`${version}.superseded_at <= ${upTo}::timestamptz`;
+/*
+ * `changed`: every item of a drive with a change number above `since`, and every folder above one; none where no
+ * number is given. Whatever happens to an item (the Trash and back, a new version, a move) gives it the drive's next
+ * number, in one transaction under the drive's lock, so what was read at a number shows all up to it and nothing
+ * after. Up from what changed and not down through a folder, which can hold any number of items. Not what was
+ * deleted for good: its folder has less in it, and emptying the Trash does that itself.
+ */
+const changedSince = (workspaceId: string, since: number | undefined) => sql`changed as (
+    select id, parent_id from drive_nodes
+    where workspace_id = ${workspaceId} and change_seq > ${since ?? null}::bigint and purged_at is null
+    union
+    select p.id, p.parent_id from changed c join drive_nodes p on p.id = c.parent_id
+)`;
 /* A drive's trash, with everything in it. */
 const trashedIn = (workspaceId: string) => sql`trashed as (
     select id from drive_nodes
@@ -6566,6 +6624,8 @@ const removableIn = (workspaceId: string) => sql`(
  * What a person could free without losing anything current: bytes held by
  * everything in the trash (trashed roots and all beneath them, with what
  * waits to be taken in there) and by earlier versions of files. Both count against quota until purged.
+ * `trashUpTo` is the drive's change number as they were counted, null with nothing in the trash: with it emptyTrash
+ * takes what was counted here, and no more.
  * `superseded` leaves out those of files in the trash, which `trash` has. `removable` is what
  * discardSupersededVersions takes, those too, and `removableUpTo` when the last of them was replaced, to the
  * microsecond, null where there is none. That one and no clock: a save whose version isn't among them yet has read its
@@ -6577,6 +6637,7 @@ export async function getStorageBreakdown(workspaceId: string) {
         const { rows } = await tx.execute<{
             trash_bytes: string;
             trash_items: number;
+            change_seq: string;
             superseded_bytes: string;
             superseded_versions: number;
             removable_bytes: string;
@@ -6617,6 +6678,7 @@ export async function getStorageBreakdown(workspaceId: string) {
                 ((select coalesce(sum(bytes), 0) from trash_versions) + (select bytes from trash_waiting))::text
                     as trash_bytes,
                 (select count(*) from trashed)::int as trash_items,
+                (select change_seq from workspaces where id = ${workspaceId})::text as change_seq,
                 (select coalesce(sum(bytes), 0) from removable_objects where not in_trash)::text
                     as superseded_bytes,
                 (select count(*) from removable where not in_trash)::int as superseded_versions,
@@ -6630,6 +6692,7 @@ export async function getStorageBreakdown(workspaceId: string) {
     return {
         trashBytes: BigInt(row?.trash_bytes ?? '0'),
         trashItems: row?.trash_items ?? 0,
+        trashUpTo: row?.trash_items ? Number(row.change_seq) : null,
         supersededBytes: BigInt(row?.superseded_bytes ?? '0'),
         supersededVersions: row?.superseded_versions ?? 0,
         removableBytes: BigInt(row?.removable_bytes ?? '0'),

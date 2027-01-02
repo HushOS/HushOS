@@ -347,7 +347,7 @@ describe('the Trash', () => {
         await trash(other.id, d.inbox.id);
         const nodes = await remain();
         const empties = (waiting?: WaitingTold[]) =>
-            drive.emptyTrash(ws.workspaceId, 100, ws.writer, waiting);
+            drive.emptyTrash(ws.workspaceId, { writer: ws.writer, waiting });
         expect(await refusal(empties())).toEqual({ [link.id]: 1 });
         expect(await remain()).toBe(nodes);
         expect(await empties(await toldOf(ws.writer, inTrash))).toMatchObject({ purged: 2 });
@@ -367,7 +367,7 @@ describe('the Trash', () => {
             return looked;
         });
         try {
-            return await drive.emptyTrash(ws.workspaceId, 100, ws.writer, waiting);
+            return await drive.emptyTrash(ws.workspaceId, { writer: ws.writer, waiting });
         } finally {
             spy.mockRestore();
         }
@@ -387,7 +387,9 @@ describe('the Trash', () => {
             remaining: 2,
         });
         const nodes = await remain();
-        expect(await refusal(drive.emptyTrash(ws.workspaceId, 100, ws.writer, []))).toEqual({
+        expect(
+            await refusal(drive.emptyTrash(ws.workspaceId, { writer: ws.writer, waiting: [] })),
+        ).toEqual({
             [link.id]: 1,
         });
         // Where nothing had gone yet, the refusal says all there is, not the first folder's alone.
@@ -396,6 +398,25 @@ describe('the Trash', () => {
         const both = { [link.id]: 1, [second.id]: 1 };
         expect(await refusal(emptiesAs(() => trash(d.inbox.id, nested.id), []))).toEqual(both);
         expect(await remain()).toBe(nodes);
+        expect(await sentRows()).toHaveLength(2);
+    });
+
+    test('what came into it after it was counted neither goes nor keeps the rest from going; more files in the rest do', async () => {
+        const [link, later] = [await d.link(), await d.link({ nodeId: other.id })];
+        await d.waiting(link);
+        await d.waiting(later);
+        // One that was in it, and was put back and there again since, stays as what is new does.
+        const back = await d.folder(d.top);
+        await d.waiting(await d.link({ nodeId: back.id }));
+        await trash(d.inbox.id, back.id);
+        const { trashUpTo } = await drive.getStorageBreakdown(ws.workspaceId);
+        await drive.restoreNode({ ...ws, nodeId: back.id });
+        await trash(back.id, other.id);
+        const empties = (waiting: WaitingTold[]) =>
+            drive.emptyTrash(ws.workspaceId, { writer: ws.writer, upTo: trashUpTo!, waiting });
+        expect(await refusal(empties([]))).toEqual({ [link.id]: 1 });
+        const told = await toldOf(ws.writer, ({ path }) => path.includes(d.inbox.id));
+        expect(await empties(told)).toEqual({ status: 'ok', purged: 1, remaining: 0 });
         expect(await sentRows()).toHaveLength(2);
     });
 
@@ -413,9 +434,9 @@ describe('the Trash', () => {
         const said = { [link.id]: 1 };
         const next = [third.id, other.id];
         expect(await refusal(drive.purgeNodes({ ...ws, nodeIds: next, waiting }))).toEqual(said);
-        expect(await refusal(drive.emptyTrash(ws.workspaceId, 100, ws.writer, waiting))).toEqual(
-            said,
-        );
+        expect(
+            await refusal(drive.emptyTrash(ws.workspaceId, { writer: ws.writer, waiting })),
+        ).toEqual(said);
         expect(await sentRows()).toHaveLength(1);
     });
 });

@@ -1369,7 +1369,8 @@ export async function purgeNode(
         case 'forbidden':
             throw notYoursToDelete();
         case 'waits':
-            throw new Error('Only the clean-up of the Trash passes an item over.');
+        case 'changed':
+            throw new Error('Only the clean-up of the Trash and emptying it pass an item over.');
         case 'ok':
             return { purged: true };
     }
@@ -2097,6 +2098,7 @@ export async function storageBreakdown(userId: string, workspaceId: string) {
     return {
         trashBytes: breakdown.trashBytes.toString(),
         trashItems: breakdown.trashItems,
+        trashUpTo: breakdown.trashUpTo === null ? null : String(breakdown.trashUpTo),
         supersededBytes: breakdown.supersededBytes.toString(),
         supersededVersions: breakdown.supersededVersions,
         removableBytes: breakdown.removableBytes.toString(),
@@ -2266,15 +2268,24 @@ export async function discardSupersededVersions(
 
 /*
  * Empties the trash a batch of roots at a time; the client calls until nothing remains. Refused part
- * of the way too, as discardSupersededVersions. `waiting` as purgeNodes'.
+ * of the way too, as discardSupersededVersions. With `upTo`, the `trashUpTo` of the storage somebody was
+ * shown, both the emptying and what it says remains are about what was in it then and hasn't changed.
+ * `waiting` as purgeNodes'.
  */
 export async function emptyTrash(
     userId: string,
     workspaceId: string,
-    waiting?: waitingRepository.WaitingTold[],
+    { upTo, waiting }: { upTo?: string; waiting?: waitingRepository.WaitingTold[] } = {},
 ) {
+    // Every number of 15 digits is a number to JavaScript too.
+    if (upTo !== undefined && !/^\d{1,15}$/.test(upTo))
+        throw new DriveError('invalid', 'That is not what the storage said.', 400);
     await requireHolder(userId, workspaceId, notWholeTrash);
-    const result = await driveRepository.emptyTrash(workspaceId, 100, userId, waiting);
+    const result = await driveRepository.emptyTrash(workspaceId, {
+        writer: userId,
+        upTo: upTo === undefined ? undefined : Number(upTo),
+        waiting,
+    });
     if (result.status === 'forbidden') throw notWholeTrash();
     return { purged: result.purged, remaining: result.remaining };
 }

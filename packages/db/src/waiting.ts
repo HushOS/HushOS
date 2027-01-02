@@ -117,20 +117,31 @@ export async function lookAtDrives(tx: Tx, ask: Asked, workspaceIds: string[]) {
     if (!workspaceIds.length) return;
     find(ask, await waitingLinks(tx, inArray(driveAddLinks.workspaceId, workspaceIds)));
 }
-/* Of these folders and everything in them; `trash`: of all that is in the drive's Trash. */
+/* Of these folders and everything in them. */
 export async function lookAtFolders(
     tx: Tx,
     ask: Asked,
     workspaceId: string,
-    which: ReadonlySet<string> | 'trash',
+    folders: ReadonlySet<string>,
 ) {
-    const links = await waitingLinks(
-        tx,
-        eq(driveAddLinks.workspaceId, workspaceId),
-        ({ path, trashed }) =>
-            which === 'trash' ? trashed.length > 0 : path.some((id) => which.has(id)),
+    const here = eq(driveAddLinks.workspaceId, workspaceId);
+    find(ask, await waitingLinks(tx, here, ({ path }) => path.some((id) => folders.has(id))));
+}
+/* Of everything in the drive's Trash, but for what `staying` says stays of the folders put there by themselves. */
+export async function lookAtTrash(
+    tx: Tx,
+    ask: Asked,
+    workspaceId: string,
+    staying: (ids: string[]) => Promise<ReadonlySet<string>>,
+) {
+    const here = eq(driveAddLinks.workspaceId, workspaceId);
+    const links = await waitingLinks(tx, here, ({ trashed }) => trashed.length > 0);
+    if (!links.length) return;
+    const stays = await staying([...new Set(links.flatMap(({ trashed }) => trashed))]);
+    find(
+        ask,
+        links.filter(({ trashed }) => trashed.some((id) => !stays.has(id))),
     );
-    find(ask, links);
 }
 
 /* More would go than they were told of: thrown, so the transaction leaves everything as it was. */

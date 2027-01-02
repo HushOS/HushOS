@@ -1574,6 +1574,12 @@ export interface LinkApi {
 export type StorageBreakdown = {
     trashBytes: string;
     trashItems: number;
+    /*
+     * What these figures were read at, null with nothing in the Trash: for the server only, and nothing to read
+     * from it here. Sent back as `upTo` when the Trash is emptied, it leaves alone what came in or changed after
+     * this answer. Left out by a server from before it, which empties all there is whatever `upTo` says.
+     */
+    trashUpTo?: string | null;
     /* Earlier versions, but for those of files in the Trash: `trashBytes` has them. */
     supersededBytes: string;
     supersededVersions: number;
