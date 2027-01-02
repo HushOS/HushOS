@@ -29,11 +29,6 @@ export type CleanUpClient = {
         nodeIds: string[],
         check?: () => void,
     ) => Promise<{ results: TrashBatchItem[] }>;
-    purgeMany: (
-        workspaceId: string,
-        nodeIds: string[],
-        check?: () => void,
-    ) => Promise<{ results: PurgeBatchItem[] }>;
     purgeMade: (
         workspaceId: string,
         made: MadeNode[],
@@ -51,9 +46,8 @@ export type CleanUpClient = {
  * session and `refuseNow`, what is known of that without asking, are checked once more where each
  * request leaves, since the drive is confirmed in between. As a press of Move to Trash does, each
  * waits a few seconds for a feed that is behind: a file that landed as its run was cancelled is
- * heard of from the feed before its own answer, and then counts as someone else's change. Only what
- * the server deletes as the run made it waits; a folder that goes as it was counted is refused at
- * once while the feed is behind.
+ * heard of from the feed before its own answer, and then counts as someone else's change. What the
+ * wait brings in can't go with it: the server deletes only what is still as the run made it.
  */
 export function cleanUpSends(
     stillOn: () => boolean,
@@ -74,7 +68,7 @@ export function cleanUpSends(
         // An upload still finishing is asked about again for about ten seconds (askAbort).
         abortUpload: (workspaceId, uploadId) =>
             askAbort(() => abort(workspaceId, uploadId), { stillOn, pause: options.pause }),
-        trash: (workspaceId, ids, onTrashed, mayWait) =>
+        trash: (workspaceId, ids, onTrashed) =>
             trashInBatches(ids, MAX_TRASH_BATCH, stillOn, async (batch) => {
                 const fates = new Map<string, ItemFate>();
                 if (await refuseChange(workspaceId)) {
@@ -83,7 +77,7 @@ export function cleanUpSends(
                 }
                 try {
                     const client = clientFor(workspaceId);
-                    if (mayWait) await client.awaitFeed(workspaceId, { items: batch });
+                    await client.awaitFeed(workspaceId, { items: batch });
                     const answer = await client.trashMany(workspaceId, batch, check(workspaceId));
                     for (const [id, fate] of trashFatesOf(answer.results)) fates.set(id, fate);
                     for (const item of answer.results)
@@ -104,18 +98,16 @@ export function cleanUpSends(
         // only theirs to delete (`forbidden`), which asking again wouldn't change. One no longer in it
         // is `put-back`, and stays where it is.
         purge: async (workspaceId, ids, made) => {
-            if (made) await clientFor(workspaceId).awaitFeed(workspaceId, { items: ids });
+            await clientFor(workspaceId).awaitFeed(workspaceId, { items: ids });
             const told = new Map<string, ItemFate>();
             const refusedWhole = new Set<string>();
             const heldWhole = new Set<string>();
             const send = whileSignedIn(stillOn, (w: string, n: string[]) =>
-                made
-                    ? clientFor(w).purgeMade(
-                          w,
-                          n.map((id) => ({ id, ...made[id]! })),
-                          check(w),
-                      )
-                    : clientFor(w).purgeMany(w, n, check(w)),
+                clientFor(w).purgeMade(
+                    w,
+                    n.map((id) => ({ id, ...made[id]! })),
+                    check(w),
+                ),
             );
             const parts: TrashParts = {
                 trash: () => Promise.reject(new Error('not used')),

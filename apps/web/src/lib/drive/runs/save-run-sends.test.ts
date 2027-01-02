@@ -8,8 +8,6 @@ import { MAX_TRASH_BATCH } from '@hushos/drive/protocol';
 import { describe, expect, test } from 'vitest';
 import { cleanUpSends, type CleanUpClient } from '@/lib/drive/runs/save-run-sends';
 
-/* A clean-up nobody asked for never sends the plain delete. */
-const neverAsked = () => Promise.reject(new Error('A plain delete forever was sent.'));
 const what = { trashedAt: 'then', key: 'cd', count: 2, digest: 'ab' };
 const made = { 'node-a': what };
 
@@ -34,7 +32,6 @@ function session() {
                 })),
             };
         },
-        purgeMany: neverAsked,
         purgeMade: async (_ws, ids) => {
             sent.push(`purge ${ids.length}`);
             state.on = false;
@@ -86,7 +83,6 @@ describe('a sign-out during a clean-up', () => {
             () => ({
                 awaitFeed: async () => {},
                 trashMany: async () => ({ results: [] }),
-                purgeMany: neverAsked,
                 purgeMade: async (_ws, ids) => {
                     sent.push(`purge ${ids.length}`);
                     if (++tries === 1) throw new DriveApiError('Busy.', 'conflict', 409);
@@ -133,7 +129,6 @@ describe('a family folder that may not be changed', () => {
                         })),
                     };
                 },
-                purgeMany: neverAsked,
                 purgeMade: async (_ws, ids) => {
                     sent.push(`purge ${ids.length}`);
                     if (++tries === 1) throw new DriveApiError('Busy.', 'conflict', 409);
@@ -200,7 +195,6 @@ describe('the clean-up where each request leaves', () => {
             () => ({
                 awaitFeed: async () => {},
                 trashMany: (_ws, _ids, check) => request('trash', check),
-                purgeMany: neverAsked,
                 purgeMade: (_ws, _made, check) => request('purge', check),
             }),
             async () => {},
@@ -229,7 +223,6 @@ describe('a delete forever of what a run made', () => {
                             : { id, status: 'refused', reason: 'trashed', message: 'It is there.' },
                     ),
                 }),
-                purgeMany: neverAsked,
                 purgeMade: async (_ws, items) => {
                     const answer = reasons[Math.min(sent.length, reasons.length - 1)]!;
                     sent.push(items);
@@ -272,31 +265,10 @@ describe('a delete forever of what a run made', () => {
         });
     });
 
-    test('one that isn’t theirs to delete stays in the Trash for good and is asked once, told of or not', async () => {
+    test('one that isn’t theirs to delete stays in the Trash for good and is asked once', async () => {
         const { sent, sends } = answering({ 'node-a': 'forbidden' });
         expect((await sends.purge('ws', ['node-a'], made)).get('node-a')).toBe('changed');
         expect(sent).toHaveLength(1);
-
-        const plain = cleanUpSends(
-            () => true,
-            () => ({
-                awaitFeed: async () => {},
-                trashMany: neverAsked,
-                purgeMade: neverAsked,
-                purgeMany: async (_ws, ids) => ({
-                    results: ids.map((id): PurgeBatchItem => ({
-                        id,
-                        status: 'refused',
-                        reason: 'forbidden',
-                        message: 'Only a family manager can delete this for good.',
-                    })),
-                }),
-            }),
-            async () => {},
-            async () => null,
-            { pause: async () => {} },
-        );
-        expect((await plain.purge('ws', ['node-a'], null)).get('node-a')).toBe('changed');
     });
 
     test('what one request had no share left for is sent again, though the rest of it stayed', async () => {

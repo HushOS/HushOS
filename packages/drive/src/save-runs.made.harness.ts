@@ -10,16 +10,14 @@ export const asMade = (id: string, parentId: string, versionId: string | null): 
 
 /*
  * Whether `top` and all below it, of the `nodes` a stand-in server still has, are what `made` says,
- * in the Trash since it says: packages/db's stillAsMade, for the save runs' tests. Null: the person
- * asked for all of it.
+ * in the Trash since it says: packages/db's stillAsMade, for the save runs' tests.
  */
 export function stillMade(
     nodes: readonly MadeItem[],
     top: string,
     trashedAt: string | undefined,
-    made: (Made & { trashedAt: string }) | null | undefined,
+    made: (Made & { trashedAt: string }) | undefined,
 ) {
-    if (made === null) return true;
     if (!made || made.trashedAt !== trashedAt) return false;
     const below = (id: string): MadeItem[] => [
         ...nodes.filter((node) => node.id === id),
