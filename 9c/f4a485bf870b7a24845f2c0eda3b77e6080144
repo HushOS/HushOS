@@ -1,0 +1,21 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/trust/OnlyVersion2Test.kt
+  s_adabd7e398c002::t_7bfc729f7d8c34 301-302,326-331
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/OnlyVersion2Tests.swift
+  s_adabd7e398c002::t_a85e60050110dd 252-253,283,285-292
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9cf4a485bf870b7a24845f2c0eda3b77e6080144",
+  "prompts": {},
+  "sessions": {
+    "s_adabd7e398c002": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d64d-b2bd-7853-abf8-325b27e42ef4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
