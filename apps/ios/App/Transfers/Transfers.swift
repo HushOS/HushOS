@@ -57,6 +57,8 @@ struct TransferRowModel: Identifiable, Equatable {
     var size: Int64?
     var message: String?
     var noRoom = false
+    /* Without room: what it asks for, sealed. */
+    var needs: Int64?
     /* A kept folder's row: its files together. */
     var folder = false
     /* Waiting because the last try failed for a reason that passes (HushOS or its storage not answering). */
@@ -113,6 +115,7 @@ struct TransferRowModel: Identifiable, Equatable {
                 size: record.size,
                 message: record.state == .failed ? record.message ?? TransferWords.repeated : nil,
                 noRoom: record.noRoom == true,
+                needs: record.noRoom == true ? record.size.map { Thumbnails.room(for: $0, name: record.name, mime: record.mime) } : nil,
                 retrying: !ended && record.failures > 0,
                 outdated: ended ? nil : outdated,
                 keyChange: record.state == .waiting && record.keyChangeSince != nil,
@@ -131,6 +134,7 @@ struct TransferRowModel: Identifiable, Equatable {
                 size: item.size,
                 message: item.message,
                 noRoom: item.noRoom,
+                needs: item.noRoom ? item.size.map { Thumbnails.room(for: $0, name: item.name, mime: nil) } : nil,
                 folder: item.folder,
                 canRetry: item.canRetry,
                 foregroundId: item.id

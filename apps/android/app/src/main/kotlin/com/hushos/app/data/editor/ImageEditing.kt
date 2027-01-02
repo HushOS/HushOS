@@ -1,9 +1,11 @@
 package com.hushos.app.data.editor
 
-import com.hushos.app.data.drive.VersionListView
+import com.hushos.app.data.vault.ChangesShown
 import com.hushos.app.data.transfers.SaveSources
 import com.hushos.app.data.transfers.VersionSaved
 import com.hushos.app.data.vault.EditSessionSave
+import com.hushos.app.data.vault.FileHistory
+import com.hushos.app.data.vault.HistoryPurge
 import com.hushos.app.data.vault.Opened
 import com.hushos.core.EditedMark
 import com.hushos.core.ImageEditOp
@@ -411,8 +413,15 @@ object ImageEditing {
     const val REPLACE_CONFIRM = "Replace and delete"
     const val PURGED = "Saved. Earlier versions deleted."
     const val PURGE_LEFT = "Saved, but earlier versions are still there. Delete them in Versions."
-    const val PURGE_UNSUPPORTED =
-        "Saved, but earlier versions are still there. Delete them in Versions."
+    /* The same for whoever may not delete them there either. */
+    const val PURGE_NOT_YOURS = "Saved, but earlier versions are still there."
+
+    /* What the editor says once a Replace and delete's version landed. */
+    fun saved(purged: HistoryPurge): String = when (purged) {
+        HistoryPurge.DELETED -> PURGED
+        HistoryPurge.NOT_YOURS -> PURGE_NOT_YOURS
+        HistoryPurge.CHANGED, HistoryPurge.LEFT, HistoryPurge.UNSUPPORTED -> PURGE_LEFT
+    }
 
     fun title(mark: EditedMark) = if (mark == EditedMark.NO_LOCATION) LOCATION_TITLE else REDACTED_TITLE
     fun text(mark: EditedMark) = if (mark == EditedMark.NO_LOCATION) LOCATION_TEXT else REDACTED_TEXT
@@ -450,34 +459,8 @@ object ImageClose {
     }
 }
 
-/* A file's versions as the server lists them now, and deleting one for good (DELETE /api/drive/versions/:id). */
-interface ImageVersions {
-    /* Null where the server doesn't tell of every version: nothing is deleted by such a list, and nothing said to be. */
-    fun list(): List<VersionListView>?
-    /*
-     * Deletes `versionId` for good only while `whileCurrent` is the file's current version: the server asks it in the
-     * delete's own transaction and refuses with 409 `stale` otherwise, thrown here as VersionMovedOn.
-     */
-    fun discard(versionId: String, whileCurrent: String?)
-}
-
-/* A purge's delete refused because another version became current (someone saved): nothing more is deleted. */
-class VersionMovedOn : Exception("Someone saved a newer version, so the earlier ones were kept.")
-
-/* How Replace and delete's deletion went. */
-enum class Purged {
-    /* Every earlier version is gone. */
-    ALL,
-    /* One or more couldn't be deleted (or the listing failed): the person deletes them from Versions. */
-    SOME_LEFT,
-    /* The current version isn't the one this save published (someone saved since, or it couldn't be told): nothing deleted. */
-    NOT_CURRENT,
-    /* The server is from before deletes held to a version (404 on their route): nothing deleted. */
-    UNSUPPORTED,
-}
-
 /* A save of an edited image: what it published, and for Replace and delete, how the deletion went. */
-data class ImageSaved(val saved: TextSaved, val purged: Purged? = null)
+data class ImageSaved(val saved: TextSaved, val purged: HistoryPurge? = null)
 
 /*
  * The image editor's saves over the save path (TextSave's runs): a version in the editing session, a new file beside the
@@ -523,65 +506,22 @@ object ImageSave {
     }
 
     /*
-     * Replace and delete (after the person confirmed it): the new version, then every earlier version deleted, only when
-     * the version current now is the one this save published. A stale save deletes nothing.
+     * Replace and delete (after the person confirmed it): the new version, then every earlier version deleted, all at once or
+     * none (`FileHistory.purgeAfterSave`). `asked`: the file's changes as they were for the question. A stale save deletes nothing.
      */
     fun replaceAndPurge(bytes: ByteArray, thumbnail: ByteArray?, mime: String, file: Opened, folder: Opened, startedFrom: String?,
-                        start: TextSave.Start, versions: ImageVersions, stillOn: () -> Boolean = { true },
+                        start: TextSave.Start, history: FileHistory, asked: ChangesShown?, stillOn: () -> Boolean = { true },
                         pause: (Int) -> Unit = { Thread.sleep(250L * it) }, session: EditSessionSave? = null, confirmed: () -> Boolean = { true }): ImageSaved {
         val saved = version(bytes, thumbnail, mime, file, folder, startedFrom, start, stillOn, pause, session, confirmed)
         if (saved !is TextSaved.Saved) return ImageSaved(saved)
-        return ImageSaved(saved, purgeEarlier(saved.versionId, versions) { stillOn() && confirmed() })
-    }
-
-    /*
-     * Every version but the current one deleted for good, only when the current one is `savedVersionId` (the version just
-     * saved): a version someone else saved since, or one that can't be told, deletes nothing. Each delete is held to it, and
-     * the purge stops at the server's first `stale`, or at a server from before held deletes (UNSUPPORTED, nothing
-     * deleted). One that fails for any other reason leaves the rest to go on; then the history is read again, and a delete
-     * that landed with its answer lost counts as done: only `savedVersionId` left, and current, is ALL.
-     */
-    fun purgeEarlier(savedVersionId: String?, versions: ImageVersions, stillOn: () -> Boolean = { true }): Purged {
-        if (savedVersionId == null) return Purged.NOT_CURRENT
-        val listed = try {
-            versions.list()
-        } catch (_: Exception) {
-            null
-        } ?: return Purged.SOME_LEFT
-        if (listed.singleOrNull { it.current }?.id != savedVersionId) return Purged.NOT_CURRENT
-        var left = false
-        for (version in listed.filter { !it.current }) {
-            if (!stillOn()) return Purged.SOME_LEFT
-            try {
-                // Only while the version this save made is still current, asked by the server in the delete itself.
-                versions.discard(version.id, whileCurrent = savedVersionId)
-            } catch (_: VersionMovedOn) {
-                // Someone saved since the listing: their version and everything under it stay. Stop at once.
-                return Purged.SOME_LEFT
-            } catch (_: com.hushos.app.data.drive.HeldDeleteUnsupported) {
-                // A server from before held deletes: nothing is tried on a route it would serve under any version.
-                return Purged.UNSUPPORTED
-            } catch (_: Exception) {
-                left = true
-            }
-        }
-        if (!left) return Purged.ALL
-        if (!stillOn()) return Purged.SOME_LEFT
-        val now = try {
-            versions.list()
-        } catch (_: Exception) {
-            null
-        } ?: return Purged.SOME_LEFT
-        return if (now.size == 1 && now[0].id == savedVersionId && now[0].current) Purged.ALL else Purged.SOME_LEFT
+        return ImageSaved(saved, history.purgeAfterSave(saved.versionId, asked) { stillOn() && confirmed() })
     }
 
     /* What a finished save says. */
     fun status(saved: ImageSaved, copyName: String? = null): String? = when {
         copyName != null -> "Saved as “$copyName”"
         saved.saved !is TextSaved.Saved -> null
-        saved.purged == Purged.ALL -> ImageEditing.PURGED
-        saved.purged == Purged.UNSUPPORTED -> ImageEditing.PURGE_UNSUPPORTED
-        saved.purged != null -> ImageEditing.PURGE_LEFT
+        saved.purged != null -> ImageEditing.saved(saved.purged)
         else -> "Saved"
     }
 }

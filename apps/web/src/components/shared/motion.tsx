@@ -1,5 +1,5 @@
 import { AnimatePresence, LazyMotion, m, MotionConfig, type Transition } from 'motion/react';
-import type { ReactNode } from 'react';
+import { createContext, type ReactNode, useContext, useState } from 'react';
 import { cn } from 'cn';
 
 /*
@@ -15,14 +15,41 @@ export const arrive: Transition = { type: 'spring', duration: 0.45, bounce: 0.15
 
 /* The animation engine is its own chunk, fetched once the page is interactive. */
 const loadFeatures = () => import('@/lib/platform/motion-features').then((mod) => mod.default);
+/*
+ * How long until it is asked for again, once, when it didn't come: an update took it away, or the
+ * connection dropped. Longer than an update has the old and the new server both answer.
+ */
+const AGAIN_MS = 30_000;
+
+/* The engine didn't come. An `m` element then stays as it starts, so one that starts unseen is shown as it ends. */
+const Still = createContext(false);
+export const useStill = () => useContext(Still);
+/* For one that was already there as the engine turned out to be missing: over the start Motion wrote on it. */
+const AS_IT_ENDS = 'h-auto! w-auto! transform-none! opacity-100! filter-none!';
 
 export function MotionProvider({ children }: { children: ReactNode }) {
+    const [still, setStill] = useState(false);
+    const load = () =>
+        loadFeatures().catch(async () => {
+            setStill(true);
+            await new Promise((resolve) => setTimeout(resolve, AGAIN_MS));
+            try {
+                const features = await loadFeatures();
+                setStill(false);
+                return features;
+            } catch {
+                // Not there either: this page goes on without motion.
+                return new Promise<never>(() => {});
+            }
+        });
     return (
-        <LazyMotion features={loadFeatures} strict>
-            <MotionConfig transition={swap} reducedMotion="user">
-                {children}
-            </MotionConfig>
-        </LazyMotion>
+        <Still.Provider value={still}>
+            <LazyMotion features={load} strict>
+                <MotionConfig transition={swap} reducedMotion="user">
+                    {children}
+                </MotionConfig>
+            </LazyMotion>
+        </Still.Provider>
     );
 }
 
@@ -31,16 +58,17 @@ export function MotionProvider({ children }: { children: ReactNode }) {
  * one rises in. Keyed on the string, so identical labels never re-animate.
  */
 export function TextSwap({ children, className }: { children: string; className?: string }) {
+    const still = useStill();
     return (
         <span className={cn('relative inline-grid', className)}>
             <AnimatePresence mode="popLayout" initial={false}>
                 <m.span
                     key={children}
-                    initial={{ opacity: 0, y: 10, filter: 'blur(2px)' }}
+                    initial={!still && { opacity: 0, y: 10, filter: 'blur(2px)' }}
                     animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
                     exit={{ opacity: 0, y: -10, filter: 'blur(2px)' }}
                     transition={swap}
-                    className="inline-block whitespace-nowrap"
+                    className={cn('inline-block whitespace-nowrap', still && AS_IT_ENDS)}
                 >
                     {children}
                 </m.span>
@@ -59,16 +87,17 @@ export function IconSwap({
     children: ReactNode;
     className?: string;
 }) {
+    const still = useStill();
     return (
         <span className={cn('relative grid place-items-center', className)}>
             <AnimatePresence mode="wait" initial={false}>
                 <m.span
                     key={id}
-                    initial={{ opacity: 0, scale: 0.6 }}
+                    initial={!still && { opacity: 0, scale: 0.6 }}
                     animate={{ opacity: 1, scale: 1 }}
                     exit={{ opacity: 0, scale: 0.6 }}
                     transition={{ type: 'spring', duration: 0.22, bounce: 0 }}
-                    className="grid place-items-center"
+                    className={cn('grid place-items-center', still && AS_IT_ENDS)}
                 >
                     {children}
                 </m.span>
@@ -90,19 +119,20 @@ export function Collapse({
     children: ReactNode;
     className?: string;
 }) {
+    const still = useStill();
     return (
         <AnimatePresence initial={false}>
             {open && (
                 <m.div
                     key="collapse"
-                    initial={{ height: 0, opacity: 0 }}
+                    initial={!still && { height: 0, opacity: 0 }}
                     animate={{ height: 'auto', opacity: 1 }}
                     exit={{ height: 0, opacity: 0 }}
                     transition={{
                         height: { type: 'spring', duration: 0.4, bounce: 0 },
                         opacity: { duration: 0.2 },
                     }}
-                    className={cn('overflow-hidden', className)}
+                    className={cn('overflow-hidden', className, still && AS_IT_ENDS)}
                 >
                     {children}
                 </m.div>
@@ -140,17 +170,21 @@ export function PendingLabel({
     idle: string;
     busy: string;
 }) {
+    const still = useStill();
     return (
         <>
             <AnimatePresence initial={false}>
                 {pending && (
                     <m.span
                         key="spinner"
-                        initial={{ opacity: 0, width: 0, scale: 0.6 }}
+                        initial={!still && { opacity: 0, width: 0, scale: 0.6 }}
                         animate={{ opacity: 1, width: 'auto', scale: 1 }}
                         exit={{ opacity: 0, width: 0, scale: 0.6 }}
                         transition={swap}
-                        className="grid place-items-center overflow-hidden"
+                        className={cn(
+                            'grid place-items-center overflow-hidden',
+                            still && AS_IT_ENDS,
+                        )}
                     >
                         <Spinner className="mr-1.5" />
                     </m.span>

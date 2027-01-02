@@ -43,6 +43,8 @@ function AffiliatePage() {
     const all = list.data?.affiliates ?? [];
     const affiliate = all.find(({ id }) => id === affiliateId);
     const below = affiliate ? allBelow(affiliate, all) : [];
+    const branch = new Set([affiliateId, ...below.map(({ id }) => id)]);
+    const invitations = (list.data?.invitations ?? []).filter((one) => branch.has(one.affiliateId));
     const state = affiliate && stateWords(affiliate, all);
     return (
         <div className="flex flex-1 flex-col pb-10">
@@ -62,10 +64,11 @@ function AffiliatePage() {
                 <NotRead actions={actions} />
                 {affiliate && <Facts affiliate={affiliate} all={all} />}
                 {affiliate && <Money affiliate={affiliate} />}
-                {affiliate && inSight(below).length > 0 && (
+                {affiliate && inSight(below).length + invitations.length > 0 && (
                     <Section title={`Below ${affiliate.name}`}>
                         <AffiliateTree
                             people={below}
+                            invitations={invitations}
                             total="Everybody below"
                             all={all}
                             actions={actions}

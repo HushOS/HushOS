@@ -64,6 +64,7 @@ import {
     searchAcross,
 } from '@/lib/drive/everywhere';
 import { sayWaiting } from '@/lib/drive/wait-notice';
+import { createLookedAt } from '@/lib/trust/looked-at';
 import { isNetworkFailure, OFFLINE_WORDS } from '@/lib/platform/network';
 import { goesWhenRefused } from '@/lib/platform/no-answer';
 
@@ -107,6 +108,7 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     writeGate,
     onWait: sayWaiting,
     onKept: saidKept,
+    trustAt: () => lookedAt.trustAt(),
     trustGranters,
     // The server names the grantee here (a rotation, the re-seal pass): a legacy pin whose
     // migration can't be saved for room is sealed to its own keys unsaved, never left out.
@@ -132,6 +134,19 @@ authClient.store.subscribe((state, previous) => {
 });
 // Another tab continued, checked or added someone: the catalogue's verdicts are judged again.
 onGuardMovedElsewhere(() => void recheckAllIntegrity());
+
+/*
+ * What this page found of the items somebody looks at (lib/trust/looked-at.ts). A lock, an unlock or a
+ * sign-out empties it, a drive let go of takes its own with it (forget-space.ts), and with other
+ * people trusted it is judged again as every row is.
+ */
+export const lookedAt = createLookedAt((node, version) =>
+    clientFor(node.workspaceId).lookAt(node, version),
+);
+authClient.store.subscribe((state, previous) => {
+    if (state.unlockedUserId !== previous.unlockedUserId) lookedAt.clear();
+});
+deviceSession.onSignedOut(() => lookedAt.clear());
 
 /*
  * Family folders each have a Drive client of their own (lib/families/spaces.ts, loaded
@@ -864,6 +879,7 @@ export function addedByOthers(madeBy: (node: DriveNode) => string | null, limit:
 }
 /* Every catalogue's records judged again, one's own and each family folder's (`recheckAcross`). */
 export function recheckAllIntegrity() {
+    lookedAt.judgeAgain();
     return recheckAcross(driveClient, spaces.entries());
 }
 /* Which family folders search may read changed (a sync accepted, forked, or lost a key). */

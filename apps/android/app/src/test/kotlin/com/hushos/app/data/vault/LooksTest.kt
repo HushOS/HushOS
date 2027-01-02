@@ -10,8 +10,12 @@ import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.freshMirror
+import com.hushos.app.data.inVersionTwo
 import com.hushos.app.data.movedBy
 import com.hushos.app.data.renamedBy
+import com.hushos.app.data.trust.metadataVerdict
+import com.hushos.app.data.trust.versionVerdict
+import com.hushos.core.Integrity
 import com.hushos.core.VersionContext
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
@@ -69,6 +73,7 @@ class LooksTest {
     }
     private fun noise(size: Int) = base64urlEncode(randomBytes(size.toUInt()))
     private fun row(id: String) = NodeView.from(server.node(id).json())
+    private fun verdicts(id: String) = vault.trust().let { metadataVerdict(row(id), it) to versionVerdict(row(id), it) }
     private fun nothingOwed() = PendingRotations.of(context).all().isEmpty()
 
     /*
@@ -420,6 +425,31 @@ class LooksTest {
     }
 
     /*
+     * A file whose name and version are signed in version 2: nobody here has the other half, so they read as not checked, and the
+     * change signs them re-sealed and ends. Fails if it stops at them, or if they are called bad.
+     */
+    @Test
+    fun aRecordInVersionTwoGoesOnReSealed() {
+        server.inVersionTwo(f)
+        assertEquals(Integrity.UNCHECKED to Integrity.UNCHECKED, verdicts(f))
+        changeKeys()
+        assertEquals(server.node(a).keyEpoch, server.node(f).keyEpoch)
+        assertFalse(server.running(a))
+        assertEquals(Integrity.RESEALED to Integrity.RESEALED, verdicts(f))
+    }
+
+    /* The same of the name that goes back in a change. Fails if the change stops for want of who wrote it. */
+    @Test
+    fun aKeptNameInVersionTwoGoesBackReSealed() {
+        server.inVersionTwo(f)
+        server.renamedBy(carol, f, null)
+        changeKeys()
+        assertEquals("f.txt", server.record(f).name)
+        assertFalse(server.running(a))
+        assertEquals(Integrity.RESEALED, verdicts(f).first)
+    }
+
+    /*
      * An earlier name of the owner's goes back, and between the look at it and the change's next turn the account's keys are replaced
      * on another device: the new ones vouch for nothing the old ones signed. Fails if what the look said is kept.
      */
@@ -498,16 +528,27 @@ class LooksTest {
         setAside(keyKept = false)
         for (folder in listOf(server.root, a)) vault.listChildren(folder)
         // A server's word that it is set aside is not enough.
-        assertThrows(ApiError::class.java) { vault.deleteForever(row(f)) }
+        assertThrows(ApiError::class.java) { vault.deleteForever(row(f)) { true } }
         assertFalse(vault.opensNowhere(row(f)))
         assertEquals(TriedAgain.SHUT, vault.tryAgain(row(f)))
         assertEquals(emptyList<Pair<String, Boolean>>(), server.starts)
         assertTrue(vault.opensNowhere(row(f)))
-        assertEquals(DeletedForever.GONE, vault.deleteForever(row(f)))
+        assertEquals(DeletedForever.GONE, vault.deleteForever(row(f)) { true })
         assertThrows(Throwable::class.java) { server.node(f) }
         // By the route that asks whether it is still set aside, never the one that takes it whatever it became.
         assertEquals(1, server.requests.count { it.endsWith("/purge-batch") })
         assertFalse(server.requests.any { it.startsWith("DELETE") })
+    }
+
+    /* The person signs out, or the family is over, once it is in the Trash. Fails if it is deleted all the same. */
+    @Test
+    fun oneIsntDeletedOnceItsSessionIsOver() {
+        setAside(keyKept = false)
+        for (folder in listOf(server.root, a)) vault.listChildren(folder)
+        assertEquals(TriedAgain.SHUT, vault.tryAgain(row(f)))
+        assertThrows(Exception::class.java) { vault.deleteForever(row(f)) { false } }
+        assertTrue(server.node(f).trashedAt != null)
+        assertFalse(server.requests.any { it.endsWith("/purge-batch") })
     }
 
     /*
@@ -531,13 +572,13 @@ class LooksTest {
         }
         val first = row(f)
         // Said as where it is now.
-        assertEquals("It’s in the Trash.", assertThrows(ApiError::class.java) { vault.deleteForever(first) }.message)
+        assertEquals("It’s in the Trash.", assertThrows(ApiError::class.java) { vault.deleteForever(first) { true } }.message)
         assertTrue(server.node(f).trashedAt != null && server.node(f).frozen)
         vault.restoreUnread(first)
         vault.listChildren(a)
         assertEquals(TriedAgain.SHUT, vault.tryAgain(row(f)))
         opens = true
-        assertEquals(DeletedForever.OPENS, vault.deleteForever(row(f)))
+        assertEquals(DeletedForever.OPENS, vault.deleteForever(row(f)) { true })
         assertEquals(null, server.node(f).trashedAt)
     }
 
@@ -551,7 +592,7 @@ class LooksTest {
         for (folder in listOf(server.root, a)) vault.listChildren(folder)
         assertEquals(TriedAgain.SHUT, vault.tryAgain(row(f)))
         shelf.cut = true
-        assertEquals("It’s in the Trash.", assertThrows(ApiError::class.java) { vault.deleteForever(row(f)) }.message)
+        assertEquals("It’s in the Trash.", assertThrows(ApiError::class.java) { vault.deleteForever(row(f)) { true } }.message)
         assertFalse(server.requests.any { it.endsWith("/purge-batch") || it.startsWith("DELETE") })
         assertTrue(server.node(f).trashedAt != null)
     }
@@ -579,7 +620,7 @@ class LooksTest {
                 }
                 null
             }
-            assertEquals(if (theirs == null) DeletedForever.OPENS else DeletedForever.IN_TRASH, vault.deleteForever(row(f)))
+            assertEquals(if (theirs == null) DeletedForever.OPENS else DeletedForever.IN_TRASH, vault.deleteForever(row(f)) { true })
             assertEquals(theirs, server.node(f).trashedAt)
             assertFalse(server.requests.any { it.endsWith("/restore") })
             server.extraRoutes = { _, _, _, _ -> null }
@@ -606,13 +647,13 @@ class LooksTest {
         server.node(f).keyEnvelope = envelope
         server.node(f).frozen = frozen
         server.touch(f)
-        assertEquals(DeletedForever.OPENS, vault.deleteForever(listed))
+        assertEquals(DeletedForever.OPENS, vault.deleteForever(listed) { true })
         assertEquals(null, server.node(f).trashedAt)
         vault.listChildren(a)
         assertEquals("f.txt", vault.item(f)?.name)
         server.trash(f)
         // The list this phone still has, from before.
-        assertEquals(DeletedForever.IN_TRASH, vault.apply { nodes.putUnread(listed) }.deleteForever(listed))
+        assertEquals(DeletedForever.IN_TRASH, vault.apply { nodes.putUnread(listed) }.deleteForever(listed) { true })
         assertTrue(server.node(f).trashedAt != null)
     }
 

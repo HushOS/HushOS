@@ -1,13 +1,19 @@
 package com.hushos.app.data.families
 
+import com.hushos.app.data.shownRemoval
+import com.hushos.app.data.shownChanges
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.drive.Refused
+import com.hushos.app.data.drive.VersionListView
+import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.app.data.vault.TrashGate
 import com.hushos.app.data.vault.TrashItem
 import com.hushos.app.data.vault.TrashList
 import com.hushos.app.data.vault.UnreadTrash
+import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.forgetWorkspaces
 import com.hushos.app.ui.drive.TrashWords
 import com.hushos.core.NodeKeyContext
@@ -73,7 +79,7 @@ class FamilyTrashTest {
     private fun opened(): FamilyFixture.Phone = family.phone().also { phone -> assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted) }
     private fun FamilyFixture.Phone.trash(): TrashList = vault.familyTrash(family.workspaceId)
     private fun TrashList.row(id: String): TrashItem = rows.single { it.item.id == id }
-    private val gate get() = TrashGate(family.groupId)
+    private val gate get() = TrashGate(family.groupId) { true }
     private fun sentSince(count: Int) = synchronized(server.requests) { server.requests.drop(count).filter { !it.startsWith("GET") } }
 
     /* Each row with the folders above it and where it was, the family folder by its own name. Fails if the top reads "Files". */
@@ -243,10 +249,10 @@ class FamilyTrashTest {
         server.trashAlsoLists = family.workspaceId
         assertEquals(listOf("Receipt.txt"), phone.vault.trash().map { it.item.name })
         val sent = server.requests.size
-        assertThrows(Refused::class.java) { phone.vault.purge(row.item, TrashGate(null)) }
-        assertThrows(Refused::class.java) { phone.vault.restore(row, gate = TrashGate(null)) }
+        assertThrows(Refused::class.java) { phone.vault.purge(row.item, TrashGate(null) { true }) }
+        assertThrows(Refused::class.java) { phone.vault.restore(row, gate = TrashGate(null) { true }) }
         // Nor a family's Trash another family's, nor this account's own.
-        assertThrows(FamilyFailure::class.java) { phone.vault.purge(row.item, TrashGate(java.util.UUID.randomUUID().toString())) }
+        assertThrows(FamilyFailure::class.java) { phone.vault.purge(row.item, TrashGate(java.util.UUID.randomUUID().toString()) { true }) }
         val own = phone.vault.trash().single()
         assertThrows(FamilyFailure::class.java) { phone.vault.purge(own.item, gate) }
         assertEquals(emptyList<String>(), sentSince(sent))
@@ -278,7 +284,7 @@ class FamilyTrashTest {
     /*
      * The check stops answering while the request waits at the vault's final gate (a family check holds its lock): the last
      * moment before it goes. Fails if leave is asked for before that gate and not past it, for a delete, a restore where it
-     * was, one to the top, or My files' Trash emptied by the server.
+     * was, one to the top, My files' Trash emptied by the server, or earlier versions: one, all of a file's, all of the drive's.
      */
     @Test
     fun leaveTakenBackAtTheFinalGateSendsNothing() {
@@ -299,7 +305,10 @@ class FamilyTrashTest {
         refused(1) { phone.vault.purge(list.row(family.fileId).item, held) }
         refused(1) { phone.vault.restore(list.row(family.fileId), gate = held) }
         refused(1) { phone.vault.restore(list.row(beach), family.rootId, held) }
-        refused(0) { phone.vault.emptyTrash(TrashGate(null) { leave }) }
+        refused(0) { phone.vault.emptyTrash(com.hushos.app.data.drive.TrashShown.EVERYTHING, TrashGate(null) { leave }) }
+        refused(1) { phone.vault.discardVersion(list.row(family.fileId).item, earlier) { leave } }
+        refused(1) { phone.vault.discardHistory(list.row(family.fileId).item, "v", shownChanges(1), null) { leave } }
+        refused(1) { phone.vault.discardEarlierVersions(shownRemoval()) { leave } }
         assertEquals("a write went after leave was taken back", emptyList<String>(), sentSince(sent))
         // The same requests with leave still given go.
         phone.vault.beforeWriteGate = null
@@ -307,6 +316,27 @@ class FamilyTrashTest {
         phone.vault.restore(list.row(beach), family.rootId, held)
         phone.vault.purge(list.row(family.fileId).item, held)
         assertEquals(2, sentSince(sent).size)
+    }
+
+    private val earlier = VersionListView("v", "o", "", "ready", 3u, "n", null, false, "")
+
+    /* The app locks, or the person signs out, at the last moment before a delete for good leaves the phone. Fails if any of them goes. */
+    @Test
+    fun nothingIsDeletedForGoodOnceTheSessionIsOver() {
+        val deletes = listOf<(Vault, Opened, () -> Boolean) -> Unit>(
+            { vault, file, last -> vault.discardVersion(file, earlier, last) }, { vault, file, last -> vault.discardHistory(file, "v", shownChanges(1), null, last) },
+            { vault, _, last -> vault.discardEarlierVersions(shownRemoval(), last) }, { vault, file, last -> vault.purge(file, TrashGate(family.groupId, last)) },
+            { vault, _, last -> vault.emptyTrash(com.hushos.app.data.drive.TrashShown.EVERYTHING, TrashGate(null, last)) },
+        )
+        for (locks in listOf(true, false)) for ((at, delete) in deletes.withIndex()) {
+            val phone = opened()
+            val file = phone.trash().row(family.fileId).item
+            val sent = server.requests.size
+            var asked = 0
+            assertThrows("$at $locks", SessionEnded::class.java) { delete(phone.vault, file) { asked++; if (locks) FamilySessions.lock() else phone.vault.close(); true } }
+            assertEquals("$at $locks", 1, asked)
+            assertEquals("$at $locks", emptyList<String>(), sentSince(sent))
+        }
     }
 
     /*
@@ -344,7 +374,7 @@ class FamilyTrashTest {
         val item = phone.trash().row(family.fileId).item
         val theirs = item.copy(node = item.node.copy(workspaceId = java.util.UUID.randomUUID().toString()))
         val sent = server.requests.size
-        assertThrows(Refused::class.java) { phone.vault.purge(theirs, TrashGate(null)) }
+        assertThrows(Refused::class.java) { phone.vault.purge(theirs, TrashGate(null) { true }) }
         assertEquals(emptyList<String>(), sentSince(sent))
     }
 }

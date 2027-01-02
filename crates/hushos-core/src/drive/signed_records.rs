@@ -206,7 +206,7 @@ pub struct WriterKeys {
 
 /// The keys a reader trusts for one writer: the present ones and those they replaced. `seen`: nobody compared words,
 /// as for [`crate::TrustedKeys`]. `only_version2`: those of the Ed25519 keys that never signed version 1, under which a
-/// kept version 1 signature isn't valid. The pins read here don't note them yet, so whoever reads by one gives none.
+/// kept version 1 signature isn't valid.
 #[derive(Debug, Clone)]
 pub struct TrustedWriter {
     pub current: WriterKeys,

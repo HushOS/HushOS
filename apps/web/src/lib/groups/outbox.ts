@@ -994,7 +994,8 @@ export type StageBuild = (
  * Stages one change on the committed chain, keeps it, then sends it. The
  * family is synced first under the same lock, so the call builds on the head
  * the server has. `due`: what a family is owed (runDue), never signed beside
- * a removal's call that has no answer yet (`RemovalFirst`, thrown).
+ * a removal's call that has no answer yet (`RemovalFirst`, thrown). `waiting`: with a folder's
+ * deletion, what its manager was told waits there; kept in the body, so it is what every resend says.
  */
 export function stageChange(
     ctx: GroupContext,
@@ -1005,6 +1006,7 @@ export function stageChange(
         walking?: SendMode['walking'];
         removal?: RemovalStage;
         due?: boolean;
+        waiting?: RosterCallBody['waiting'];
     } = {},
 ): Promise<StageOutcome> {
     return ctx.lock(groupId, () => stageLocked(ctx, groupId, op, options));
@@ -1025,6 +1027,7 @@ async function stageLocked(
         /* How often another change got ahead of that list: it is made again, but not for ever. */
         overtaken?: number;
         due?: boolean;
+        waiting?: RosterCallBody['waiting'];
     },
 ): Promise<StageOutcome> {
     const { removal } = options;
@@ -1159,7 +1162,7 @@ async function stageLocked(
         id: staged.outboxId,
         groupId,
         route: ROUTES[op.kind](op),
-        body: checked.body,
+        body: options.waiting ? { ...checked.body, waiting: options.waiting } : checked.body,
         stagedEnvelope: staged.stagedEnvelope,
         state: 'ready',
         attempts: 0,

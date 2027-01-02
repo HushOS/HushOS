@@ -963,6 +963,14 @@ describe('an own-drive operation and the drive it was asked of', () => {
  * server): nothing asked of the drawn one is retargeted at it, and a check that waited on it is
  * refused with it, never read as Couldn't check and acted on.
  */
+test('how many files wait from links is asked at once, with one’s own drive not confirmed', async () => {
+    const links = [{ linkId: 'link', files: 2 }];
+    const h = await setup('saved', { api: { waitingCounts: async () => ({ links }) } });
+    await h.client.open(USER);
+    // The server never says which drive is theirs: a family's folder is deletable all the same.
+    expect(await h.client.waitingCounts()).toEqual(links);
+});
+
 describe('what was asked of a drive the server replaced', () => {
     const other = () =>
         ({ ...view('other'), workspaceId: 'ws-2', root: { ...root, id: 'root-2' } }) as never;

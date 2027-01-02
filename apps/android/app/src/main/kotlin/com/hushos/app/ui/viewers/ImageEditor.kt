@@ -1,5 +1,6 @@
 package com.hushos.app.ui.viewers
 
+import com.hushos.app.data.vault.ChangesShown
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
@@ -89,7 +90,6 @@ import com.hushos.app.data.editor.ImageMarking
 import com.hushos.app.data.editor.ImageRender
 import com.hushos.app.data.editor.ImageSave
 import com.hushos.app.data.editor.ImageSaved
-import com.hushos.app.data.editor.ImageVersions
 import com.hushos.app.data.editor.PictureEdit
 import com.hushos.app.data.editor.PictureLookup
 import com.hushos.app.data.editor.PictureWork
@@ -110,7 +110,10 @@ import com.hushos.app.data.transfers.ToolRuns
 import com.hushos.app.data.transfers.VaultSaveWriter
 import com.hushos.app.data.transfers.toolReader
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.HistoryPurge
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.VaultHistory
+import com.hushos.app.data.vault.versionsNow
 import com.hushos.app.data.vault.whole
 import com.hushos.app.ui.Button
 import com.hushos.app.ui.sharing.sharingNow
@@ -267,8 +270,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     data class Stale(val currentVersionId: String?, val plan: ImageEditing.Plan, val edit: PictureEdit)
 
     /* The save's question, and who could open the file then. */
-    /* `edit`: what the question describes, rendered by the save it confirms, on top of `onTopOf` after a stale save. */
-    data class Question(val mode: ImageEditing.SaveMode.Ask, val sharing: ImageEditing.Sharing, val edit: PictureEdit, val onTopOf: String? = null)
+    /* `edit`: what the question describes, rendered by the save it confirms, on top of `onTopOf` after a stale save. `changes`: the file's, as they were then. */
+    data class Question(val mode: ImageEditing.SaveMode.Ask, val sharing: ImageEditing.Sharing, val edit: PictureEdit, val onTopOf: String? = null, val changes: ChangesShown? = null)
 
     var phase by mutableStateOf<Phase>(Phase.Loading); private set
     /* The file a save writes: the one opened, or the new file a save made. */
@@ -765,17 +768,17 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             val who = now(ImageEditing.Sharing(true, ImageEditing.PEOPLE_OF_FOLDER)) { sharing(token.owner, file) }
             // A new file leaves nothing behind it but the original it is beside, which its name speaks of.
             val listed = if (apart) null
-                else now(null) { withContext(Dispatchers.IO) { token.owner.api.versions(file.id, file.node.workspaceId) } }
-            val versions = if (apart) listOfNotNull(over) else listed?.map { it.id }
+                else now(null) { withContext(Dispatchers.IO) { token.owner.versionsNow(file) } }
+            val versions = if (apart) listOfNotNull(over) else listed?.versions?.map { it.id }
             // Replace and delete only where every version is this person's to delete; without an answer, never.
-            val mayReplace = listed != null && ImageClean.mayReplaceOriginal(listed)
+            val mayReplace = ImageClean.mayReplaceOriginal(listed)
             // Let go of meanwhile, whether or not `sharing` noticed: its answer does nothing.
             ensureActive()
             if (!session.live(token)) return@launch
             deciding = false
             when (val mode = ImageEditing.mode(apart, edit, record, record.behind(versions, over), who.shared)) {
                 // Held until answered: nothing changes the edit under the question.
-                is ImageEditing.SaveMode.Ask -> question = Question(mode, who.copy(purges = who.purges && mayReplace), edit, onTopOf)
+                is ImageEditing.SaveMode.Ask -> question = Question(mode, who.copy(purges = who.purges && mayReplace), edit, onTopOf, ChangesShown.of(listed))
                 else -> {
                     marking.release()
                     ImageEditing.plan(mode, null, false)?.let { perform(it, onTopOf, edit, mine) }
@@ -805,7 +808,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         val asked = confirming ?: return
         confirming = null
         marking?.release()
-        ImageEditing.plan(asked.mode, ImageEditing.Answer.REPLACE, true)?.let { perform(it, asked.onTopOf, asked.edit) }
+        ImageEditing.plan(asked.mode, ImageEditing.Answer.REPLACE, true)?.let { perform(it, asked.onTopOf, asked.edit, changes = asked.changes) }
     }
 
     /*
@@ -845,7 +848,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     }
 
     /* `mine`: a new file goes to the person's own files, not beside this one. Settled by the button pressed, whatever is found out while it saves. */
-    private fun perform(plan: ImageEditing.Plan, onTopOf: String? = null, edit: PictureEdit, mine: Boolean = false) {
+    private fun perform(plan: ImageEditing.Plan, onTopOf: String? = null, edit: PictureEdit, mine: Boolean = false, changes: ChangesShown? = null) {
         if (phase != Phase.Editing || busy) return
         val token = session.take() ?: return
         // Whatever was asked and confirmed before: no save starts without it but one into the person's own files.
@@ -916,7 +919,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                             is ImageEditing.Plan.ReplaceAndPurge -> {
                                 if (listed == null) Result(ImageSaved(TextSaved.Stale(null)), null, null)
                                 else Result(ImageSave.replaceAndPurge(rendered.bytes, rendered.thumbnail, mime, listed, folder, from, start,
-                                    versionsOf(vault, listed), stillOn, session = send, confirmed = confirmed), null, null)
+                                    VaultHistory(vault, listed), changes, stillOn, session = send, confirmed = confirmed), null, null)
                             }
                         }
                     } finally {
@@ -963,9 +966,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                         record = record.after(edit, saved.versionId, newFile = done.made != null, counts = located != false)
                         status = ImageSave.status(done.saved, done.name)
                         // Saved, but earlier versions left: said in an alert the person dismisses, and asked before a close.
-                        if (done.saved.purged != null && done.saved.purged != com.hushos.app.data.editor.Purged.ALL) {
-                            purgeWords = if (done.saved.purged == com.hushos.app.data.editor.Purged.UNSUPPORTED) ImageEditing.PURGE_UNSUPPORTED
-                                else ImageEditing.PURGE_LEFT
+                        if (done.saved.purged != null && done.saved.purged != HistoryPurge.DELETED) {
+                            purgeWords = ImageEditing.saved(done.saved.purged)
                             purgeLeft = true
                         }
                         saved(saved.item.node.parentId)
@@ -976,21 +978,6 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                 failure = if (confirmed()) failureWords(error) else null
             }
             settledSave(result.getOrNull()?.saved?.saved is TextSaved.Saved)
-        }
-    }
-
-    /* The file's versions and their deletion, as the versions screen does it. */
-    private fun versionsOf(vault: Vault, file: Opened) = object : ImageVersions {
-        override fun list() = vault.api.versions(file.id, file.node.workspaceId)
-        override fun discard(versionId: String, whileCurrent: String?) {
-            val version = list().firstOrNull { it.id == versionId } ?: return
-            // Through the vault (its family write gate before each), only while the save's version is current.
-            try {
-                vault.discardVersion(file, version, whileCurrent)
-            } catch (error: com.hushos.app.data.drive.ApiError) {
-                if (error.status == 409 && error.code == "stale") throw com.hushos.app.data.editor.VersionMovedOn()
-                throw error
-            }
         }
     }
 

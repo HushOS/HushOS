@@ -77,7 +77,11 @@ function AffiliatesPage() {
                             ) : show ? (
                                 <AffiliateTable rows={removedRows(all)} of={removed} {...table} />
                             ) : (
-                                <AffiliateTree people={all} {...table} />
+                                <AffiliateTree
+                                    people={all}
+                                    invitations={list.data.invitations}
+                                    {...table}
+                                />
                             ))}
                     </>
                 )}

@@ -144,7 +144,7 @@ extension Vault {
             for name in step.names {
                 guard let item = rows.items.first(where: { $0.node.id == name.id }),
                       let kept = item.names.first(where: { $0.metadataVersion == name.version && $0.keyEpoch == item.node.keyEpoch }) else { continue }
-                look.walk.checked(id: name.id, prior: try await priorMetadata(of: item.node.named(kept), family: isFamilyWorkspace(ws)))
+                look.walk.checked(id: name.id, prior: try await priorOfKept(item.node.named(kept), family: isFamilyWorkspace(ws)))
             }
             if !step.again.isEmpty { try await giveAgain(step.again, &look) }
             if !step.freeze.isEmpty {
@@ -309,8 +309,9 @@ extension Vault {
     /*
      * Deleted forever, from where it is said not to open: only what a look here found nothing opens, as it was listed. Another device
      * may have given it a key that opens since, so it is looked at again in the Trash, and goes only as that look found it.
+     * `allowed` as `purge(_:from:allowed:)`.
      */
-    public func deleteForever(_ item: UnreadableItem) async throws -> DeletedForever {
+    public func deleteForever(_ item: UnreadableItem, allowed: @escaping @Sendable () async -> Bool) async throws -> DeletedForever {
         func changed() -> DriveAPIError { .stale(Self.changedSinceOpened) }
         guard item.isAside, opensNowhere(item.id, at: item.changeSeq) else { throw changed() }
         // When this put it in the Trash; none where it was there already.
@@ -338,9 +339,7 @@ extension Vault {
             }
             guard now.shut else { break }
             let aside = ItemAt(id: item.id.nodeId, changeSeq: now.changeSeq)
-            let answer = try await writing {
-                _ = try await familyTarget(item.id.workspaceId)
-                try await sendingIntoFamily(item.id.workspaceId)
+            let answer = try await deletingForGood(in: item.id.workspaceId, allowed) {
                 let answer = try await api.purgeFrozen(workspaceId: item.id.workspaceId, frozen: aside)
                 if case .purged = answer { remove(item.id) }
                 return answer

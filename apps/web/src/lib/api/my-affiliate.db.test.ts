@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeEach, expect, test } from 'vitest';
-import { authRepository, db, growthRepository } from '@hushos/db';
+import { affiliateInvitationsRepository, authRepository, db, growthRepository } from '@hushos/db';
 import { registered, sha256 } from '../../../../../packages/db/test/accounts';
 import { closeDatabase, resetDatabase } from '../../../../../packages/db/test/helpers';
 import { loadApi } from '@/test/api-app';
@@ -30,15 +30,18 @@ async function person() {
     });
     const ask = async (method: string, path = '', body?: unknown) => {
         const response = await api.handle(
-            new Request(`${process.env.APP_ORIGIN}/api/billing/my-affiliate${path}`, {
-                method,
-                headers: {
-                    cookie: `hushos-session=${token}`,
-                    origin: process.env.APP_ORIGIN!,
-                    ...(body ? { 'content-type': 'application/json' } : {}),
+            new Request(
+                `${process.env.APP_ORIGIN}/api/billing${path.startsWith('/affiliate') ? path : `/my-affiliate${path}`}`,
+                {
+                    method,
+                    headers: {
+                        cookie: `hushos-session=${token}`,
+                        origin: process.env.APP_ORIGIN!,
+                        ...(body ? { 'content-type': 'application/json' } : {}),
+                    },
+                    body: body ? JSON.stringify(body) : undefined,
                 },
-                body: body ? JSON.stringify(body) : undefined,
-            }),
+            ),
         );
         return { status: response.status, body: await response.json() };
     };
@@ -144,4 +147,62 @@ test('the one directly above changes four things and no others, and nobody marks
     const { rows } = await db.$client.query('select paid_at from affiliate_earnings');
     expect(rows).toEqual([{ paid_at: null }, { paid_at: null }]);
     expect((await ada.ask('POST', `/people/${ids.ben}/paid`, {})).status).toBe(404);
+});
+
+/* An open invitation of Ada's to an address, and its link's token. */
+async function invitation(from: Person, affiliateId: string, email: string) {
+    const token = randomBytes(32).toString('base64url');
+    const { invitation } = await affiliateInvitationsRepository.createInvitation({
+        affiliateId,
+        userId: from.userId,
+        normalizedEmail: email.toLowerCase(),
+        code: `NEW${randomBytes(4).toString('hex')}`,
+        commissionBps: 1200,
+        mayBringIn: false,
+        tokenHash: sha256(token),
+    });
+    return { id: invitation.id, token };
+}
+const open = async () =>
+    (await affiliateInvitationsRepository.everyInvitation()).map(({ id }) => id).sort();
+
+test('an invitation is for its address: another account reads nothing in it and gets no place', async () => {
+    const { ada, ben, ids } = await three();
+    const [maya, other] = [await person(), await person()];
+    const { token } = await invitation(ada, ids.ada, maya.email);
+    const opened = await maya.ask('POST', '/affiliate-invite/open', { token });
+    expect(opened).toMatchObject({ status: 200, body: { state: 'open', from: 'Ada' } });
+    const yes = { token, name: 'Maya', shown: opened.body.terms };
+    for (const one of [other, ben]) {
+        expect(await one.ask('POST', '/affiliate-invite/open', { token })).toEqual({
+            status: 200,
+            body: { state: 'other-address' },
+        });
+        expect((await one.ask('POST', '/affiliate-invite/accept', yes)).status).toBe(409);
+    }
+    expect((await maya.ask('GET')).status).toBe(404);
+    expect((await maya.ask('POST', '/affiliate-invite/accept', yes)).status).toBe(200);
+    expect((await maya.ask('GET')).body.places).toMatchObject([{ name: 'Maya', addedBy: 'Ada' }]);
+});
+
+test('an invitation is taken back by whoever sent it or an operator, and by nobody else', async () => {
+    const { ada, ben, ids } = await three();
+    const operator = await person();
+    await db.$client.query(`update users set role = 'admin' where id = $1`, [operator.userId]);
+    const [first, second] = [
+        await invitation(ada, ids.ada, 'one@hushos.test'),
+        await invitation(ada, ids.ada, 'two@hushos.test'),
+    ];
+    const both = [first.id, second.id].sort();
+    const own = (one: Person, id: string) => one.ask('DELETE', `/invitations/${id}`, {});
+    const any = (one: Person, id: string) => one.ask('DELETE', `/affiliates/invitations/${id}`, {});
+    expect((await own(ben, first.id)).status).toBe(404);
+    // Being an operator gives nothing on an affiliate's own page, and being above nothing on theirs.
+    expect((await own(operator, first.id)).status).toBe(404);
+    expect((await any(ada, first.id)).status).toBe(404);
+    expect(await open()).toEqual(both);
+    expect((await own(ada, first.id)).status).toBe(200);
+    expect(await open()).toEqual([second.id]);
+    expect((await any(operator, second.id)).status).toBe(200);
+    expect(await open()).toEqual([]);
 });

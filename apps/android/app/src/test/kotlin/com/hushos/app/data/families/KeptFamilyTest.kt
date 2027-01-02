@@ -26,6 +26,7 @@ import com.hushos.core.randomBytes
 import org.json.JSONObject
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.vault.outsideWrite
 import com.hushos.core.nodeWrap
 import com.hushos.core.NodeMetadata
@@ -142,6 +143,46 @@ class KeptFamilyTest {
         assertFalse(server.running(sub))
         assertFalse(server.running(family.fileId))
         assertTrue(shelf.isEmpty)
+    }
+
+    /* `deep`'s name signed in version 2 by `who`, as a newer app's: of no use here without its other half. */
+    private fun inVersionTwo(who: String) = server.write {
+        val head = byteArrayOf(2, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0)
+        server.node(deep).also { it.signer = who; it.signature = base64urlEncode(head + randomBytes(64u)) }
+    }
+
+    private val stranger = "99999999-9999-4999-8999-999999999999"
+
+    /*
+     * A name signed in version 2, whose other half nobody here has, goes back by itself and within a key change, once one that
+     * opens for nobody took its place, whoever is named beside it: a member, or somebody nobody here knows. Fails if either stops
+     * at it, as a person's rename does.
+     */
+    @Test fun aNameInVersionTwoGoesBackByItself() = nameInVersionTwo(dave, inAChange = false)
+    @Test fun aStrangersNameInVersionTwoGoesBackByItself() = nameInVersionTwo(stranger, inAChange = false)
+    @Test fun aNameInVersionTwoGoesBackWithinAKeyChange() = nameInVersionTwo(dave, inAChange = true)
+    @Test fun aStrangersNameInVersionTwoGoesBackWithinAKeyChange() = nameInVersionTwo(stranger, inAChange = true)
+
+    private fun nameInVersionTwo(who: String, inAChange: Boolean) {
+        for (folder in listOf(family.rootId, sub)) phone.vault.listChildren(folder, family.workspaceId)
+        inVersionTwo(who)
+        server.renamedBy(dave, deep, null)
+        if (inAChange) assertEquals(Rekey.REKEYED, phone.vault.rekeyFamilyItem(family.workspaceId, sub))
+        else assertEquals(listOf(deep), look().map { it.nodeId })
+        assertEquals("Packing.txt", server.record(deep).name)
+        assertFalse(server.running(sub))
+        assertEquals(0u, phone.vault.areaLedger.rotateDropAll(family.workspaceId))
+    }
+
+    /* A person's rename of the same record is refused. Fails if it goes through as nobody's. */
+    @Test
+    fun aPersonsRenameOfOneInVersionTwoIsRefused() {
+        for (who in listOf(dave, stranger)) {
+            inVersionTwo(who)
+            for (folder in listOf(family.rootId, sub)) phone.vault.listChildren(folder, family.workspaceId)
+            assertThrows(Refused::class.java) { phone.vault.rename(family.workspaceId, deep, "Mine.txt") }
+            assertEquals("Packing.txt", server.record(deep).name)
+        }
     }
 
     /* The same for a folder in the Trash, which no listing shows: its change is found through the folder's feed. */

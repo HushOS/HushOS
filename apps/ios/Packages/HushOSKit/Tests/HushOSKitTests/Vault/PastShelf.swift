@@ -30,6 +30,8 @@ final class PastShelf {
     var entries: [String: [Entry]] = [:]
     /* Whether an account is told of every version (`whole`), and how many a page has. */
     var whole = true
+    /* The file's changes, as the first page gives them. */
+    var changes = 9
     /* So many pages more, then no connection for one; nil: always there. */
     var left: Int?
     var page = 100
@@ -160,6 +162,8 @@ final class PastShelf {
         let rest = after.flatMap { after in all.firstIndex { $0.id == after } }.map { Array(all.dropFirst($0 + 1)) } ?? all
         let some = Array(rest.prefix(page))
         pages += 1
+        // Somebody saves while the list is read: one more by its next page.
+        let counted: Any = whole ? changes + (rest.count < all.count ? 1 : 0) : NSNull()
         let again: Any = pages < rounds ? all[0].id : NSNull()
         let named = Set(some.compactMap { names[$0.id]?.keyId })
         // As packages/db's listHistory: a list an earlier page had is left out, for whoever says it keeps them.
@@ -175,7 +179,7 @@ final class PastShelf {
             return ["keyId": entry.keyId, "keyEnvelope": entry.envelope as Any? ?? NSNull(), "keyEpoch": entry.keyEpoch,
              "listed": had.contains(entry.keyId) ? NSNull() : base64urlEncode(bytes: entry.listed) as Any,
              "signer": ["id": entry.signer, "name": "Somebody", "keyVersion": 1] as [String: Any], "signature": entry.signature]
-        }, "nextCursor": some.count < rest.count ? some.last!.id as Any : again, "whole": whole]
+        }, "nextCursor": some.count < rest.count ? some.last!.id as Any : again, "whole": whole, "versionChanges": counted]
     }
 
     /* The list that closes a key: a line of 32 bytes for each signed version, in the order of the bytes (packages/db/src/signatures.ts, listedVersion). */

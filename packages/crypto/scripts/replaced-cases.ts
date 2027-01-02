@@ -293,6 +293,7 @@ await add('another name that opens, in the name’s place', async (drive) => {
                 [{ name: { attested: true, holds: true } }, confirm],
                 [{ name: { attested: false, holds: true } }, back({ name: 1 })],
                 [{ name: { attested: false, holds: false } }, wait('signature')],
+                [{ name: { attested: false, holds: true, unsure: true } }, wait('unchecked')],
                 [{}, wait('signature')],
             ],
         },
@@ -309,6 +310,7 @@ await add('an unreadable name goes back whoever signed it', async (drive) => {
             keys: { name: key },
             settles: [
                 [{ name: { attested: false, holds: false } }, back({ name: 1 })],
+                [{ name: { attested: false, holds: false, unsure: true } }, wait('unchecked')],
                 [{}, back({ name: 1 })],
             ],
         },

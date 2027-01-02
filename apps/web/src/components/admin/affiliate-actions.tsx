@@ -1,4 +1,9 @@
-import type { AffiliateList, AffiliateView, ShownReady } from '@hushos/billing/api';
+import type {
+    AffiliateList,
+    AffiliateListedInvitation,
+    AffiliateView,
+    ShownReady,
+} from '@hushos/billing/api';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { cn } from 'cn';
@@ -135,6 +140,12 @@ export function useAffiliateActions() {
                 }),
         );
     };
+    const takeBack = (invitation: AffiliateListedInvitation) =>
+        act(
+            invitation.id,
+            () => growthApi.takeBackAnyInvitation(invitation.id),
+            () => toast.add({ type: 'success', title: 'Invitation taken back' }),
+        );
     return {
         list,
         unread,
@@ -143,6 +154,7 @@ export function useAffiliateActions() {
         ask,
         pause,
         resume,
+        takeBack,
         readAgain,
         question: asked && {
             ...asked,
@@ -300,7 +312,7 @@ export function AffiliateQuestions({ actions }: { actions: AffiliateActions }) {
             <Question
                 {...shared}
                 title={`Stop ${affiliate.name}’s commission?`}
-                words="Later payments earn them nothing. What is owed stays. This can’t be undone."
+                words="For somebody who broke the terms. Later payments earn them nothing. What is owed stays. This can’t be undone."
                 keep="Keep it"
                 action="Stop"
                 onAction={() =>
@@ -439,7 +451,7 @@ function RemoveQuestion({
                         checked={stop}
                         onCheckedChange={(value) => setStop(value === true)}
                     />
-                    Stop their commission on customers they brought
+                    They broke the terms: stop their commission on customers they brought
                 </label>
             )}
         </Question>

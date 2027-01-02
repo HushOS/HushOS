@@ -2318,8 +2318,11 @@ final class DriveStore {
      * asked. It shows only in the session it was asked in and while the family stands as it did then (a clear meanwhile
      * keeps it out), and never over a later read.
      */
-    func refreshTrash(_ place: TrashPlace = .mine) async {
-        guard let session = beginSession() else { return }
+    func refreshTrash(_ place: TrashPlace = .mine) async { _ = await readTrash(place) }
+
+    /* Whether the server's list came and shows: a read that failed leaves the list there was. */
+    private func readTrash(_ place: TrashPlace) async -> Bool {
+        guard let session = beginSession() else { return false }
         let mark = familyListings.mark(place.groupId)
         let ticket = listingOrder.begin()
         func stands() -> Bool { current(session) && familyListings.admits(mark, states: familyStates) && listingOrder.admits(ticket, of: "trash:\(place)") }
@@ -2331,28 +2334,30 @@ final class DriveStore {
                 guard let view = familyShown[groupId] else {
                     // Not accepted on this phone now (a fork, keys not checked): said, never shown as an empty Trash.
                     if let state = familyStates[groupId], current(session) { trashes[place, default: TrashState()].problem = familyProblem(state) }
-                    return
+                    return false
                 }
                 var lists = [TrashList(unopened: view.areas.contains { !$0.openable })]
                 for area in view.areas where area.openable {
                     let workspace = area.workspaceId
-                    guard let read = try await inSession(session, { try await $0.trashList(inFamily: workspace) }) else { return }
+                    guard let read = try await inSession(session, { try await $0.trashList(inFamily: workspace) }) else { return false }
                     lists.append(read)
                 }
                 list = .joined(lists)
             } else {
-                guard let read = try await inSession(session, { try await $0.trashList() }) else { return }
+                guard let read = try await inSession(session, { try await $0.trashList() }) else { return false }
                 list = read
             }
-            guard stands() else { return }
+            guard stands() else { return false }
             trashes[place, default: TrashState()].read.show(list)
             trashes[place, default: TrashState()].problem = nil
+            return true
         } catch {
-            guard stands(), !ErrorWords.isCancellation(error), !staleRefusal(error) else { return }
-            if place == .mine, refusedDrive(error) { return }
+            guard stands(), !ErrorWords.isCancellation(error), !staleRefusal(error) else { return false }
+            if place == .mine, refusedDrive(error) { return false }
             // Rows already shown stay, and the failure is said as any is; with nothing to show, the place says why.
             if trashes[place]?.loaded != true, !isSessionEnd(error) { trashes[place, default: TrashState()].problem = FamilyWords.error(error) } else { report(error) }
         }
+        return false
     }
 
     /* My files' Trash from this phone's copy until the server's is read: rows to look at, so nothing is done to them (`TrashRead`). */
@@ -3391,8 +3396,10 @@ final class DriveStore {
     func deleteForever(_ item: UnreadableItem, in folder: String) async {
         guard trashingIds.insert(item.id.nodeId).inserted else { return }
         defer { trashingIds.remove(item.id.nodeId) }
+        guard let run = beginDelete(in: item.id.workspaceId) else { return }
         do {
-            let outcome = try await vault.deleteForever(item)
+            let outcome = try await vault.deleteForever(item, allowed: { [weak self] in await self?.mayDelete(run) ?? false })
+            guard stands(run) else { return }
             if outcome != .opens { unreadable[folder]?.removeAll { $0.id == item.id } }
             switch outcome {
             case .gone: notify("Deleted forever")
@@ -3400,6 +3407,7 @@ final class DriveStore {
             case .inTrash: notify("It opens again. It’s in the Trash.")
             }
         } catch {
+            guard stands(run) else { return }
             if let why = ErrorWords.say(error, otherwise: "Try again.") { notify("Couldn’t delete it. " + why) }
         }
         await settle([folder])
@@ -3635,9 +3643,36 @@ final class DriveStore {
         }
     }
 
+    /* As the Versions screen offers it: a file shared on its own too, which has no folder here to edit it in. */
+    private func mayDiscard(from item: Opened, _ run: DeleteRun) -> Bool { mayDelete(run) && capabilities(of: item).change }
+
     /* Deletes an earlier version now; the current one is never touched. */
     func discardVersion(_ version: VersionListView, of item: Opened) async -> Bool {
-        await perform(in: nil) { try await vault.discardVersion(version, of: item) }
+        guard let run = beginDelete(in: item.node.workspaceId) else { return false }
+        let allowed: @Sendable () async -> Bool = { [weak self] in await self?.mayDiscard(from: item, run) ?? false }
+        return await perform(in: nil) {
+            do { try await vault.discardVersion(version, of: item, allowed: allowed) } catch where !stands(run) { throw CancellationError() }
+        }
+    }
+
+    /* What a delete for good began in: its session, and the family of its folder as it stood. */
+    private struct DeleteRun {
+        let workspaceId: String
+        let group: String?
+        let session: Session
+        let mark: FamilyListings.Mark
+    }
+
+    private func beginDelete(in workspaceId: String) -> DeleteRun? {
+        let group = familyAreaGroups[workspaceId.lowercased()]
+        return beginSession().map { DeleteRun(workspaceId: workspaceId, group: group, session: $0, mark: familyListings.mark(group)) }
+    }
+
+    private func stands(_ run: DeleteRun) -> Bool { current(run.session) && familyListings.admits(run.mark, states: familyStates) }
+
+    /* Asked again as the request goes: never through a family check that got no answer, nor into a folder that is somebody else's by now. */
+    private func mayDelete(_ run: DeleteRun) -> Bool {
+        stands(run) && familyAreaGroups[run.workspaceId.lowercased()] == run.group && (run.group == nil || familyWritable(workspace: run.workspaceId))
     }
 
     func trash(_ item: Opened) async { await trash([item]) }
@@ -3769,21 +3804,37 @@ final class DriveStore {
         await followInfo()
     }
 
+    /* Empty trash asked where the Trash isn't on screen. Nil once the session ended, or without an answer on what waits there. */
+    func askToEmptyTrash() async -> EmptyTrashAsk? {
+        guard let session = beginSession() else { return nil }
+        // Pulled first, as pulling the Trash down does: the list may be read from the catalogue, which another device's trashing hasn't reached.
+        let asked = await EmptyTrashAsk.of(read: {
+            guard await sync(session: session), await readTrash(.mine) else { return nil }
+            return trashes[.mine]?.list
+        }, waiting: {
+            if case .known(let files) = await waitingLoss(trash: nil) { files } else { nil }
+        }, refused: trashRefused)
+        return current(session) ? asked : nil
+    }
+
     /*
      * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
      * bar can say "4 of 12" and only the row going spins. In My files the server's batches then take whatever the list
      * didn't show, until nothing is left or nothing moves; in the family's nothing is asked for that isn't listed here, nor
-     * that the question didn't count (`counted`). Before My files' list was read (the storage-full sheet asks too), those
-     * batches take all of it: this phone's copy says nothing of what to delete. Whether nothing is left; what is, and why, is said.
+     * that the question didn't count (`counted`). Before My files' list was read, those batches take all of it: this phone's
+     * copy says nothing of what to delete. So they do where the Trash isn't on screen (`whole`: Not enough room), with no row to
+     * show going. Whether nothing is left; what is, and why, is said.
      */
     @discardableResult
-    func emptyTrash(in place: TrashPlace = .mine, counted: [TrashRow]? = nil) async -> Bool {
+    func emptyTrash(in place: TrashPlace = .mine, counted: [TrashRow]? = nil, whole: Bool = false) async -> Bool {
         guard trashes[place]?.emptying == nil, let run = beginTrash(place) else { return false }
         var list = trashes[place]?.list ?? TrashList()
         if place != .mine, let counted {
             let ids = Set(counted.map(\.id))
             list = TrashList(rows: list.rows.filter { ids.contains($0.id) }, unopened: list.unopened, unread: list.unread)
         }
+        let whole = whole && place == .mine
+        if whole { list = TrashList() }
         let plan = EmptyTrashPlan(list, refused: trashRefused)
         // What My files' list doesn't show goes last, with the server's batches.
         let unseen = place == .mine ? plan.unread.count : 0
@@ -3811,6 +3862,7 @@ final class DriveStore {
         guard stands(run) else { return false }
         // Said by the server, so it stands before anything is read again, and if that fails: no list asked for before now shows over it.
         if place == .mine, !left {
+            if whole { restoredMarks.remove(Set((trashes[place]?.list.rows ?? []).map(\.item.ref))) }
             trashes[place, default: TrashState()].read.emptied()
             for list in ["trash:\(place)", Self.keptTrash] { listingOrder.close(list) }
         }
@@ -3825,14 +3877,30 @@ final class DriveStore {
         return !left
     }
 
-    /* Every earlier version in this drive, in batches until none are left. Files keep their current version. */
+    /*
+     * Every earlier version in this drive that `asked` was about (`EarlierVersions.remove`), whatever becomes of the screen it was
+     * asked on: only the session's end stops it. Whether none is left, and how it went is said: `also` after it went well.
+     */
     @discardableResult
-    func discardEarlierVersions() async -> Bool {
-        while true {
-            var step: EmptyTrashResult?
-            guard await perform(in: nil, { step = try await vault.discardEarlierVersions() }), let step else { return false }
-            if step.remaining == 0 || step.purged == 0 { return true }
+    func discardEarlierVersions(_ asked: EarlierVersions.Asked, also: String = "") async -> Bool {
+        guard let session = beginSession() else { return false }
+        busy = true
+        defer { busy = false }
+        let allowed: @Sendable () async -> Bool = { [weak self] in await self?.current(session) ?? false }
+        let removed = await EarlierVersions.remove(asked, stands: { current(session) }, batch: { upTo in
+            try await inSession(session) { try await $0.discardEarlierVersions(upTo: upTo, allowed: allowed) }
+        }, figures: { try await inSession(session) { try await $0.storageBreakdown() } })
+        switch removed {
+        case .all(let count):
+            notify(EarlierVersions.removed(count) + also)
+            return true
+        case .over: return false
+        case .left(let bytes?, _): notify("\(EarlierVersions.notRemoved) \(formatSpace(bytes)) left. Try again.")
+        case .left(nil, let why?): report(why)
+        case .left(nil, nil): notify("\(EarlierVersions.notRemoved) Try again.")
+        case .unknown: notify(EarlierVersions.unknown)
         }
+        return false
     }
 
     /* The file as the restore left it (the server's own answer), or nil when it wasn't restored (said). */

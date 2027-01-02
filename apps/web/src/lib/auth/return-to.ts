@@ -102,10 +102,10 @@ export function returnTarget(redirect?: string | null, hash = '') {
  * Remembered in this browser, never put in a query string (a 404 or error page under either
  * still shows the site header):
  * - a shared link (/s/), remembered key and all, since its key rides after the `#`;
- * - a family invitation (/join). That page moves its token out of the address into this tab's
- *   sessionStorage, so the header remembers plain `/join`, without the token: coming back in
- *   the same tab finds the token kept there, and a new tab finds none. The invitation's own
- *   Sign in remembers the token with it.
+ * - an invitation to a family (/join) or by an affiliate (/affiliate-invite). Such a page moves
+ *   its token out of the address into this tab's sessionStorage, so the header remembers its plain
+ *   path, without the token: coming back in the same tab finds the token kept there, and a new tab
+ *   finds none. The invitation's own Sign in remembers the token with it.
  *
  * The others come back through `?redirect=`: /pricing, whose buttons start checkout straight
  * away once signed in, so a buyer who signs in there has to land back on it; an offer page
@@ -115,7 +115,7 @@ export function returnTarget(redirect?: string | null, hash = '') {
  * Left out on purpose: an invite link (/r/), which tells someone already signed in that it is
  * for someone else, so coming back to it is a dead end.
  */
-const KEYED = ['/s', '/join'];
+const KEYED = ['/s', '/join', '/affiliate-invite'];
 const RETURNS = ['/pricing', '/go', '/app'];
 
 /* What Sign in in the site header does from a page: nothing (to /app), a `?redirect=`, or a remembered return. */

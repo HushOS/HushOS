@@ -120,12 +120,14 @@ data class FamilyVerdict(
 
 object FamilyLines {
     const val COULDNT_CHECK = "HushOS couldn’t check who wrote this. Try again later."
+    /* Signed in a way that came after this app (integrity-lines.ts NEWER_APP). */
+    private const val NEWER_APP = "Update HushOS to see who changed this."
     private const val CANT_CONFIRM = "HushOS can’t confirm who wrote this."
     private const val CANT_CONFIRM_VERSION = "HushOS can’t confirm who added this version."
 
     /* The re-keyer verdicts that leave the record unmarked: said in Info, never as a mark (decision D5). */
     private val infoOnly = setOf(GroupVerdict.VERIFIED, GroupVerdict.SAVED_FROM_LINK, GroupVerdict.RETIRED_KEY, GroupVerdict.UNKNOWN_SIGNER, GroupVerdict.SEEN,
-        GroupVerdict.UNCHECKED, GroupVerdict.FORMER_MEMBER, GroupVerdict.RESEALED)
+        GroupVerdict.UNCHECKED, GroupVerdict.NEWER_APP, GroupVerdict.FORMER_MEMBER, GroupVerdict.RESEALED)
 
     private fun trusted(verdict: GroupVerdict) = verdict == GroupVerdict.VERIFIED || verdict == GroupVerdict.SAVED_FROM_LINK
 
@@ -133,6 +135,8 @@ object FamilyLines {
     private fun unmarked(verdict: GroupVerdict) = trusted(verdict) || verdict == GroupVerdict.SEEN
 
     fun recordIssues(record: FamilyRecordKind, integrity: GroupVerdict, signer: String?, note: RekeyNote?): List<FamilyIssue> {
+        // Said by itself, and of nobody, whatever else is known of the record.
+        if (integrity == GroupVerdict.NEWER_APP) return listOf(FamilyIssue(record, integrity, null))
         val issues = ArrayList<FamilyIssue>()
         if (note != null) {
             val rekeyer = note.integrity
@@ -156,11 +160,12 @@ object FamilyLines {
         GroupVerdict.BAD_SIGNATURE -> 1
         GroupVerdict.RETIRED_KEY -> 2
         GroupVerdict.FORMER_MEMBER -> 3
-        GroupVerdict.UNKNOWN_SIGNER, GroupVerdict.SEEN -> 4
+        GroupVerdict.UNKNOWN_SIGNER, GroupVerdict.SEEN, GroupVerdict.UNTOLD -> 4
         GroupVerdict.UNSIGNED -> 5
         GroupVerdict.RESEALED -> 6
         GroupVerdict.UNCHECKED -> 7
-        GroupVerdict.VERIFIED, GroupVerdict.SAVED_FROM_LINK -> 8
+        GroupVerdict.NEWER_APP -> 8
+        GroupVerdict.VERIFIED, GroupVerdict.SAVED_FROM_LINK -> 9
     }
 
     /* trust.ts sortIssues: worst first, stable; a re-key that is not attested ranks with a re-sealed record. */
@@ -240,7 +245,9 @@ object FamilyLines {
             }
             GroupVerdict.FORMER_MEMBER -> Line("${if (version) "Added" else "Written"} by ${memberWords(named, "someone you haven’t checked")}, who has left ${names.family}.")
             GroupVerdict.UNCHECKED -> Line(COULDNT_CHECK, retry = true)
-            GroupVerdict.UNSIGNED -> Line(plain)
+            GroupVerdict.NEWER_APP -> Line(NEWER_APP)
+            // Their account is gone, and no keys can settle it any more: nobody is accused.
+            GroupVerdict.UNSIGNED, GroupVerdict.UNTOLD -> Line(plain)
             GroupVerdict.UNKNOWN_SIGNER, GroupVerdict.SEEN ->
                 Line("$plain It was ${if (version) "added" else "added or last changed"} by someone you haven’t checked.", check = if (issue.signer != null && named == Named.Unknown) issue.signer else null)
             // In a family's folders a server withholding a member's links makes genuine records read this way: said as what it is.
@@ -257,20 +264,23 @@ object FamilyLines {
         }
     }
 
+    /* The verdicts that say nothing of a record or its writer. */
+    private fun untested(verdict: GroupVerdict) = verdict == GroupVerdict.UNCHECKED || verdict == GroupVerdict.NEWER_APP
+
     /* integrity-lines.ts issueLines: the same thing said once. */
     private fun lines(issues: List<FamilyIssue>, names: FamilyNames): List<Line> {
         if (issues.size < 2) return issues.map { line(it, names) }
         val (a, b) = issues[0] to issues[1]
         val sameSigner = a.signer?.lowercase() == b.signer?.lowercase()
         if (a.rekey != null && b.rekey != null && a.rekey.cause == b.rekey.cause && sameSigner) return listOf(line(if (a.record == FamilyRecordKind.METADATA) a else b, names))
-        if (a.rekey == null && b.rekey == null && a.integrity == b.integrity && a.integrity != GroupVerdict.BAD_SIGNATURE && (a.integrity == GroupVerdict.UNCHECKED || sameSigner)) {
+        if (a.rekey == null && b.rekey == null && a.integrity == b.integrity && a.integrity != GroupVerdict.BAD_SIGNATURE && (untested(a.integrity) || sameSigner)) {
             return listOf(line(if (a.record == FamilyRecordKind.METADATA) a else b, names))
         }
         return issues.map { line(it, names) }
     }
 
     private fun label(issues: List<FamilyIssue>): String = when {
-        issues.isNotEmpty() && issues.all { it.integrity == GroupVerdict.UNCHECKED } -> "Couldn’t check"
+        issues.isNotEmpty() && issues.all { untested(it.integrity) } -> "Couldn’t check"
         issues.any { it.integrity == GroupVerdict.KEY_CONFLICT && it.rekey == null } -> "Keys don’t match"
         else -> "Unverified"
     }
@@ -291,7 +301,8 @@ object FamilyLines {
     fun changedByWords(issue: FamilyIssue, names: FamilyNames): String {
         val rekey = issue.rekey
         if (rekey != null && !(rekey.cause == RekeyCause.MISMATCH && rekey.rekeyer == GroupVerdict.VERIFIED)) return "Not confirmed"
-        if (issue.integrity == GroupVerdict.UNCHECKED) return "Not checked"
+        if (untested(issue.integrity)) return "Not checked"
+        if (issue.integrity == GroupVerdict.UNTOLD) return "Unknown"
         val named = name(issue.signer, names)
         if (issue.integrity == GroupVerdict.FORMER_MEMBER) {
             val who = memberWords(named, "someone you haven’t checked")
@@ -342,7 +353,7 @@ object FamilyLines {
                 GroupVerdict.RETIRED_KEY -> "Keys replaced by ${by ?: "someone you haven’t checked"}, with keys since replaced"
                 GroupVerdict.FORMER_MEMBER -> "Keys replaced by ${by ?: "someone you haven’t checked"}, who has left ${names.family}"
                 GroupVerdict.UNKNOWN_SIGNER, GroupVerdict.SEEN -> "Keys replaced by someone you haven’t checked"
-                GroupVerdict.UNCHECKED -> "HushOS couldn’t check who replaced its keys"
+                GroupVerdict.UNCHECKED, GroupVerdict.NEWER_APP -> "HushOS couldn’t check who replaced its keys"
                 else -> null
             }
         })

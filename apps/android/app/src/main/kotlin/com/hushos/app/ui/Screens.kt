@@ -315,7 +315,7 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
             val whole = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = AlpineSpace.S12)
             val problem = shown.problem
             if (rows.isEmpty() && !shown.loaded && state.unloaded && place == TrashPlace.Mine) com.hushos.app.ui.UnloadedState(whole, again = model::loadAgain)
-            else if (rows.isEmpty() && problem != null) EmptyState("The Trash couldn’t be opened", "$problem Nothing in it has been deleted.", modifier = whole) {
+            else if (rows.isEmpty() && problem != null) EmptyState("The Trash couldn’t be opened", if (shown.emptied) problem else "$problem Nothing in it has been deleted.", modifier = whole) {
                 androidx.compose.material3.FilledTonalButton(onClick = { model.refreshTrash(place, pulled = true) }) { Text("Try again") }
             } else if (rows.isEmpty() && shown.loaded && shown.list.isEmpty) EmptyState("Trash is empty", TrashWords.EMPTY, modifier = whole)
             else if (rows.isEmpty() && !shown.loaded) SkeletonRows(3)
@@ -327,9 +327,10 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
                         verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                         Row(Modifier.fillMaxWidth()) {
                             Text("Emptying the Trash…", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                            Text("${emptying.first} of ${emptying.second}", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                            if (emptying.second > 0) Text("${emptying.first} of ${emptying.second}", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
                         }
-                        LinearProgressIndicator(progress = { if (emptying.second == 0) 1f else emptying.first / emptying.second.toFloat() }, modifier = Modifier.fillMaxWidth(),
+                        if (emptying.second == 0) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = alpine.primary, trackColor = alpine.tint)
+                        else LinearProgressIndicator(progress = { emptying.first / emptying.second.toFloat() }, modifier = Modifier.fillMaxWidth(),
                             color = alpine.primary, trackColor = alpine.tint, drawStopIndicator = {})
                     }
                 } else if (!shown.loaded && problem != null) item(key = "problem") {
@@ -406,18 +407,53 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
             dismissButton = { TextButton(onClick = { confirmMany = false }) { Text("Cancel") } },
         )
     }
-    if (confirmEmpty && TrashWords.empties(plan, place)) {
-        // The whole of one's own is emptied by the server, with what this list doesn't show.
-        val loss = com.hushos.app.ui.sharing.rememberLoss(place to plan.going.map { it.item.id }) { model.addLinks.lossOfTrash(if (place == TrashPlace.Mine) null else plan.going) }
-        AlertDialog(
-            onDismissRequest = { confirmEmpty = false },
-            title = { Text(TrashWords.emptyTitle(place, inFamily = family != null)) },
-            text = { TrashQuestion(TrashWords.emptying(plan, place, inFamily = family != null), loss, if (plan.going.size == 1) "its link" else "their links") },
-            confirmButton = { TextButton(enabled = loss.known, onClick = { model.emptyTrash(place, plan.going); confirmEmpty = false }) { Text("Empty Trash", color = if (loss.known) alpine.danger else alpine.inkMuted) } },
-            dismissButton = { TextButton(onClick = { confirmEmpty = false }) { Text("Cancel") } },
-        )
+    if (confirmEmpty && place is TrashPlace.Family && TrashWords.empties(plan, place)) {
+        val loss = com.hushos.app.ui.sharing.rememberLoss(place to plan.going.map { it.item.id }) { model.addLinks.lossOfTrash(plan.going) }
+        EmptyTrashQuestion(TrashWords.emptyTitle(place, inFamily = true), TrashWords.emptying(plan), loss, if (plan.going.size == 1) "its link" else "their links", loss.known, cancel = { confirmEmpty = false }) {
+            model.emptyTrash(place, plan.going); confirmEmpty = false
+        }
+    }
+    if (confirmEmpty && place == TrashPlace.Mine) EmptyOwnTrashQuestion(model, cancel = { confirmEmpty = false }) { asked -> confirmEmpty = false; model.emptyOwnTrash(asked) }
+}
+
+/*
+ * What the question below was opened with. It stays as the phone is turned or folded: nobody presses a number they haven't read. Read
+ * anew for the next question, and for each try at what waits from links.
+ */
+private class OwnTrashAsked {
+    val loss = com.hushos.app.ui.sharing.AskedLoss()
+    var shown by mutableStateOf<com.hushos.app.data.drive.TrashShown?>(null)
+        private set
+    private var readIn: Int? = null
+
+    suspend fun read(model: DriveViewModel) {
+        val now = loss.tries
+        if (readIn != now) { shown = model.trashNow(); readIn = now }
+        if (loss.loss == null) loss.loss = model.addLinks.lossOfTrash(null)
     }
 }
+
+/*
+ * Asked wherever My files' Trash can be emptied. Its figures are read anew each time this opens, and it can't be answered until then:
+ * what `empty` is given is what this said. What waits from links is read after them, so that a folder trashed meanwhile counts too.
+ */
+@Composable
+internal fun EmptyOwnTrashQuestion(model: DriveViewModel, cancel: () -> Unit, empty: (com.hushos.app.data.drive.TrashShown) -> Unit) {
+    val asked = retain { OwnTrashAsked() }
+    val (loss, shown) = asked.loss to asked.shown
+    LaunchedEffect(asked, loss.tries) { asked.read(model) }
+    EmptyTrashQuestion(TrashWords.emptyTitle(TrashPlace.Mine, inFamily = model.families.trashFamily != null), (shown ?: com.hushos.app.data.drive.TrashShown.EVERYTHING).says,
+        loss, "links to what’s in the Trash", enabled = loss.known && shown?.nothing == false, cancel) { shown?.let(empty) }
+}
+
+@Composable
+private fun EmptyTrashQuestion(title: String, words: String, loss: com.hushos.app.ui.sharing.AskedLoss, through: String, enabled: Boolean, cancel: () -> Unit, empty: () -> Unit) = AlertDialog(
+    onDismissRequest = cancel,
+    title = { Text(title) },
+    text = { TrashQuestion(words, loss, through) },
+    confirmButton = { TextButton(enabled = enabled, onClick = empty) { Text("Empty Trash", color = if (enabled) Alpine.colors.danger else Alpine.colors.inkMuted) } },
+    dismissButton = { TextButton(onClick = cancel) { Text("Cancel") } },
+)
 
 /* What a deletion says, and what it takes of what was sent through a link and isn't added yet. */
 @Composable

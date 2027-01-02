@@ -126,6 +126,13 @@ fn tree(messages: &[Vec<u8>]) -> CoreResult<(Hash, Vec<BatchPlace>)> {
     Ok((row[0], places.collect()))
 }
 
+impl BatchPlace {
+    /* Whether a batch can have such a place, with a path of the length that place has. */
+    pub(crate) fn is_one(&self) -> bool {
+        self.count as usize <= BATCH_MAX && root_of(&[], self).is_some()
+    }
+}
+
 /* The root a record's place leads to; None for a place no batch has, or a path of another length. */
 fn root_of(message: &[u8], place: &BatchPlace) -> Option<Hash> {
     let (mut index, mut width) = (place.index as usize, place.count as usize);

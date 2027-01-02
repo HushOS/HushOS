@@ -1175,6 +1175,22 @@
                         },
                         {
                             "answers": {
+                                "versions": {},
+                                "name": {
+                                    "attested": false,
+                                    "holds": true,
+                                    "unsure": true
+                                }
+                            },
+                            "verdict": {
+                                "id": "e73c4873-691d-4a33-8bf8-bd716e0dfe9f",
+                                "changeSeq": 4,
+                                "do": "wait",
+                                "for": "unchecked"
+                            }
+                        },
+                        {
+                            "answers": {
                                 "versions": {}
                             },
                             "verdict": {
@@ -1370,6 +1386,22 @@
                                 "versions": [],
                                 "within": null,
                                 "by": "db3965a1-151b-4107-8d6e-69e93070d0a9"
+                            }
+                        },
+                        {
+                            "answers": {
+                                "versions": {},
+                                "name": {
+                                    "attested": false,
+                                    "holds": false,
+                                    "unsure": true
+                                }
+                            },
+                            "verdict": {
+                                "id": "c614f0d1-08dc-4d3d-88cf-2caf7d1c717b",
+                                "changeSeq": 4,
+                                "do": "wait",
+                                "for": "unchecked"
                             }
                         },
                         {

@@ -175,9 +175,9 @@ extension OnFakeDrive {
             #expect(steps == [.version(onTopOf: nil), .ask(.init(reason: .location, who: "Anyone with the link", onTopOf: "theirs", mayReplace: true))])
             #expect(editor.marking.list.asking == Self.removing)
             // Replace and delete was confirmed before the stale answer: its confirmation again, whoever can open it.
-            editor.saveOnTop(of: "theirs", after: .replace(.redaction), ask: { _ in .init(audience: .init(shared: false, who: nil), versions: nil, mayReplace: true) }) { steps.append($0) }
+            editor.saveOnTop(of: "theirs", after: .replace(.redaction), ask: { _ in .init(audience: .init(shared: false, who: nil), versions: nil, mayReplace: true, changes: 5) }) { steps.append($0) }
             try await until { steps.count == 3 }
-            #expect(steps.last == .confirm(.init(reason: .redaction, who: nil, onTopOf: "theirs", mayReplace: true)))
+            #expect(steps.last == .confirm(.init(reason: .redaction, who: nil, onTopOf: "theirs", mayReplace: true, changes: 5)))
             // Theirs isn't this person's to delete: asked again, with a new file as the only answer.
             editor.saveOnTop(of: "theirs", after: .replace(.redaction), ask: { _ in .init(audience: .init(shared: false, who: nil), versions: nil, mayReplace: false) }) { steps.append($0) }
             try await until { steps.count == 4 }

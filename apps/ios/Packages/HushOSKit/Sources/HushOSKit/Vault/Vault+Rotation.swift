@@ -892,7 +892,7 @@ extension Vault {
                 // ordinary only when the record verified as it was and re-sealed otherwise, so a rotation launders nothing.
                 let name: (words: Data, version: UInt64, prior: Integrity)?
                 switch opens.name {
-                case .opened(let words): name = (words, node.metadataVersion, trusted.metadata(of: node))
+                case .opened(let words): name = (words, node.metadataVersion, TrustedSigners.unjudgedPrior(node.metadataSignature) ?? trusted.metadata(of: node))
                 case .back(let words, let kept):
                     name = (words, node.metadataVersion + 1, kept.prior)
                     rotated["metadataFromKept"] = kept.metadataVersion
@@ -911,7 +911,7 @@ extension Vault {
                         versions.append(["id": version.id, "contentKeyEnvelope": NSNull(), "signature": NSNull(), "rekey": NSNull()])
                         continue
                     }
-                    let prior = trusted.version(id: version.id, objectId: version.objectId, contentSuite: version.contentSuite,
+                    let prior = TrustedSigners.unjudgedPrior(version.signature) ?? trusted.version(id: version.id, objectId: version.objectId, contentSuite: version.contentSuite,
                                                 contentKeyEnvelope: version.contentKeyEnvelope, signer: version.signer, signature: version.signature, of: node)
                     let signature = try await signVersion(workspaceId: ws, nodeId: node.id, versionId: version.id, objectId: version.objectId,
                                                           suite: version.contentSuite, envelope: resealed, signing: .after(prior))

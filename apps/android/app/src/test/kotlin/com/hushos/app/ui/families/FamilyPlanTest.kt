@@ -97,6 +97,9 @@ class FamilyPlanTest {
         assertEquals(580 * gib, lines(json(214, 800), allowance = own(group.uppercase(), 580))!!.pool!!.free)
         assertEquals(586 * gib, lines(json(214, 800), allowance = own("another", 3))!!.pool!!.free)
         assertEquals("a family over its storage showed less than nothing", 0L, lines(json(3, 2))!!.pool!!.free)
+        // Earlier versions are no part of what the plan has to hold, wherever the server tells them apart.
+        val apart = json(214, 800).replace("\"quotaBytes\"", "\"filesBytes\":\"${200 * gib}\",\"quotaBytes\"")
+        assertEquals(FamilyPlanLines.Pool(600 * gib, 200 * gib, 800 * gib), lines(apart)!!.pool)
         // No used figure (left out, or none a phone can read): no meter and nothing free, and what else was sent is still said.
         for (used in listOf("", """"usedBytes":"-1",""", """"usedBytes":"lots",""")) {
             val unsaid = lines("""{"enabled":true,"view":"member","hasPlan":true,"planName":"Family","storage":{$used"quotaBytes":"${800 * gib}"},"usage":{"ownBytes":"$gib"}}""", allowance = own(group, 800))!!
