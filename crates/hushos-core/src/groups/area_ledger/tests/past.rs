@@ -113,6 +113,7 @@ fn first_version(
             signature: ring.closes.iter().find(|close| close.key_id == key_id).unwrap().signature.clone(),
             key_id,
         }),
+        content_root: None,
     }
 }
 
@@ -135,7 +136,7 @@ fn what_one_member_s_walk_closes_another_reads_with_its_writer() {
 
     let reading = reading_ledger(&f, &rotated, 3, 4);
     let read = |served: VersionToRead, writers: Vec<GroupWriter>| -> VersionRead {
-        reading.version_read(GROUP.into(), f.reader(4), writers, served, 3, None).unwrap()
+        reading.version_read(GROUP.into(), f.reader(4), writers, served, 3, None, None).unwrap()
     };
     let served = first_version(&ring, &earlier, listed.clone(), f.id(1));
     let found = read(served.clone(), f.writers());
@@ -172,7 +173,7 @@ fn what_one_member_s_walk_closes_another_reads_with_its_writer() {
     renewed.keys.retired.push(current);
     let own = reading_ledger(&f, &rotated, 3, 1);
     own.open_account(f.id(1), renewed.keys.current.clone(), vec![9; 32]).unwrap();
-    let found = own.version_read(GROUP.into(), renewed, f.writers(), served.clone(), 3, None).unwrap();
+    let found = own.version_read(GROUP.into(), renewed, f.writers(), served.clone(), 3, None, None).unwrap();
     assert_eq!(found.listed, Some(Listed::Listed));
 
     // The present version is under the file's own key: no list is asked for.
@@ -267,6 +268,7 @@ fn judged(
         grantees,
         page.to_string(),
         false,
+        None,
         None,
     );
     match looks.unwrap().remove(0) {
@@ -718,7 +720,7 @@ fn what_the_server_kept_of_somebody_gone_is_for_the_screen_and_a_copy_is_signed_
     let rotated = ready(&f, 2).rotate_node(AREA.into(), work, 3, f.seed(2)).unwrap();
     let reading = reading_ledger(&f, &rotated, 3, 4);
     let read = |served: &VersionToRead, writers: Vec<GroupWriter>| -> VersionRead {
-        reading.version_read(GROUP.into(), f.reader(4), writers, served.clone(), 3, None).unwrap()
+        reading.version_read(GROUP.into(), f.reader(4), writers, served.clone(), 3, None, None).unwrap()
     };
     let nothing = || {
         let mut writers = f.writers();
@@ -746,6 +748,19 @@ fn what_the_server_kept_of_somebody_gone_is_for_the_screen_and_a_copy_is_signed_
         (Some(Integrity::Resealed), Some(Integrity::Resealed))
     );
 
+    // In version 2, so that it isn't the one on the list any more, it goes back as nobody's and never as its writer's,
+    // though its other half isn't here: that couldn't change it.
+    let stranger = "99999999-9999-4999-8999-999999999999".to_string();
+    for signer in [f.id(1), stranger.clone()] {
+        let mut off = closed.clone();
+        (off.version.signer, off.version.signature) = (Some(signer), Some(without_its_half()));
+        for writers in [f.writers_kept(), nothing()] {
+            let found = read(&off, writers);
+            assert_eq!((found.listed, found.confirmed), (Some(Listed::Unlisted), false));
+            assert_eq!((found.content.is_some(), found.restore_as), (true, Some(Integrity::Resealed)));
+        }
+    }
+
     // Person 2 wrote it, with those keys.
     let mut written = closed;
     let version = version_by(&f, 1, &NOW, Some(3));
@@ -758,6 +773,15 @@ fn what_the_server_kept_of_somebody_gone_is_for_the_screen_and_a_copy_is_signed_
         (screen.restore_as, before.restore_as),
         (Some(Integrity::Resealed), Some(Integrity::Resealed))
     );
+
+    // In version 2 it doesn't go back while its other half isn't here, whoever is named beside it.
+    written.version.signature = Some(without_its_half());
+    for (signer, said) in [(f.id(2), GroupVerdict::Unchecked), (stranger, GroupVerdict::UnknownSigner)] {
+        written.version.signer = Some(signer);
+        let found = read(&written, f.writers());
+        assert_eq!(found.verdict, RecordVerdict::Signed { verdict: side(said, false) });
+        assert_eq!(found.restore_as, None);
+    }
 }
 
 #[test]

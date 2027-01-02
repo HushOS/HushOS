@@ -10,6 +10,7 @@ import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.families.Rekey
 import com.hushos.app.data.families.rekeyFamilyItem
+import com.hushos.app.data.trust.unjudgedPrior
 import com.hushos.core.CoreException
 import com.hushos.core.ItemAt
 import com.hushos.core.KeptWorkspaceKey
@@ -112,7 +113,7 @@ internal fun Vault.takeLooks(look: WalkLook, checkStop: () -> Unit = {}): Boolea
         for (name in step.names) {
             val item = rows.items.firstOrNull { it.node.id == name.id } ?: continue
             val source = item.named(name.version)
-            look.walk.checked(name.id, if (family) familyPrior(FamilySync.metadataRecord(source), ws) else namePrior(source))
+            look.walk.checked(name.id, if (family) familyKeyChangePrior(FamilySync.metadataRecord(source), ws) else unjudgedPrior(source) ?: namePrior(source))
         }
         if (step.again.isNotEmpty()) giveAgain(step.again, look)
         if (step.freeze.isNotEmpty()) {

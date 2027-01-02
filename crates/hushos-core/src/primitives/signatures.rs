@@ -27,6 +27,7 @@ use crate::drive::drive::{
     metadata_context, origin_key_context, version_context, version_envelope_len, MetadataContext,
     OriginKeyContext, OriginRecord, VersionContext, KEY_ENVELOPE_BYTES, METADATA_ENVELOPE_MAX_BYTES,
 };
+use crate::drive::signature_halves::is_longer;
 use crate::primitives::bytes::{decode, encode, expect_len, KEY_BYTES};
 use crate::primitives::envelope::{context, open, open_key, open_with_opening_key};
 use crate::primitives::error::{input, upgrade_first, CoreError, CoreResult};
@@ -96,7 +97,9 @@ pub enum Integrity {
 /// alone can make a record `Verified` (or `Resealed`), and the ones it held
 /// before, which can only make it `RetiredKey`. `seen`: the keys are a
 /// first-seen pin's, which nobody checked, so a record that would verify
-/// under them is `Seen` instead.
+/// under them is `Seen` instead. `only_version2`: those of them that never
+/// signed version 1 ([`crate::only_version2_noted`]), so nothing in version 1
+/// holds under one.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TrustedKeys {
@@ -104,6 +107,17 @@ pub struct TrustedKeys {
     pub retired: Vec<Vec<u8>>,
     #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub seen: bool,
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only_version2: Vec<Vec<u8>>,
+}
+
+impl TrustedKeys {
+    /* Those that may have signed version 1: the current one, where it is one, and the replaced ones. */
+    pub(crate) fn in_version_one(&self) -> (Option<&Vec<u8>>, impl Iterator<Item = &Vec<u8>>) {
+        let may = |key: &&Vec<u8>| !self.only_version2.contains(*key);
+        (Some(&self.current).filter(may), self.retired.iter().filter(may))
+    }
 }
 
 /// The node a metadata envelope belongs to, as its signature names it.
@@ -317,7 +331,8 @@ pub(crate) struct Messages {
 
 /*
  * The verdict, as packages/crypto's integrityOf gives it: no signature is
- * Unsigned; no trusted keys for the signer is UnknownSigner; then the
+ * Unsigned; one in version 2, which counts with its other half alone, is
+ * Unchecked; no trusted keys for the signer is UnknownSigner; then the
  * ordinary, saved and re-sealed statements under the current key (Verified,
  * SavedFromLink, Resealed); then any of them under a replaced key
  * (RetiredKey); else BadSignature, a record no statement can be built over
@@ -331,22 +346,27 @@ fn integrity(
     let Some(signature) = signature else {
         return Integrity::Unsigned;
     };
+    if is_longer(&signature) {
+        return Integrity::Unchecked;
+    }
     let Some(trusted) = trusted else {
         return Integrity::UnknownSigner;
     };
     let Ok(messages) = messages else {
         return Integrity::BadSignature;
     };
-    if verify(&trusted.current, &messages.ordinary, &signature) {
+    let (current, mut retired) = trusted.in_version_one();
+    let holds = |message: &[u8]| current.is_some_and(|key| verify(key, message, &signature));
+    if holds(&messages.ordinary) {
         return if trusted.seen { Integrity::Seen } else { Integrity::Verified };
     }
-    if verify(&trusted.current, &messages.saved, &signature) {
+    if holds(&messages.saved) {
         return Integrity::SavedFromLink;
     }
-    if verify(&trusted.current, &messages.resealed, &signature) {
+    if holds(&messages.resealed) {
         return Integrity::Resealed;
     }
-    if trusted.retired.iter().any(|key| {
+    if retired.any(|key| {
         [&messages.ordinary, &messages.saved, &messages.resealed]
             .into_iter()
             .any(|message| verify(key, message, &signature))
@@ -421,7 +441,7 @@ fn copy_strength(prior: Integrity) -> u8 {
 /// ```
 /// use hushos_core::*;
 /// let seed = random_bytes(32)?;
-/// let me = TrustedKeys { current: signing_public_key(seed.clone())?, retired: vec![], seen: false };
+/// let me = TrustedKeys { current: signing_public_key(seed.clone())?, retired: vec![], seen: false, only_version2: vec![] };
 /// let statement = MetadataStatement { workspace_id: "ws".into(), node_id: "zip".into(), kind: NodeKind::File, metadata_version: 1 };
 /// let prior = weakest_copy_prior(vec![Integrity::Verified, Integrity::UnknownSigner, Integrity::SavedFromLink])?;
 /// let signature = metadata_copy_sign(seed, prior, false, statement.clone(), b"zip".to_vec())?;
@@ -680,7 +700,7 @@ pub fn version_saved_verify(
 /// ```
 /// use hushos_core::*;
 /// let seed = random_bytes(32)?;
-/// let me = TrustedKeys { current: signing_public_key(seed.clone())?, retired: vec![], seen: false };
+/// let me = TrustedKeys { current: signing_public_key(seed.clone())?, retired: vec![], seen: false, only_version2: vec![] };
 /// let statement = MetadataStatement { workspace_id: "ws".into(), node_id: "n1".into(), kind: NodeKind::File, metadata_version: 1 };
 /// // A planted record nobody this person trusts signed, re-sealed by them:
 /// let signature = metadata_reseal_sign(seed.clone(), Integrity::UnknownSigner, statement.clone(), b"new".to_vec())?;
@@ -739,7 +759,7 @@ pub fn version_reseal_sign(
 /// ```
 /// use hushos_core::*;
 /// let seed = random_bytes(32)?;
-/// let me = TrustedKeys { current: signing_public_key(seed.clone())?, retired: vec![], seen: false };
+/// let me = TrustedKeys { current: signing_public_key(seed.clone())?, retired: vec![], seen: false, only_version2: vec![] };
 /// let statement = MetadataStatement { workspace_id: "ws".into(), node_id: "n1".into(), kind: NodeKind::File, metadata_version: 1 };
 /// let check = |signature| metadata_integrity(Some(me.clone()), statement.clone(), b"copy".to_vec(), Some(signature));
 /// let from_link = metadata_copy_sign(seed.clone(), Integrity::Unchecked, true, statement.clone(), b"copy".to_vec())?;
@@ -786,7 +806,7 @@ pub fn version_copy_sign(
 /// ```
 /// use hushos_core::*;
 /// let seed = random_bytes(32)?;
-/// let me = TrustedKeys { current: signing_public_key(seed.clone())?, retired: vec![], seen: false };
+/// let me = TrustedKeys { current: signing_public_key(seed.clone())?, retired: vec![], seen: false, only_version2: vec![] };
 /// let statement = MetadataStatement { workspace_id: "ws".into(), node_id: "n1".into(), kind: NodeKind::File, metadata_version: 1 };
 /// let read = |signature| metadata_integrity(Some(me.clone()), statement.clone(), b"new".to_vec(), Some(signature));
 /// let own = metadata_compat_sign(seed.clone(), Integrity::Verified, true, statement.clone(), b"new".to_vec())?;
@@ -1304,10 +1324,11 @@ pub(crate) fn rekeyer_verdict(
     let Ok(message) = message else {
         return Integrity::BadSignature;
     };
-    if verify(&trusted.current, message, signature) {
+    let (current, mut retired) = trusted.in_version_one();
+    if current.is_some_and(|key| verify(key, message, signature)) {
         return if trusted.seen { Integrity::Seen } else { Integrity::Verified };
     }
-    if trusted.retired.iter().any(|key| verify(key, message, signature)) {
+    if retired.any(|key| verify(key, message, signature)) {
         return Integrity::RetiredKey;
     }
     Integrity::BadSignature
@@ -1341,7 +1362,7 @@ fn rekeyed_verdict(rekeyed: Option<Rekeyed>, trust: Option<RekeyedTrust>) -> Rek
 /// let (ws, n1) = ("0b6f0e1c-6a52-4f37-9d0e-5f1f2a3b4c5d", "f4a7c2d9-1e3b-4c5a-8f6e-7d8c9b0a1e2f");
 /// let (old, fresh) = (random_bytes(32)?, random_bytes(32)?);
 /// let (writer, rekeyer) = (random_bytes(32)?, random_bytes(32)?);
-/// let trusted = |seed: &Vec<u8>| Some(TrustedKeys { current: signing_public_key(seed.clone()).unwrap(), retired: vec![], seen: false });
+/// let trusted = |seed: &Vec<u8>| Some(TrustedKeys { current: signing_public_key(seed.clone()).unwrap(), retired: vec![], seen: false, only_version2: vec![] });
 /// let ctx = MetadataContext { workspace_id: ws.into(), node_id: n1.into(), metadata_version: 1 };
 /// let statement = MetadataStatement { workspace_id: ws.into(), node_id: n1.into(), kind: NodeKind::File, metadata_version: 1 };
 /// // Sam writes; Maya rotates the folder to epoch 2 and keeps Sam's record.
@@ -1466,18 +1487,21 @@ pub(crate) fn version_origin_carry_with(
 /// succession chain vouches for); `None` for anyone else. Only the current
 /// key can verify; a match under a retired key is `RetiredKey`, a valid saved
 /// signature is `SavedFromLink`, and a valid re-sealed one is `Resealed`.
+/// A signature in version 2 is `Unchecked`, whoever is named beside it, as it
+/// says nothing without its other half: [`crate::drive_record_verdicts`] judges
+/// those.
 ///
 /// ```
 /// use hushos_core::{metadata_integrity, metadata_sign, random_bytes, signing_public_key, Integrity, MetadataStatement, NodeKind, TrustedKeys};
 /// let seed = random_bytes(32)?;
 /// let statement = MetadataStatement { workspace_id: "ws".into(), node_id: "n1".into(), kind: NodeKind::Folder, metadata_version: 2 };
 /// let signature = metadata_sign(seed.clone(), statement.clone(), b"sealed".to_vec())?;
-/// let me = TrustedKeys { current: signing_public_key(seed.clone())?, retired: vec![], seen: false };
+/// let me = TrustedKeys { current: signing_public_key(seed.clone())?, retired: vec![], seen: false, only_version2: vec![] };
 /// assert_eq!(metadata_integrity(Some(me.clone()), statement.clone(), b"sealed".to_vec(), Some(signature.clone())), Integrity::Verified);
 /// assert_eq!(metadata_integrity(None, statement.clone(), b"sealed".to_vec(), Some(signature.clone())), Integrity::UnknownSigner);
 /// assert_eq!(metadata_integrity(Some(me.clone()), statement.clone(), b"swapped".to_vec(), Some(signature.clone())), Integrity::BadSignature);
 /// assert_eq!(metadata_integrity(Some(me), statement.clone(), b"sealed".to_vec(), None), Integrity::Unsigned);
-/// let replaced = TrustedKeys { current: signing_public_key(random_bytes(32)?)?, retired: vec![signing_public_key(seed)?], seen: false };
+/// let replaced = TrustedKeys { current: signing_public_key(random_bytes(32)?)?, retired: vec![signing_public_key(seed)?], seen: false, only_version2: vec![] };
 /// assert_eq!(metadata_integrity(Some(replaced), statement, b"sealed".to_vec(), Some(signature)), Integrity::RetiredKey);
 /// # Ok::<(), hushos_core::CoreError>(())
 /// ```
@@ -1838,7 +1862,12 @@ mod tests {
         let envelope = random(84);
         let by_earlier = version_sign(earlier.clone(), version(), envelope.clone()).unwrap();
         let by_current = version_sign(current.clone(), version(), envelope.clone()).unwrap();
-        let chain = TrustedKeys { current: key(&current), retired: vec![key(&earlier)], seen: false };
+        let chain = TrustedKeys {
+            current: key(&current),
+            retired: vec![key(&earlier)],
+            seen: false,
+            only_version2: vec![],
+        };
         let check = |trusted: Option<TrustedKeys>, signature: &[u8]| {
             version_integrity(trusted, version(), envelope.clone(), Some(signature.to_vec()))
         };
@@ -1846,7 +1875,15 @@ mod tests {
         assert_eq!(check(Some(chain.clone()), &by_earlier), Integrity::RetiredKey);
         // No chain to the earlier key at all: it is simply not theirs.
         assert_eq!(
-            check(Some(TrustedKeys { current: key(&current), retired: vec![], seen: false }), &by_earlier),
+            check(
+                Some(TrustedKeys {
+                    current: key(&current),
+                    retired: vec![],
+                    seen: false,
+                    only_version2: vec![]
+                }),
+                &by_earlier
+            ),
             Integrity::BadSignature
         );
         assert_eq!(check(None, &by_current), Integrity::UnknownSigner);
@@ -1879,7 +1916,12 @@ mod tests {
         assert!(version_resealed_verify(key(&seed), version(), envelope.clone(), resealed.clone()));
         let metadata_resealed = metadata_resealed_sign(seed.clone(), statement(), envelope.clone()).unwrap();
         assert!(!metadata_verify(key(&seed), statement(), envelope.clone(), metadata_resealed.clone()));
-        let trusted = TrustedKeys { current: key(&seed), retired: vec![key(&earlier)], seen: false };
+        let trusted = TrustedKeys {
+            current: key(&seed),
+            retired: vec![key(&earlier)],
+            seen: false,
+            only_version2: vec![],
+        };
         assert_eq!(
             version_integrity(Some(trusted.clone()), version(), envelope.clone(), Some(resealed.clone())),
             Integrity::Resealed
@@ -1908,7 +1950,7 @@ mod tests {
     #[test]
     fn re_signing_after_a_check_vouches_only_for_what_verified() {
         let seed = random(32);
-        let me = TrustedKeys { current: key(&seed), retired: vec![], seen: false };
+        let me = TrustedKeys { current: key(&seed), retired: vec![], seen: false, only_version2: vec![] };
         let envelope = random(84);
         for prior in [
             Integrity::UnknownSigner,
@@ -2023,7 +2065,8 @@ mod tests {
             }
         }
         // And the verdicts: each form reads as itself, saved under a replaced key is only retired.
-        let trusted = TrustedKeys { current: public.clone(), retired: vec![], seen: false };
+        let trusted =
+            TrustedKeys { current: public.clone(), retired: vec![], seen: false, only_version2: vec![] };
         let verdicts: Vec<_> = versions
             .iter()
             .map(|(_, signature)| {
@@ -2040,7 +2083,12 @@ mod tests {
             ),
             Integrity::SavedFromLink
         );
-        let replaced = TrustedKeys { current: key(&random(32)), retired: vec![public], seen: false };
+        let replaced = TrustedKeys {
+            current: key(&random(32)),
+            retired: vec![public],
+            seen: false,
+            only_version2: vec![],
+        };
         assert_eq!(
             version_integrity(Some(replaced), version(), envelope.clone(), Some(versions[1].1.clone())),
             Integrity::RetiredKey
@@ -2055,7 +2103,7 @@ mod tests {
     #[test]
     fn a_copy_is_signed_by_where_it_came_from_and_a_reseal_keeps_only_what_checked() {
         let seed = random(32);
-        let me = TrustedKeys { current: key(&seed), retired: vec![], seen: false };
+        let me = TrustedKeys { current: key(&seed), retired: vec![], seen: false, only_version2: vec![] };
         let envelope = random(84);
         let read = |signature: Vec<u8>| {
             version_integrity(Some(me.clone()), version(), envelope.clone(), Some(signature))
@@ -2246,8 +2294,18 @@ mod tests {
 
     fn trust_of(r: &Rotated) -> RekeyedTrust {
         RekeyedTrust {
-            origin: Some(TrustedKeys { current: key(&r.sam), retired: vec![], seen: false }),
-            rekeyer: Some(TrustedKeys { current: key(&r.maya), retired: vec![], seen: false }),
+            origin: Some(TrustedKeys {
+                current: key(&r.sam),
+                retired: vec![],
+                seen: false,
+                only_version2: vec![],
+            }),
+            rekeyer: Some(TrustedKeys {
+                current: key(&r.maya),
+                retired: vec![],
+                seen: false,
+                only_version2: vec![],
+            }),
         }
     }
 
@@ -2320,7 +2378,7 @@ mod tests {
         let r = rotated();
         let unsigned = RekeyedMetadata { rekey_signature: None, ..r.record.clone() };
         assert_eq!(read(&r, unsigned), verdict(Integrity::Verified, Integrity::Unsigned, Some(true)));
-        let maya = TrustedKeys { current: key(&r.maya), retired: vec![], seen: false };
+        let maya = TrustedKeys { current: key(&r.maya), retired: vec![], seen: false, only_version2: vec![] };
         for form in [Form::Ordinary, Form::Saved, Form::Resealed] {
             let signed = sign_metadata_as(form, &r.maya, &sealed(), &r.record.envelope).unwrap();
             let record = RekeyedMetadata { rekey_signature: Some(signed), ..r.record.clone() };
@@ -2405,7 +2463,7 @@ mod tests {
     #[test]
     fn the_legacy_form_beside_it_is_honest_and_never_refuses() {
         let seed = random(32);
-        let me = TrustedKeys { current: key(&seed), retired: vec![], seen: false };
+        let me = TrustedKeys { current: key(&seed), retired: vec![], seen: false, only_version2: vec![] };
         let envelope = random(84);
         for prior in [
             Integrity::Verified,
@@ -2447,6 +2505,7 @@ mod tests {
             current: signing_public_key(seed.clone()).unwrap(),
             retired: vec![],
             seen: false,
+            only_version2: vec![],
         });
         for (suite, whole) in [(3, Integrity::Verified), (4, Integrity::Unchecked)] {
             let id = |n: u8| format!("{n:08x}-1111-4111-8111-111111111111");
@@ -2516,11 +2575,40 @@ mod tests {
     }
 
     /* The server names the suite. The signatures hold, and what such a file needs signed can't be known here. */
+    /* Fails if one is called bad, which accuses its writer, or if a stranger's can be signed again as if it had been looked at. */
+    #[test]
+    fn a_version_2_signature_is_unchecked_without_its_other_half() {
+        let [seed, envelope] = [random(32), random(120)];
+        let me = TrustedKeys {
+            current: signing_public_key(seed.clone()).unwrap(),
+            retired: vec![],
+            seen: false,
+            only_version2: vec![],
+        };
+        let half = |message: Vec<u8>| [random(12), sign(&seed, &message).unwrap()].concat();
+        let name = half(metadata_message(&statement(), &envelope).unwrap());
+        let content = half(version_message(&version(), &envelope).unwrap());
+        let read = |trusted: Option<TrustedKeys>| {
+            (
+                metadata_integrity(trusted.clone(), statement(), envelope.clone(), Some(name.clone())),
+                version_integrity(trusted, version(), envelope.clone(), Some(content.clone())),
+            )
+        };
+        for trusted in [Some(me), None] {
+            assert_eq!(read(trusted), (Integrity::Unchecked, Integrity::Unchecked));
+        }
+        assert!(metadata_copy_sign(seed, read(None).0, false, statement(), envelope.clone()).is_err());
+    }
+
     #[test]
     fn a_version_1_signature_says_nothing_of_a_file_in_a_later_suite() {
         let [seed, envelope, key_envelope] = [random(32), random(120), random(72)];
-        let me =
-            TrustedKeys { current: signing_public_key(seed.clone()).unwrap(), retired: vec![], seen: false };
+        let me = TrustedKeys {
+            current: signing_public_key(seed.clone()).unwrap(),
+            retired: vec![],
+            seen: false,
+            only_version2: vec![],
+        };
         let statement = VersionStatement { content_suite: 9, ..version() };
         let signature = sign(&seed, &version_message(&statement, &envelope).unwrap()).unwrap();
         let read =
@@ -2559,8 +2647,12 @@ mod tests {
     #[test]
     fn a_result_of_several_sources_reads_as_its_weakest_source() {
         let seed = random(32);
-        let me =
-            TrustedKeys { current: signing_public_key(seed.clone()).unwrap(), retired: vec![], seen: false };
+        let me = TrustedKeys {
+            current: signing_public_key(seed.clone()).unwrap(),
+            retired: vec![],
+            seen: false,
+            only_version2: vec![],
+        };
         let statement = VersionStatement {
             workspace_id: "ws".into(),
             node_id: "zip".into(),

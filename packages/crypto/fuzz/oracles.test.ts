@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { core, coreJoin, entryUpgradeCases, filesV4Cases, historyCases } from './fixtures';
+import {
+    core,
+    coreJoin,
+    entryUpgradeCases,
+    filesV4Cases,
+    historyCases,
+    versionTwoRows,
+} from './fixtures';
 import { sessionHoldsMark, sessionRules, verdict } from './verdicts';
 
 /*
@@ -53,6 +60,8 @@ describe('what is signed in version 2 around a key change', () => {
             ]);
         for (const { name, expected, ...each } of filesV4Cases().mixed)
             expect([name, await judge('mixed', each)]).toEqual([name, { ok: true, out: expected }]);
+        for (const { name, expected, row } of versionTwoRows())
+            expect([name, await judge('row', row)]).toEqual([name, { ok: true, out: expected }]);
     });
 });
 
