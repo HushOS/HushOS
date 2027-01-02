@@ -2,10 +2,13 @@ import { createMD5 } from 'hash-wasm';
 import sodium from 'libsodium-wrappers';
 import { CryptoError } from '../primitives/errors';
 import { copyOf, decode, encode } from '../primitives/keys';
+import type { VersionStatement } from '../primitives/signatures';
 import { CHUNK_HASH_BYTES, chunkHash, contentRoot } from './content-root';
 import { encryptSignedChunk, unlistedChunk } from './content-v4';
 import { ciphertextSize } from './drive';
-import { chunksOf, type StoredContent } from './stored-content';
+import { readRecordSignature, rowWriter } from './record-signature';
+import { recordIntegrity, recordOfRow, writerKeysCopy, type WriterKeys } from './signed-records';
+import { chunksOf, openVersionRecord, type StoredContent } from './stored-content';
 
 /*
  * A file in suite 4 as it is uploaded (docs/identity-v3-design.md 5): its parts sealed one at a time, in any order, and
@@ -79,6 +82,54 @@ export function createSignedUpload(asked: StoredContent, known: readonly (string
         record: () => file,
         end: () => void file.contentKey.fill(0),
     };
+}
+
+/*
+ * Whether the row of a version that was just published reads as its writer's: its record opens to a file of this size,
+ * and its signature holds for what the row says of it, the root over its parts too. By the row alone, as anybody who
+ * opens the file has it, and by the writer's own keys. Null where it names other keys of theirs: they were changed
+ * since it was signed.
+ */
+export async function isOwnRow(
+    row: {
+        statement: VersionStatement;
+        envelope: string;
+        contentRoot: string;
+        signer: string;
+        signature: string;
+        plaintextSize: number;
+    },
+    nodeKey: Uint8Array,
+    own: WriterKeys,
+) {
+    try {
+        // All of it as it was asked, before anything waits.
+        const { signer, plaintextSize } = row;
+        const envelope = decode(row.envelope);
+        const signed = recordOfRow('version', { ...row.statement }, envelope, row.contentRoot);
+        const trusted = { current: writerKeysCopy(own), retired: [] };
+        const by = readRecordSignature(decode(row.signature));
+        const at = { ...row.statement, suite: row.statement.contentSuite };
+        const opened = await openVersionRecord(envelope, nodeKey, at);
+        opened.contentKey.fill(0);
+        if (opened.plaintextSize !== plaintextSize || by.is !== 'v2') return false;
+        const writer = rowWriter(by, signer);
+        if (by.form === 'rekeyed' || !writer) return false;
+        const { writer: self } = trusted.current;
+        if (
+            writer.kind === 'account' &&
+            self.kind === 'account' &&
+            writer.userId === self.userId &&
+            writer.keyVersion !== self.keyVersion
+        )
+            return null;
+        const as = { form: by.form, writer };
+        const said = await recordIntegrity(signed, as, by.signature, trusted);
+        return ['verified', 'saved-from-link', 'resealed'].includes(said);
+    } catch (error) {
+        if (error instanceof CryptoError) return false;
+        throw error;
+    }
 }
 
 /* What a part's PUT may have to say beside its bytes, as its address came with it: each has to do with what they hash to. */

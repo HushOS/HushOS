@@ -59,11 +59,13 @@ import {
 } from './drive/history';
 import { halfId, packRecordSignature, type RecordSignature } from './drive/record-signature';
 import { lineOn } from './drive/ring';
+import { isOwnRow } from './drive/signed-upload';
 import { leavesOpen, versionTwoIntegrity } from './drive/row-verdict';
 import {
     keptIntegrity,
     mixedIntegrity,
     recordIntegrity,
+    recordOfRow,
     recordStatement,
     wholeIntegrity,
     type TrustedWriter,
@@ -392,6 +394,27 @@ async function aSignedFile() {
 }
 
 const TABLE: Record<string, Record<string, Asked>> = {
+    'drive/signed-upload': {
+        isOwnRow: async () => {
+            const { envelope, root, nodeKey } = await aSignedFile();
+            const { current } = byMaker();
+            const statement = { ...fileAt, contentSuite: 4 };
+            const said = recordStatement(
+                recordOfRow('version', statement, decode(envelope), root),
+                { form: 'written', writer: current.writer },
+            );
+            const signature = await signStatement(await said, signers[1]!.signer.signingKey);
+            const row = {
+                statement,
+                envelope,
+                contentRoot: root,
+                signer: current.writer.userId,
+                signature: encode(packed(signature, current.writer)),
+                plaintextSize: 900,
+            };
+            await ask(isOwnRow, [row, nodeKey, current]);
+        },
+    },
     'drive/stored-content': {
         openVersionRecord: async () => {
             const { envelope, nodeKey } = await aSignedFile();

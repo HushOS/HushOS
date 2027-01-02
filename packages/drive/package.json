@@ -27,6 +27,7 @@
         "./upload-feed": "./src/upload-feed.ts",
         "./connection": "./src/connection.ts",
         "./journal": "./src/journal.ts",
+        "./late-cancels": "./src/late-cancels.ts",
         "./mirror": "./src/mirror.ts",
         "./openers": "./src/openers.ts",
         "./people": "./src/people.ts",

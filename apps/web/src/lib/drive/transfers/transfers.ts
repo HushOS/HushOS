@@ -40,6 +40,7 @@ import { driveApi, writeGate } from '@/lib/drive/drive-api';
 import { lostAccess, openForWriting, sharedRefusal } from '@/lib/drive/shared-folder';
 import { askCollision } from '@/lib/drive/transfers/collisions';
 import { createLanding } from '@/lib/drive/transfers/landing';
+import { lateCancels } from '@/lib/drive/transfers/late-cancels';
 import { createUploadsInto, NO_UPLOADS } from '@/lib/drive/transfers/uploads-into';
 import { markUpload } from '@/lib/drive/transfers/upload-marks';
 import { stashAvailable, uploadStash } from '@/lib/drive/transfers/stash';
@@ -275,10 +276,11 @@ export const transfers = createTransferManager({
     keysSettled: async (workspaceId) => clientFor(workspaceId).keysSettled(workspaceId),
     signsParts: async () => {
         const userId = authClient.store.getState().unlockedUserId;
-        if (!queryClient || !userId || !signsVersion2(userId)) return false;
-        const { contentSuites } = await queryClient.fetchQuery(capabilitiesQueryOptions);
-        return contentSuites.includes(SIGNED_CONTENT_SUITE);
+        if (!queryClient || !userId || !signsVersion2(userId)) return null;
+        const { contentSuites, partMd5 } = await queryClient.fetchQuery(capabilitiesQueryOptions);
+        return contentSuites.includes(SIGNED_CONTENT_SUITE) ? { md5: partMd5 === true } : null;
     },
+    lateCancels,
     api: driveApi,
     reach,
     // A run's record, and the cancel and lock checks, made where the request leaves the write gate.

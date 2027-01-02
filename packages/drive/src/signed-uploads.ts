@@ -1,4 +1,11 @@
-import type { DriveApi, HashedPart, PartHeader, UploadState } from './api';
+import {
+    DriveApiError,
+    passing,
+    type DriveApi,
+    type HashedPart,
+    type PartHeader,
+    type UploadState,
+} from './api';
 import { MAX_PART_URLS_PER_REQUEST } from './protocol';
 
 /*
@@ -10,11 +17,49 @@ import { MAX_PART_URLS_PER_REQUEST } from './protocol';
 export type PartAddress = { url: string; expiresAt: number; headers?: PartHeader[] };
 type Input = Parameters<DriveApi['uploadParts']>[2];
 type Answer = Awaited<ReturnType<DriveApi['uploadParts']>>;
-/* The parts whose hashes an upload's state lists (UploadState). */
-export const partsHashed = (runs: NonNullable<UploadState['hashes']>) =>
-    runs.flatMap(({ from, hashes }) =>
-        Array.from({ length: Math.floor((hashes.length * 3) / 4 / 32) }, (_, at) => from + at),
-    );
+/* The hash of each part an upload's state lists (UploadState), by its number. */
+export function partsHashed(runs: NonNullable<UploadState['hashes']>) {
+    const hashes = new Map<number, string>();
+    for (const { from, hashes: run } of runs) {
+        const bytes = atob(run.replaceAll('-', '+').replaceAll('_', '/'));
+        for (let at = 0; (at + 1) * HASH_BYTES <= bytes.length; at++) {
+            const hash = btoa(bytes.slice(at * HASH_BYTES, (at + 1) * HASH_BYTES));
+            const text = hash.replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+            hashes.set(from + at, text);
+        }
+    }
+    return hashes;
+}
+const HASH_BYTES = 32;
+
+/*
+ * What a refusal asks of an upload in suite 4, null where it is like any other's.
+ * - `anew`: nothing of it goes on, and it begins again under a new key, once its cancel was heard;
+ * - `md5`: the store has come to check parts by theirs too, so they are sealed again and asked for with it;
+ * - `state`: the server has more or less of it than this device thought, and says what.
+ */
+export function refusalAsks(error: unknown): 'anew' | 'md5' | 'state' | null {
+    if (!(error instanceof DriveApiError)) return null;
+    switch (error.code) {
+        // Another content under its key, sent parts that are lost, or its time over.
+        case 'hash-changed':
+        case 'start-over':
+        case 'expired':
+            return 'anew';
+        case 'needs-md5':
+            return 'md5';
+        case 'signature-due':
+        case 'parts-due':
+            return 'state';
+        // Finishing, or over. What moved on beside it (`conflicted`) is waited out or attached, as ever.
+        case 'conflict':
+            return (error.data as { conflicted?: unknown } | undefined)?.conflicted
+                ? null
+                : 'state';
+        default:
+            return null;
+    }
+}
 export type SignedParts = ReturnType<typeof createSignedParts>;
 
 export function createSignedParts(upload: {
@@ -28,7 +73,7 @@ export function createSignedParts(upload: {
     ask: (input: Input) => Promise<Answer>;
 }) {
     const known = new Set(upload.known);
-    let { signed } = upload;
+    let { md5, signed } = upload;
     /* Sent with a request nobody answered, maybe: they go again with the next. */
     const unheard = new Map<number, HashedPart>();
     type Waiting = {
@@ -47,10 +92,13 @@ export function createSignedParts(upload: {
         const parts = [...own, ...others].slice(0, MAX_PART_URLS_PER_REQUEST);
         const all = new Set([...known, ...parts.map((part) => part.partNumber)]);
         const due = !signed && all.size === upload.chunkCount;
-        const answer = await upload.ask({
-            parts,
-            ...(due && { versionSignature: await upload.sign() }),
-        });
+        const answer = await upload
+            .ask({ parts, ...(due && { versionSignature: await upload.sign() }) })
+            .catch((error: unknown) => {
+                // Refused is heard, and nothing of it was written down.
+                if (error instanceof DriveApiError && !passing(error)) unheard.clear();
+                throw error;
+            });
         for (const { partNumber } of parts) {
             known.add(partNumber);
             unheard.delete(partNumber);
@@ -77,7 +125,9 @@ export function createSignedParts(upload: {
         asking = false;
     }
     return {
-        md5: upload.md5,
+        md5: () => md5,
+        /* From now on, as the server asked. */
+        withMd5: () => void (md5 = true),
         address(part: HashedPart) {
             const already = waiting.get(part.partNumber);
             if (already) return already.answer;

@@ -245,3 +245,72 @@ describe('whoever can’t sign a file’s parts', () => {
         await expect(sign(call)).rejects.toThrow('no longer prepared');
     });
 });
+
+describe('what the server says it published', () => {
+    const EMPTY = { ...at, versionId: uuid(7), objectId: uuid(8) };
+    /* A file of 9 bytes, as its row is served once it is published. */
+    async function published() {
+        const device = await account();
+        const call = await device();
+        const { contentKeyEnvelope, contentNonce, contentSuite, ciphertextSize } = await call(
+            'driveUploadPrepare',
+            { ...EMPTY, keyEpoch: 1, plaintextSize: 9, contentSuite: SIGNED_CONTENT_SUITE },
+        );
+        const { objectId } = EMPTY;
+        const { digest } = await call('driveUploadEncrypt', {
+            objectId,
+            file: new Blob(['nine here']),
+            index: 0,
+        });
+        const { versionSignature } = await call('driveUploadSign', { workspaceId: WS, objectId });
+        const sent = await call('driveSignatures', { signatures: [versionSignature] });
+        if (sent.tooOld) throw new Error('It was made just now.');
+        const of = {
+            objectId,
+            contentNonce: decode(contentNonce),
+            objectBytes: ciphertextSize,
+        };
+        const row = {
+            id: EMPTY.versionId,
+            objectId,
+            contentSuite,
+            contentKeyEnvelope,
+            contentRoot: await contentRoot(of, decode(digest)),
+            signer: USER as string | null,
+            signature: sent.signatures[0]!,
+        };
+        const landed = async (change: Partial<typeof row> = {}, keyEpoch = 1, size = 9) =>
+            (
+                await call('driveUploadLanded', {
+                    workspaceId: WS,
+                    nodeId: FILE,
+                    keyEpoch,
+                    version: { ...row, ...change },
+                    plaintextSize: size,
+                })
+            ).well;
+        return { landed, row };
+    }
+
+    test('is the file as it was sent, or it isn’t', async () => {
+        const { landed, row } = await published();
+        expect(await landed()).toBe(true);
+        const other = encode(new Uint8Array(32).fill(3));
+        expect(await landed({ contentRoot: other })).toBe(false);
+        expect(await landed({ id: uuid(9) })).toBe(false);
+        expect(await landed({ signer: null })).toBe(false);
+        expect(await landed({ signer: uuid(3) })).toBe(false);
+        const damaged = decode(row.contentKeyEnvelope);
+        damaged[60]! ^= 1;
+        expect(await landed({ contentKeyEnvelope: encode(damaged) })).toBe(false);
+        expect(await landed({}, 1, 10)).toBe(false);
+    });
+    test('can’t be told under keys this device doesn’t have', async () => {
+        const { landed, row } = await published();
+        expect(await landed({}, 2)).toBeNull();
+        // Signed with the account's keys of another version, which its head names.
+        const signature = decode(row.signature);
+        new DataView(signature.buffer, signature.byteOffset).setUint32(4, 9);
+        expect(await landed({ signature: encode(signature) })).toBeNull();
+    });
+});

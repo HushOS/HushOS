@@ -260,6 +260,7 @@ import type { CheckedHashes } from './drive/content-root';
 import { ChangedChunkError, encryptSignedThumbnail } from './drive/content-v4';
 import {
     createSignedUpload,
+    isOwnRow,
     PART_HEADERS,
     type PartHeaders,
     type SignedUpload,
@@ -913,6 +914,14 @@ type BaseRequests = {
     };
     /* The version's signature in suite 4, over every part: once all of them were sealed, here or before (reopen). */
     driveUploadSign: { workspaceId: string; objectId: string; signAs?: SignatureForm };
+    /* A version in suite 4 this account just published, by its row in the answer (isOwnRow). */
+    driveUploadLanded: {
+        workspaceId: string;
+        nodeId: string;
+        keyEpoch: number;
+        version: DriveSignedVersion;
+        plaintextSize: number;
+    };
     /*
      * One chunk of a new file, read and hashed before anything is sealed for it: its record is made
      * at begin, and says the SHA-256 of what will be sent (./drive/photo). In order from 0, which
@@ -1560,6 +1569,8 @@ type BaseResults = {
         checks: string[] | null;
     };
     driveUploadSign: { versionSignature: string };
+    /* `well` null where it can't be told: the file's keys have changed since, or aren't here, or this account's have. */
+    driveUploadLanded: { well: boolean | null };
     driveUploadHash: { hashed: boolean };
     /* `hashed`: the value names the file's hash. */
     driveUploadPhoto: { photo: string; hashed: boolean };
@@ -5242,6 +5253,35 @@ export function createCryptoSession() {
                 if (upload?.workspaceId !== workspaceId)
                     throw new CryptoError('This upload is no longer prepared. Start it again.');
                 return { versionSignature: await signUpload(upload, objectId, signAs) };
+            }
+            case 'driveUploadLanded': {
+                const { workspaceId, nodeId, keyEpoch, version, plaintextSize } = message.input;
+                const node = nodeKey(workspaceId, nodeId);
+                if (node?.epoch !== keyEpoch || !identityKey?.mlDsa) return { well: null };
+                const { userId, keyVersion, signingPublicKey } = identityKey;
+                const { signer, signature, contentRoot, objectId, contentSuite } = version;
+                if (version.rekey) return { well: null };
+                if (!signer || !signature || !contentRoot) return { well: false };
+                const row = {
+                    statement: {
+                        workspaceId,
+                        nodeId,
+                        versionId: version.id,
+                        objectId,
+                        contentSuite,
+                    },
+                    envelope: version.contentKeyEnvelope,
+                    contentRoot,
+                    signer,
+                    signature,
+                    plaintextSize,
+                };
+                const well = await isOwnRow(row, node.key, {
+                    writer: { kind: 'account', userId, keyVersion },
+                    signingPublicKey: decode(signingPublicKey, 32),
+                    mlDsaPublicKey: identityMlDsaPublicKey(),
+                });
+                return { well };
             }
             case 'driveUploadHash': {
                 const { objectId, file, size, index, bytes } = message.input;

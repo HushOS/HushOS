@@ -23,11 +23,19 @@ import {
 import { UNKNOWN_PHOTO } from '@hushos/crypto/photo-details';
 import { ITEM_CHANGED, KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
 import { newId as mintScopedId, type IdKind } from '@hushos/crypto/ids';
-import type { CompletedNameInput, DriveApi, NodeView, PartUrl, UploadView } from './api';
+import type {
+    CompletedNameInput,
+    DriveApi,
+    HashedPart,
+    NodeView,
+    PartUrl,
+    UploadState,
+    UploadView,
+} from './api';
 import { isBehind, isUnsent, KEY_CHANGE_GIVE_UP_MS, markUnsent } from './write-gate';
 import type { DriveErrorCode } from './protocol';
 import { DriveApiError, heldCode, LostAccessError, passing } from './api';
-import type { DriveNode, Rpc, RpcOptions } from './client';
+import { signedVersionOf, type DriveNode, type Rpc, type RpcOptions } from './client';
 import {
     createCopyRoom,
     WAITS_FOR_COPIES,
@@ -36,9 +44,11 @@ import {
     type CopyRoom,
 } from './copy-room';
 import { backoffDelay, nobodyAnswered, type Reach } from './reach';
+import { createLateCancels, type LateCancelStore } from './late-cancels';
 import {
     createSignedParts,
     partsHashed,
+    refusalAsks,
     type PartAddress,
     type SignedParts,
 } from './signed-uploads';
@@ -366,9 +376,12 @@ export type TransferManagerOptions = {
     owedPhotos?: OwedPhotos;
     /*
      * Whether new files are written in suite 4, every part of them signed for: the account's keys can, and the server
-     * takes them. Asked for each as it begins, which it then stays. Without it, never.
+     * takes them. Asked for each as it begins, which it then stays. Without it, never. `md5`: the store checks parts by
+     * theirs as well.
      */
-    signsParts?: () => Promise<boolean>;
+    signsParts?: () => Promise<{ md5: boolean } | null>;
+    /* Where cancels nobody answered outlast the page (late-cancels.ts). */
+    lateCancels?: LateCancelStore;
     /*
      * What an upload into `workspaceId` waits for before anything is allocated, held or sealed for
      * it: that workspace's own client ready to write there (DriveClient.ready: the server's
@@ -574,6 +587,21 @@ type Internal = {
     urls: Map<number, PartAddress>;
     /* In suite 4, once it is begun: where its parts' addresses come from. */
     signed: SignedParts | null;
+    /* A file of one part is sealed before it begins: what came of that, until the part is sent. */
+    ahead: CryptoResults['driveUploadEncrypt'] | null;
+    /*
+     * Nothing of it goes on, and it is to begin again, but whether the server let go of it isn't known: no Retry sends
+     * more of it, or begins anew before that is.
+     */
+    endsFirst: boolean;
+    /* It was published, and its row isn't what was sent (landedAs): a Retry begins anew beside it. */
+    spoiled: boolean;
+    /* How often it began again at the server's word, without the person's. */
+    anews: number;
+    /* Another file than the one it was begun with, chosen for it since. */
+    chosen: UploadFile | null;
+    /* Being finished without its file (`finishAlone`). */
+    alone: Promise<void> | null;
     inFlight: Map<number, { loaded: number; total: number }>;
     attempts: Map<number, number>;
     /* Parts nobody answered for, each until it is known how HushOS stands: not handed out meanwhile. */
@@ -711,6 +739,22 @@ const pendingKeyChange = () => new DriveApiError(KEY_CHANGE_PENDING, 'rotating',
 function isItemChanged(error: unknown) {
     return error instanceof Error && error.message === ITEM_CHANGED;
 }
+/*
+ * What a cancel's answer says of an upload: that nothing of it is left and nothing will come of it, that it is a file or
+ * about to be one, that it can't be told (this person may not ask), or nothing, where nobody answered.
+ */
+type CancelAnswer = 'over' | 'there' | 'refused' | 'unheard';
+function cancelAnswer(failure: unknown): CancelAnswer {
+    if (!(failure instanceof DriveApiError)) return 'unheard';
+    if (failure.status === 404) return 'over';
+    const { upload } = (failure.data ?? {}) as { upload?: unknown };
+    if (failure.status === 409 && (upload === 'completing' || upload === 'completed'))
+        return 'there';
+    return abortSettled(failure) ? 'refused' : 'unheard';
+}
+/* The server finishes one by itself once it is signed and whole, so it may become a file with nobody here. */
+const inSuite4 = (u: Internal) =>
+    u.signed !== null || u.entry?.contentSuite === SIGNED_CONTENT_SUITE;
 /* A refusal that settles an upload: gone, no longer this person's, or (an abort's) finished. */
 function abortSettled(failure: unknown) {
     if (!(failure instanceof DriveApiError)) return false;
@@ -892,6 +936,13 @@ const refusedRecord = (error: unknown) =>
     error instanceof DriveApiError &&
     error.status !== 409 &&
     (error.code === 'bad-signature' || error.code === 'invalid');
+
+const AT_ONCE = { unanswered: false, waitMs: 0 };
+const hashedPart = (
+    partNumber: number,
+    { digest: sha256, md5 }: CryptoResults['driveUploadEncrypt'],
+): HashedPart => ({ partNumber, sha256, ...(md5 !== undefined && { md5 }) });
+const NOT_WHOLE = 'This didn’t upload whole. Try again.';
 
 /* How long sign-out waits for the server to hear of each stopped upload before it forgets them anyway. */
 const FORGET_TIMEOUT_MS = 5_000;
@@ -1172,21 +1223,45 @@ export function createTransferManager(options: TransferManagerOptions) {
      * Asks the server to let go of an upload, once: whoever asks again waits for the first answer.
      * One that went unanswered may be asked again.
      */
-    const aborts = new Map<string, Promise<void>>();
-    function abort(u: Internal) {
+    const aborts = new Map<string, Promise<CancelAnswer>>();
+    function abort(u: Internal): Promise<CancelAnswer> {
         const { uploadId } = u;
-        if (!uploadId) return Promise.resolve();
+        if (!uploadId) return Promise.resolve('over');
         const asked =
             aborts.get(uploadId) ??
             api.abortUpload(workspaceOf(u), uploadId).then(
-                () => {},
+                () => 'over' as const,
                 (failure: unknown) => {
                     if (!abortSettled(failure)) aborts.delete(uploadId);
+                    return cancelAnswer(failure);
                 },
             );
         aborts.set(uploadId, asked);
         return asked;
     }
+    /* The same of an upload that nobody wants any more, whatever becomes of it: no answer is asked about again. */
+    async function abandon(u: Internal) {
+        const { uploadId } = u;
+        if (!uploadId || !inSuite4(u)) return abort(u);
+        let answer: CancelAnswer = 'unheard';
+        await lateCancels.cancel({ workspaceId: workspaceOf(u), uploadId }, async () => {
+            answer = await abort(u);
+            return answer !== 'unheard';
+        });
+        return answer;
+    }
+    const lateCancels = createLateCancels(
+        ({ workspaceId, uploadId }) =>
+            api.abortUpload(workspaceId, uploadId).then(
+                () => true,
+                (failure: unknown) => cancelAnswer(failure) !== 'unheard',
+            ),
+        {
+            store: options.lateCancels,
+            stands: () => options.session?.open() ?? true,
+            random: options.random,
+        },
+    );
     function fail(u: Internal, message: string, code: UploadItem['errorCode'] = null) {
         clearBackoff(u);
         // A fed file's producer stops at once: nothing more of it is taken.
@@ -1425,6 +1500,13 @@ export function createTransferManager(options: TransferManagerOptions) {
      */
     function endedMeanwhile(u: Internal, error: unknown): Promise<boolean> {
         if (u.settling) return u.settling;
+        const asks = inSuite4(u) && u.file ? refusalAsks(error) : null;
+        if (asks) {
+            u.settling = doAsAsked(u, asks).finally(() => {
+                u.settling = null;
+            });
+            return u.settling;
+        }
         const may =
             u.outlasted &&
             u.file &&
@@ -1453,6 +1535,35 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.settling = null;
         });
         return u.settling;
+    }
+    /*
+     * What a refusal of one in suite 4 asks for (refusalAsks), and only so often: a server that says the same again
+     * and again has it fail. False where it does.
+     */
+    async function doAsAsked(u: Internal, asks: 'anew' | 'md5' | 'state') {
+        if (++u.anews >= maxAttempts) return false;
+        const { generation } = u;
+        if (asks === 'anew') {
+            await startOver(u, true);
+            return true;
+        }
+        if (asks === 'state') {
+            let state: Reconciled;
+            try {
+                state = await standing(u, true);
+            } catch (error) {
+                if (u.generation !== generation) return true;
+                if (!isLockError(error)) return false;
+                locked(u, error);
+                return true;
+            }
+            if (!stands(u, generation) || (await settleReconciled(u, state))) return true;
+            // Nor does it hurry a pause, or a failure it met meanwhile.
+            if (u.item.status === 'completing') set(u, { status: 'uploading' });
+        } else u.signed?.withMd5();
+        set(u, { partsDone: u.parts.size, loaded: loadedOf(u) });
+        void schedule();
+        return true;
     }
     /* A part nobody answered for, or that was refused for now: sent again, later each time. */
     async function sendAgain(
@@ -1580,15 +1691,15 @@ export function createTransferManager(options: TransferManagerOptions) {
     function signedParts(
         u: Internal,
         upload: UploadView,
-        { known = [], signed = false }: { known?: Iterable<number>; signed?: boolean } = {},
+        has: { known: Iterable<number>; signed: boolean } | null,
     ) {
         const { generation, objectId, signAs } = u;
         const workspaceId = workspaceOf(u);
         return createSignedParts({
             chunkCount: u.item.chunkCount,
             md5: upload.partMd5 === true,
-            known,
-            signed,
+            known: has?.known ?? [],
+            signed: has?.signed ?? false,
             sign: async () =>
                 (
                     await seal(u, generation, 'driveUploadSign', {
@@ -1953,7 +2064,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.generation++;
         clearBackoff(u);
         u.inFlight.clear();
-        await abort(u);
+        await abandon(u);
         await rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
         await journalForget(u);
         u.uploadId = null;
@@ -2453,7 +2564,11 @@ export function createTransferManager(options: TransferManagerOptions) {
         let lookFirst = u.item.shared === true && !(u.produced && u.replaces);
         /* The worker held other keys than the last look's: opened again by a listing of this upload's own. */
         let keysElsewhere = false;
+        /* The store has come to check parts by their MD5 too, as a begin was told. */
+        let md5 = false;
         while (!sealed) {
+            /* All there is of a file of one part, for its begin to bring: sent at once then, with no request between. */
+            let whole: { parts: [HashedPart]; versionSignature: string } | undefined;
             // Asked again here, right before a node or a content key is made: into the folder, or
             // as a new version under the file's own key, either may be waiting for a key change.
             let refused = refusalOf(parent, u.replaces);
@@ -2596,7 +2711,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 if (u.generation !== generation) return;
                 // A fresh content key, under the node key just made (or the replaced file's key as
                 // just looked up): the worker forgets any it held for this object first.
-                const signs = await ask(u, generation, async () => options.signsParts?.() ?? false);
+                const signs = await ask(u, generation, async () => options.signsParts?.() ?? null);
                 if (u.generation !== generation) return;
                 prepared = await seal(u, generation, 'driveUploadPrepare', {
                     workspaceId,
@@ -2611,6 +2726,28 @@ export function createTransferManager(options: TransferManagerOptions) {
                     signAs: u.signAs.version,
                     ...(signs && { contentSuite: SIGNED_CONTENT_SUITE }),
                 });
+                md5 ||= signs?.md5 === true;
+                u.ahead = null;
+                // Not one that is still being made: its bytes come as it is sent.
+                if (
+                    prepared.contentSuite === SIGNED_CONTENT_SUITE &&
+                    prepared.chunkCount === 1 &&
+                    !(inMemory(file) && file.feed)
+                ) {
+                    if (u.generation !== generation) return;
+                    u.ahead = await rpc('driveUploadEncrypt', {
+                        objectId: u.objectId,
+                        file: await bytesFor(u, file),
+                        index: 0,
+                        ...(md5 && { md5 }),
+                    });
+                    const { versionSignature } = await seal(u, generation, 'driveUploadSign', {
+                        workspaceId,
+                        objectId: u.objectId,
+                        signAs: u.signAs.version,
+                    });
+                    whole = { parts: [hashedPart(1, u.ahead)], versionSignature };
+                }
             } catch (error) {
                 // The worker will not seal under a folder key a key change has not reached:
                 // waited out like the server's 409 rotating, then sealed again from a fresh look.
@@ -2653,6 +2790,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                     contentSuite: prepared.contentSuite,
                     chunkCount: prepared.chunkCount,
                     ciphertextSize: String(prepared.ciphertextSize),
+                    ...whole,
                     // A move: the server deletes the source when this completes, in the same
                     // transaction (UploadMove).
                     ...(u.item.move && { moveOf: u.item.move.of }),
@@ -2690,6 +2828,10 @@ export function createTransferManager(options: TransferManagerOptions) {
                     const from = u.item.move?.of.workspaceId;
                     if (from && !(await admitted(u, generation, from))) return;
                     if (openNodes && u.queued) u.lookAgain = true;
+                    continue;
+                }
+                if (refusalAsks(error) === 'md5' && whole && !md5) {
+                    md5 = true;
                     continue;
                 }
                 // An amend the session's version no longer takes (the server says so: its version
@@ -2780,7 +2922,10 @@ export function createTransferManager(options: TransferManagerOptions) {
         });
         rememberUrls(u, begun.parts, begun.urlExpiresAt);
         u.signed =
-            prepared.contentSuite === SIGNED_CONTENT_SUITE ? signedParts(u, begun.upload) : null;
+            prepared.contentSuite === SIGNED_CONTENT_SUITE
+                ? signedParts(u, begun.upload, u.ahead && { known: [1], signed: true })
+                : null;
+        if (u.ahead) u.digests.set(1, u.ahead.digest);
         u.entry = {
             id: u.item.id,
             workspaceId,
@@ -2817,7 +2962,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             ...(u.attributes ? { attributes: u.attributes } : {}),
             stash: u.stash,
             move: u.item.move ?? null,
-            parts: {},
+            parts: u.ahead ? { 1: { digest: u.ahead.digest } } : {},
             finishAsked: false,
             expiresAt: begun.upload.expiresAt,
             createdAt: now(),
@@ -2837,11 +2982,13 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (!file) return;
         // Taken before anything is awaited: a schedule() while its address is fetched (a fed file
         // schedules at every piece) must not hand the same part out again.
-        u.inFlight.set(part, { loaded: 0, total: 0 });
-        // Let go of only by its own attempt: a start over meanwhile cleared it, and a new attempt may hold it.
+        const progress = { loaded: 0, total: 0 };
+        u.inFlight.set(part, progress);
+        // Let go of only by its own attempt: a start over or a lock meanwhile cleared it, and a new one may hold it.
         const unreserve = () => {
-            if (u.generation === generation) u.inFlight.delete(part);
+            if (u.inFlight.get(part) === progress) u.inFlight.delete(part);
         };
+        const { signed } = u;
         let entry = urlOf(u, part);
         /* Its address was asked for now, for this try. */
         let fresh = false;
@@ -2852,6 +2999,8 @@ export function createTransferManager(options: TransferManagerOptions) {
                     entry = await from();
                 } catch (error) {
                     unreserve();
+                    // It was locked and goes on since, and this part with another try.
+                    if (signed && u.signed !== signed) return false;
                     const passes = passing(error);
                     if (!passes) throw error;
                     if (!sending(u, generation)) {
@@ -2881,7 +3030,6 @@ export function createTransferManager(options: TransferManagerOptions) {
             throw new Error('No upload URL for this part.');
         };
         // In suite 4 it is asked for by what the part is, once that is sealed.
-        const { signed } = u;
         if (!signed && !(await addressed(() => newUrl(u, generation, part)))) return;
         ensureTicker();
         // Paused it starts over as well, and stays paused; one that failed meanwhile stays failed.
@@ -2907,12 +3055,16 @@ export function createTransferManager(options: TransferManagerOptions) {
         };
         let encrypted: CryptoResults['driveUploadEncrypt'];
         try {
-            encrypted = await rpc('driveUploadEncrypt', {
-                objectId: u.objectId,
-                file: await bytesFor(u, file),
-                index,
-                ...(signed?.md5 && { md5: true }),
-            });
+            const { ahead } = u;
+            u.ahead = null;
+            encrypted =
+                ahead ??
+                (await rpc('driveUploadEncrypt', {
+                    objectId: u.objectId,
+                    file: await bytesFor(u, file),
+                    index,
+                    ...(signed?.md5() && { md5: true }),
+                }));
             // Sent before under this key and nonce with other bytes (the file changed under us):
             // sending these too would hand the store two plaintexts under one nonce. Start over.
             const before = u.digests.get(part) ?? u.entry?.parts[part]?.digest;
@@ -2936,9 +3088,9 @@ export function createTransferManager(options: TransferManagerOptions) {
             return await stopped(error);
         }
         if (signed) {
-            const { digest: sha256, md5 } = encrypted;
-            const own = { partNumber: part, sha256, ...(md5 !== undefined && { md5 }) };
-            if (!(await addressed(() => signed.address(own)))) return;
+            if (!(await addressed(() => signed.address(hashedPart(part, encrypted))))) return;
+            // It was locked and goes on since: this part with another try, and the worker may not hold it yet.
+            if (u.signed !== signed) return unreserve();
             u.urls.set(part, entry!);
         }
         const { url, headers } = entry!;
@@ -2950,9 +3102,9 @@ export function createTransferManager(options: TransferManagerOptions) {
                 {
                     idleTimeoutMs: 120_000,
                     onProgress: (raw) => {
-                        const progress = raw as UploadPartProgress;
-                        if (progress.objectId !== u.objectId || progress.index !== index) return;
-                        u.inFlight.set(part, { loaded: progress.loaded, total: progress.total });
+                        const { objectId, index: at, loaded, total } = raw as UploadPartProgress;
+                        if (objectId === u.objectId && at === index)
+                            Object.assign(progress, { loaded, total });
                     },
                 },
             );
@@ -2986,6 +3138,11 @@ export function createTransferManager(options: TransferManagerOptions) {
             return;
         }
         if (!sending(u, generation)) return void schedule();
+        // Something befell it on its way to the store, which takes nothing but what was hashed: once more.
+        if (signed && result.status === 400 && !u.attempts.get(part)) {
+            await sendAgain(u, generation, part, result.message, AT_ONCE, lock);
+            return;
+        }
         if (!result.retryable) {
             fail(u, result.message);
             return;
@@ -3018,6 +3175,48 @@ export function createTransferManager(options: TransferManagerOptions) {
         options.onEvent?.({ type: 'done', item: u.item });
         if (result.node) options.onPublished?.(result.node, u.item.parentId);
         await rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
+    }
+
+    /*
+     * Whether the published row reads as what was sent (driveUploadLanded). Null where that can't be told: another
+     * version is there by now, its keys aren't here, or this device is locked. That is no word against a file that the
+     * server published.
+     */
+    async function isAsSent({ signed, entry, versionId }: Internal, node: NodeView | null) {
+        const version = node?.currentVersion;
+        if (!signed || !entry || version?.id !== versionId) return null;
+        if (version.objectId !== entry.objectId || version.contentNonce !== entry.contentNonce)
+            return false;
+        const { workspaceId, id: nodeId, keyEpoch } = node!;
+        const { size: plaintextSize } = entry.file;
+        const row = { workspaceId, nodeId, keyEpoch, plaintextSize };
+        return rpc('driveUploadLanded', { ...row, version: signedVersionOf(version) }).then(
+            ({ well }) => well,
+            () => null,
+        );
+    }
+    /*
+     * Published, and in suite 4 looked at once more by its row, while the file is still at hand. One that isn't what was
+     * sent has failed, and the person may send it anew; a copy's bytes are gone with it.
+     */
+    async function landedAs(u: Internal, result: { node: NodeView | null }) {
+        const { generation } = u;
+        const well = await isAsSent(u, result.node);
+        if (u.generation !== generation) return;
+        if (well !== false) return published(u, result, generation);
+        if (onlyHere(u.item.origin) && !u.produced) return lost(u);
+        // As one never begun, so that after a reload it is asked for and not taken for done.
+        await journalRemove(u);
+        if (u.generation !== generation) return;
+        u.spoiled = true;
+        if (u.replaces) u.expected = u.versionId;
+        fail(u, NOT_WHOLE);
+    }
+    /* Finished without its file (`finishAlone`), which didn't work: as it was, and finished with the file once it is chosen. */
+    function waitsForFile(u: Internal) {
+        if (u.file || !u.item.needsFile) return false;
+        set(u, { status: 'paused', error: null });
+        return true;
     }
 
     /*
@@ -3239,7 +3438,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 result = await attach(u, generation);
             }
             if (u.generation !== generation) return;
-            await published(u, result);
+            await landedAs(u, result);
         } catch (error) {
             if (u.generation !== generation) return;
             if (error instanceof StaleVersionError) return await staleOut(u, error);
@@ -3248,7 +3447,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             if (await endedMeanwhile(u, error)) return;
             if (u.generation !== generation) return;
             letGo(u, error);
-            fail(u, wordsOf(u, error, 'The upload could not be finished.'));
+            if (!waitsForFile(u)) fail(u, wordsOf(u, error, 'The upload could not be finished.'));
         } finally {
             void schedule();
         }
@@ -3261,14 +3460,14 @@ export function createTransferManager(options: TransferManagerOptions) {
         try {
             const result = await attach(u, generation);
             if (u.generation !== generation) return;
-            await published(u, result);
+            await landedAs(u, result);
         } catch (error) {
             if (u.generation !== generation) return;
             if (error instanceof StaleVersionError) return await staleOut(u, error);
             if (moveRefused(error) === true) return await movedOn(u, error);
             if (isLockError(error)) return locked(u, error);
             letGo(u, error);
-            fail(u, wordsOf(u, error, 'The upload could not be finished.'));
+            if (!waitsForFile(u)) fail(u, wordsOf(u, error, 'The upload could not be finished.'));
         } finally {
             void schedule();
         }
@@ -3434,6 +3633,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.produced || (u.item.shared && entry.newNode)
                 ? u.item.name
                 : conflictCopyName(u.item.name);
+        const lastModified = u.file?.lastModified ?? entry.file.lastModified;
         // Its own value goes with it: the object and its key are the same. One hashed as it was sent has
         // its hash only now, and a session's later save has no value yet: what kind of file it is.
         const kindOnly =
@@ -3457,8 +3657,8 @@ export function createTransferManager(options: TransferManagerOptions) {
                                 name,
                                 mime: u.item.mime,
                                 size: u.item.size,
-                                modified: u.file?.lastModified
-                                    ? new Date(u.file.lastModified).toISOString()
+                                modified: lastModified
+                                    ? new Date(lastModified).toISOString()
                                     : null,
                                 // The copy kept beside the version it found stands for the same file.
                                 ...(u.attributes ? { attributes: u.attributes } : {}),
@@ -3517,7 +3717,11 @@ export function createTransferManager(options: TransferManagerOptions) {
     let epoch = 0;
     const startable = (u: Internal) => u.item.status === 'queued' && u.file !== null && u.held;
     const sendable = (u: Internal) =>
-        u.item.status === 'uploading' && u.uploadId !== null && u.prepared && u.file !== null;
+        u.item.status === 'uploading' &&
+        u.uploadId !== null &&
+        u.prepared &&
+        u.file !== null &&
+        !u.endsFirst;
     /* While something is held back for an outage, HushOS is asked for; once it is there, all of it goes on. */
     let awaiting = false;
     function awaitReach() {
@@ -3610,7 +3814,6 @@ export function createTransferManager(options: TransferManagerOptions) {
                     const { generation } = u;
                     void putPart(u, part).catch(async (error: unknown) => {
                         if (u.generation !== generation) return;
-                        u.inFlight.delete(part);
                         if (isLockError(error)) return locked();
                         /*
                          * A refusal that comes once it is paused or over says nothing more of it. One
@@ -3692,6 +3895,12 @@ export function createTransferManager(options: TransferManagerOptions) {
             completedBytes: 0,
             fetchingUrls: null,
             signed: null,
+            ahead: null,
+            endsFirst: false,
+            spoiled: false,
+            anews: 0,
+            chosen: null,
+            alone: null,
             backoff: new Set(),
             wakes: new Set(),
             outlasted: false,
@@ -3841,6 +4050,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         const generation = u.generation;
         const entry = u.entry;
         if (!entry || !openNodes) throw new Error('This upload cannot be resumed on this device.');
+        u.ahead = null;
         const { parent, replaces, unopened } = await ask(u, generation, () => openNodes(entry));
         u.parent = parent;
         u.replaces = replaces;
@@ -3908,29 +4118,46 @@ export function createTransferManager(options: TransferManagerOptions) {
      * one that is gone or expired must start over.
      */
     type Reconciled = 'ok' | 'conflicted' | 'completed' | 'completing' | 'restart' | 'gone';
-    async function reconcile(u: Internal): Promise<Reconciled> {
-        if (!u.uploadId) return 'restart';
+    /* What the server has of it, and how it stands by that alone. */
+    async function askState(u: Internal): Promise<{ state: UploadState; stands: Reconciled }> {
         // Being let go of (letGo): what it is once that is answered, never sent on into.
-        await aborts.get(u.uploadId);
+        await aborts.get(u.uploadId!);
         const { uploadId, generation } = u;
-        const state = await ask(u, generation, () => api.uploadState(workspaceOf(u), uploadId));
-        if (state.upload.status === 'conflicted') return 'conflicted';
+        const state = await ask(u, generation, () => api.uploadState(workspaceOf(u), uploadId!));
+        const { status, expiresAt } = state.upload;
         // The complete request got through as the page went away: the server holds
         // the file finished, and sending it again would make a second copy.
-        if (state.upload.status === 'completed') return 'completed';
-        if (state.upload.status === 'completing') return 'completing';
-        if (state.upload.status !== 'open' || new Date(state.upload.expiresAt).getTime() <= now())
-            return 'restart';
+        if (status === 'conflicted' || status === 'completed' || status === 'completing')
+            return { state, stands: status };
+        // One that is signed is finished whenever all its parts are there, by whoever asks first.
+        const over = new Date(expiresAt).getTime() <= now() && state.signed !== true;
+        return { state, stands: status !== 'open' || over ? 'restart' : 'ok' };
+    }
+    async function reconcile(u: Internal): Promise<Reconciled> {
+        if (!u.uploadId) return 'restart';
+        const { state, stands: how } = await askState(u);
+        if (how !== 'ok') return how;
+        const inFour = state.contentSuite === SIGNED_CONTENT_SUITE;
         const stored = new Map(state.parts.map((part) => [part.partNumber, part]));
+        const hashes = partsHashed(state.hashes ?? []);
+        if (inFour && !(state.signed && stored.size === u.item.chunkCount)) {
+            // The server's list may forbid, and never permits. A hash this device never wrote down, or another than it
+            // wrote, has its notes from before that part was sealed, and it can't tell what went out under the key.
+            for (const [part, hash] of hashes) if (u.digests.get(part) !== hash) return 'restart';
+        }
+        // What is there is what was hashed, whether or not its answer was heard here.
+        if (inFour)
+            for (const { partNumber, etag, size } of state.parts)
+                u.parts.set(partNumber, { etag, bytes: size });
         for (const [part, known] of Array.from(u.parts)) {
             const remote = stored.get(part);
             if (!remote || remote.etag !== known.etag) u.parts.delete(part);
         }
         u.completedBytes = [...u.parts.values()].reduce((sum, part) => sum + part.bytes, 0);
-        if (state.contentSuite === SIGNED_CONTENT_SUITE)
+        if (inFour)
             u.signed = signedParts(u, state.upload, {
-                known: partsHashed(state.hashes ?? []),
-                signed: state.signed,
+                known: hashes.keys(),
+                signed: state.signed === true,
             });
         return 'ok';
     }
@@ -3966,12 +4193,44 @@ export function createTransferManager(options: TransferManagerOptions) {
     }
 
     /*
+     * Its cancel was not taken, or nobody answered it. In suite 4 the server may have made a file of it, or will, and one
+     * begun again beside it would be there twice: what came of it is asked first. False once nothing did.
+     */
+    async function mayBeThere(u: Internal) {
+        const { generation } = u;
+        u.endsFirst = true;
+        for (let tries = 1; ; tries++) {
+            let state: Reconciled;
+            try {
+                ({ stands: state } = await askState(u));
+            } catch (error) {
+                if (!stands(u, generation)) return true;
+                if (error instanceof DriveApiError && error.status === 404) return false;
+                if (isLockError(error)) locked(u, error);
+                else fail(u, wordsOf(u, error, 'The upload could not resume.'));
+                return true;
+            }
+            if (!stands(u, generation)) return true;
+            if (state === 'restart') return false;
+            if (state !== 'ok') return settleReconciled(u, state);
+            // It is open, and only the cancel was lost.
+            if (tries < maxAttempts) {
+                if ((await abort(u)) === 'over') return false;
+                if (stands(u, generation)) continue;
+            } else fail(u, 'The upload could not resume.');
+            return true;
+        }
+    }
+    /*
      * Throws everything away and begins again with a fresh object, key and nonce: once it is told to go
      * on, if it was paused while that was decided (`held`), not one that comes from being paused.
      */
     async function startOver(u: Internal, held = u.item.status !== 'paused') {
         const { generation } = u;
-        await abort(u);
+        if (!u.spoiled && (await abort(u)) !== 'over' && inSuite4(u) && (await mayBeThere(u)))
+            return;
+        if (!stands(u, generation)) return;
+        if (u.chosen) await describe(u, u.chosen);
         await rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
         await journalRemove(u);
         // Cancelled meanwhile: it is over.
@@ -3991,6 +4250,9 @@ export function createTransferManager(options: TransferManagerOptions) {
         clearBackoff(u);
         u.unheard = false;
         u.finishAsked = false;
+        u.endsFirst = false;
+        u.spoiled = false;
+        u.chosen = null;
         u.addressesHeldUntil = 0;
         u.uploadId = null;
         u.prepared = false;
@@ -4009,6 +4271,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.digests.clear();
         u.urls.clear();
         u.signed = null;
+        u.ahead = null;
         u.inFlight.clear();
         u.attempts.clear();
         u.completedBytes = 0;
@@ -4031,6 +4294,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         const { generation } = u;
         const lock = locks;
         let state: Reconciled;
+        if (u.endsFirst || u.spoiled) return startOver(u, true);
         set(u, { status: 'preparing', error: null });
         u.preparing = true;
         try {
@@ -4134,6 +4398,7 @@ export function createTransferManager(options: TransferManagerOptions) {
      */
     async function resume(id: string): Promise<void> {
         const u = uploads.get(id);
+        if (u?.alone) await u.alone;
         if (!u || u.item.status !== 'paused' || u.checking) return;
         if (!u.file) {
             if (u.unverified) {
@@ -4196,6 +4461,21 @@ export function createTransferManager(options: TransferManagerOptions) {
     }
 
     /*
+     * One in suite 4 that was signed before the page went away may need nothing more of its file: the server finished it
+     * meanwhile, or has all its parts and is asked to. Anything else of it waits for the file, as it did.
+     */
+    async function finishAlone(u: Internal) {
+        const { generation } = u;
+        try {
+            const state = await reconcile(u);
+            if (!stands(u, generation) || u.item.status !== 'paused' || u.checking) return;
+            if (state === 'completed' || state === 'conflicted') await settleReconciled(u, state);
+            else if (state === 'ok' && u.parts.size === u.item.chunkCount) await complete(u);
+        } catch {
+            // Asked again once the file is there.
+        }
+    }
+    /*
      * Gives a restored upload its file back. The file must be the one that was
      * journaled: same size and modification time, and every chunk that may
      * already have left the machine must hash to what the journal recorded. That
@@ -4214,6 +4494,8 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.unverified = u.checking = file;
         if (u.item.origin === 'copy') checks.add(file);
         try {
+            if (u.alone) await u.alone;
+            if (u.item.status === 'done') return { ok: true as const, resumed: true as const };
             return u.entry ? await attachBegun(u, u.entry, file) : await attachQueued(u, file);
         } finally {
             if (u.checking === file) u.checking = null;
@@ -4304,7 +4586,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         }
         verified(u, file);
         if (state === 'restart') {
-            await describe(u, file);
+            u.chosen = file;
             await startOver(u);
             return { ok: true as const, resumed: false as const };
         }
@@ -4388,6 +4670,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.lookAgain = true;
         u.keyChangePauses = 0;
         u.keyChangeSince = null;
+        u.anews = 0;
         if (u.uploadId && u.file) {
             // Cancelled (or locked) while its state was asked: the answer revives nothing.
             const generation = u.generation;
@@ -4447,7 +4730,7 @@ export function createTransferManager(options: TransferManagerOptions) {
     async function release(u: Internal) {
         if (!u.uploadId || u.released) return;
         u.released = true;
-        await abort(u);
+        await abandon(u);
     }
     /* The upload's session is still the browser's (no sign-out since it was queued). */
     function sessionStill(u: Internal) {
@@ -4506,6 +4789,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         const wanted = (row: { shared?: boolean }) => typeof from !== 'object' || row.shared;
         const at = epoch;
         const began = forgets;
+        void lateCancels.takeUp();
         const read = async () => ({
             entries: (workspaceId
                 ? await journal.list(workspaceId)
@@ -4593,13 +4877,17 @@ export function createTransferManager(options: TransferManagerOptions) {
     ): Promise<JournalEntry | 'over' | 'expired' | 'gone'> {
         if (new Date(entry.expiresAt).getTime() > now()) return entry;
         try {
-            const { upload } = await api.uploadState(entry.workspaceId, entry.uploadId);
+            const { upload, signed } = await api.uploadState(entry.workspaceId, entry.uploadId);
             // Its bytes are all there, and the server is making the file of them.
             if (upload.status === 'completing') return entry;
             const { expiresAt } = upload;
             if (upload.status === 'aborted') return 'expired';
+            // In suite 4 it may have finished it by itself, which is told as it is taken up (finishAlone).
+            if (upload.status === 'completed' && entry.contentSuite === SIGNED_CONTENT_SUITE)
+                return entry;
             if (!['open', 'conflicted'].includes(upload.status)) return 'over';
-            if (new Date(expiresAt).getTime() <= now()) return 'expired';
+            // Signed, no time ends it.
+            if (new Date(expiresAt).getTime() <= now()) return signed ? entry : 'expired';
             await journal
                 ?.update(entry.id, (row) =>
                     row.uploadId === entry.uploadId ? { ...row, expiresAt } : null,
@@ -4785,6 +5073,12 @@ export function createTransferManager(options: TransferManagerOptions) {
         }
         // A lock while those were let go of: the worker can open nothing.
         if (epoch !== at) return ids;
+        for (const id of ids) {
+            const u = uploads.get(id);
+            if (!u?.entry || gone.has(id) || !inSuite4(u) || u.digests.size < u.item.chunkCount)
+                continue;
+            u.alone = finishAlone(u).finally(() => (u.alone = null));
+        }
         // Stashed bytes need nobody: continue from them at once.
         for (const id of stashed) if (!gone.has(id)) void resume(id);
         return ids;
@@ -4798,7 +5092,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.generation++;
         clearBackoff(u);
         reach.prune();
-        await abort(u);
+        await abandon(u);
         await rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
         await journalForget(u);
         uploads.delete(id);
@@ -4885,6 +5179,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 ]),
                 new Promise((resolve) => setTimeout(resolve, FORGET_TIMEOUT_MS)),
             ]);
+            lateCancels.letGo();
             const dropped = [...uploads.values()];
             for (const u of dropped) u.generation++;
             uploads.clear();
@@ -4908,6 +5203,7 @@ export function createTransferManager(options: TransferManagerOptions) {
      */
     function invalidate() {
         stopRestoring();
+        lateCancels.stop();
         for (const u of uploads.values()) {
             u.generation++;
             clearBackoff(u);

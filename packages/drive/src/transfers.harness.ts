@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { vi } from 'vitest';
 import type { CryptoRequests, CryptoResults, UploadPartResult } from '@hushos/crypto';
 import { ITEM_CHANGED, KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
@@ -195,6 +196,20 @@ export function harness(
         /* Before the server has read a request for addresses by hash, and once it did all of it. */
         partsAsked?: (parts: number[]) => unknown;
         partsTaken?: (parts: number[]) => unknown;
+        /* The store checks parts by their MD5 as well, as the capabilities said (`md5`) or only the server by now. */
+        md5?: boolean;
+        needsMd5?: () => boolean;
+        /* Before a cancel, a begin or a completion is read by the server; and once it did what was asked. */
+        cancelAsked?: (id: string) => unknown;
+        cancelTaken?: (id: string) => unknown;
+        begunTaken?: (id: string) => unknown;
+        completeAsked?: (id: string) => unknown;
+        completeTaken?: (id: string) => unknown;
+        /* Before the worker signs for all its parts. */
+        signing?: () => unknown;
+        /* What the worker makes of a published row: it is as it was sent. */
+        well?: () => boolean | null;
+        lateCancels?: TransferManagerOptions['lateCancels'];
         /* How many files go at once; two without it. */
         slots?: number;
         /* The account's session (a sign-out closes it). */
@@ -278,7 +293,11 @@ export function harness(
     /* What driveUploadHash read of each object, a chunk at a time. */
     const hashed = new Map<string, string[]>();
     /* In suite 4: how many parts an object has, and those the worker has the hash of. */
-    const sealed = new Map<string, { count: number; parts: Set<number> }>();
+    const sealed = new Map<string, { suite: number; count: number; parts: Set<number> }>();
+    const hashIn = (objectId: string, digest: string) =>
+        sealed.get(objectId)?.suite === 4
+            ? createHash('sha256').update(digest).digest('base64url')
+            : digest;
     /* What driveUploadEncrypt read of each object prepared with `hash`, by chunk. */
     const sent = new Map<string, { chunks: number; digests: Map<number, string> }>();
     /* As the worker does: a version is sealed only under the epoch asked for. */
@@ -407,6 +426,7 @@ export function harness(
                 const { contentSuite = 3 } = input as CryptoRequests['driveUploadPrepare'];
                 const { hashes = [] } = input as CryptoRequests['driveUploadReopen'];
                 sealed.set((input as CryptoRequests['driveUploadPrepare']).objectId, {
+                    suite: contentSuite,
                     count: chunks,
                     parts: new Set(hashes.flatMap((hash, index) => (hash === null ? [] : [index]))),
                 });
@@ -431,27 +451,32 @@ export function harness(
                 } as CryptoResults[K];
             }
             case 'driveUploadDigest': {
-                const { file, index } = input as CryptoRequests['driveUploadDigest'];
-                return { digest: digestOfInput(file, index) } as CryptoResults[K];
+                const { objectId, file, index } = input as CryptoRequests['driveUploadDigest'];
+                return { digest: hashIn(objectId, digestOfInput(file, index)) } as CryptoResults[K];
             }
             case 'driveUploadEncrypt': {
-                const { objectId, file, index } = input as CryptoRequests['driveUploadEncrypt'];
+                const { objectId, file, index, md5 } =
+                    input as CryptoRequests['driveUploadEncrypt'];
                 await options.encryptHold?.(index);
                 const digest = digestOfInput(file, index);
                 sent.get(objectId)?.digests.set(index, digest);
                 sealed.get(objectId)?.parts.add(index);
                 return {
-                    digest,
+                    digest: hashIn(objectId, digest),
+                    ...(md5 && { md5: 'md5' }),
                     // Of the same bytes, by the same name: enough for the engine to tell them apart.
                     check: digest,
                     bytes: CHUNK + 16,
                 } as CryptoResults[K];
             }
             case 'driveUploadSign': {
+                await options.signing?.();
                 const of = sealed.get((input as CryptoRequests['driveUploadSign']).objectId)!;
                 if (of.parts.size !== of.count) throw new Error('This upload isn’t finished.');
                 return { versionSignature: 'signed' } as CryptoResults[K];
             }
+            case 'driveUploadLanded':
+                return { well: options.well?.() ?? true } as CryptoResults[K];
             case 'driveUploadSend': {
                 const { objectId, index, url } = input as CryptoRequests['driveUploadSend'];
                 inFlight++;
@@ -520,6 +545,7 @@ export function harness(
                 count?: number;
                 hashes?: Map<number, string>;
                 signed?: boolean;
+                version?: { id: string; objectId: string; contentNonce: string };
             }
         >(),
         aborted: [] as string[],
@@ -545,6 +571,8 @@ export function harness(
         },
         beginUpload: async (_ws: string, input: Parameters<DriveApi['beginUpload']>[1]) => {
             server.begins.push(input);
+            if (options.needsMd5?.() && input.parts?.some(({ md5 }) => !md5))
+                throw new DriveApiError('No.', 'needs-md5', 409);
             const expected = input.node.existing ? input.node.expectedVersionId : undefined;
             if (
                 options.serverVersion &&
@@ -566,8 +594,18 @@ export function harness(
                 status: 'open',
                 expiresAt,
                 expectedVersionId: expected,
-                ...(input.contentSuite === 4 && { count: input.chunkCount, hashes: new Map() }),
+                ...(input.contentSuite === 4 && {
+                    count: input.chunkCount,
+                    hashes: new Map((input.parts ?? []).map((p) => [p.partNumber, p.sha256])),
+                    signed: input.versionSignature !== undefined,
+                    version: {
+                        id: input.versionId,
+                        objectId: input.objectId,
+                        contentNonce: input.contentNonce,
+                    },
+                }),
             });
+            await options.begunTaken?.(id);
             return {
                 upload: {
                     id,
@@ -583,7 +621,7 @@ export function harness(
                     {
                         length:
                             input.contentSuite === 4
-                                ? 0
+                                ? (input.parts?.length ?? 0)
                                 : Math.min(input.chunkCount, options.firstUrls ?? Infinity),
                     },
                     (_, i) => ({
@@ -617,9 +655,12 @@ export function harness(
             server.partsAsked.push({ parts: numbers, signed: versionSignature !== undefined });
             await options.partsAsked?.(numbers);
             const upload = server.uploads.get(id)!;
-            const refused = (code: 'hash-changed' | 'signature-due' | 'parts-due') => {
-                throw new DriveApiError('No.', code, 409);
+            const refused = (code: DriveApiError['code'], data?: unknown) => {
+                throw new DriveApiError('No.', code, 409, data);
             };
+            if (upload.status !== 'open') refused('conflict', { status: upload.status });
+            if (new Date(upload.expiresAt).getTime() <= Date.now()) refused('expired');
+            if (options.needsMd5?.() && parts.some(({ md5 }) => !md5)) refused('needs-md5');
             const all = new Map(upload.hashes);
             for (const { partNumber, sha256 } of parts) {
                 if ((all.get(partNumber) ?? sha256) !== sha256) refused('hash-changed');
@@ -655,10 +696,7 @@ export function harness(
                 ...(upload.hashes && {
                     contentSuite: 4,
                     signed: upload.signed ?? false,
-                    hashes: Array.from(upload.hashes.keys(), (from) => ({
-                        from,
-                        hashes: 'A'.repeat(43),
-                    })),
+                    hashes: Array.from(upload.hashes, ([from, hashes]) => ({ from, hashes })),
                 }),
             };
         },
@@ -669,6 +707,7 @@ export function harness(
             record?: CompletedNameInput,
         ) => {
             await options.completeHold?.();
+            await options.completeAsked?.(id);
             const hashed = server.uploads.get(id)?.hashes;
             if (!sent !== (hashed !== undefined))
                 throw new Error('Its parts are named in suite 3.');
@@ -716,11 +755,14 @@ export function harness(
             server.records.push(record ?? null);
             server.completed.push({ id, parts: parts.map((p) => p.partNumber) });
             server.uploads.get(id)!.status = 'completed';
+            await options.completeTaken?.(id);
+            const { version } = server.uploads.get(id)!;
             return {
                 status: 'completed' as const,
                 node: {
                     id: 'n',
                     parentId: 'root',
+                    ...(version && { currentVersion: version }),
                     ...(record &&
                         !options.leavesRecord && { metadataEnvelope: record.metadataEnvelope }),
                 } as NodeView,
@@ -742,12 +784,14 @@ export function harness(
         },
         abortUpload: async (_ws: string, id: string) => {
             server.aborted.push(id);
+            await options.cancelAsked?.(id);
             const upload = server.uploads.get(id);
-            if (upload?.status === 'completed')
+            if (upload?.status === 'completed' || upload?.status === 'completing')
                 throw new DriveApiError('This upload already finished.', 'conflict', 409, {
-                    upload: 'completed',
+                    upload: upload.status,
                 });
             if (upload) upload.status = 'aborted';
+            await options.cancelTaken?.(id);
             return { aborted: true };
         },
     } as unknown as DriveApi;
@@ -788,7 +832,8 @@ export function harness(
         session: options.session,
         writable: options.writable,
         keysSettled: options.keysSettled,
-        ...(options.signsParts && { signsParts: async () => true }),
+        ...(options.signsParts && { signsParts: async () => ({ md5: options.md5 === true }) }),
+        lateCancels: options.lateCancels,
         dispatch: options.gate?.dispatch,
         onPublished: (n) => published.push(n.id),
         // Ids as the server derives them, minted without Web Crypto's real-time digest,

@@ -1,3 +1,4 @@
+import { SIGNED_CONTENT_SUITE } from '@hushos/crypto/drive';
 import { newId } from '@hushos/crypto/ids';
 import { packRecordSignature } from '@hushos/crypto/record-signature';
 import type { NodeView } from '@hushos/drive/api';
@@ -28,6 +29,10 @@ vi.hoisted(() => {
     process.env.EMAIL_ADAPTER = 'log';
     process.env.DRIVE_PAST_KEYS_ENABLED = 'true';
 });
+vi.mock('@hushos/env/identity-v3', () => ({ identityV3: { identity: false, files: true } }));
+vi.mock('../../../../../packages/drive/src/part-check-watch', () => ({
+    partCheck: () => ({ now: async () => 'off', known: () => 'off' }),
+}));
 /* What the store says it got: the upload's own size. */
 const SIZE = vi.hoisted(() => ({ now: 0 }));
 vi.mock('../../../../../packages/drive/src/storage', async (original) => ({
@@ -37,6 +42,7 @@ vi.mock('../../../../../packages/drive/src/storage', async (original) => ({
         abortMultipart: async () => {},
         presignPart: async () => 'https://store.test/part',
         presignGet: async () => 'https://store.test/part',
+        listParts: async () => [{ partNumber: 1, size: SIZE.now, etag: 'one' }],
         completeMultipart: async () => ({ size: SIZE.now }),
     }),
 }));
@@ -83,7 +89,7 @@ const make = async (by: Device, { groupId }: Family, name: string) => {
 };
 
 type Opened = Awaited<ReturnType<Device['open']>>;
-/* The file `name` of the top folder, or a new version of it where it is there. */
+/* The file `name` of the top folder, or a new version of it where it is there, in suite 4 by who can. */
 async function write(by: Device, { groupId }: Family, name: string) {
     const at = await by.open(groupId);
     const { folder, children } = await at.client.listFolder(at.rootId);
@@ -118,8 +124,13 @@ async function write(by: Device, { groupId }: Family, name: string) {
         objectId: object.id,
         keyEpoch,
         plaintextSize: 5,
+        contentSuite: SIGNED_CONTENT_SUITE,
     });
     SIZE.now = prepared.ciphertextSize;
+    const signed = prepared.contentSuite === SIGNED_CONTENT_SUITE;
+    const objectId = object.id;
+    const hello = { objectId, file: new Blob(['hello']), index: 0 };
+    const { digest } = await by.call('driveUploadEncrypt', hello);
     const { upload } = await by.driveApi.beginUpload(ws, {
         node: input,
         versionId: version.id,
@@ -128,8 +139,13 @@ async function write(by: Device, { groupId }: Family, name: string) {
         objectIdSeed: object.seed,
         ...prepared,
         ciphertextSize: String(prepared.ciphertextSize),
+        ...(signed && {
+            ...(await by.call('driveUploadSign', { workspaceId: ws, objectId })),
+            parts: [{ partNumber: 1, sha256: digest }],
+        }),
     } as never);
-    await by.driveApi.completeUpload(ws, upload.id, [{ partNumber: 1, etag: 'one' }]);
+    const parts = signed ? undefined : [{ partNumber: 1, etag: 'one' }];
+    await by.driveApi.completeUpload(ws, upload.id, parts);
     return { ws, id: node.id };
 }
 const named = async ({ client, rootId }: Opened, name: string) =>
