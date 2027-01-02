@@ -1,0 +1,39 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Versions.kt
+  s_4677cab5ae2f49::t_f21b9f77e590dc 122
+apps/android/app/src/test/kotlin/com/hushos/app/data/trust/KeptByAKeyChangeTest.kt
+  s_4677cab5ae2f49::t_5c4f90413db9a1 1-176
+apps/android/app/src/test/kotlin/com/hushos/app/data/trust/OnAListOfVersionTwoTest.kt
+  s_4677cab5ae2f49::t_7847de2e57241f 1-111
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/KeptByAKeyChangeTests.swift
+  s_4677cab5ae2f49::t_79b46f0b531c12 1-185
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/OnAListOfVersionTwoTests.swift
+  s_4677cab5ae2f49::t_9f200e1af47302 1-122
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_6187c1ecf798e2 287,499
+crates/hushos-core/fixtures/version-two-list-cases.json
+  s_4677cab5ae2f49::t_aba81528654212 1-163
+crates/hushos-core/tests/version_two_cases.rs
+  s_4677cab5ae2f49::t_7f83d7786d4055 615-715
+package.json
+  s_4677cab5ae2f49::t_519773acb0708d 33
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_b82f8fbf19489d 93
+packages/crypto/scripts/version-two-list-cases.ts
+  s_4677cab5ae2f49::t_91c02e5b94bb56 1-179
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f62a5705c6acf35a39c35226e15cf84f1c584397",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
