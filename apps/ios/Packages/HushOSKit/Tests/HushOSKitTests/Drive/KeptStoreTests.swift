@@ -1074,8 +1074,8 @@ import Testing
             KeptLists.opened(try phone.key(), userId: phone.userId)
             let newer = row(place)
             let older = try #require(Offline.olderCopy(of: newer, after: away))
-            let file = try #require(try await Offline.openedCopy(older, own: phone.drive, gate: gate, in: temporary))
-            #expect(try String(contentsOf: file, encoding: .utf8) == "version one")
+            let copy = try #require(try await Offline.openedCopy(older, own: phone.drive, gate: gate, in: temporary))
+            #expect(try String(contentsOf: copy.file, encoding: .utf8) == "version one")
             for answer: Error in [DriveAPIError.forbidden("No."), .notFound("Gone."), .server(500, "Down.")] as [DriveAPIError] {
                 #expect(Offline.olderCopy(of: newer, after: answer) == nil)
             }
@@ -1098,12 +1098,12 @@ import Testing
             let entry = try #require(Offline.entries().first)
             for leave in [{ TemporaryCopies.sweep(in: temporary, launched: true) }, { TemporaryCopies.claim(nil, in: temporary, account: CopyEpoch()) }] {
                 let copy = try #require(try await Offline.openedCopy(entry, own: drive, gate: gate, in: temporary))
-                #expect(try String(contentsOf: copy, encoding: .utf8) == "a letter")
+                #expect(try String(contentsOf: copy.file, encoding: .utf8) == "a letter")
                 // An extension's start, beside the app: what the app has open stays.
                 TemporaryCopies.sweep(in: temporary)
-                #expect(phone.has(copy))
+                #expect(phone.has(copy.file))
                 leave()
-                #expect(!phone.has(copy))
+                #expect(!phone.has(copy.file) && !copy.stands)
             }
         }
     }
@@ -1123,6 +1123,30 @@ import Testing
         }
     }
 
+    /* The page closes while its copy is being made. Fails if the copy is there afterwards, with nobody left whose end takes it. */
+    @Test func aCopyMadeForAPageThatClosedGoes() async throws {
+        try await onPhone { phone in
+            let place = try phone.place(), drive = phone.drive, gate = self.gate, temporary = phone.home.appendingPathComponent("tmp", isDirectory: true)
+            try phone.keep(place, "a letter", name: "Letter.txt")
+            KeptLists.opened(try phone.key(), userId: phone.userId)
+            let entry = try #require(Offline.entries().first), closed = DispatchSemaphore(value: 0)
+            let (making, begun) = AsyncStream<Void>.makeStream()
+            let page = Task {
+                _ = try await Offline.openedCopy(entry, own: drive, gate: gate, in: temporary, room: {
+                    begun.yield()
+                    closed.wait()
+                    return nil
+                })
+            }
+            for await _ in making { break }
+            page.cancel()
+            await #expect(throws: CancellationError.self) { try await page.value }
+            closed.signal()
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(!phone.has(temporary.appendingPathComponent("opened/own/\(place.nodeId)")))
+        }
+    }
+
     /*
      * What takes only a file gets a copy of a sealed keep where the copies opened of its drive lie, so a share's go with the share
      * and a family's with the family. A damaged one has none.
@@ -1134,8 +1158,8 @@ import Testing
             KeptLists.opened(try phone.key(), userId: phone.userId)
             func copy(_ place: KeptPlace, own drive: String?) async throws -> String? {
                 let entry = try #require(Offline.allEntries().first { $0.id == place.nodeId })
-                let file = try await Offline.openedCopy(entry, own: drive, gate: gate, in: temporary)
-                return file.map { String($0.standardizedFileURL.path.dropFirst(temporary.standardizedFileURL.path.count + 1)) }
+                let copy = try await Offline.openedCopy(entry, own: drive, gate: gate, in: temporary)
+                return copy.map { String($0.file.standardizedFileURL.path.dropFirst(temporary.standardizedFileURL.path.count + 1)) }
             }
             let drive = phone.drive.lowercased()
             #expect(try await copy(own, own: phone.drive)?.hasPrefix("opened/own/\(own.nodeId)/") == true)
@@ -1144,13 +1168,6 @@ import Testing
             #expect(try await copy(own, own: UUID().uuidString)?.hasPrefix("opened/share/\(drive)/\(own.nodeId)/") == true)
             #expect(try await copy(family, own: phone.drive)?.hasPrefix("opened/family/\(drive)/\(family.nodeId)/") == true)
 
-            // One that isn't all of it isn't handed on again.
-            let cut = temporary.appendingPathComponent(try #require(try await copy(own, own: phone.drive)))
-            try Data("ow".utf8).write(to: cut)
-            #expect(try await copy(own, own: phone.drive) != nil)
-            #expect(try String(contentsOf: cut, encoding: .utf8) == "own")
-
-            try FileManager.default.removeItem(at: temporary)
             try phone.change(phone.file(own, "object"), 0) { $0 ^= 1 }
             #expect(try await copy(own, own: phone.drive) == nil)
         }

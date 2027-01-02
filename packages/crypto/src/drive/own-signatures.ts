@@ -9,7 +9,7 @@ import {
 import { edHalf, halfIdOf } from './half-id';
 import type { HeldHalves } from './held-halves';
 import { packRecordSignature } from './record-signature';
-import { recordCopy, recordStatement, type SignedRecord } from './signed-records';
+import { recordCopy, recordStatement, type RecordForm, type SignedRecord } from './signed-records';
 
 /*
  * Where this account signs what it writes (docs/identity-v3-design.md 4): on version 2 keys in version 1, on version 3
@@ -44,7 +44,20 @@ type Made = {
     /* What version 2 signed, a leaf of the batch; null for version 1. */
     statement: Uint8Array | null;
 };
-const FORMS = { ordinary: 'written', saved: 'saved', resealed: 'resealed' } as const;
+/*
+ * What a key change signs in version 2 (groups/rotation-records.ts): a record locked again, and a list of past versions.
+ * `kept` gives the signature as its column takes it, and keeps the statement for the batch. `originVersion`: the key
+ * version of whoever wrote a `rekeyed` record. `held`: whether their signature is good by what this device knows.
+ */
+export type SignedAgain = {
+    form: RecordForm;
+    originVersion?: number;
+    held?: boolean;
+};
+export type InVersion2 = {
+    kept(ed25519: Uint8Array, statement: Uint8Array, as: SignedAgain): string;
+};
+export const FORMS = { ordinary: 'written', saved: 'saved', resealed: 'resealed' } as const;
 /*
  * How many are kept, the one longest not asked for let go first. A request is signed right before it leaves, and the
  * largest brings 400 records (200 versions restored): five of those. One that failed may be sent again as it was after
@@ -58,6 +71,11 @@ export type OwnSignatures = ReturnType<typeof createOwnSignatures>;
 export function createOwnSignatures(held?: HeldHalves, most = MOST) {
     const made = new Map<string, Made>();
     const failed = new Map<string, Made>();
+    /*
+     * Of the items of a key change that is being sent, by item: all of them, until it says what became of the item.
+     * Their keys are in those envelopes too, so they are never signed again by others: the item is locked again.
+     */
+    const changing = new Map<string, Map<string, { writer: Writer; statement: Uint8Array }>>();
     const put = (to: typeof made, signature: string, what: Made) => {
         to.delete(signature);
         to.set(signature, what);
@@ -146,7 +164,59 @@ export function createOwnSignatures(held?: HeldHalves, most = MOST) {
             forget(own);
         }
     }
-    return { sign, asNow, keep };
+    /* How `by` signs what a key change locks again of an item; null on version 2 keys, which sign version 1. */
+    function changingKeys(by: OwnSigner, nodeId: string): InVersion2 | null {
+        if (!by.mlDsa) return null;
+        const writer = writerOf(by);
+        return {
+            kept(ed25519, statement, { form, originVersion = null, held: good = false }) {
+                const signature = encode(
+                    packRecordSignature({
+                        form,
+                        writer: 'account',
+                        version: writer.kind === 'account' ? writer.keyVersion : 0,
+                        linkId: null,
+                        originVersion,
+                        held: good,
+                        signature: ed25519,
+                    }),
+                );
+                const item = changing.get(nodeId) ?? new Map();
+                item.set(signature, { writer, statement: copyOf(statement) });
+                changing.set(nodeId, item);
+                return signature;
+            },
+        };
+    }
+    /*
+     * The lattice halves of one request of a key change. Null where a signature isn't of `by`'s present keys, or not of
+     * a key change that is being sent: its items are then locked again.
+     */
+    async function ofKeyChange(
+        by: OwnSigner,
+        given: readonly string[],
+    ): Promise<RequestHalves | null> {
+        if (!by.mlDsa) return null;
+        const own = signerCopy(by);
+        const writer = writerOf(own);
+        try {
+            const statements = new Map<string, Uint8Array>();
+            for (const signature of given) {
+                const kept = [...changing.values()].find((item) => item.has(signature));
+                const what = kept?.get(signature);
+                if (!what || !sameWriter(what.writer, writer)) return null;
+                statements.set(signature, what.statement);
+            }
+            return await halvesOf(statements, writer, own.mlDsa!.secretKey);
+        } finally {
+            forget(own);
+        }
+    }
+    /* The server took these, or nobody sends them any more. */
+    function keysChanged(nodeIds: readonly string[]) {
+        for (const id of nodeIds) changing.delete(id);
+    }
+    return { sign, asNow, keep, changingKeys, ofKeyChange, keysChanged };
 }
 
 async function halvesOf(

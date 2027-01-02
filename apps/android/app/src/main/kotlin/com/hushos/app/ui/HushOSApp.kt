@@ -295,8 +295,8 @@ private fun Opened(model: DriveViewModel, state: DriveState) {
         // Open with leaves the viewer first: with no app for the type, the notice offering Send a copy is drawn
         // on the screen beneath, which the viewer would otherwise cover.
         MarkdownViewer(reading, close = model::closeReading, openElsewhere = {
-            model.closeReading()
             openElsewhere(context, reading.uri, reading.file, model)
+            model.closeReading()
         }, unreadable = { missing -> model.unreadable(context, reading, missing) },
             edit = com.hushos.app.ui.drive.editsReading(model, state, reading)?.let { { com.hushos.app.ui.drive.editsReading(model, model.state.value, reading)?.let { row -> model.startEditing(row) } } },
             updateOwed = model.updateOwed) {

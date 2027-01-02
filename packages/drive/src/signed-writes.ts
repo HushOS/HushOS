@@ -1,6 +1,8 @@
 import type { CryptoResults } from '@hushos/crypto';
 import { halfId } from '@hushos/crypto/half-id';
+import { KEYS_MOVED } from '@hushos/crypto/protocol';
 import type { DriveApi, DriveApiError, SignatureHalves, Unanswered } from './api';
+import { signaturesOf } from './rotation-parts';
 import { grantRefused, markUnsent, sendAsGiven, type Sending } from './write-gate';
 
 /*
@@ -20,12 +22,24 @@ export type OwnSignatures = {
      * Or which of them it can't send any more.
      */
     asNow(signatures: string[]): Promise<CryptoResults['driveSignatures']>;
+    /*
+     * The halves of one request of a key change, by its signatures of version 2 (`driveRotateHalves`). Null where they
+     * can't be made any more: its items have to be locked again.
+     */
+    ofKeyChange(signatures: string[]): Promise<SignatureHalves | null>;
     /* This account's identity read again, and opened if it is another one by now. */
     renew(): Promise<unknown>;
     /* These didn't land, and whoever sent them may send the same again much later (`driveSignaturesKeep`). */
     keep(signatures: string[]): Promise<unknown>;
 };
 
+/* What a key change locked again is signed by keys this account has replaced since: nothing left, and it is made again. */
+export class KeysMovedError extends Error {
+    constructor() {
+        super(KEYS_MOVED);
+        this.name = 'KeysMovedError';
+    }
+}
 /* These records were signed too long ago to be sent as they are: nothing left. They have to be made again. */
 export class SignedTooLongAgo extends Error {
     constructor(readonly signatures: readonly string[]) {
@@ -47,7 +61,8 @@ type Signs<T> = T extends AbortSignal
 type Signature = 'metadataSignature' | 'versionSignature';
 /*
  * Every write that brings records, which a new one joins before this compiles. Left out are a phone's batches, which
- * nobody sends through here, and a key change's, whose records aren't all the account's own writing.
+ * nobody sends through here, and a key change's, whose records aren't all the account's own writing: that one gets its
+ * halves here as well, but is never signed again on its way, since its envelopes are sealed for one change (`changed`).
  */
 type Write = {
     [Method in keyof DriveApi]: true extends Signs<Parameters<DriveApi[Method]>> ? Method : never;
@@ -71,7 +86,24 @@ const SIGNATURES: ReadonlySet<string> = new Set<Signature>([
 ]);
 
 export function signing(signer: () => OwnSignatures | null): Sending {
+    /* A key change's request, with the halves of what it is signed with, made right before it goes. */
+    const changed: Sending = async (_, given, send, leaving) => {
+        const signatures = (given.at(-1) as unknown[]).flatMap(signaturesOf);
+        const own = signer();
+        let halves: SignatureHalves | null = null;
+        if (signatures.length) {
+            if (!own) throw markUnsent(new Error('Open your identity first.'));
+            halves = await own.ofKeyChange(signatures).catch((error: unknown) => {
+                throw markUnsent(error);
+            });
+            if (!halves) throw markUnsent(new KeysMovedError());
+        }
+        if (leaving.run) await leaving.run();
+        leaving.check();
+        return send(...given, ...(halves ? [halves] : []));
+    };
     return async (method, given, send, leaving) => {
+        if (method === 'rotateNodes') return changed(method, given, send, leaving);
         const answers = (WRITES as Partial<Record<string, 'whole' | 'each'>>)[method];
         if (!answers) return sendAsGiven(method, given, send, leaving);
         const own = signer();
@@ -160,7 +192,7 @@ export const signatureTaken = (sent: string, served: string | null | undefined) 
     served && halfId(served) !== null ? served : sent;
 
 /* A refusal, or an item's, that says the account has moved to version 3 keys since this was signed. */
-function isUpgraded(refused: unknown) {
+export function isUpgraded(refused: unknown) {
     if (!refused || typeof refused !== 'object') return false;
     const { code, data } = refused as Partial<Pick<DriveApiError, 'code' | 'data'>>;
     const identity = (data as { identity?: unknown } | null | undefined)?.identity;

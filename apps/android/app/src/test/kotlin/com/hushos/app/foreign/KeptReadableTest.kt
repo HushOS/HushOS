@@ -6,6 +6,7 @@ import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.account.AccountStore
+import com.hushos.app.data.drive.CopyUse
 import com.hushos.app.data.drive.DecryptedCopies
 import com.hushos.app.data.drive.KeptLists
 import com.hushos.app.data.drive.KeptOwed
@@ -33,7 +34,15 @@ import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.openKeptArchive
 import com.hushos.core.contentNew
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -311,9 +320,9 @@ class KeptReadableTest {
         assertTrue(file.exists())
         assertEquals(mapOf("plan.txt" to "plan") to listOf("kept-key", "list"), opens() to files())
         // Nor is there for a copy to open in another app: that gets the file itself.
-        assertEquals(file, runBlocking { phone.openedCopy(Offline.entries(app).single()) { room } })
+        assertEquals(file, runBlocking { phone.openedCopy(Offline.entries(app).single()) { room } }?.file)
         room += 4
-        assertNotEquals(file, runBlocking { phone.openedCopy(Offline.entries(app).single()) { room } })
+        assertNotEquals(file, runBlocking { phone.openedCopy(Offline.entries(app).single()) { room } }!!.file)
         KeptReadable.seal(app, store, KeptLists.sealed(app)!!.key)
         assertFalse(file.exists())
         assertEquals(mapOf("plan.txt" to "plan"), opens())
@@ -620,19 +629,139 @@ class KeptReadableTest {
         val row = file("plan.txt", "plan".toByteArray())
         keepReadable(app, row, "plan".toByteArray())
         start()
-        fun opened() = runBlocking { phone.openedCopy(entry(row))!! }
+        fun opened() = runBlocking { phone.openedCopy(entry(row))!!.file }
         val copy = opened()
-        val picked = File(app.cacheDir, "files/${row.id}/v").apply { parentFile!!.mkdirs(); writeText("plan") }
-        assertTrue(picked.setLastModified(copy.lastModified()))
+        val picked = listOf("files/${row.id}/v", "links/${row.id}/v/plan.txt").map { File(app.cacheDir, it).apply { parentFile!!.mkdirs(); writeText("plan") } }
+        assertTrue(picked.all { it.setLastModified(copy.lastModified()) })
         DecryptedCopies.dropOpened(app.cacheDir, since = copy.lastModified())
-        assertTrue(copy.exists() && picked.exists())
+        assertTrue(copy.exists() && picked.all { it.exists() })
         DecryptedCopies.dropOpened(app.cacheDir, since = copy.lastModified() + 1)
-        assertFalse(copy.exists() || picked.exists())
-        assertEquals("plan", opened().readText())
+        assertFalse(copy.exists() || picked.any { it.exists() })
+        val anew = opened()
+        assertEquals("plan", anew.readText())
         // Written before the clock was set back.
-        assertTrue(copy.setLastModified(System.currentTimeMillis() + 3_600_000))
+        assertTrue(anew.setLastModified(System.currentTimeMillis() + 3_600_000))
         DecryptedCopies.dropOpened(app.cacheDir, since = 0)
-        assertFalse(copy.exists())
+        assertFalse(anew.exists())
+    }
+
+    private val place get() = File(app.cacheDir, "opened/a/v")
+    private fun CopyUse.made(text: String = "plan") = also { runBlocking { whole { copy -> copy.write { copy.file.parentFile!!.mkdirs(); copy.file.writeText(text) } } } }
+
+    /*
+     * A copy goes with the last that has it, and never sooner; one another app was given stays, for whoever opens it again too. Fails if
+     * one of two takes it from under the other, if a given one goes, if another version or name is taken for the same, or if a kept file
+     * that is read where it is kept goes.
+     */
+    @Test
+    fun aCopyGoesWithTheLastThatHasIt() {
+        for (version in listOf(place, File(app.cacheDir, "links/b/v"))) {
+            val reader = DecryptedCopies.use(version, "one.txt").made()
+            val notice = DecryptedCopies.use(app.cacheDir, reader.file.relativeTo(app.cacheDir).path.split("/"))!!
+            notice.close(); notice.close()
+            assertTrue(reader.file.exists())
+            reader.close()
+            assertEquals(emptyList<String>(), version.list().orEmpty().toList())
+        }
+        val sent = DecryptedCopies.use(place, "sent.txt").made().apply { given(); close() }.file
+        val again = DecryptedCopies.use(place, "sent.txt")
+        assertEquals(sent, again.file)
+        again.close()
+        assertTrue(sent.exists())
+        for (other in listOf(DecryptedCopies.use(place, "renamed.txt"), DecryptedCopies.use(File(app.cacheDir, "opened/a/w"), "sent.txt"))) other.use { assertNotEquals(sent, it.file) }
+        assertEquals(null, DecryptedCopies.use(app.cacheDir, listOf("offline", "c", "v", "kept.txt")))
+    }
+
+    /*
+     * Many open and close the same file at once. Fails if somebody is given a copy that is just going, so that it isn't there while they
+     * have it, or if anything is left once all are done.
+     */
+    @Test
+    fun nobodyIsGivenACopyThatIsGoing() {
+        val missed = java.util.concurrent.atomic.AtomicInteger()
+        List(4) { Thread { repeat(500) { runCatching { DecryptedCopies.use(place, "one.txt").made().use { if (it.file.readText() != "plan") missed.incrementAndGet() } }.onFailure { missed.incrementAndGet() } } }.apply { start() } }.forEach { it.join() }
+        assertEquals(0, missed.get())
+        assertEquals(emptyList<String>(), place.list().orEmpty().toList())
+    }
+
+    /*
+     * Two wait for one download. Fails if the one who asked first takes it along as they go, if what broke it off is told to one of them
+     * only, or if it writes on once nobody waits.
+     */
+    @Test
+    fun aDownloadIsItsCopysAndNotWhoeversAskedFirst() = runBlocking(Dispatchers.Default) {
+        var broken = CompletableDeferred<Unit>()
+        val began = CompletableDeferred<Unit>()
+        val stopped = CompletableDeferred<Throwable?>()
+        val (first, second, third) = List(3) { DecryptedCopies.use(place, "long.txt") }
+        suspend fun wait(use: CopyUse) = runCatching { use.whole { copy -> began.complete(Unit); broken.await(); copy.write { } } }
+        val one = launch { wait(first) }
+        began.await()
+        val others = listOf(second, third).map { async { wait(it) } }
+        one.cancelAndJoin(); first.close()
+        repeat(20) { delay(5) }
+        assertTrue(others.none { it.isCompleted })
+        broken.completeExceptionally(IOException("cut off"))
+        assertEquals(listOf("cut off", "cut off"), others.map { it.await().exceptionOrNull()?.message })
+        third.close()
+
+        broken = CompletableDeferred()
+        val writing = CompletableDeferred<Unit>()
+        val last = launch {
+            second.whole { copy ->
+                copy.write { copy.file.parentFile!!.mkdirs(); File(copy.file.path + ".part").writeText("pl") }
+                writing.complete(Unit)
+                withContext(NonCancellable) { broken.await(); stopped.complete(runCatching { copy.write { copy.file.parentFile!!.mkdirs(); copy.file.writeText("plan") } }.exceptionOrNull()) }
+            }
+        }
+        writing.await()
+        last.cancelAndJoin(); second.close()
+        broken.complete(Unit)
+        assertTrue(stopped.await() is com.hushos.app.data.vault.SessionEnded)
+        assertEquals(emptyList<String>(), place.list().orEmpty().toList())
+    }
+
+    /*
+     * A download broke off, is tried again, and that is called off. Fails if the next try starts from nothing, or if the one called off
+     * comes down all the same.
+     */
+    @Test
+    fun aRetryThatIsCalledOffEndsTheDownloadThatBrokeOff() = runBlocking(Dispatchers.Default) {
+        val first = DecryptedCopies.use(place, "long.txt")
+        assertTrue(runCatching { first.whole { copy -> copy.write { copy.file.parentFile!!.mkdirs(); File(copy.file.path + ".part").writeText("pl") }; throw IOException("cut off") } }.isFailure)
+        DecryptedCopies.brokeOff(first); first.close()
+        val again = DecryptedCopies.use(place, "long.txt")
+        assertEquals("pl", File(again.file.path + ".part").readText())
+        val began = CompletableDeferred<Unit>()
+        val go = CompletableDeferred<Unit>()
+        val retry = launch { again.whole { began.complete(Unit); go.await() } }
+        began.await()
+        retry.cancelAndJoin(); again.close()
+        assertEquals(emptyList<String>(), place.list().orEmpty().toList())
+    }
+
+    /*
+     * The app lock ends every copy there was. Fails if what a download still wrote after it stays, or if the next open joins one from
+     * before it: one still on a page, one another app was given, or one that was still coming down and can never be whole.
+     */
+    @Test
+    fun nobodyHasACopyAfterTheLock() {
+        val page = DecryptedCopies.use(place, "one.txt").made()
+        val sent = DecryptedCopies.use(place, "sent.txt").made().apply { given() }
+        val link = File(app.cacheDir, "links/b/v")
+        val download = DecryptedCopies.use(link, "two.txt")
+        DecryptedCopies.dropAll(app.cacheDir)
+        assertEquals(List(3) { false }, listOf(page, sent, download).map { it.stands })
+        assertThrows(com.hushos.app.data.vault.SessionEnded::class.java) { download.made() }
+        assertEquals(emptyList<File>(), listOf("opened", "links").flatMap { name -> File(app.cacheDir, name).walk().filter { it.isFile } })
+        for ((version, before) in listOf(place to page, place to sent, link to download)) {
+            val later = DecryptedCopies.use(version, before.file.name).made("anew")
+            assertNotEquals(before.file, later.file)
+            before.close()
+            assertEquals("anew", later.file.readText())
+            later.close()
+            assertFalse(later.file.exists())
+        }
     }
 
     /* One this process makes while the older ones are gone through isn't from the future. Fails if the time is asked once, before the walk. */
@@ -759,7 +888,7 @@ class KeptReadableTest {
         start()
         assertThrows(PhoneFull::class.java) { runBlocking { phone.openedCopy(entry(row)) { 3 } } }
         assertEquals(emptyList<File>(), File(app.cacheDir, "opened").walk().filter { it.isFile }.toList())
-        assertEquals("plan", runBlocking { phone.openedCopy(entry(row)) { 4 } }!!.readText())
+        assertEquals("plan", runBlocking { phone.openedCopy(entry(row)) { 4 } }!!.file.readText())
     }
 
     /* What is open or on its way to another app is held or a copy of its own, and stays there as the file is sealed. */
@@ -769,7 +898,7 @@ class KeptReadableTest {
         val row = file("plan.zip", zip)
         val file = keepReadable(app, row, zip)
         val entry = entry(row)
-        val opened = phone.openedCopy(entry)!!
+        val opened = phone.openedCopy(entry)!!.file
         val sent = File(app.cacheDir, "sent.zip")
         assertTrue(phone.copyKept(phone.keptCopy(row), sent, row.node.workspaceId))
         val archive = phone.openKeptArchive(entry)
@@ -779,7 +908,7 @@ class KeptReadableTest {
         assertEquals("inside", archive.preview(0u, 100).decodeToString())
         // Asked for by the entry as it was before.
         assertTrue(Offline.isHere(app, entry))
-        assertEquals(opened, phone.openedCopy(entry))
+        assertEquals(opened, phone.openedCopy(entry)?.file)
         archive.close()
     }
 

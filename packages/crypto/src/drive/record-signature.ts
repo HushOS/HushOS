@@ -127,6 +127,16 @@ export function namedVersion(signature: Uint8Array) {
     }
 }
 
+/* Whether a link signed it, as its own word: no account is beside such a one in its row. */
+export function isByLink(signature: Uint8Array) {
+    try {
+        const by = readRecordSignature(signature);
+        return by.is === 'v2' && by.writer === 'link';
+    } catch {
+        return false;
+    }
+}
+
 /* What nobody's keys are asked about: a change of keys is no record a writer made, whoever signed it. */
 export function isKeyChange(signature: Uint8Array) {
     try {

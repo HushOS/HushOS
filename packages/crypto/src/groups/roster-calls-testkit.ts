@@ -291,6 +291,8 @@ export async function session(
         },
         granteeSecrets: () => who.secrets,
         // As an account on version 2 keys signs: nothing goes beside it.
+        // On version 2 keys, which sign version 1.
+        rekeyedHalves: async () => null,
         signRecord: async (record: SignedRecord) => {
             const { signingKey } = who.signer;
             const by = { userId: who.userId, keyVersion: who.keyVersion, signingKey, mlDsa: null };

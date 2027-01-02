@@ -7,7 +7,6 @@ import com.hushos.app.data.drive.HeldDeleteUnsupported
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.drive.VersionView
-import com.hushos.app.data.transfers.FolderCount
 import com.hushos.app.data.transfers.SaveAbortFate
 import com.hushos.app.data.transfers.SaveItemFate
 import com.hushos.app.data.transfers.SaveRoom
@@ -482,7 +481,7 @@ class ImageEditingTest {
             return file(id)
         }
         override fun fresh(file: Opened, folder: Opened): Opened? = if (versions.containsKey(file.id)) file(file.id) else null
-        override fun lookFolder(id: String, workspaceId: String): FolderCount? = null
+        override fun isThere(id: String, workspaceId: String) = false
         override fun refreshFolder(folder: Opened): Opened = folder
         override fun abortUpload(uploadId: String, workspaceId: String) = SaveAbortFate.ABORTED
         /* A clean-up removes what a stopped run made. */
@@ -491,7 +490,7 @@ class ImageEditingTest {
             names.remove(id)
             SaveItemFate.DONE
         }
-        override fun purge(ids: List<String>, made: Map<String, com.hushos.app.data.transfers.MadeAndTrashed>?, workspaceId: String) = ids.associateWith { id ->
+        override fun purge(ids: List<String>, made: Map<String, com.hushos.app.data.transfers.MadeAndTrashed>, workspaceId: String) = ids.associateWith { id ->
             versions.remove(id)
             names.remove(id)
             SaveItemFate.DONE

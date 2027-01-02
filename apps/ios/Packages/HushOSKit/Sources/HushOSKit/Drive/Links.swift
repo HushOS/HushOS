@@ -446,9 +446,9 @@ public actor LinkVault {
         return OpenedVersion(content: content, versionId: current.id)
     }
 
-    public func download(_ item: Opened, to destination: URL, progress: @Sendable (Double) -> Void = { _ in }) async throws {
+    public func download(_ item: Opened, to destination: URL, gate: FamilyCopyGate? = nil, progress: @Sendable (Double) -> Void = { _ in }) async throws {
         // Taken before the address is awaited: a session that ends meanwhile writes nothing (TemporaryCopies.copyGate).
-        let gate = TemporaryCopies.copyGate(familyWorkspace: nil)
+        let gate = gate ?? TemporaryCopies.copyGate(familyWorkspace: nil)
         let opened = try openVersion(item)
         let url = try await api.linkVersionURL(token: token, versionId: opened.versionId)
         guard var objectURL = URL(string: url.url) else { throw DriveAPIError.server(500, "Bad object URL") }
