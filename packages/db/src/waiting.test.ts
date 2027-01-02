@@ -415,7 +415,13 @@ describe('the Trash', () => {
         const empties = (waiting: WaitingTold[]) =>
             drive.emptyTrash(ws.workspaceId, { writer: ws.writer, upTo: trashUpTo!, waiting });
         expect(await refusal(empties([]))).toEqual({ [link.id]: 1 });
-        const told = await toldOf(ws.writer, ({ path }) => path.includes(d.inbox.id));
+        // Counted up to the same moment, it is just what goes; without one, all that is there.
+        const counted = async (upTo?: number) =>
+            (await waitingCounts(ws.writer, { workspaceId: ws.workspaceId, upTo })).map(
+                ({ linkId, files, until }) => ({ linkId, files, until }),
+            );
+        expect(await counted()).toHaveLength(3);
+        const told = await counted(trashUpTo!);
         expect(await empties(told)).toEqual({ status: 'ok', purged: 1, remaining: 0 });
         expect(await sentRows()).toHaveLength(2);
     });

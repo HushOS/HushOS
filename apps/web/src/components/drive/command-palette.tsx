@@ -88,7 +88,6 @@ import { cue } from '@/lib/platform/sounds';
 import { emptyTrashAll } from '@/lib/drive/trash';
 import { emptiedTitle } from '@/lib/drive/trash-place';
 import { useTrashQuestion, useTrashTitle } from '@/lib/drive/trash-question';
-import { useWaitingLoss, waitingInMyTrash } from '@/lib/drive/waiting-loss';
 import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { leaveApp } from '@/lib/auth/sign-out';
 
@@ -203,19 +202,18 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
     const one = selection.length === 1;
     const some = selection.length > 0;
 
-    const { loss: lost, refused } = useWaitingLoss(confirm !== null, undefined, waitingInMyTrash);
     const question = useTrashQuestion(confirm !== null, () => setConfirm(null));
     const title = useTrashTitle(user.id, confirm !== null);
     async function emptyTrash() {
-        if (lost.state !== 'known') return;
+        const { upTo, stands, loss } = question;
+        if (loss.state !== 'known') return;
         setBusy(true);
         let again = false;
         let gone = 0;
         try {
-            const { upTo, stands } = question;
             const done = await emptyTrashAll(queryClient, user.id, {
                 upTo,
-                told: lost.told,
+                told: loss.told,
                 stands,
                 onProgress: (sofar) => (gone = sofar),
             });
@@ -226,9 +224,9 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
                 title: emptiedTitle(done.changed),
             });
         } catch (error) {
-            if (!question.stands()) return;
-            again = await refused(error, gone);
-            if (again || !question.stands()) return;
+            if (!stands()) return;
+            again = await question.refused(error, gone);
+            if (again || !stands()) return;
             cue('error');
             toast.add({
                 type: 'error',
@@ -653,12 +651,12 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
                         <AlertDialogTitle>{title}</AlertDialogTitle>
                         <AlertDialogDescription>{question.says}</AlertDialogDescription>
                     </AlertDialogHeader>
-                    <WaitingLossLine loss={lost} />
+                    <WaitingLossLine loss={question.loss} />
                     <AlertDialogFooter>
                         <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
                         <AlertDialogAction
                             variant="destructive"
-                            disabled={busy || !question.ready || lost.state !== 'known'}
+                            disabled={busy || !question.ready}
                             onClick={() => void emptyTrash()}
                         >
                             {busy ? 'Emptying the Trash…' : 'Empty Trash'}

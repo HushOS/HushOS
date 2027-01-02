@@ -380,8 +380,19 @@ const routes = new Elysia()
             // For the question before a delete for good: how many wait, from everybody's links.
             .get(
                 '/drive/add-links/waiting/counts',
-                { response: { 200: waitingCountsResponse } },
-                async ({ user }) => takingIn.waitingCounts(user.id),
+                {
+                    query: t.Object({
+                        // The drive whose Trash is to be emptied, and up to when: only what goes with that.
+                        trash: t.Optional(uuidSchema),
+                        upTo: t.Optional(t.String({ maxLength: 20 })),
+                    }),
+                    response: { 200: waitingCountsResponse },
+                },
+                async ({ user, query: { trash, upTo } }) =>
+                    takingIn.waitingCounts(
+                        user.id,
+                        trash ? { workspaceId: trash, upTo } : undefined,
+                    ),
             )
             .post(
                 '/drive/add-links/waiting/take-in',

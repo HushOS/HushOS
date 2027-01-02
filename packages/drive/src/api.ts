@@ -2159,8 +2159,14 @@ export interface DriveApi {
     ): Promise<{ trashed: number; deleted: number }>;
     /* What waits for this account in every drive, and taking it in, up to MAX_UPLOAD_BATCH at once. */
     waitingFiles(after?: string): Promise<WaitingFilesView>;
-    /* In every drive this account holds: the links with some on folders it may delete for good. */
-    waitingCounts(): Promise<{ links: WaitingLinkView[] }>;
+    /*
+     * In every drive this account holds: the links with some on folders it may delete for good. `trash`: only what
+     * emptying that drive's Trash takes, with the `upTo` the emptying is to have.
+     */
+    waitingCounts(trash?: {
+        workspaceId: string;
+        upTo?: string;
+    }): Promise<{ links: WaitingLinkView[] }>;
     takeIn(workspaceId: string, files: TakeInInput[]): Promise<{ results: TakenInView[] }>;
     deleteWaiting(workspaceId: string, linkId: string, id: string): Promise<{ deleted: boolean }>;
     /* Everything the caller shares out, by account and by link, with the nodes to name them. */

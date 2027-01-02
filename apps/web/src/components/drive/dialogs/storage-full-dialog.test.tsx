@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { deviceSession } from '@/lib/account/device-session';
 import { beforeEach, expect, test, vi } from 'vitest';
 
-type Counted = { upTo?: string; waiting: unknown[] };
+type Told = { linkId: string; files: number };
 /* An upload that was refused for lack of room, in a drive with earlier versions and a full Trash. */
 const world = vi.hoisted(() => {
     const drive = {
@@ -27,8 +27,9 @@ const world = vi.hoisted(() => {
         drive,
         unread: false,
         held: null as Promise<void> | null,
-        lost: { state: 'known' } as { state: string; files?: number; told?: unknown[] },
-        refusing: null as Error | null,
+        /* How many wait in what was in the Trash by a reading, and in all of it. */
+        waits: {} as Record<string, number>,
+        down: false,
         sent: [] as string[],
         said: [] as string[],
     };
@@ -60,35 +61,40 @@ vi.mock('@/lib/families/families-shell', () => ({
     activeFamily: () => undefined,
     familiesQueryOptions: () => ({ queryKey: ['families'], queryFn: async () => [] }),
     useGroupsEnabled: () => false,
-}));
-vi.mock('@/lib/drive/waiting-loss', () => ({
-    useWaitingLoss: () => ({
-        loss: world.lost,
-        refused: async (error: unknown) => {
-            if (error !== world.refusing) return false;
-            world.lost = { state: 'known', files: 4, told: ['all four'] };
-            return true;
-        },
-    }),
-    waitingInMyTrash: () => [],
+    capabilitiesQueryOptions: { queryKey: ['can'], queryFn: async () => ({ addLinks: true }) },
 }));
 vi.mock('@/lib/drive/drive-api', () => ({ driveApi: {} }));
 vi.mock('@/lib/drive/drive', () => ({
-    driveOpenQueryOptions: () => ({ queryKey: ['open'], queryFn: async () => true }),
+    driveOpenQueryOptions: () => ({
+        queryKey: ['open'],
+        queryFn: async () => ({ workspaceId: 'mine' }),
+    }),
     driveError: String,
     formatBytes: (bytes: unknown) => `${String(bytes)} B`,
     invalidateFolders: async () => {},
     stillWanted: () => () => {},
-    driveKeys: { trash: ['drive', 'trash'] },
+    driveKeys: { all: ['drive'], trash: ['drive', 'trash'] },
     driveClient: {
         storageBreakdown: async () => {
             await world.held;
             if (world.unread) throw new Error('No answer.');
             return world.drive;
         },
-        emptyTrash: async (_check: unknown, { upTo, waiting }: Counted) => {
-            world.sent.push([`trash up to ${upTo}`, ...waiting].join(', told of '));
-            if (world.refusing && !waiting.length) throw world.refusing;
+        waitingCounts: async ({ upTo = 'now' }: { upTo?: string }) => {
+            if (world.down) throw new Error('No answer.');
+            return there(upTo);
+        },
+        emptyTrash: async (
+            _check: unknown,
+            { upTo = 'now', waiting }: { upTo?: string; waiting: Told[] },
+        ) => {
+            const told = waiting[0]?.files ?? 0;
+            world.sent.push(`trash up to ${upTo}${told ? `, told of ${told}` : ''}`);
+            if ((world.waits[upTo] ?? 0) > told)
+                throw Object.assign(new Error(), {
+                    code: 'files-waiting',
+                    data: { waiting: there(upTo) },
+                });
             return { purged: 3, remaining: 0 };
         },
         discardSupersededVersions: async (_check: unknown, upTo?: string) => {
@@ -102,6 +108,10 @@ vi.mock('@/lib/drive/transfers/transfers', () => ({
     transfers: { retry: async (id: string) => world.sent.push(`upload ${id}`) },
     useTransfers: () => ({ uploads: world.uploads }),
 }));
+const there = (upTo: string): Told[] => {
+    const files = world.waits[upTo];
+    return files ? [{ linkId: 'link', files }] : [];
+};
 const { openStorageFull, StorageFullDialog } = await import('./storage-full-dialog');
 const unlocked = (userId: string | null) => world.unlocked(userId);
 
@@ -111,8 +121,8 @@ beforeEach(() =>
         uploads: world.refused,
         unread: false,
         held: null,
-        lost: { state: 'known', files: 0, told: [] },
-        refusing: null,
+        waits: {},
+        down: false,
         sent: [],
         said: [],
     }),
@@ -205,7 +215,7 @@ test('the Trash’s count is only from a reading for the question, and it can’
     const everything = 'Everything in the Trash is deleted for good. This can’t be undone.';
     await ask(everything, true);
     world.unread = true;
-    world.lost = { state: 'failed' };
+    world.down = true;
     await ask(everything, false);
 });
 
@@ -225,14 +235,20 @@ test.each([
 
 test('refused because more came through links, it asks again, of the Trash as it is by then', async () => {
     const { user } = await opened();
-    world.refusing = new Error('More files came in.');
+    // Of another folder, which was put in right after the Trash was read for the question, nothing is said.
+    world.waits = { 41: 2, now: 9 };
     await user.click(screen.getByRole('button', { name: /^Empty trash/ }));
     const question = within(await screen.findByRole('alertdialog'));
     await question.findByText(/^All 3 items/);
+    await question.findByText(/^2 files sent through links/);
+    // By the next reading that folder is in it, as what came since.
+    world.waits = { 41: 4, 47: 11, now: 11 };
+    world.drive = { ...world.full, trashItems: 4, trashUpTo: '47' };
     const yes = question.getByRole('button', { name: 'Empty Trash' });
     await user.click(yes);
-    await question.findByText(/^4 files sent through links/);
-    const sent = ['trash up to 41', 'trash up to 41, told of all four'];
+    await question.findByText(/^All 4 items/);
+    await question.findByText(/^11 files sent through links .*More files came in\.$/);
+    const sent = ['trash up to 41, told of 2', 'trash up to 47, told of 11'];
     expect(world.sent).toEqual(sent.slice(0, 1));
     await user.click(yes);
     await waitFor(() => expect(world.sent).toEqual([...sent, 'upload u']));

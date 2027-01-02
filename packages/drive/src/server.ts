@@ -2266,6 +2266,14 @@ export async function discardSupersededVersions(
     return { purged, remaining: left.superseded, removable: left.removable };
 }
 
+/* A `trashUpTo` as it comes back from an app. Every number of 15 digits is a number to JavaScript too. */
+export function changeNumber(upTo: string | undefined) {
+    if (upTo === undefined) return undefined;
+    if (!/^\d{1,15}$/.test(upTo))
+        throw new DriveError('invalid', 'That is not what the storage said.', 400);
+    return Number(upTo);
+}
+
 /*
  * Empties the trash a batch of roots at a time; the client calls until nothing remains. Refused part
  * of the way too, as discardSupersededVersions. With `upTo`, the `trashUpTo` of the storage somebody was
@@ -2277,13 +2285,11 @@ export async function emptyTrash(
     workspaceId: string,
     { upTo, waiting }: { upTo?: string; waiting?: waitingRepository.WaitingTold[] } = {},
 ) {
-    // Every number of 15 digits is a number to JavaScript too.
-    if (upTo !== undefined && !/^\d{1,15}$/.test(upTo))
-        throw new DriveError('invalid', 'That is not what the storage said.', 400);
+    const counted = changeNumber(upTo);
     await requireHolder(userId, workspaceId, notWholeTrash);
     const result = await driveRepository.emptyTrash(workspaceId, {
         writer: userId,
-        upTo: upTo === undefined ? undefined : Number(upTo),
+        upTo: counted,
         waiting,
     });
     if (result.status === 'forbidden') throw notWholeTrash();

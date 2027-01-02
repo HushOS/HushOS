@@ -15,6 +15,7 @@ import {
     audienceChanged,
     b64,
     badSignature,
+    changeNumber,
     decodeEnvelope,
     DriveError,
     envelopes,
@@ -112,8 +113,12 @@ export async function waitingFiles(
 }
 
 /* How many wait, by link: DriveApi's `waitingCounts`. */
-export async function waitingCounts(userId: string): Promise<{ links: WaitingLinkView[] }> {
-    return { links: await waitingRepository.waitingCounts(userId) };
+export async function waitingCounts(
+    userId: string,
+    trash?: { workspaceId: string; upTo?: string },
+): Promise<{ links: WaitingLinkView[] }> {
+    const which = trash && { workspaceId: trash.workspaceId, upTo: changeNumber(trash.upTo) };
+    return { links: await waitingRepository.waitingCounts(userId, which) };
 }
 
 type Arriving = Unproven<Omit<TakeInInput, 'node'>, 'versionIdSeed'> & {

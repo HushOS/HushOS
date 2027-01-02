@@ -6002,7 +6002,18 @@ async function askAboutWaiting(
     await lookAtFolders(tx, ask, workspaceId, folders);
     settle(ask);
 }
-/* The same of all that emptying the Trash takes: with `upTo`, what liveTrashRoots leaves out stays. */
+/* Which of some items emptying the Trash leaves, asked with `upTo`: as liveTrashRoots leaves them out. */
+export const staysSince =
+    (tx: Tx, workspaceId: string, upTo: number | undefined) =>
+    async (ids: string[]): Promise<ReadonlySet<string>> => {
+        if (upTo === undefined) return new Set();
+        const { rows } = await tx.execute<{ id: string }>(sql`
+            with recursive ${changedSince(workspaceId, upTo)}
+            select id from changed
+            where id = any(string_to_array(${ids.join(',')}, ',')::uuid[])`);
+        return new Set(rows.map(({ id }) => id));
+    };
+/* The same of all that emptying the Trash takes. */
 async function askAboutTrash(
     tx: Tx,
     workspaceId: string,
@@ -6010,14 +6021,7 @@ async function askAboutTrash(
     told: WaitingTold[] | undefined,
 ) {
     const ask = asked(told);
-    await lookAtTrash(tx, ask, workspaceId, async (ids) => {
-        if (upTo === undefined) return new Set();
-        const { rows } = await tx.execute<{ id: string }>(sql`
-            with recursive ${changedSince(workspaceId, upTo)}
-            select id from changed
-            where id = any(string_to_array(${ids.join(',')}, ',')::uuid[])`);
-        return new Set(rows.map(({ id }) => id));
-    });
+    await lookAtTrash(tx, ask, workspaceId, staysSince(tx, workspaceId, upTo));
     settle(ask);
 }
 

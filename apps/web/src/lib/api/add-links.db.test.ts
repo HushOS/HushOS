@@ -1215,8 +1215,8 @@ test('whoever deletes for good is told how many wait there, and says so as they 
     const { f, manager, member } = await relatives();
     const link = await inFamily(member, { document: documentOver(0) });
     await sentThrough(member, link);
-    const counts = async (who: Person) =>
-        (await who.call('GET', '/add-links/waiting/counts')).body.links;
+    const counts = async (who: Person, of = '') =>
+        (await who.call('GET', `/add-links/waiting/counts${of}`)).body.links;
     // Not even of their own link: they can't delete the family's folder.
     expect(await counts(member)).toEqual([]);
     const [told] = await counts(manager);
@@ -1230,6 +1230,10 @@ test('whoever deletes for good is told how many wait there, and says so as they 
         // To the microsecond, and sent back as it was said.
         until: expect.stringMatching(/T[\d:]{8}\.\d{6}Z$/),
     });
+    // Of what emptying that Trash takes: nothing, as the folder isn't in it.
+    expect(await counts(manager, `?trash=${f.areaId}&upTo=4711`)).toEqual([]);
+    const never = `/add-links/waiting/counts?trash=${f.areaId}&upTo=yesterday`;
+    expect((await manager.call('GET', never)).status).toBe(400);
     await sentThrough(member, link);
 
     const { linkId, files, until } = told;

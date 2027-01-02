@@ -386,7 +386,12 @@ const serverApi: DriveApi = {
         );
         return { ...page, files: page.files.filter(fetchable) };
     },
-    waitingCounts: () => unwrapDrive(api()['add-links'].waiting.counts.get()),
+    waitingCounts: (trash) =>
+        unwrapDrive(
+            api()['add-links'].waiting.counts.get({
+                query: trash ? { trash: trash.workspaceId, upTo: trash.upTo } : {},
+            }),
+        ),
     takeIn: (workspaceId, files) =>
         unwrapDrive(api()['add-links'].waiting['take-in'].post({ workspaceId, files })),
     deleteWaiting: (workspaceId, linkId, id) =>

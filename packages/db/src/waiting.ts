@@ -1,7 +1,7 @@
 import { and, count, eq, gt, inArray, sql, type SQL } from 'drizzle-orm';
 import { db } from './client';
 import { mayDelete } from './deletes';
-import { pathOf, walkAll, type Tx } from './drive';
+import { pathOf, staysSince, walkAll, type Tx } from './drive';
 import { heldBy } from './membership';
 import { driveAddLinks, driveSentFiles } from './schema';
 
@@ -80,16 +80,38 @@ async function waitingLinks(
 }
 
 /*
+ * Those in the Trash, but for what `staying` says stays of the folders put there by themselves.
+ */
+async function waitingInTrash(
+    tx: Tx,
+    which: SQL,
+    staying: (ids: string[]) => Promise<ReadonlySet<string>>,
+) {
+    const links = await waitingLinks(tx, which, ({ trashed }) => trashed.length > 0);
+    if (!links.length) return [];
+    const stays = await staying([...new Set(links.flatMap(({ trashed }) => trashed))]);
+    return links.filter(({ trashed }) => trashed.some((id) => !stays.has(id)));
+}
+
+/*
  * What `userId` is told: each link with some on a folder they may delete for good, in every drive they hold. Those
  * are links they can read of anyway, with all that waits in the drives they hold (take-in.ts, `everyone`).
+ * `trash`: only what emptying that drive's Trash takes, with the `upTo` the emptying is to have (emptyTrash).
  */
-export async function waitingCounts(userId: string) {
+export async function waitingCounts(
+    userId: string,
+    trash?: { workspaceId: string; upTo: number | undefined },
+) {
     return db.transaction(
         async (tx) => {
-            const found = await waitingLinks(
-                tx,
-                inArray(driveAddLinks.workspaceId, heldBy(tx, userId)),
-            );
+            const held = inArray(driveAddLinks.workspaceId, heldBy(tx, userId));
+            const found = trash
+                ? await waitingInTrash(
+                      tx,
+                      and(held, eq(driveAddLinks.workspaceId, trash.workspaceId))!,
+                      staysSince(tx, trash.workspaceId, trash.upTo),
+                  )
+                : await waitingLinks(tx, held);
             const told: WaitingLink[] = [];
             for (const workspaceId of new Set(found.map((link) => link.workspaceId))) {
                 const here = found.filter((link) => link.workspaceId === workspaceId);
@@ -127,21 +149,14 @@ export async function lookAtFolders(
     const here = eq(driveAddLinks.workspaceId, workspaceId);
     find(ask, await waitingLinks(tx, here, ({ path }) => path.some((id) => folders.has(id))));
 }
-/* Of everything in the drive's Trash, but for what `staying` says stays of the folders put there by themselves. */
+/* Of everything in the drive's Trash, `staying` as above. */
 export async function lookAtTrash(
     tx: Tx,
     ask: Asked,
     workspaceId: string,
     staying: (ids: string[]) => Promise<ReadonlySet<string>>,
 ) {
-    const here = eq(driveAddLinks.workspaceId, workspaceId);
-    const links = await waitingLinks(tx, here, ({ trashed }) => trashed.length > 0);
-    if (!links.length) return;
-    const stays = await staying([...new Set(links.flatMap(({ trashed }) => trashed))]);
-    find(
-        ask,
-        links.filter(({ trashed }) => trashed.some((id) => !stays.has(id))),
-    );
+    find(ask, await waitingInTrash(tx, eq(driveAddLinks.workspaceId, workspaceId), staying));
 }
 
 /* More would go than they were told of: thrown, so the transaction leaves everything as it was. */

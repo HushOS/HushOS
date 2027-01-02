@@ -6,7 +6,6 @@ import { beforeEach, expect, test, vi } from 'vitest';
 import {
     useWaitingLoss,
     waitingInFamily,
-    waitingInMyTrash,
     waitingWithAccount,
     type WaitingCount,
 } from '@/lib/drive/waiting-loss';
@@ -162,12 +161,6 @@ test('a server without such links has none that wait', async () => {
     server.down = true;
     const { result } = ask();
     await waitFor(() => expect(result.current).toEqual(known()));
-});
-
-test('emptying her own Trash counts all that is in it, and nothing of a family’s', async () => {
-    const [mine, theirs] = [link('mine', ['summer'], 2), link('family', ['house'], 5)];
-    server.waiting = [mine, theirs, link('mine', [], 7)];
-    expect(await waitingInMyTrash(client)).toEqual([mine]);
 });
 
 test('an account takes a family’s folders along only where nobody else is in it', async () => {

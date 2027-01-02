@@ -222,9 +222,10 @@ export function createMakersLinks(drive: {
     }
     /*
      * How many wait by link, everybody's, where this account may delete: for what is said
-     * before something goes that takes them with it.
+     * before something goes that takes them with it. `trash` as DriveApi's.
      */
-    const waitingCounts = async () => (await api.waitingCounts()).links;
+    const waitingCounts = async (trash?: { workspaceId: string; upTo?: string }) =>
+        (await api.waitingCounts(trash)).links;
     async function openWaiting({ links, files }: WaitingFilesView): Promise<WaitingFile[]> {
         if (!files.length) return [];
         const userId = await drive.keyholder(false);

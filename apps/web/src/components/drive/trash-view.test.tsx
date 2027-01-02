@@ -405,6 +405,7 @@ test('her own Trash, emptied in several requests, says how many went before one 
             throw new DriveApiError('More files came in.', 'files-waiting', 409, { waiting });
         return { purged: 1, remaining: 1 };
     };
+    waits.counts = async () => (requests === 4 ? waiting : []);
     const wrapper = ({ children }: { children: ReactNode }) => (
         <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
     );

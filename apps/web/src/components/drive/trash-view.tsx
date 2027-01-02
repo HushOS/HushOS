@@ -50,12 +50,7 @@ import {
 } from '@/lib/drive/drive';
 import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import { useTrashQuestion } from '@/lib/drive/trash-question';
-import {
-    NO_LOSS,
-    useWaitingLoss,
-    waitingInMyTrash,
-    type WaitingLoss,
-} from '@/lib/drive/waiting-loss';
+import { NO_LOSS, useWaitingLoss, type WaitingLoss } from '@/lib/drive/waiting-loss';
 import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { useOpenNode } from '@/lib/drive/open-node';
 import { cue } from '@/lib/platform/sounds';
@@ -446,7 +441,8 @@ export function TrashView({
         setEmptying({ gone: 0, total });
         let sofar = 0;
         const askAgain = async (error: unknown, gone: number) => {
-            if (!(await refused(error, gone))) return false;
+            const ask = place.kind === 'mine' ? mine.refused : refused;
+            if (!(await ask(error, gone))) return false;
             if (run.stands()) setConfirm({ kind: 'empty' });
             return true;
         };
@@ -550,13 +546,11 @@ export function TrashView({
     // One's own is emptied whole by the server, with what this list doesn't show.
     const whole = confirm?.kind === 'empty' && place.kind === 'mine';
     const mine = useTrashQuestion(whole, () => setConfirm(null));
-    const holds = whole || going.some(({ kind }) => kind === 'folder');
-    const { loss, refused } = useWaitingLoss(
-        confirm !== null && holds,
-        ({ trashed }) => whole || going.some(({ id }) => trashed.includes(id)),
-        whole ? waitingInMyTrash : undefined,
+    const holds = !whole && going.some(({ kind }) => kind === 'folder');
+    const { loss, refused } = useWaitingLoss(confirm !== null && holds, ({ trashed }) =>
+        going.some(({ id }) => trashed.includes(id)),
     );
-    const lost: WaitingLoss = holds ? loss : NO_LOSS;
+    const lost: WaitingLoss = whole ? mine.loss : holds ? loss : NO_LOSS;
     const asking =
         confirm?.kind === 'empty'
             ? {

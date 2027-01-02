@@ -41,14 +41,15 @@ export async function waitingInFamily(groupId: string) {
     );
     return waiting.filter(({ workspaceId }) => folders.has(workspaceId));
 }
-/* Those for what is in this person's own Trash: all of it, however little of it is listed. */
-export async function waitingInMyTrash(queryClient: QueryClient) {
+/*
+ * Those for what emptying this person's own Trash takes, however little of it is listed: with the `upTo` the
+ * emptying is to have, so a folder put in since is in neither.
+ */
+export async function waitingInMyTrash(queryClient: QueryClient, upTo: string | undefined) {
     const userId = authClient.store.getState().unlockedUserId;
     if (!userId) throw new Error('Unlock your account first.');
     const { workspaceId } = await queryClient.fetchQuery(driveOpenQueryOptions(userId));
-    return (await waitingAnywhere()).filter(
-        (link) => link.workspaceId === workspaceId && link.trashed.length > 0,
-    );
+    return driveClient.waitingCounts({ workspaceId, upTo });
 }
 /* Those an account's deletion takes: in its own drive, and in a family nobody else is in. */
 export async function waitingWithAccount() {
@@ -72,13 +73,12 @@ type Question = {
     open: boolean;
     count: number;
     goes: (link: WaitingCount) => boolean;
-    /* What the server refused with, in place of what was asked of it: for this question, or for the next. */
-    now?: WaitingTold[];
-    next?: WaitingTold[];
-    /* The number last said, and how many items went before the refusal. */
-    said: number;
-    gone: number;
+    /* What the server refused the last answer with: for this question, or for the next. */
+    now?: Refusal;
+    next?: Refusal;
 };
+/* `since`: whether a number had been said; `gone`: how many items went before it. */
+type Refusal = { told: WaitingTold[]; since: boolean; gone: number };
 
 /* What is in the Trash and how much room everything takes: read again before the question is asked again. */
 const readAgain = (queryClient: QueryClient) =>
@@ -95,35 +95,44 @@ const readAgain = (queryClient: QueryClient) =>
  * `refused` takes what a delete failed with: true where more waits than was told, and then this question,
  * or the next where this one has closed, says what the server said there is, and how many items (`gone`) the
  * requests before it deleted. By then the lists are as they are now.
+ *
+ * `reading`: where what goes depends on a reading of its own (useTrashQuestion). What waits is asked of the server
+ * once that one is there, and anew for the next one, also after a refusal: what the server said then was of the
+ * reading before.
  */
 export function useWaitingLoss(
     open: boolean,
     goes: (link: WaitingCount) => boolean = () => true,
     ask: (queryClient: QueryClient) => Promise<WaitingCount[]> = waitingAnywhere,
+    reading?: { id: number; ready: boolean },
 ): { loss: WaitingLoss; refused: (error: unknown, gone?: number) => Promise<boolean> } {
     const queryClient = useQueryClient();
     const { data: can } = useQuery(capabilitiesQueryOptions);
     const page = useId();
-    const [asked, setAsked] = useState<Question>({ open: false, count: 0, goes, said: 0, gone: 0 });
+    const [asked, setAsked] = useState<Question>({ open: false, count: 0, goes });
     if (asked.open !== open)
         setAsked(
             open
                 ? { ...asked, open, count: asked.count + 1, goes, now: asked.next, next: undefined }
                 : { ...asked, open },
         );
-    const none = can !== undefined && !can.addLinks;
+    const { now } = asked;
+    // A refusal says there are some, whatever was known of the server.
+    const none = can !== undefined && !can.addLinks && !now;
+    const answered = reading ? undefined : now?.told;
     const waiting = useQuery({
-        queryKey: [...driveKeys.all, 'waiting', page, asked.count],
+        queryKey: [...driveKeys.all, 'waiting', page, asked.count, reading?.id],
         queryFn: async () => {
             const { addLinks } = await queryClient.fetchQuery(capabilitiesQueryOptions);
-            return addLinks ? ask(queryClient) : [];
+            return addLinks || now ? ask(queryClient) : [];
         },
-        enabled: open && asked.open && !none && !asked.now,
+        enabled: open && asked.open && !none && !answered && (!reading || reading.ready),
         staleTime: Infinity,
         gcTime: 0,
         retry: 1,
     });
-    const known = (told: WaitingTold[], again?: { since: boolean; gone: number }): WaitingLoss =>
+    const again = now && { since: now.since, gone: now.gone };
+    const known = (told: WaitingTold[]): WaitingLoss =>
         told.length > MAX_WAITING_LINKS
             ? { state: 'many' }
             : {
@@ -136,8 +145,8 @@ export function useWaitingLoss(
         waiting
             .data!.filter(open ? goes : asked.goes)
             .map(({ linkId, files, until }) => ({ linkId, files, until }));
-    const loss: WaitingLoss = asked.now
-        ? known(asked.now, { since: asked.said > 0, gone: asked.gone })
+    const loss: WaitingLoss = answered
+        ? known(answered)
         : none
           ? NO_LOSS
           : waiting.isFetching
@@ -148,11 +157,11 @@ export function useWaitingLoss(
                 ? known(found())
                 : { state: 'asking' };
     const refused = async (error: unknown, gone = 0) => {
-        const now = waitingNow(error);
-        if (!now) return false;
-        const said = loss.state === 'known' ? loss.files : 0;
+        const told = waitingNow(error);
+        if (!told) return false;
+        const since = loss.state === 'known' && loss.files > 0;
         await readAgain(queryClient);
-        setAsked((at) => ({ ...at, [at.open ? 'now' : 'next']: now, said, gone }));
+        setAsked((at) => ({ ...at, [at.open ? 'now' : 'next']: { told, since, gone } }));
         return true;
     };
     return { loss, refused };
