@@ -65,6 +65,11 @@ public struct ContactPin: Codable, Sendable, Identifiable, Hashable {
     /* Each identity the pin moved on from, by key version: whose keys an old record's signer had (the core's `contact_keys_at`). */
     public var replacedKeys: [ReplacedIdentity]? = nil
     /*
+     * Those of their Ed25519 keys that never signed in version 1 (docs/identity-v3-design.md 4): under one, nothing in
+     * version 1 is theirs. True of a key for good, so a note is only ever added to (the core's `only_version2_with`).
+     */
+    public var onlyVersion2: [String]? = nil
+    /*
      * Set when the pin followed a succession: what this person shared with them still holds the
      * old keys and waits to be sealed to the new ones (the web clears it once it has). Synced, and
      * written only when set, so a save from here never clears another client's.
