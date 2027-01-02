@@ -1496,7 +1496,7 @@ extension OnFakeDrive {
         #expect(other.exec("COMMIT"))
         try await writes.value
         if what == "off" { #expect(try list.choice(of: third) == 1 && list.choice(of: at("a")) == 0) }
-        else if what == "begun" { #expect(try list.mirror.photosWaiting().map(\.uploadId) == ["theirs"]) }
+        else if what == "begun" { #expect(try list.mirror.photosWaiting().map(\.upload) == ["theirs"]) }
         else { #expect(try list.older(at: third) == [one: true]) }
     }
 
