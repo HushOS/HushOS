@@ -1,4 +1,9 @@
-import type { MadeNode, PurgeBatchItem, TrashBatchItem } from '@hushos/drive/api';
+import {
+    DriveApiError,
+    type MadeNode,
+    type PurgeBatchItem,
+    type TrashBatchItem,
+} from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { MAX_TRASH_BATCH } from '@hushos/drive/protocol';
 import {
@@ -124,7 +129,11 @@ export function cleanUpSends(
                                 told.set(item.id, 'put-back');
                         return answer;
                     } catch (error) {
-                        if (heldNow(error)) for (const id of nodeIds) heldWhole.add(id);
+                        // Files sent through a link wait in it, more than this run made: in the
+                        // Trash for good too.
+                        if (error instanceof DriveApiError && error.code === 'files-waiting')
+                            for (const id of nodeIds) told.set(id, 'changed');
+                        else if (heldNow(error)) for (const id of nodeIds) heldWhole.add(id);
                         else if (deniedWhole(error)) for (const id of nodeIds) refusedWhole.add(id);
                         throw error;
                     }

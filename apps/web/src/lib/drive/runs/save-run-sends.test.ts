@@ -266,6 +266,27 @@ describe('a delete forever of what a run made', () => {
         expect(sent).toHaveLength(1);
     });
 
+    test('one that files sent through a link wait in stays in the Trash for good and is asked once', async () => {
+        let asked = 0;
+        const sends = cleanUpSends(
+            () => true,
+            () => ({
+                trashMany: async () => ({ results: [] }),
+                purgeMade: async () => {
+                    asked++;
+                    throw new DriveApiError('More files came in.', 'files-waiting', 409, {
+                        waiting: [],
+                    });
+                },
+            }),
+            async () => {},
+            async () => null,
+            { pause: async () => {} },
+        );
+        expect((await sends.purge('ws', ['node-a'], made)).get('node-a')).toBe('changed');
+        expect(asked).toBe(1);
+    });
+
     test('what one request had no share left for is sent again, though the rest of it stayed', async () => {
         const { sent, sends } = answering(
             { 'node-a': 'changed', 'node-b': 'busy', 'node-c': 'busy' },

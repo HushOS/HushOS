@@ -1952,6 +1952,8 @@ class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJourna
                         error is BatchUnsupported -> SaveItemFate.UNCHECKED
                         error is ApiError && error.held -> SaveItemFate.HELD
                         error is NotFound || (error is ApiError && error.status == 403) -> SaveItemFate.DENIED
+                        // Files sent through a link wait in it, more than this run made: in the Trash for good too.
+                        error is ApiError && error.code == "files-waiting" -> SaveItemFate.CHANGED
                         else -> throw error
                     }
                     waiting.forEach { fates[it] = fate }

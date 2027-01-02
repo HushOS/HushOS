@@ -2668,7 +2668,7 @@ class SaveResultTest {
         vault.listChildren(server.root)
         val epoch = SaveRunJournal.Epoch()
         val writer = VaultSaveWriter(vault, epoch) { StorageAllowance(1L shl 40, 0L, 1L shl 40) }
-        for (since in listOf("nothing", "moved in", "saved over", "not theirs to delete", "put back", "an older server", "an older server, past its cap")) {
+        for (since in listOf("nothing", "moved in", "saved over", "not theirs to delete", "files waiting", "put back", "an older server", "an older server, past its cap")) {
             server.extraRoutes = { method, segments, _, body ->
                 when {
                     method == "POST" && segments.lastOrNull() == "trash-batch" ->
@@ -2680,6 +2680,10 @@ class SaveResultTest {
                     // Its body had to have `nodeIds`.
                     since == "an older server" && segments.lastOrNull() == "purge-batch" -> 422 to JSONObject().put("type", "validation")
                     since == "an older server, past its cap" && segments.lastOrNull() == "purge-batch" -> 413 to JSONObject().put("code", "too-large").put("message", "Too much at once.")
+                    // Sent through a link to it, and not added yet.
+                    since == "files waiting" && segments.lastOrNull() == "purge-batch" ->
+                        409 to JSONObject().put("code", "files-waiting").put("message", "More files came in.")
+                            .put("data", JSONObject().put("waiting", org.json.JSONArray()))
                     // A family folder's, for a member who doesn't manage it.
                     since == "not theirs to delete" && segments.lastOrNull() == "purge-batch" ->
                         200 to JSONObject().put("results", org.json.JSONArray((0 until body.getJSONArray("made").length()).map { i ->
