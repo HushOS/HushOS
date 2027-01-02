@@ -1,0 +1,37 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyJoin.kt
+  s_4677cab5ae2f49::t_630145e8e7aac0 114,119,124,128,143,172,177,179,188,212,240
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_64a789e056b25f 352-353,430,432,554,583,609-610,612,616,632,658-659,661,666,1143
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyUploads.kt
+  s_4677cab5ae2f49::t_b4c01b8a9e340d 76-80
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/NewestList.kt
+  s_4677cab5ae2f49::t_5f265ef466f9b9 22-26,47,68-92
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_648e8489383828 754-755
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultFamilies.kt
+  s_4677cab5ae2f49::t_a195a12e778559 246-247,265-266
+apps/android/app/src/main/kotlin/com/hushos/app/files/ProviderFamilies.kt
+  s_4677cab5ae2f49::t_faaee19c158ec9 133,136
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_e86f1f731edf1e 4,297-298,1531,1533,2016,2052,2102-2105,2107,2116,2118,2209,2275,2278,2450,2452,2642
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyUploadsTest.kt
+  s_4677cab5ae2f49::t_3e4aa62af2bff2 236-263
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamiliesModelRacesTest.kt
+  s_4677cab5ae2f49::t_4af18d4b55240f 228,381-434
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c27972c00df2d82b858b59416f22b5780c701278",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
