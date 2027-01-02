@@ -107,7 +107,11 @@ async function write(by: Device, { groupId }: Family, name: string) {
         const { id, ...envelopes } = made.nodes[0]!;
         input = { existing: false, id, idSeed: node.seed, ...place, ...envelopes };
     }
-    const { checks: _, thumbnail: __, ...prepared } = await by.call('driveUploadPrepare', {
+    const {
+        checks: _,
+        thumbnail: __,
+        ...prepared
+    } = await by.call('driveUploadPrepare', {
         workspaceId: ws,
         nodeId: node.id,
         versionId: version.id,

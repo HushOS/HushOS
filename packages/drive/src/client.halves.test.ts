@@ -979,6 +979,37 @@ describe('a key change', () => {
         expect(new Set(handed[0])).toEqual(new Set(lists.map((each) => halfId(each))));
     });
 
+    test.each([
+        ['with the keys the server has of whoever wrote its records', true],
+        ['by the member list alone where those can’t be had', false],
+    ])('in a family folder goes on %s', async (_, answers) => {
+        const [list, known] = [[{ userId: 'here' }], [{ userId: 'here' }, { userId: 'gone' }]];
+        const about: unknown[] = [];
+        const drive = await driveInVersionTwo(() => ({
+            signsVersion2: () => true,
+            rotationTrust: async (_sure, records) => {
+                if (records) about.push(...records);
+                if (records && !answers) throw new Error(RECORD_UNSURE);
+                return {
+                    groupId: 'family',
+                    staged: null,
+                    writers: records ? known : list,
+                } as never;
+            },
+        }));
+        const file = await drive.put('file', 'a.txt', drive.top, drive.friend, 2);
+        const handed: unknown[] = [];
+        drive.server.worker.driveRotateNodes = (input: CryptoRequests['driveRotateNodes']) => {
+            handed.push(input.group!.writers);
+            throw new Error('Far enough.');
+        };
+        await expect(drive.client.rotate(await drive.listed(file.id))).rejects.toThrow(
+            'Far enough.',
+        );
+        expect(handed).toEqual([answers ? known : list]);
+        expect(JSON.stringify(about)).toContain(drive.friend.userId);
+    });
+
     test('that goes on after a lock signs nothing as if it couldn’t be checked', async () => {
         const drive = await driveInVersionTwo();
         const { client, put, top, friend, owner } = drive;
