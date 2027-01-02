@@ -1,0 +1,43 @@
+apps/web/src/components/drive/interrupted-runs.tsx
+  s_4677cab5ae2f49::t_e164b486c6d496 30-32,83
+apps/web/src/lib/drive/runs/save-run-sends.test.ts
+  s_4677cab5ae2f49::t_091612c971d743 268
+apps/web/src/lib/drive/runs/save-run-sends.ts
+  s_4677cab5ae2f49::t_907f8f77cb309b 49-50,71,80,101,106-110
+apps/web/src/lib/drive/runs/save-runs.ts
+  s_4677cab5ae2f49::t_04775288efc559 176-179,181,183-184,187
+docs/fast-open-design.md
+  s_4677cab5ae2f49::t_89ede5b00f7da6 122
+docs/file-tools-design.md
+  s_4677cab5ae2f49::t_952a2a34191ad6 308,322
+packages/drive/src/journal.ts
+  s_4677cab5ae2f49::t_8b2c435dd51f72 227-228
+packages/drive/src/save-runs.engine.test.ts
+  s_4677cab5ae2f49::t_d15723bcf0d16f 438,450,738-739
+packages/drive/src/save-runs.faults.test.ts
+  s_4677cab5ae2f49::t_94dec28b49b9da 210,217,429-430
+packages/drive/src/save-runs.journal.test.ts
+  s_4677cab5ae2f49::t_5056a5cf2b59a3 112,114,137-138,145,147,151
+packages/drive/src/save-runs.made.harness.ts
+  s_4677cab5ae2f49::t_33f6e174b2c4e5 13,19
+packages/drive/src/save-runs.test.ts
+  s_4677cab5ae2f49::t_941ab7b0dc5ab8 570,582,584,1416,1430-1435,1438-1446,2343,2369-2371,2376,2378-2382,2385,2399,2401,2490-2491,2493,2495,2502
+packages/drive/src/save-runs.ts
+  s_4677cab5ae2f49::t_5523046a8b3ca6 505-506,508,523,528,1777,1891,1903-1904,1922,1965-1966,1969,1987,1995,1998,2092,2099,2101,2103-2105,2192
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5ff37108b2a52e76a7e0447f68dd833d58fb92bf",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
