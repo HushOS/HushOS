@@ -7,8 +7,8 @@ import { appModule, scriptsDuring } from './helpers';
  * with the first Edit and nothing after, a Mermaid fence is drawn as an image, Markdown shows the
  * viewer's rendering beside the source, live, scrolling with it and fetching nothing it names,
  * and a preview that can't load says so while the text still saves. The other editing specs:
- * editing-files (open, save, encodings, leaving), editing-conflicts (someone else saved first,
- * the lock) and editing-access (who may edit, signing out).
+ * editing-files (open, save, encodings, leaving), editing-conflicts (someone else saved first)
+ * and editing-access (who may edit, signing out).
  */
 
 test.describe.configure({ mode: 'serial' });

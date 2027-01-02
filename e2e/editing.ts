@@ -1,7 +1,14 @@
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, type Browser, type Page } from '@playwright/test';
+import {
+    expect,
+    type Browser,
+    type Page,
+    type Request,
+    type Response,
+    type Route,
+} from '@playwright/test';
 import { grip, landedOnHome, newContext, registerAccount } from './helpers';
 
 /*
@@ -42,13 +49,60 @@ export async function retype(p: Page, text: string) {
     await expect(editor(p)).toContainText(text);
 }
 
-/* Holds every folder listing back for `ms` while armed: a slow server between a click and its answer. */
-export async function slowListings(p: Page, ms: number) {
-    await p.route('**/nodes/*/children*', async (route) => {
-        await new Promise((resolve) => setTimeout(resolve, ms));
-        await route.continue().catch(() => {});
-    });
-    return () => p.unroute('**/nodes/*/children*');
+/*
+ * Holds every folder listing back until it is told to let them go: a slow server between a click and its answer,
+ * for as long as the test needs one. `afterSave`: only the listings asked for once a save has landed. The function
+ * returned lets them go, and says how many were held.
+ */
+export async function holdListings(p: Page, { afterSave = false } = {}) {
+    const listings = '**/nodes/*/children*';
+    const held: Route[] = [];
+    let holding = !afterSave;
+    const landed = (response: Response) => {
+        if (/\/api\/drive\/uploads\/[^/]+\/complete$/.test(new URL(response.url()).pathname))
+            holding = true;
+    };
+    p.on('response', landed);
+    await p.route(listings, (route) => (holding ? void held.push(route) : route.continue()));
+    return async () => {
+        p.off('response', landed);
+        await p.unroute(listings);
+        for (const route of held) await route.continue().catch(() => {});
+        return held.length;
+    };
+}
+
+/*
+ * Watches what the page asks for from here on. The function returned waits until all of it has been answered and
+ * nothing more was asked for in half a second, and gives the requests: for a test that says something is not sent.
+ */
+export function watchRequests(p: Page) {
+    const sent: Request[] = [];
+    const going = new Set<Request>();
+    let last = Date.now();
+    const began = (request: Request) => {
+        sent.push(request);
+        going.add(request);
+        last = Date.now();
+    };
+    const ended = (request: Request) => {
+        if (going.delete(request)) last = Date.now();
+    };
+    p.on('request', began);
+    p.on('requestfinished', ended);
+    p.on('requestfailed', ended);
+    return async () => {
+        await expect
+            .poll(() => going.size === 0 && Date.now() - last >= 500, {
+                timeout: 30_000,
+                intervals: [100],
+            })
+            .toBe(true);
+        p.off('request', began);
+        p.off('requestfinished', ended);
+        p.off('requestfailed', ended);
+        return sent;
+    };
 }
 
 /* How many earlier versions a file has, from its Versions dialog. */
@@ -161,7 +215,6 @@ const FIXTURES: Record<string, (origin: string) => string | Uint8Array> = {
     'dragged.csv': () => ORDER,
     'keyed.csv': () => ORDER,
     'resized.csv': () => ORDER,
-    'columns.csv': () => ORDER,
     'wide.csv': () =>
         [1, 2]
             .map((at) => `${Array.from({ length: 30 }, (_, c) => `${at}.${c + 1}`).join(',')}\n`)

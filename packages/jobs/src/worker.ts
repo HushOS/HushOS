@@ -28,6 +28,7 @@ import {
     driveOrphanSweep,
     driveMakeRoom,
     drivePurge,
+    driveRepairObjects,
     driveReplicate,
     driveReplicateLarge,
     driveTier,
@@ -254,7 +255,8 @@ if (billingEnabled()) {
  * minutes, the deletion outbox and replication every five (large objects beside
  * the small, every minute), room for uploads every minute, the purge sweep every
  * fifteen, the accounting and object audits and tiering nightly, the replica
- * audit weekly, and the orphan sweep a bounded page of the bucket every night.
+ * audit weekly, the repair of damaged objects from the replica nightly, and the
+ * orphan sweep a bounded page of the bucket every night.
  * Each also runs once at start so a backlog after downtime clears.
  */
 const replica = replicaConfigured();
@@ -301,10 +303,13 @@ if (replica) {
     driveJobs.push([queues.driveReplicate, '*/5 * * * *', driveReplicate]);
     driveJobs.push([queues.driveReplicateLarge, '* * * * *', driveReplicateLarge]);
     driveJobs.push([queues.driveAuditReplica, '40 4 * * 0', driveAuditReplica]);
+    // After the audit, which finds some of them.
+    driveJobs.push([queues.driveRepairObjects, '50 4 * * *', driveRepairObjects]);
 } else {
     await boss.unschedule(queues.driveReplicate);
     await boss.unschedule(queues.driveReplicateLarge);
     await boss.unschedule(queues.driveAuditReplica);
+    await boss.unschedule(queues.driveRepairObjects);
 }
 for (const [queue, cron, handler] of driveJobs) {
     await boss.schedule(queue, cron, {}, { tz: 'UTC' });

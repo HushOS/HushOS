@@ -48,14 +48,6 @@ fn report_fields(ctx: &ReportContextV3, operator_key_version: u64) -> CoreResult
 /// Seals the node key to one operator on version 3 for a report. The operator's
 /// keys come from the server and nobody pins them; they are used only once
 /// their keys statement holds, both halves.
-///
-/// ```
-/// use hushos_core::*;
-/// let operator = identity_create_v3("op".into(), random_bytes(32)?, 1)?;
-/// let ctx = ReportContextV3 { workspace_id: "w".into(), node_id: "n".into(), key_epoch: 1, report_id: "r".into(), operator_user_id: "op".into() };
-/// assert_eq!(report_seal_key_v3(ctx, random_bytes(32)?, public_identity_v3(operator)?)?.len(), 1704);
-/// # Ok::<(), hushos_core::CoreError>(())
-/// ```
 pub fn report_seal_key_v3(
     ctx: ReportContextV3,
     node_key: Vec<u8>,

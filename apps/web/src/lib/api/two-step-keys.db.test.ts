@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { deriveTwoStepKey, openTotpSecret, twoStepKeyId } from '@hushos/crypto/two-step/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
-import { appCode, fromBase32, loadEdge, type Account, type Edge } from '@/test/auth-edge.server';
+import { appCode, fromBase32, loadEdge, type Edge } from '@/test/auth-edge.server';
 
 /*
  * The two-step key during a rotation (docs/two-step-design.md 8), through the HTTP edge, real
@@ -38,23 +38,9 @@ afterEach(() => {
 });
 afterAll(() => edge.closeDatabase());
 
-async function signedIn() {
-    const who = await edge.account();
-    const first = await edge.signIn(who);
-    expect(first.status).toBe(200);
-    return { who, cookie: first.session! };
-}
-
-/* A sign-in through the step with `proof`: the reply to the answer. */
-async function signInWith(who: Account, proof: Record<string, string>) {
-    const asked = await edge.signIn(who, { twoStep: true });
-    expect(asked.body.twoStep).toBeDefined();
-    return edge.call('POST', '/login/two-step', { token: asked.body.twoStep.token, proof });
-}
-
 describe('the two-step key', () => {
     test('TWO_STEP_KEY, when set, is the key new secrets and codes are made under, not the derived one', async () => {
-        const { who, cookie } = await signedIn();
+        const { who, cookie } = await edge.signedIn();
         const { proof } = await edge.passwordProof('/two-step/reauth', {}, { cookie });
         const enrol = await edge.call('POST', '/two-step/totp', proof, { cookie });
         expect(enrol.status).toBe(200);
@@ -90,11 +76,12 @@ describe('the two-step key', () => {
 
         // And what was made under it is read under it.
         expect(
-            (await signInWith(who, { kind: 'totp', code: await appCode(enrol.body.secret) }))
+            (await edge.signInWith(who, { kind: 'totp', code: await appCode(enrol.body.secret) }))
                 .status,
         ).toBe(200);
         expect(
-            (await signInWith(who, { kind: 'backup', code: confirmed.body.backupCodes[0] })).status,
+            (await edge.signInWith(who, { kind: 'backup', code: confirmed.body.backupCodes[0] }))
+                .status,
         ).toBe(200);
     }, 90_000);
 
@@ -103,29 +90,34 @@ describe('the two-step key', () => {
             ['previous', PREVIOUS],
             ['derived', derived],
         ] as const) {
-            const { who, cookie } = await signedIn();
+            const { who, cookie } = await edge.signedIn();
             const { factorId, secret, codes } = await edge.stepUnder(key, who, cookie);
             const stored = (await edge.db.select().from(edge.schema.twoStepFactors)).find(
                 (row) => row.id === factorId,
             )!;
             expect(stored.totpKeyId!.toString('hex'), name).toBe(await idOf(key));
-            const withApp = await signInWith(who, { kind: 'totp', code: await appCode(secret) });
+            const withApp = await edge.signInWith(who, {
+                kind: 'totp',
+                code: await appCode(secret),
+            });
             expect(withApp.status, name).toBe(200);
             expect(withApp.session, name).toBeTruthy();
-            const withCode = await signInWith(who, { kind: 'backup', code: codes[0]! });
+            const withCode = await edge.signInWith(who, { kind: 'backup', code: codes[0]! });
             expect(withCode.status, name).toBe(200);
             // A code that is not one of the ten is still wrong, not "unavailable".
             expect(
-                await signInWith(who, { kind: 'backup', code: 'AAAAA-AAAAA' }),
+                await edge.signInWith(who, { kind: 'backup', code: 'AAAAA-AAAAA' }),
                 name,
             ).toMatchObject({ status: 401, body: { code: 'step-wrong' } });
         }
     }, 120_000);
 
     test('a row under a key that is in none of the three places is unavailable, not wrong', async () => {
-        const { who, cookie } = await signedIn();
+        const { who, cookie } = await edge.signedIn();
         const { secret } = await edge.stepUnder(new Uint8Array(randomBytes(32)), who, cookie);
-        expect(await signInWith(who, { kind: 'totp', code: await appCode(secret) })).toMatchObject({
+        expect(
+            await edge.signInWith(who, { kind: 'totp', code: await appCode(secret) }),
+        ).toMatchObject({
             status: 503,
         });
         expect(await edge.db.select().from(edge.schema.sessions)).toHaveLength(1);

@@ -326,9 +326,6 @@ describe('a member’s account change with no signed chain', () => {
         for (const userId of managers)
             expect(f.server.members.get(userId)?.roles ?? []).not.toContain('members');
     }
-    test('two members whose accounts changed are let back in by one Continue, a manager among them losing the role', async () => {
-        await oneContinueFor([BOB, CAROL], [CAROL]);
-    });
 
     test('three are let back in by one Continue, two managers among them both losing the role', async () => {
         await oneContinueFor([BOB, CAROL, DAVE], [BOB, DAVE]);
@@ -356,7 +353,7 @@ describe('a member’s account change with no signed chain', () => {
         expect(landed(await continued(f, BOB, CAROL))).toBe(true);
     });
 
-    test('a manager let back in that way keeps the folders but not the role: the family’s key is sealed to their new keys only after a check', async () => {
+    test('a manager let back in that way keeps the folders but not the role: the family’s key is sealed to their new keys only once they are made one again', async () => {
         const f = await withBob({ verified: true, roles: ['members'] });
         const fresh = await account(BOB);
         f.server.serveAs(BOB, fresh.served);

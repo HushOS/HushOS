@@ -1,9 +1,10 @@
 import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router';
-import { PlusIcon } from 'lucide-react';
+import { PercentIcon, PlusIcon } from 'lucide-react';
 import { AffiliateQuestions, useAffiliateActions } from '@/components/admin/affiliate-actions';
 import { AffiliateChanges } from '@/components/admin/affiliate-books';
 import { AffiliateTable, AffiliateTree, NotRead } from '@/components/admin/affiliate-table';
 import { FilterTabs, OperatorHeader } from '@/components/app/operator';
+import { EmptyState } from '@/components/drive/file-list';
 import { Button } from '@/components/ui/button';
 import { inSight, removedRows } from '@/lib/admin/affiliate-tree';
 
@@ -44,7 +45,7 @@ function AffiliatesPage() {
                     Add affiliate
                 </Button>
             </OperatorHeader>
-            <div className="flex flex-col gap-4 px-5 sm:px-8">
+            <div className="flex flex-1 flex-col gap-4 px-5 sm:px-8">
                 <div className="flex">
                     <FilterTabs
                         label="Show"
@@ -69,9 +70,10 @@ function AffiliatesPage() {
                         <NotRead actions={actions} />
                         {list.data &&
                             ((show ? removed : inSight(all)).length === 0 ? (
-                                <p className="py-12 text-center text-sm text-muted-foreground">
-                                    {show ? 'Nobody was removed.' : 'No affiliates yet.'}
-                                </p>
+                                <EmptyState
+                                    icon={PercentIcon}
+                                    title={show ? 'Nobody was removed' : 'No affiliates yet'}
+                                />
                             ) : show ? (
                                 <AffiliateTable rows={removedRows(all)} of={removed} {...table} />
                             ) : (

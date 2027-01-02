@@ -4,7 +4,9 @@ name: Proofs
 # code there is: the random test writes down what it did, and the Lean copy of the rules does it again.
 # Its own workflow, for the few changes that reach it: Lean is a download of 600 MB.
 on:
+    # Not on a draft: marking it ready starts the run.
     pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
         paths:
             [
                 'crates/hushos-client/**',
@@ -23,13 +25,15 @@ on:
 permissions:
     contents: read
 
+# A draft's run, which does nothing, has a group of its own: one that comes late stops no other.
 concurrency:
-    group: ${{ github.workflow }}-${{ github.ref }}
+    group: ${{ github.workflow }}-${{ github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
     feed:
         name: The change feed
+        if: github.event.pull_request.draft != true
         runs-on: ubuntu-latest
         timeout-minutes: 20
         steps:

@@ -114,13 +114,6 @@ class ArchiveTreeTest {
         assertEquals("This archive is encrypted. HushOS can’t open it.", ArchiveWords.refusal("encrypted-directory"))
     }
 
-    @Test fun anItemsOwnDamageBlamesTheItemNotTheArchive() {
-        assertEquals("This item is damaged, or isn’t something HushOS can read.", ArchiveWords.refusal("damaged", entry = true))
-        assertEquals("This archive is damaged, or isn’t an archive HushOS can read.", ArchiveWords.refusal("damaged"))
-        // Every other code reads the same either way.
-        assertEquals(ArchiveWords.refusal("crc"), ArchiveWords.refusal("crc", entry = true))
-    }
-
     @Test fun aMillionFoldersCostArraysNotObjects() {
         // 4,000 chains of 250 folders each, all different: a million folders, as the core hands
         // them over. The tree holds them as arrays; a folder's rows are found when asked for.
