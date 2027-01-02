@@ -262,8 +262,12 @@ const serverApi: DriveApi = {
         ),
     chooseVersionTime: (workspaceId, keep) =>
         unwrapDrive(api().workspaces({ id: workspaceId })['version-time'].put({ keep })),
-    emptyTrash: (workspaceId) =>
-        unwrapDrive(api().workspaces({ id: workspaceId }).trash.empty.post({})),
+    emptyTrash: (workspaceId, upTo) =>
+        unwrapDrive(
+            api()
+                .workspaces({ id: workspaceId })
+                .trash.empty.post(upTo === undefined ? {} : { upTo }),
+        ),
     copy: (workspaceId, sourceNodeId, input) =>
         unwrapDrive(
             api()
