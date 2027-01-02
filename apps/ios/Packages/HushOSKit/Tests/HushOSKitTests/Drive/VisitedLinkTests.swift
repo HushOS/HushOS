@@ -47,6 +47,38 @@ import Testing
             #expect(found == reads, "\(link["what"] ?? "")")
         }
     }
+
+    /* A file in a linked folder is saved again while the folder is open. Fails if the next look at the folder still has the earlier version. */
+    @Test func aFileSavedAgainIsListedWithItsNewVersion() async throws {
+        let link = try #require(try Self.links().first { link in
+            (link["answers"] as? [String: Any])?.values.contains { Self.file(in: $0) != nil } == true && link["password"] as? String == nil
+        })
+        var answers = try #require(link["answers"] as? [String: Any])
+        let objects = try #require(link["objects"] as? [String: String])
+        VisitedServer.serve(answers: answers, objects: objects)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VisitedServer.self]
+        let vault = try LinkVault(api: PublicAPI(origin: "https://drive.test", configuration: configuration), url: try #require(link["url"] as? String))
+        let top = try await vault.open(password: nil)
+        let before = try #require(try await vault.contents(of: top.id).items.first { !$0.isFolder })
+
+        let newer = UUID().uuidString.lowercased()
+        for (path, answer) in answers {
+            guard var listing = answer as? [String: Any], var children = listing["children"] as? [[String: Any]],
+                  let at = children.firstIndex(where: { $0["id"] as? String == before.id }), var version = children[at]["currentVersion"] as? [String: Any] else { continue }
+            version["id"] = newer
+            children[at]["currentVersion"] = version
+            listing["children"] = children
+            answers[path] = listing
+        }
+        VisitedServer.serve(answers: answers, objects: objects)
+        let after = try #require(try await vault.contents(of: top.id).items.first { $0.id == before.id })
+        #expect(before.node.currentVersion?.id != newer && after.node.currentVersion?.id == newer)
+    }
+
+    private static func file(in answer: Any) -> [String: Any]? {
+        ((answer as? [String: Any])?["children"] as? [[String: Any]])?.first { $0["currentVersion"] is [String: Any] }
+    }
 }
 
 /* Answers a link's routes with the fixture's answers, and the store's addresses with its bytes. */

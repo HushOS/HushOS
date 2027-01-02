@@ -394,7 +394,7 @@ public actor LinkVault {
     }
 
     private func open(_ node: NodeView) throws -> Opened {
-        if let done = opened[node.id] { return done }
+        if let done = opened[node.id], done.node == node { return done }
         // One workspace, the link's: a row naming another is not below the linked item.
         guard let link, node.workspaceId.lowercased() == link.link.workspaceId.lowercased(),
               let parentId = node.parentId, let parentKey = nodeKeys[parentId] else {

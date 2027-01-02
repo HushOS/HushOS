@@ -742,7 +742,7 @@ struct LinkBrowserView: View {
         case .failed:
             EmptyStateView(title: "This link couldn’t be opened",
                            message: "Check your connection, or ask for a new link.") {
-                Button("Try again") { (self.problem, loaded) = (nil, false); Task { await start() } }.buttonStyle(PrimaryCapsuleStyle())
+                Button("Try again") { self.problem = nil; Task { await start() } }.buttonStyle(PrimaryCapsuleStyle())
             }
         case .damaged:
             // The key opened and what it opens didn't: trying again, or another password, changes nothing.
@@ -769,7 +769,11 @@ struct LinkBrowserView: View {
     }
 
     private func fileRow(_ item: Opened) -> some View {
-        Button { Task { await openFile(item) } } label: { linkRow(item) }
+        Button {
+            // This page's own, taken as it is tapped: one left by then has none to show it with.
+            let page = copies.page(level)
+            Task { await openFile(item, on: page) }
+        } label: { linkRow(item) }
             .buttonStyle(.plain)
             .contextMenu {
                 Group {
@@ -802,12 +806,11 @@ struct LinkBrowserView: View {
     }
 
     private func start() async {
-        // Back on this page, from a folder in it or another tab: it stands as it was opened, and a password isn't asked for again.
-        guard !loaded else { return }
         if let vault, let folder {
-            linkVault = vault
-            root = folder
-            await list(folder)
+            // The one that opened this folder, also once the page before has opened the link again.
+            let vault = linkVault ?? vault
+            (linkVault, root) = (vault, folder)
+            await list(folder, in: vault)
             return
         }
         let made: LinkVault
@@ -816,9 +819,14 @@ struct LinkBrowserView: View {
             problem = .incomplete
             return
         }
-        linkVault = made
         do {
-            if try await made.needsPassword() { needsPassword = true } else { await open() }
+            let locked = try await made.needsPassword()
+            if locked, root == nil {
+                (linkVault, needsPassword) = (made, true)
+            } else {
+                // Also back on this page, from a folder in it or another tab: opened again for what changed, with the password it has.
+                await open(made, password: locked ? password : nil)
+            }
         } catch where !ErrorWords.isCancellation(error) {
             problem = classify(error)
         } catch {
@@ -826,16 +834,21 @@ struct LinkBrowserView: View {
     }
 
     private func open() async {
-        guard let linkVault else { return }
+        if let linkVault { await open(linkVault, password: needsPassword ? password : nil) }
+    }
+
+    private func open(_ vault: LinkVault, password typed: String?) async {
         do {
-            let opened = try await linkVault.open(password: needsPassword ? password : nil)
+            let opened = try await vault.open(password: typed)
             root = opened
             needsPassword = false
             wrongPassword = false
-            if opened.isFolder { await list(opened) } else { loaded = true }
+            // Opened again, the rows on screen are the earlier one's until the new ones are here.
+            if linkVault == nil || !opened.isFolder { linkVault = vault }
+            if opened.isFolder { await list(opened, in: vault) } else { loaded = true }
         } catch where !ErrorWords.isCancellation(error) {
-            if needsPassword, !(error is LinkItemUnreadable) {
-                wrongPassword = true
+            if typed != nil, !(error is LinkItemUnreadable) {
+                (linkVault, needsPassword, wrongPassword) = (vault, true, true)
                 password = ""
             } else {
                 problem = classify(error)
@@ -843,17 +856,16 @@ struct LinkBrowserView: View {
         } catch {}
     }
 
-    private func list(_ folder: Opened) async {
-        guard let linkVault else { return }
+    private func list(_ folder: Opened, in vault: LinkVault) async {
         do {
-            let contents = try await linkVault.contents(of: folder.id)
-            (children, unreadable) = (contents.items, contents.unreadable)
+            let contents = try await vault.contents(of: folder.id)
+            (linkVault, children, unreadable) = (vault, contents.items, contents.unreadable)
         } catch where !ErrorWords.isCancellation(error) { problem = classify(error) } catch { return }
         loaded = true
     }
 
-    private func openFile(_ item: Opened) async {
-        let tap = store.tapped.tap(item.ref), page = copies.page(level)
+    private func openFile(_ item: Opened, on page: PageCopy) async {
+        let tap = store.tapped.tap(item.ref)
         defer { store.tapped.ended(item.ref, tap) }
         // Another was tapped since, which is shown; or the app locked; or this page was left.
         guard let file = await linkFile(item), file.stands, store.tapped.isLast(tap), page.show(file) else { return }
