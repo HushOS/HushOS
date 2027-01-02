@@ -50,15 +50,8 @@ const RELEASED = {
         links,
         unsealableLinks,
     }),
+    // Android's body is the iPhone's, field for field.
     ios: ({ metadataEnvelope, metadataSignature, links, unsealableLinks }: Records) => ({
-        metadataEnvelope,
-        metadataSignature,
-        versions: [],
-        shares: [],
-        links,
-        unsealableLinks,
-    }),
-    android: ({ metadataEnvelope, metadataSignature, links, unsealableLinks }: Records) => ({
         metadataEnvelope,
         metadataSignature,
         versions: [],

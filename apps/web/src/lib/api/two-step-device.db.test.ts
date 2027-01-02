@@ -1142,7 +1142,7 @@ describe('who may approve', () => {
         expect(devices.find((row) => row.id === laptop.deviceId)!.twoStepFailures).toBe(1);
     });
 
-    test('a session that never passed the step, and one signed out since, approve nothing', async () => {
+    test('a session signed out since approves nothing; one still signed in may', async () => {
         const { who, laptop, phone } = await withDeviceStep();
         // A third device signs in with a backup code and gets a key: it passed the step.
         const step = await toStep(who);

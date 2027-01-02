@@ -11,7 +11,6 @@ import type {
     EarningTotals,
     NewAffiliate,
     OfferLanding,
-    OwnAffiliateView,
     ReferralLanding,
     ReferralSummary,
     ShownReady,
@@ -137,34 +136,9 @@ async function view(id: string) {
     return viewOf(row);
 }
 
-/* What a creator's own page shows, field by field: nothing the operator keeps for themselves. */
-async function ownView(
-    row: Awaited<ReturnType<typeof growthRepository.listAffiliatesForUser>>[number],
-) {
-    const stats = await growthRepository.affiliateStats(row.id);
-    return {
-        id: row.id,
-        name: row.name,
-        code: row.code,
-        url: affiliateUrl(row.slug),
-        percentOff: row.percentOff,
-        duration: row.duration,
-        durationMonths: row.durationMonths,
-        commissionBps: row.commissionBps,
-        live: row.live,
-        ended: row.endedAt !== null,
-        // As their page has it: what isn't given now isn't for them to promise either.
-        hasDiscount: row.live && offeredDiscount(row) !== null,
-        stats: { ...stats, earnings: earningsView(stats.earnings) },
-    } satisfies OwnAffiliateView;
-}
-
 export async function getReferralSummary(userId: string): Promise<ReferralSummary> {
     const settings = referralSettings();
     const summary = await growthRepository.getReferralSummary(userId);
-    // A creator enrolled under this account's email before it existed becomes its own here.
-    await growthRepository.linkPendingAffiliates(userId);
-    const affiliates = await growthRepository.listAffiliatesForUser(userId);
     return {
         code: summary.code,
         url: `${appEnv.APP_ORIGIN}/r/${summary.code}`,
@@ -181,7 +155,7 @@ export async function getReferralSummary(userId: string): Promise<ReferralSummar
             bonusBytes: settings.paidBonusBytes.toString(),
             capBytes: settings.paidCapBytes.toString(),
         },
-        affiliates: await Promise.all(affiliates.map(ownView)),
+        affiliates: [],
     };
 }
 

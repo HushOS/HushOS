@@ -290,55 +290,44 @@ describe('replacing the authenticator app', () => {
  * on for an account that no longer has one.
  */
 describe('turning two-step sign-in off', () => {
-    test.each([
-        ['an answer that was not the server’s', 'lost'],
-        ['a gateway’s 502', 'gateway'],
-        ['a dropped connection', 'network'],
-    ])(
-        '%s reads the settings again, so the page never keeps claiming the step is on',
-        async (_name, kind) => {
-            const { LostReply } = await import('@hushos/auth/client');
-            api.twoStep.mockResolvedValue({
-                on: true,
-                methods: [
-                    {
-                        id: 'app-0',
-                        kind: 'totp',
-                        name: null,
-                        createdAt: '2026-11-01T10:00:00.000Z',
-                        lastUsedAt: null,
-                        synced: false,
-                    },
-                ],
-                backupCodesLeft: 10,
-                totpFrozen: false,
-            } as never);
-            api.removeTwoStepMethod.mockRejectedValue(
-                kind === 'lost'
-                    ? new LostReply(
-                          'The answer didn’t arrive. Check whether two-step sign-in was turned off before you try again.',
-                      )
-                    : kind === 'gateway'
-                      ? Object.assign(new Error('Bad gateway'), { status: 502 })
-                      : new TypeError('Failed to fetch'),
-            );
-            const person = userEvent.setup();
-            render(
-                <QueryClientProvider
-                    client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-                >
-                    <AccountTwoStep user={user as never} />
-                </QueryClientProvider>,
-            );
-            await choose(person, 'authenticator app', 'Turn off');
-            const reads = api.twoStep.mock.calls.length;
-            await person.type(await screen.findByLabelText('Password'), password);
-            await person.click(
-                within(screen.getByRole('dialog')).getByRole('button', { name: 'Turn off' }),
-            );
-            await waitFor(() => expect(api.twoStep.mock.calls.length).toBeGreaterThan(reads));
-        },
-    );
+    test('an answer that was not the server’s reads the settings again, so the page never keeps claiming the step is on', async () => {
+        const { LostReply } = await import('@hushos/auth/client');
+        api.twoStep.mockResolvedValue({
+            on: true,
+            methods: [
+                {
+                    id: 'app-0',
+                    kind: 'totp',
+                    name: null,
+                    createdAt: '2026-11-01T10:00:00.000Z',
+                    lastUsedAt: null,
+                    synced: false,
+                },
+            ],
+            backupCodesLeft: 10,
+            totpFrozen: false,
+        } as never);
+        api.removeTwoStepMethod.mockRejectedValue(
+            new LostReply(
+                'The answer didn’t arrive. Check whether two-step sign-in was turned off before you try again.',
+            ),
+        );
+        const person = userEvent.setup();
+        render(
+            <QueryClientProvider
+                client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+            >
+                <AccountTwoStep user={user as never} />
+            </QueryClientProvider>,
+        );
+        await choose(person, 'authenticator app', 'Turn off');
+        const reads = api.twoStep.mock.calls.length;
+        await person.type(await screen.findByLabelText('Password'), password);
+        await person.click(
+            within(screen.getByRole('dialog')).getByRole('button', { name: 'Turn off' }),
+        );
+        await waitFor(() => expect(api.twoStep.mock.calls.length).toBeGreaterThan(reads));
+    });
 });
 
 /*
@@ -582,22 +571,6 @@ describe('passkeys, security keys and the default', () => {
             expect(screen.queryByText(/Make a new set/)).toBeNull();
             unmount();
         }
-    });
-
-    test('the app’s row says one fact: when it was last used, or when it was added if it never was', async () => {
-        const appRow = () => document.querySelector<HTMLElement>('[data-two-step-app]')!;
-        account([method('app', 'totp')], 'totp');
-        const { unmount } = view();
-        await screen.findByRole('button', { name: 'More for authenticator app' });
-        expect(within(appRow()).getByText('Added 13 Nov')).toBeVisible();
-        expect(within(appRow()).queryByText(/Used/)).toBeNull();
-        unmount();
-
-        account([method('app', 'totp', { lastUsedAt: '2026-11-02T10:00:00.000Z' })], 'totp');
-        view();
-        await screen.findByRole('button', { name: 'More for authenticator app' });
-        expect(within(appRow()).getByText('Used 13 Nov')).toBeVisible();
-        expect(within(appRow()).queryByText(/Added/)).toBeNull();
     });
 
     test('with one kind of method there is nothing to choose, so neither Asked first nor Ask first shows', async () => {

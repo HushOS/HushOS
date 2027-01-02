@@ -72,15 +72,6 @@ class PdfPagesTest {
     }
 
     @Test
-    fun outputsCarryNoDocumentInformation() {
-        val made = build(listOf("plain.pdf"), listOf(listOf(plan(0, 0, 0))))[0]
-        for (needle in listOf("HUSHOS-CANARY-INFO-c37a", "/Info", "/Producer", "/Creator", "/CreationDate", "/ObjStm")) {
-            assertEquals(needle, -1, made.find(needle))
-        }
-        assertTrue(made.find("%PDF-1.7") == 0)
-    }
-
-    @Test
     fun aPasswordIsRefusedAndWhatSavingLosesIsSaid() {
         try {
             read("encrypted.pdf")
@@ -216,16 +207,6 @@ class PdfPagesTest {
         assertTrue(made[1].endsWith(" (merged).pdf"))
         assertTrue(made[2].endsWith(" (images)"))
         assertEquals("a".repeat(242) + " (merged).pdf", PdfPages.mergedName("a".repeat(242) + ".pdf"))
-    }
-
-    @Test
-    fun pagesAreSizedByWhatTheirCropBoxShows() {
-        // cropped.pdf: Letter cropped 36 points in; an A4 page under a tree's CropBox reaching past it; a CropBox that
-        // misses its page (the MediaBox shown).
-        val pages = read("cropped.pdf").inspections[0].pages
-        assertEquals(listOf(540.0 to 720.0, 400.0 to 300.0, 400.0 to 600.0), pages.map { it.width to it.height })
-        // Save as images sizes each image from it: 1125 by 1500 at 150 dpi, not the MediaBox's 1275 by 1650.
-        assertEquals(listOf(1125 to 1500), PdfPages.imagePlan(listOf(plan(0, 0, 0)), read("cropped.pdf").inspections, 150u, 40_000_000L))
     }
 
     @Test

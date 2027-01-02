@@ -1,0 +1,127 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "c07fbcd4-a107-478d-84d6-8ddf4123360c",
+    "prevIds": ["e9fe9133-abaf-4961-9d78-61fa55b8cec3"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_object_deletions", "content_suite"],
+            "writes": [
+                "s|col|public.drive_object_deletions.content_suite",
+                "n|col|public.drive_object_deletions.content_suite",
+                "e|col|public.drive_object_deletions.content_suite"
+            ],
+            "reads": ["n|tbl|public.drive_object_deletions", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_objects", "damaged_at"],
+            "writes": [
+                "s|col|public.drive_objects.damaged_at",
+                "n|col|public.drive_objects.damaged_at",
+                "e|col|public.drive_objects.damaged_at"
+            ],
+            "reads": ["n|tbl|public.drive_objects", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_objects", "copy_fits"],
+            "writes": [
+                "s|col|public.drive_objects.copy_fits",
+                "n|col|public.drive_objects.copy_fits",
+                "e|col|public.drive_objects.copy_fits"
+            ],
+            "reads": ["n|tbl|public.drive_objects", "n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": ["index", "public", "drive_objects", "drive_objects_damaged_idx"],
+            "writes": [
+                "s|idx|public.drive_objects_damaged_idx",
+                "n|idx|public.drive_objects_damaged_idx",
+                "e|idx|public.drive_objects_damaged_idx",
+                "n|rel|public.drive_objects_damaged_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_objects",
+                "n|sch|public",
+                "n|col|public.drive_objects.damaged_at"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_object_deletions",
+                "name": "content_suite",
+                "type": "smallint",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_objects",
+                "name": "damaged_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_objects",
+                "name": "copy_fits",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_objects",
+                "name": "drive_objects_damaged_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "damaged_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "damaged_at is not null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        }
+    ]
+}

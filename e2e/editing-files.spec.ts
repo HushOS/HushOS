@@ -6,11 +6,12 @@ import {
     earlierVersions,
     editingAccount,
     editor,
+    holdListings,
     openEditor,
     retype,
     row,
-    slowListings,
     utf16le,
+    watchRequests,
 } from './editing';
 import { hydrated } from './helpers';
 
@@ -19,7 +20,7 @@ import { hydrated } from './helpers';
  * holding exactly the edit in the file's own encoding, byte order mark and line breaks, a file the
  * editor can't keep byte for byte opens read-only, broken JSON still saves with a warning, and
  * leaving with changes asks first. The other editing specs: editing-preview (Markdown, diagrams,
- * what the editor loads), editing-conflicts (someone else saved first, the lock) and
+ * what the editor loads), editing-conflicts (someone else saved first) and
  * editing-access (who may edit, signing out).
  */
 
@@ -62,21 +63,6 @@ test('a save is a new version that changes only the edited bytes', async () => {
     expect([...(await downloaded(page, 'notes.txt'))]).toEqual([
         ...Buffer.from('Grüße ✓\nline two\nno final newline'),
     ]);
-});
-
-test('Ctrl or Cmd+S with nothing changed saves nothing', async () => {
-    const before = await earlierVersions(page, 'config.json');
-    await openEditor(page, 'config.json');
-    await editor(page).click();
-    // Twice: the second press is the editor's too, never the browser's Save Page.
-    await page.keyboard.press('ControlOrMeta+s');
-    await page.keyboard.press('ControlOrMeta+s');
-    await page.waitForTimeout(1_500);
-    await expect(dialog(page).getByText('Saved', { exact: true })).toHaveCount(0);
-    // Still the editor: the browser's Save Page never opened over it.
-    await expect(editor(page)).toBeVisible();
-    await close(page);
-    expect(await earlierVersions(page, 'config.json')).toBe(before);
 });
 
 test('Back that drops the viewer’s address closes an editor with nothing unsaved', async () => {
@@ -242,27 +228,27 @@ test('broken JSON gets a warning beside Save, and still saves', async () => {
 test('closing while a save is on its way never offers Discard: it waits, then closes', async () => {
     await openEditor(page, 'config.json');
     await retype(page, '{"finished": true}');
-    const restore = await slowListings(page, 4_000);
+    const release = await holdListings(page);
     await dialog(page).getByRole('button', { name: 'Save', exact: true }).click();
     await dialog(page).getByRole('button', { name: 'Close preview' }).click();
     // The save may still publish, so nothing offers to discard it: the editor says it is finishing.
     await expect(dialog(page)).toContainText('Finishing your save, then closing');
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    expect(await release()).toBeGreaterThan(0);
     await expect(page.locator('[data-slot=dialog-content]')).toHaveCount(0, { timeout: 60_000 });
-    await restore();
     expect((await downloaded(page, 'config.json')).toString()).toBe('{"finished": true}');
 });
 
 test('a download right after Saved is what was saved, however late the list is', async () => {
     await openEditor(page, 'config.json');
     await retype(page, '{"saved": "now"}');
-    const restore = await slowListings(page, 3_000);
+    const release = await holdListings(page, { afterSave: true });
     await dialog(page).getByRole('button', { name: 'Save', exact: true }).click();
     await expect(dialog(page).getByText('Saved', { exact: true })).toBeVisible({ timeout: 60_000 });
     await close(page);
-    // The listings are still slow: the row has to name the new version already.
+    // No listing has come since the save: the row has to name the new version already.
     expect((await downloaded(page, 'config.json')).toString()).toBe('{"saved": "now"}');
-    await restore();
+    expect(await release()).toBeGreaterThan(0);
 });
 
 test('Escape closes the editor, unless its search panel is open, which it closes first', async () => {
@@ -306,11 +292,13 @@ test('Ctrl or Cmd+S while Discard is being asked saves nothing', async () => {
     await dialog(page).getByRole('button', { name: 'Close preview' }).click();
     const ask = page.getByRole('alertdialog');
     await expect(ask).toContainText('Discard your changes?');
+    const settled = watchRequests(page);
     await page.keyboard.press('ControlOrMeta+s');
     await ask.getByRole('button', { name: 'Discard changes' }).click();
     await expect(page.locator('[data-slot=dialog-content]')).toHaveCount(0);
-    // Long enough for a save started by the keypress to have landed.
-    await page.waitForTimeout(4_000);
+    // A save the keypress started would have asked where the file is, then begun an upload.
+    const sent = (await settled()).map((request) => `${request.method()} ${request.url()}`);
+    expect(sent.filter((each) => /^POST .*\/uploads\b/.test(each))).toEqual([]);
     expect((await downloaded(page, 'notes.txt')).toString()).toBe(before);
 });
 

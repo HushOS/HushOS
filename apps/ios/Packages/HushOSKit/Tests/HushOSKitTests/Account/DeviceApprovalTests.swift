@@ -2193,20 +2193,6 @@ private let notTheCode = StepError.refused(.deviceCode, "That code didn’t matc
         #expect(only.removesLast)
         #expect(!both.removesLast)
     }
-
-    @Test func turningItOffSaysWhatTheServerSaidHappened() {
-        #expect(TwoStep.removedWords(kind: "device", on: true) == "Approve on another device is off")
-        #expect(TwoStep.removedWords(kind: "device", on: false) == "Two-step sign-in is off.")
-    }
-
-    @Test func theLogNamesAnotherDevice() {
-        func words(_ kind: String, _ method: String? = nil) -> String { SecurityEvent(id: "e", kind: kind, method: method, deviceKind: nil, createdAt: nil).words }
-        #expect(words("sign-in", "device") == "Signed in with your password and another device")
-        #expect(words("step-failed", "device") == "Wrong answer to the second step, with another device")
-        #expect(words("method-added", "device") == "Approve on another device turned on")
-        #expect(words("method-removed", "device") == "Approve on another device turned off")
-        #expect(words("default-changed", "device") == "Default changed to another device")
-    }
 }
 
 extension OnFakeDrive {

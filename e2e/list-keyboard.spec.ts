@@ -31,8 +31,11 @@ const selectedRows = (p: Page) => p.locator('[data-node-id][aria-selected=true]'
 
 /* A fresh start: nothing selected, the keys on the page, the four rows in name order. */
 async function reset(p: Page) {
-    await p.goto('/app/drive', { waitUntil: 'networkidle' });
-    await expect(rows(p)).toHaveCount(NAMES.length, { timeout: 60_000 });
+    await expect(p.locator('[data-slot=dialog-content]')).toHaveCount(0);
+    await p.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await p.keyboard.press('Escape');
+    await expect(selectedRows(p)).toHaveCount(0);
+    await expect.poll(() => outlined(p)).toBe(0);
     for (const [i, file] of NAMES.entries()) await expect(rows(p).nth(i)).toContainText(file);
 }
 /*
@@ -65,18 +68,12 @@ test.beforeAll(async ({ browser }) => {
             })),
         );
     await expect(rows(page)).toHaveCount(NAMES.length, { timeout: 90_000 });
+    // Without the uploads' panel.
+    await page.goto('/app/drive', { waitUntil: 'networkidle' });
+    await expect(rows(page)).toHaveCount(NAMES.length, { timeout: 60_000 });
 });
 test.afterAll(async () => {
     await page.close();
-});
-
-test('the arrows move on from the row whose name has the keys', async () => {
-    await reset(page);
-    await nameOf(rows(page).nth(2)).focus();
-    await page.keyboard.press('ArrowDown');
-    await expect(rows(page).nth(3)).toHaveAttribute('aria-selected', 'true');
-    await expect(nameOf(rows(page).nth(3))).toBeFocused();
-    await expect(selectedRows(page)).toHaveCount(1);
 });
 
 test('one row wears the focus outline when Tab takes the keys on from the arrows', async ({
@@ -86,6 +83,8 @@ test('one row wears the focus outline when Tab takes the keys on from the arrows
     await nameOf(rows(page).nth(0)).focus();
     await page.keyboard.press('ArrowDown');
     await expect(rows(page).nth(1)).toHaveAttribute('aria-selected', 'true');
+    await expect(nameOf(rows(page).nth(1))).toBeFocused();
+    await expect(selectedRows(page)).toHaveCount(1);
     await tabTo(page, nameOf(rows(page).nth(2)), browserName);
     await expect(nameOf(rows(page).nth(2))).toBeFocused();
     await expect.poll(() => outlined(page)).toBe(1);

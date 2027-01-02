@@ -5,7 +5,7 @@ import { cn } from 'cn';
 import { EllipsisIcon } from 'lucide-react';
 import { useId, useState } from 'react';
 import { AffiliateDialog, failure } from '@/components/admin/affiliate-dialog';
-import { TreeLines } from '@/components/admin/affiliate-lines';
+import { TreeLines } from '@/components/affiliates/affiliate-lines';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -35,7 +35,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { toast } from '@/components/ui/toast';
-import { allBelow, chainAbove, moveWords, placesFor } from '@/lib/admin/affiliate-tree';
+import { moveWords, placesFor } from '@/lib/admin/affiliate-tree';
+import { allBelow, chainAbove } from '@/lib/billing/affiliate-tree';
 import { affiliatesQueryOptions } from '@/lib/billing/growth';
 import { growthApi } from '@/lib/billing/growth-api';
 import { NOTHING, owed, ready as readyLine, readyAmounts } from '@/lib/billing/earnings';

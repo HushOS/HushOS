@@ -8,12 +8,14 @@
  * can only ever come on together with the lowest app versions it needs. That part isn't built. Until it is, a
  * setting here would raise a false alarm at every contact.
  */
-export const identityV3: {
-    readonly identity: boolean;
-    /*
-     * Uploads in content suite 4, whose stored bytes are signed (section 5), are taken and said in `contentSuites`. On
-     * before `identity` or with it, and it stays on when that goes off again: an account that has version 3 keys
-     * writes nothing else. Off, no such upload begins, and one that has begun goes on to its end.
-     */
-    readonly files: boolean;
-} = { identity: false, files: false };
+export const identityV3: Switches = { identity: false, files: false };
+
+/*
+ * `files`: uploads in content suite 4, whose stored bytes are signed (section 5), are taken and said in `contentSuites`.
+ * On before `identity` or with it: an account that has version 3 keys writes nothing else, so `identity` without
+ * `files` doesn't compile (identity-v3.types.ts). `files` stays on when `identity` goes off again, for the accounts that
+ * have the keys by then. Off, no such upload begins, and one that has begun goes on to its end.
+ */
+export type Switches =
+    | { readonly identity: false; readonly files: boolean }
+    | { readonly identity: true; readonly files: true };

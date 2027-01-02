@@ -5,10 +5,24 @@
 #
 #   build-core.sh                  both ABIs the app ships: arm64-v8a and x86_64
 #   build-core.sh arm64-v8a        only the ABIs named (CI's debug build, with -PcoreAbis=arm64-v8a)
+#   build-core.sh host             for the JVM tests alone: the library for this machine and its bindings, without an NDK
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 OUT="$ROOT/apps/android/core"
 export CARGO_HTTP_MULTIPLEXING=false CARGO_HTTP_SSL_VERSION=tlsv1.2
+# The phones' libraries go: the bindings written here may not be theirs any more, and the app would package both.
+if [[ "$*" == host ]]; then
+    cd "$ROOT"
+    rm -rf "$OUT/src/main/jniLibs" "$OUT/src/main/kotlin/com/hushos/core" "$OUT/src/main/kotlin/com/hushos/client"
+    cargo build -p hushos-native --release --locked
+    extension=so
+    [[ "$(uname)" != Darwin ]] || extension=dylib
+    cargo run -q -p hushos-bindgen --locked -- generate \
+        --library "target/release/libhushos_native.$extension" \
+        --language kotlin --out-dir "$OUT/src/main/kotlin"
+    echo "core: this machine's library, $(find "$OUT/src/main/kotlin" -name '*.kt' | wc -l | tr -d ' ') Kotlin files"
+    exit 0
+fi
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 # The NDK the app pins (ndkVersion), whatever else is installed or set: AGP strips these libraries and extracts their
 # symbols with that one, so the core is built with it too. CI's android-toolchain action reads the same line.

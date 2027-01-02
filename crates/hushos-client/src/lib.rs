@@ -26,3 +26,7 @@ pub use tree::{Place, Standing};
 
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
+
+/* The UniFFI built is the one with crates/uniffi-core-patched, as in hushos-core's lib.rs. */
+#[cfg(feature = "uniffi")]
+const _: fn(Vec<u8>, &mut Vec<u8>) = <u8 as uniffi::Lower<()>>::write_vec;

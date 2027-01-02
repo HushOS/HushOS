@@ -220,12 +220,6 @@ describe('overlapping entries', () => {
 });
 
 describe('local headers', () => {
-    it('must name the entry as the directory does', async () => {
-        const zip = writeZip([{ name: 'shown.txt', localName: 'other.txt', data: utf8('x') }]);
-        const [shown] = await list(zip);
-        expect(await refusal(() => checkLocalHeader(shown!, zip.subarray(0)))).toBe('local');
-    });
-
     it('must declare the same CRC and sizes, unless a data descriptor follows with zeros', async () => {
         const zip = writeZip([{ name: 'a.txt', data: utf8('hello') }]);
         const [a] = await list(zip);

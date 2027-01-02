@@ -2,6 +2,7 @@ import '@/lib/server-only';
 import { Elysia, t } from 'elysia';
 import * as billing from '@hushos/billing/server';
 import * as growth from '@hushos/billing/growth';
+import * as own from '@hushos/billing/affiliate-own';
 import { chargeableCurrency } from '@/lib/billing/currency';
 import {
     affiliateEmail,
@@ -27,6 +28,9 @@ import {
     groupPlanResponse,
     groupUnitsResponse,
     handleResponse,
+    isAffiliateResponse,
+    myAffiliateResponse,
+    personChangedResponse,
     referralsResponse,
     summaryResponse,
     urlResponse,
@@ -73,6 +77,56 @@ export const billingApi = new Elysia()
                 async ({ user, set }) => {
                     set.headers['Cache-Control'] = 'no-store';
                     return growth.getReferralSummary(user.id);
+                },
+            )
+            // An affiliate's own page. No route here takes whose it is: that is whoever is signed in.
+            .get(
+                '/billing/my-affiliate',
+                { response: { 200: myAffiliateResponse } },
+                async ({ user, set }) => {
+                    set.headers['Cache-Control'] = 'no-store';
+                    const page = await own.ownAffiliate(user.id);
+                    if (!page.places.length)
+                        throw new billing.BillingError('You’re not an affiliate.', 404);
+                    return page;
+                },
+            )
+            .get(
+                '/billing/my-affiliate/here',
+                { response: { 200: isAffiliateResponse } },
+                async ({ user, set }) => {
+                    set.headers['Cache-Control'] = 'no-store';
+                    return { affiliate: await own.isAffiliate(user.id) };
+                },
+            )
+            // Somebody directly below them, and these four things alone.
+            .patch(
+                '/billing/my-affiliate/people/:id',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({
+                        commissionBps: t.Optional(t.Integer({ minimum: 0, maximum: 10_000 })),
+                        code: t.Optional(t.String({ minLength: 1, maxLength: 64 })),
+                        mayBringIn: t.Optional(t.Boolean()),
+                        active: t.Optional(t.Boolean()),
+                    }),
+                    response: { 200: personChangedResponse },
+                },
+                async ({ user, params, body }) => {
+                    await own.changePerson(user.id, params.id, body);
+                    return { success: true as const };
+                },
+            )
+            .delete(
+                '/billing/my-affiliate/people/:id',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({}),
+                    response: { 200: personChangedResponse },
+                },
+                async ({ user, params }) => {
+                    await own.removePerson(user.id, params.id);
+                    return { success: true as const };
                 },
             )
             .post(

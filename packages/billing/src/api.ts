@@ -241,8 +241,8 @@ export type ReferralSummary = {
     signup: RewardTotals;
     /* Storage earned when invited accounts first paid for a plan. */
     paid: RewardTotals;
-    /* Every creator this account runs, oldest first, each with its code, sign-ups and earnings; most run none. */
-    affiliates: OwnAffiliateView[];
+    /* Always empty: an affiliate has a page of their own. A web app loaded before that reads it still. */
+    affiliates: never[];
 };
 
 /*
@@ -296,25 +296,6 @@ export type AffiliateView = {
     stats: { signups: number; orders: number; earnings: EarningTotals };
 };
 
-/* A creator as their own Invite friends page shows it; the rest of AffiliateView is the operator's. */
-export type OwnAffiliateView = Pick<
-    AffiliateView,
-    | 'id'
-    | 'name'
-    | 'code'
-    | 'url'
-    | 'percentOff'
-    | 'duration'
-    | 'durationMonths'
-    | 'commissionBps'
-    | 'live'
-    | 'stats'
-> & {
-    ended: boolean;
-    /* Whether a checkout takes anything off with this code. */
-    hasDiscount: boolean;
-};
-
 /*
  * What an affiliate sees on their own page. Whoever is below them, and further down, with name,
  * code, commission and what they brought the READER: never what anybody else is paid or owed, an
@@ -339,12 +320,18 @@ export type AffiliatePerson = {
     code: string | null;
     url: string | null;
     commissionBps: number;
+    /* Whether they get that commission: somebody removed may still. */
+    earns: boolean;
     /* What the reader keeps of an order this person sells. */
     keepBps: number;
     mayBringIn: boolean;
     state: AffiliateState;
     /* Directly below the reader, who may change them now. */
     canChange: boolean;
+    /* And may say whether they can add people: not on the last level, nor give what one hasn't. */
+    canLetAdd: boolean;
+    /* And may pause them, or have them work again: not after a pause of an operator's. */
+    canPause: boolean;
     figures: AffiliatePeriods;
 };
 export type AffiliatePlace = {
@@ -358,6 +345,8 @@ export type AffiliatePlace = {
     /* Whether a checkout takes anything off with this code. */
     hasDiscount: boolean;
     commissionBps: number;
+    /* Whether people they brought still earn them anything; only an operator ends that. */
+    earns: boolean;
     state: AffiliateState;
     mayBringIn: boolean;
     /* Whether they may add somebody now. */
@@ -575,6 +564,12 @@ export interface GrowthApi {
     referrals(): Promise<ReferralSummary>;
     /* Keeps an offer's code for the signed-in person's next checkout. */
     rememberCoupon(code: string): Promise<{ code: string }>;
+    /* An affiliate's own page. Refused (404) for an account that is none. */
+    ownAffiliate(): Promise<AffiliatePage>;
+    /* Whether there is one to go to. */
+    isAffiliate(): Promise<{ affiliate: boolean }>;
+    changePerson(id: string, patch: AffiliatePersonPatch): Promise<{ success: true }>;
+    removePerson(id: string): Promise<{ success: true }>;
     listAffiliates(): Promise<AffiliateList>;
     createAffiliate(input: NewAffiliate): Promise<AffiliateView>;
     updateAffiliate(id: string, patch: AffiliatePatch): Promise<AffiliateView>;

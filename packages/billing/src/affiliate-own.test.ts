@@ -122,6 +122,7 @@ test('the page says of those below only what their one above may know', async ()
             durationMonths: null,
             hasDiscount: false,
             commissionBps: 3000,
+            earns: true,
             state: 'working',
             mayBringIn: true,
             canAdd: true,
@@ -141,10 +142,13 @@ test('the page says of those below only what their one above may know', async ()
                     code: 'BEN',
                     url: 'http://localhost:5173/go/ben',
                     commissionBps: 2000,
+                    earns: true,
                     keepBps: 1000,
                     mayBringIn: true,
                     state: 'working',
                     canChange: true,
+                    canLetAdd: true,
+                    canPause: true,
                     figures: every(none),
                 },
                 {
@@ -154,11 +158,14 @@ test('the page says of those below only what their one above may know', async ()
                     code: 'CLEO',
                     url: 'http://localhost:5173/go/cleo',
                     commissionBps: 1500,
+                    earns: true,
                     // Of what Cleo sells Ada keeps what she has over Ben, not over Cleo.
                     keepBps: 1000,
                     mayBringIn: false,
                     state: 'working',
                     canChange: false,
+                    canLetAdd: false,
+                    canPause: false,
                     figures: one,
                 },
             ],
@@ -175,6 +182,39 @@ test('the page says of those below only what their one above may know', async ()
         ['held', false],
         ['held', false],
     ]);
+});
+
+test('the right to add people is offered where it can be given or taken', async () => {
+    const { ada, ben } = await three();
+    const offered = async (one: typeof ada) =>
+        (await ownAffiliate(one.userId)).places[0]!.people.map(({ canLetAdd }) => canLetAdd);
+    expect(await offered(ada)).toEqual([true, false]);
+    // Cleo is on the last level.
+    expect(await offered(ben)).toEqual([false]);
+    // Without it herself, Ada can take it from Ben and not give it back.
+    await growth.updateAffiliate(ada.id, { mayBringIn: false });
+    expect(await offered(ada)).toEqual([true, false]);
+    await changePerson(ada.userId, ben.id, { mayBringIn: false });
+    expect(await offered(ada)).toEqual([false, false]);
+});
+
+test('what an operator turned off is not offered to be turned on', async () => {
+    const { ada, ben } = await three();
+    const offered = async () => {
+        const [person] = (await ownAffiliate(ada.userId)).places[0]!.people;
+        return [person!.canPause, person!.canLetAdd];
+    };
+    const off = { active: false, mayBringIn: false };
+    await changePerson(ada.userId, ben.id, off);
+    expect(await offered()).toEqual([true, true]);
+    await changePerson(ada.userId, ben.id, { active: true, mayBringIn: true });
+    await growth.updateAffiliate(ben.id, off, { role: 'operator', userId: null });
+    expect(await offered()).toEqual([false, false]);
+    for (const patch of [{ active: true }, { mayBringIn: true }])
+        expect(await refusal(changePerson(ada.userId, ben.id, patch))).toEqual([
+            409,
+            'HushOS turned this off. Write to us.',
+        ]);
 });
 
 test('a change takes only what the one above decides, and leaves the rest as it was', async () => {
@@ -303,6 +343,8 @@ test('somebody whose account was deleted is there for what they brought, without
         code: null,
         url: null,
         state: 'removed',
+        // Nobody is left to pay for later orders.
+        earns: false,
         canChange: false,
         figures: { all: { orders: 1, earned: { usd: 200 } } },
     });
@@ -331,6 +373,14 @@ test('what is taken from somebody is told to them, and to those it is lowered al
     await changePerson(ada.userId, ben.id, { commissionBps: 1250 });
     await afterReplySettled();
     expect(sent.map(({ to }) => to).sort()).toEqual([ben.email, cleo.email, eve.email].sort());
+    // And on Ada's page: Eve, removed, still earns, and less than before.
+    const removed = (await ownAffiliate(ada.userId)).places[0]!.people.filter(
+        ({ state }) => state === 'removed',
+    );
+    expect(removed.map((one) => [one.name, one.earns, one.commissionBps])).toEqual([
+        ['Eve', true, 1250],
+        ['Dan', false, 1250],
+    ]);
     expect(new Set(sent.map(({ subject }) => subject))).toEqual(
         new Set(['Your commission changed · HushOS']),
     );
