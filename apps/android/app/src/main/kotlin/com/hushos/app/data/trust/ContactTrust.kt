@@ -1,6 +1,7 @@
 package com.hushos.app.data.trust
 
 import com.hushos.app.data.account.Auth
+import com.hushos.app.data.account.AuthFailure
 import com.hushos.app.data.drive.ShareView
 import com.hushos.app.data.families.pending
 import com.hushos.app.data.families.FAMILY_UNLISTED
@@ -26,6 +27,8 @@ import com.hushos.core.keyCommitment
 import com.hushos.core.pinFirstSeenOfLegacy
 import com.hushos.core.pinOfServed
 import com.hushos.core.replacedKeysWith
+import com.hushos.core.onlyVersion2Along
+import com.hushos.core.onlyVersion2With
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.sync.withPermit
@@ -124,6 +127,9 @@ class MountPass {
     }
 }
 
+/* Whether any of these keys isn't noted yet beside `held`, and there is room to (the web's `notesLeft`). */
+private fun notesLeft(held: List<String>, more: List<String>): Boolean = onlyVersion2With(held, more).size > onlyVersion2With(held, emptyList()).size
+
 /* A verdict on whether the settings pin agrees with the guard: the core's `guard_agrees`, without a chain. */
 private fun agreement(userId: String, entry: GuardEntry?, pin: ContactPin?): GuardVerdict =
     guardAgrees(userId, entry?.let { GuardState.Held(it) } ?: GuardState.Absent, pin?.keys, null, emptyList())
@@ -144,12 +150,16 @@ internal fun Settings.setPin(target: ContactPin, ifOver: ContactPin?, verify: Bo
     // A pin over the same keys that vouches for nothing (a fingerprint over other keys) is never kept: it is what the act
     // replaces, and kept, every later guard write over it would be refused.
     if (current != null && current.held && ContactPin.sameKeys(current, target) && (!verify || (current.verified && current.trustedVia == null))) {
-        forgetRemoval(target.userId)
+        keep(current, noting = target)
         return
     }
     if (!ContactPin.sameKeys(current, ifOver)) throw ContactMoved()
     setPinOnce(target)
 }
+
+/* `current` kept as another device saved it, but for the notes `noting` adds to it. */
+private fun Settings.keep(current: ContactPin, noting: ContactPin) =
+    if (notesLeft(current.onlyVersion2, noting.onlyVersion2)) setPinOnce(current.noting(noting.onlyVersion2)) else forgetRemoval(current.userId)
 
 /* A legacy (or malformed) pin as a first-seen pin of the served keys (2.5, `pin_first_seen_of_legacy`); null when the rule doesn't apply. */
 private fun firstSeenOfLegacy(pin: ContactPin, contact: Contact): ContactPin? {
@@ -185,6 +195,8 @@ private fun Vault.commitGuard(contactId: String, entry: GuardEntry, over: ULong,
         guard.commit(contactId, entry, over, keep)
     } catch (raced: GuardRaced) {
         throw raced
+    } catch (unread: GuardUnreadable) {
+        throw unread
     } catch (ended: SessionEnded) {
         throw ended
     } catch (_: Exception) {
@@ -206,15 +218,17 @@ internal fun Vault.guardFor(contactId: String, pin: ContactPin?, at: ULong): Pai
     pending ?: return entry to null
     val revision = entry?.revision ?: 0uL
     if (pending.revision == revision) {
-        val next = if (pin != null && pin.commitment == pending.target) runCatching { guardEntryNext(entry, pin.keys) }.getOrNull() else null
+        val next = if (pin != null && pin.commitment == pending.target) runCatching { guardEntryNext(entry, pin.noting(pending.onlyVersion2).keys) }.getOrNull() else null
         if (next != null) {
             // An act whose save landed but whose app stopped before it went on (a Continue, They match over new keys): what
             // was shared with them still holds the old keys. Queued before the commit that drops the pending record, so no
             // stop between the two loses it; queued twice is only a re-seal done again.
-            if (pin!!.resealShares) ShareSeals.of(context).queue(contactId)
+            // Not for an act that moved to no other keys: the pin may say so still from a change long done.
+            val reseals = pin!!.resealShares && pending.reseals != false
+            if (reseals) ShareSeals.of(context).queue(contactId)
             val committed = commitGuard(contactId, next, revision)
             // Again once committed, at a fresh generation, for a pass that read the settings before this act (as commitTrust).
-            if (pin.resealShares) ShareSeals.of(context).queue(contactId)
+            if (reseals) ShareSeals.of(context).queue(contactId)
             return committed to null
         }
         if (pending.base != null && at <= pending.base) return entry to pending
@@ -234,11 +248,19 @@ private fun Vault.rememberKeys(contactId: String, entry: GuardEntry?, pin: Conta
     commitGuard(contactId, guardEntryNext(entry, pin.keys), entry?.revision ?: 0uL, keep)
 
 /*
+ * The same for an entry of these keys that only learns a note (`onlyVersion2`). Nobody waits for one: with no room on this
+ * phone it is missing, and the next look tries again.
+ */
+private fun Vault.rememberNotes(contactId: String, entry: GuardEntry, pin: ContactPin, keep: PendingAct?): GuardEntry =
+    try { rememberKeys(contactId, entry, pin, keep) } catch (_: GuardUnsaved) { entry }
+
+/*
  * One act that changes whom this phone trusts (2.8, "Committing an act"): a pending record naming the exact keys it
  * moves to (written again before every attempt, with the sequence that attempt lands over), the settings saved, then the
  * guard entry at the next revision with the pending record deleted. Only then is the act done; a lost answer, a crash or
  * a failed write between leaves the pending record for the next read to settle. `change` must write a pin of `target`'s
- * keys, or the act stops (ContactMoved).
+ * keys, or the act stops (ContactMoved). What `target` notes of them the guard takes also where the settings had no room
+ * for it.
  */
 internal fun Vault.commitTrust(contactId: String, entry: GuardEntry?, target: ContactPin, change: (Settings) -> Unit): Pair<ContactPin, GuardEntry> {
     val keys = target.commitment ?: throw ContactProblem("These keys can’t be remembered.")
@@ -249,14 +271,14 @@ internal fun Vault.commitTrust(contactId: String, entry: GuardEntry?, target: Co
     if (target.resealShares) ShareSeals.of(context).queue(contactId)
     val saved = updateSettings(beforeSend = { base ->
         try {
-            guard.putPending(contactId, PendingAct(keys, revision, now(), base))
+            guard.putPending(contactId, PendingAct(keys, revision, now(), base, target.resealShares, target.onlyVersion2))
         } catch (ended: SessionEnded) {
             throw ended
         } catch (_: Exception) {
             throw GuardUnsaved()
         }
     }, change = change)
-    val pin = saved.pinOf(contactId)?.takeIf { it.commitment == keys } ?: throw ContactMoved()
+    val pin = saved.pinOf(contactId)?.takeIf { it.commitment == keys }?.noting(target.onlyVersion2) ?: throw ContactMoved()
     val committed = commitGuard(contactId, guardEntryNext(entry, pin.keys), revision)
     // And again once it landed, at a fresh generation: a re-seal pass that read the earlier request with settings from
     // before this save could skip them (no pin there yet) and acknowledge it; this one only a later pass can.
@@ -269,7 +291,8 @@ internal fun Vault.commitTrust(contactId: String, entry: GuardEntry?, target: Co
  * entry, a legacy pin made first-seen, a followed succession); `follow` looks a succession up, only on the person's act,
  * so the server cannot learn whom this phone pins by watching it look people up. In the guard's turn.
  */
-internal fun Vault.stand(contact: Contact, act: Boolean, follow: Boolean, pass: MountPass? = null, sealUnsaved: Boolean = false, chain: Chain = Chain()): Standing {
+internal fun Vault.stand(contact: Contact, act: Boolean, follow: Boolean, pass: MountPass? = null, sealUnsaved: Boolean = false, chain: Chain = Chain(),
+    notes: Boolean = true): Standing {
     // A mounting pass reads the settings once for all its shares, and again only after something saved them.
     val settings = pass?.settings ?: loadSettings().also { pass?.settings = it }
     val id = contact.userId
@@ -317,12 +340,38 @@ internal fun Vault.stand(contact: Contact, act: Boolean, follow: Boolean, pass: 
         // guard's keys to the served ones, which must be the pin's.
         val held = entry
         if (held == null || contact.commitment != current.commitment) return changed()
-        along(contact, follow, chain) { followed(held, current.keys, contact, it) } ?: return changed()
-        if (act) entry = rememberKeys(id, held, current, kept)
+        val links = along(contact, follow, chain) { links -> links.takeIf { followed(held, current.keys, contact, it) != null } } ?: return changed()
+        // The keys alone don't say what the chain shows of them, and the entry it led from goes.
+        if (act) entry = rememberKeys(id, held, current.noting(onlyVersion2Along(held.keys, links)), kept)
     }
     when (current.compare(contact.served)) {
         PinComparison.SAME -> {
-            if (act && (entry == null || (trust == PinTrust.VERIFIED && !entry.verified))) entry = rememberKeys(id, entry, current, kept)
+            // Never over an act whose save may still land (`kept`): the next look notes it.
+            if (act && notes && kept == null) {
+                val noted = try {
+                    withNotes(contact, current, entry, settings.version, pass)
+                } catch (_: ContactMoved) {
+                    null
+                } catch (_: GuardRaced) {
+                    null
+                }
+                if (noted == null) {
+                    // The pin may be gone, or of other keys: decided again over the settings as they are, without a note this time.
+                    pass?.settings = null
+                    return stand(contact, act, follow, pass, sealUnsaved, chain, notes = false)
+                }
+                current = noted.first
+                entry = noted.second
+            }
+            val held = entry
+            if (act) {
+                if (held == null || (trust == PinTrust.VERIFIED && !held.verified)) entry = rememberKeys(id, held, current, kept)
+                else if (notesLeft(held.onlyVersion2, current.onlyVersion2)) {
+                    entry = rememberNotes(id, held, current, kept)
+                    // What was judged without the note is judged again, also where this phone couldn't keep it.
+                    memory.generation.incrementAndGet()
+                }
+            }
             return Standing.Ok(current, entry, false)
         }
         PinComparison.SUCCESSION -> Unit
@@ -338,8 +387,8 @@ internal fun Vault.stand(contact: Contact, act: Boolean, follow: Boolean, pass: 
         commitTrust(id, entry, next) { stored ->
             val there = stored.pinOf(id)
             // Another device followed it first: its pin is kept as it is, a check included.
-            if (ContactPin.sameKeys(there, next)) {
-                stored.forgetRemoval(id)
+            if (there != null && ContactPin.sameKeys(there, next)) {
+                stored.keep(there, noting = next)
             } else {
                 // Only from the keys the chain was checked from, and carrying that pin's standing as it is now.
                 if (there == null || !ContactPin.sameKeys(there, from)) throw ContactMoved()
@@ -355,6 +404,43 @@ internal fun Vault.stand(contact: Contact, act: Boolean, follow: Boolean, pass: 
     }
     pass?.settings = null
     return Standing.Ok(saved, held, true)
+}
+
+/*
+ * A pin of the served keys that doesn't say yet that they never signed in version 1, with that noted: one an app from
+ * before the field made. And with what this phone's entry for the same keys notes, for the other devices. Only once their
+ * keys statement holds: a pin's digests don't cover the key version, and a server could call an upgraded key somebody's
+ * first. Nobody waits for a note that can't be saved: it is missing, which reads as before, and the next look tries again.
+ * In full settings it is tried once until they change, and this phone's guard alone keeps it. Settings that moved meanwhile
+ * are another matter (ContactMoved, GuardRaced): decided again. The web's `withNotes`.
+ */
+private fun Vault.withNotes(contact: Contact, pin: ContactPin, entry: GuardEntry?, at: ULong, pass: MountPass?): Pair<ContactPin, GuardEntry?> {
+    val id = contact.userId
+    val full = contact.served.full?.takeIf { contact.upgraded } ?: return pin to entry
+    val shown = runCatching { pinOfServed(full, false).onlyVersion2 }.getOrDefault(emptyList())
+    val keys = onlyVersion2With(onlyVersion2With(pin.onlyVersion2, entry?.onlyVersion2.orEmpty()), shown)
+    if (!notesLeft(pin.onlyVersion2, keys) || memory.upgradesWithoutRoom[id.lowercase()] == at) return pin to entry
+    return try {
+        // The same keys: nothing shared with them waits to be sealed again for it.
+        commitTrust(id, entry, pin.copy(resealShares = false)) { settings ->
+            val stored = settings.pinOf(id)
+            if (stored == null || !ContactPin.sameKeys(stored, pin)) throw ContactMoved()
+            // Over the pin as it is now, a check another device made meanwhile included; refused when there is no room for the note.
+            settings.setPinOnce(stored.noting(keys))
+            if (notesLeft(settings.pinOf(id)?.onlyVersion2.orEmpty(), keys)) throw ContactProblem(Settings.CONTACTS_FULL)
+        }.also { pass?.settings = null }
+    } catch (moved: ContactMoved) {
+        throw moved
+    } catch (raced: GuardRaced) {
+        throw raced
+    } catch (ended: SessionEnded) {
+        throw ended
+    } catch (left: Exception) {
+        if ((left as? AuthFailure)?.status == 401) throw left
+        if ((left as? ContactProblem)?.message != Settings.CONTACTS_FULL) return pin to entry
+        memory.upgradesWithoutRoom[id.lowercase()] = at
+        pin.noting(keys) to entry
+    }
 }
 
 /*
@@ -483,6 +569,7 @@ private fun acceptedPin(before: ContactPin?, base: Pair<PinKeys, List<String>>?,
     return ContactPin.of(contact.userId, contact.email, contact.name, keys, now(), before?.firstSeen ?: "added")
         .copy(previousSigningKeys = previous, resealShares = true,
             replacedKeys = before?.replacedKeys.orEmpty().let { noted -> base?.let { replacedKeysWith(noted, it.first) } ?: noted })
+        .noting(base?.first?.onlyVersion2.orEmpty())
 }
 
 /*
@@ -702,20 +789,28 @@ fun Vault.openWaiting(share: ShareView) {
  * The settings pins and this phone's guard entries as one view, read in the guard's turn, for the readers that judge
  * from them (who wrote what, and Verified on Contacts). Every act left pending is settled first, and a pin that came
  * with the settings with nothing for it in the guard yet (a new phone, one signed back into) is written to the guard
- * before it is used, so a later change made on another device is met here as a change, never as first use.
+ * before it is used, so a later change made on another device is met here as a change, never as first use. What the
+ * settings note of keys an entry holds is written to it as well (`onlyVersion2`).
  */
 internal fun Vault.guardedView(): Pair<Map<String, ContactPin>, Map<String, GuardEntry>> = GuardTurn.run {
     val settings = loadSettings()
     fun read() = try { guard.record() } catch (ended: SessionEnded) { throw ended } catch (_: Exception) { throw GuardUnreadable() }
     var record = read()
     val due = record.pending.keys.toMutableSet()
-    for (pin in settings.contacts.values) if (record.entries[pin.userId.lowercase()] == null && pin.held) due.add(pin.userId.lowercase())
+    for (pin in settings.contacts.values) {
+        val held = record.entries[pin.userId.lowercase()]
+        if (pin.held && (held == null || notesLeft(held.onlyVersion2, pin.onlyVersion2))) due.add(pin.userId.lowercase())
+    }
     if (due.isNotEmpty()) {
         for (id in due) {
             val pin = settings.pinOf(id)
             val (entry, kept) = guardFor(id, pin, settings.version)
-            if (entry != null || pin == null || !pin.held) continue
-            rememberKeys(id, null, pin, kept)
+            if (pin == null || !pin.held) continue
+            // Never from a pin of other keys: those the entry holds stay, and so do its notes.
+            when {
+                entry == null -> rememberKeys(id, null, pin, kept)
+                notesLeft(entry.onlyVersion2, pin.onlyVersion2) && agreement(id, entry, pin) == GuardVerdict.AGREES -> rememberNotes(id, entry, pin, kept)
+            }
         }
         record = read()
     }
@@ -753,7 +848,8 @@ internal fun Vault.effectivePins(): List<ContactPin> {
         when {
             // A pin that vouches for nothing (legacy, invalid) is kept for its name and address, so its writer's mark offers
             // Check it's Maya; Trust.of never trusts its keys.
-            agreement(pin.userId, entry, pin) != GuardVerdict.CHANGED -> pin
+            // All that either notes, also past what there is room to store: what this phone noted holds beside settings without it.
+            agreement(pin.userId, entry, pin) != GuardVerdict.CHANGED -> pin.copy(onlyVersion2 = pin.onlyVersion2 + entry?.onlyVersion2.orEmpty())
             entry != null -> ContactPin.of(pin.userId, pin.email, pin.name, entry.keys, pin.pinnedAt, null).copy(previousSigningKeys = entry.previousSigningKeys)
             else -> null
         }
