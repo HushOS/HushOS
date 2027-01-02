@@ -10,11 +10,12 @@ import {
     type Vouched,
 } from './group-trust';
 import { groupKeptIntegrity, isKeptInVersion2, type NamedPerson } from './kept-records';
-import { edHalf, isLonger, type ProofOf } from '../drive/row-verdict';
+import { edAlone, edHalf, isLonger, type ProofOf } from '../drive/row-verdict';
 import type { HeldHalves } from '../drive/held-halves';
 import type { SignedRecord } from '../drive/signed-records';
-import { keysOfPin, type PersonKeys } from '../trust/writer-keys';
+import { keysOfPin, withAnyLarger, type PersonKeys } from '../trust/writer-keys';
 import { listSignerOf, type ListSigner } from '../drive/history';
+import { listsInVersion2 } from '../drive/list-signers';
 import { CryptoError } from '../primitives/errors';
 import { decode } from '../primitives/keys';
 import type { GroupWriter, RecordJudge } from './session-groups';
@@ -234,13 +235,27 @@ export function recordVerdicts(input: VerdictInput) {
             return { integrity: 'unchecked', via: null };
         }
     };
-    /* Whose signature closes a past key of a file here (pastKeySigner), this account's own among them. */
+    /*
+     * Whose signature closes a past key of a file here (pastKeySigner), this account's own among them. In version 2 by
+     * the pairs the family has of them, which may be known where their keys for a list of version 1 aren't.
+     */
     const listSigner = async (userId: string): Promise<ListSigner> => {
         const id = userId.toLowerCase();
-        const own = id === me ? trusted.get(id) : undefined;
-        if (own) return listSignerOf(own, true);
-        const trust = await trustOf(id).catch(() => null);
-        return pastKeySigner(reading, id, trust ?? { trust: 'unchecked' });
+        const mine = id === me ? trusted.get(id) : undefined;
+        if (mine) return listSignerOf(mine, true, listsInVersion2(own, proofOf, halves));
+        const [inOne, inTwo] = [
+            await trustOf(id).catch(() => null),
+            await trustOf(id, 2).catch(() => null),
+        ];
+        const signer = pastKeySigner(reading, id, inOne ?? { trust: 'unchecked' });
+        const may = inTwo && pastKeySigner(reading, id, inTwo);
+        const keys = may && may !== 'unchecked' && 'keys' in inTwo ? inTwo.keys : null;
+        // By the Ed25519 half alone a larger key that didn't come is no matter: it only tells that the list waits for it.
+        const pairs = keys && proofOf === edAlone ? withAnyLarger(keys) : keys;
+        const inVersion2 = listsInVersion2(pairs, proofOf, halves);
+        if (!inVersion2) return signer;
+        const known = signer && signer !== 'unchecked' ? signer : { keys: [], linksLoaded: false };
+        return { ...known, inVersion2 };
     };
     return Object.assign(check, { rekeyed, listSigner });
 }

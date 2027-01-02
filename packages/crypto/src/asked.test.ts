@@ -47,6 +47,7 @@ import {
     signHistoryList,
 } from './drive/history';
 import { halfId, packRecordSignature, type RecordSignature } from './drive/record-signature';
+import { lineOn } from './drive/ring';
 import { leavesOpen, versionTwoIntegrity } from './drive/row-verdict';
 import {
     keptIntegrity,
@@ -604,6 +605,21 @@ const TABLE: Record<string, Record<string, Asked>> = {
                 [list, listed, signature, proof, { writer, ...keys }],
                 (held) => held instanceof Uint8Array && encode(held),
             );
+        },
+    },
+    'drive/ring': {
+        lineOn: async () => {
+            const version = {
+                id: uuid(1),
+                objectId: uuid(2),
+                contentSuite: 3,
+                contentKeyEnvelope: encode(random(72)),
+                plaintextSize: null,
+                signer: uuid(3),
+                signature: encode(random(64)),
+                rekey: null,
+            };
+            for (const listVersion of [1, 2] as const) await ask(lineOn, [version, listVersion]);
         },
     },
     'drive/add-files': {

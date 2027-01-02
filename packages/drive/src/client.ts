@@ -248,6 +248,13 @@ export function versionsOfWork(node: Pick<RotationWorkNode, 'versions' | 'histor
             : {}),
     };
 }
+/* The signatures of the lists a key change may seal a past key with that was closed by a device without it. */
+const listsOfWork = (work: readonly Pick<RotationWorkNode, 'history'>[]) =>
+    work.flatMap(({ history }) =>
+        [...(history?.entries ?? []), ...(history?.before?.entries ?? [])].flatMap(({ closed }) =>
+            closed ? [closed.signature] : [],
+        ),
+    );
 /* Whether every past key opened, and the key of every version was found. */
 const isWhole = (ring: Ring) =>
     ring.entries.every((entry) => entry.keyEnvelope) && ring.named.every((each) => each.key);
@@ -421,8 +428,9 @@ function rekeyNoteOf(
     waits: Waits | null,
 ): RekeyNote | null {
     // The verifier says whether it read the origin: a family folder's always does (its verdict
-    // fails closed itself), and a personal workspace's does not yet (rekeyedFor), so a served
-    // origin there is read as shipped apps read the row, by its legacy columns.
+    // fails closed itself), and a personal workspace's only where one of the two signatures is in
+    // version 2. In version 1 (rekeyedFor) a served origin there is read as shipped apps read the
+    // row, by its legacy columns.
     if (!view || !check) return null;
     return {
         writer: view.origin.signer,
@@ -1736,7 +1744,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                           : null;
                 const waits = {
                     metadata: result?.waits ? why('metadata', 'writer') : null,
-                    version: version?.waits && onItsList(version) ? why('version', 'writer') : null,
+                    version: version?.waits ? why('version', 'writer') : null,
                 };
                 const rekeyed = {
                     metadata: rekeyNoteOf(
@@ -1891,8 +1899,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
     }
     /* What `nodes` are checked with, for as long as `wait` lasts. Nothing for records in version 1. */
-    const evidenceOf = (workspaceId: string, nodes: DriveSignedNode[], wait: ActWait) =>
-        inAct(wait, workspaceId, () => gathered.gather(workspaceId, nodes, meHere(), wait));
+    const evidenceOf = (
+        workspaceId: string,
+        nodes: DriveSignedNode[],
+        wait: ActWait,
+        also?: readonly string[],
+    ) => inAct(wait, workspaceId, () => gathered.gather(workspaceId, nodes, meHere(), wait, also));
     async function checkWith(
         workspaceId: string,
         nodes: DriveSignedNode[],
@@ -5484,7 +5496,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // One under a past key is what its writer signed, and there when the key ended: with only
             // the first known, nobody can say that it is as old as it says.
             integrity: (onItsList(its) && its?.integrity) || 'unchecked',
-            ...(its?.waits && onItsList(its) ? { waits: true } : {}),
+            ...(its?.waits ? { waits: true } : {}),
             rekeyed: rekeyNoteOf(version.rekey, version.signer ?? null, its?.rekey, 'unasked'),
         };
     }
@@ -7160,7 +7172,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 : [own];
         });
         try {
-            return await evidenceOf(ws, nodes, wait);
+            return await evidenceOf(ws, nodes, wait, listsOfWork(work));
+        } catch {
+            stillIn(wait, ws, sitting);
+            return {};
+        }
+    }
+    async function halvesOfLists(ws: string, work: RotationWorkNode[], wait: ActWait) {
+        try {
+            return await inAct(wait, ws, () => gathered.halvesFor(ws, listsOfWork(work), wait));
         } catch {
             stillIn(wait, ws, sitting);
             return {};
@@ -7937,8 +7957,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 ),
             };
             let applied = 0;
-            // A family's walk keeps every record as its writer signed it, and judges none.
-            const evidence = group ? {} : await evidenceOfWork(ws, sending, wait);
+            // A family's walk keeps every record as its writer signed it, and judges none: only whose a list of
+            // past versions is that it may seal a key with.
+            const evidence = group
+                ? { group: { ...group, ...(await halvesOfLists(ws, sending, wait)) } }
+                : await evidenceOfWork(ws, sending, wait);
             await trustedSigners();
             // The keys the worker made become the nodes' own only for what the server applied:
             // whatever stops this batch, every other key it made is dropped, so a retry in this

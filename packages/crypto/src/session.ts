@@ -36,7 +36,7 @@ import {
 import {
     createGroupSession,
     isGroupMessage,
-    servedRekeyedRecord,
+    readRekeyedRecord,
     type GroupRequests,
     type GroupResults,
     type GroupRotationTrust,
@@ -44,7 +44,7 @@ import {
     type ListedSigner,
     type RecordJudge,
 } from './groups/session-groups';
-import type { ServedIdentity } from './groups/group-trust';
+import type { GroupIntegrity, ServedIdentity, Vouched } from './groups/group-trust';
 import {
     createSettingsKey,
     openSettingsKey,
@@ -225,10 +225,18 @@ import {
     openDocument,
     openDocumentText,
 } from './drive/drive';
-import { historyKeyId, listSignerOf, type ListSigner } from './drive/history';
+import { historyKeyId, listSignerOf, type ListCheck, type ListSigner } from './drive/history';
+import { listsInVersion2 } from './drive/list-signers';
+import { groupKeptIntegrity, isKeptInVersion2 } from './groups/kept-records';
 import { createHeldHalves } from './drive/held-halves';
 import { createOwnSignatures, type OwnSigner, type SignedNow } from './drive/own-signatures';
-import { pastUntold, underPastKey, type Listed, type PastKey } from './drive/past-versions';
+import {
+    pastUntold,
+    underPastKey,
+    waitsStill,
+    type Listed,
+    type PastKey,
+} from './drive/past-versions';
 import {
     edAlone,
     edHalf,
@@ -266,7 +274,9 @@ import {
     onlyVersion2,
     pairsOf,
     versionOnePair,
+    withAnyLarger,
     writerOf,
+    type PersonKeys,
     type ServedWriter,
     type SignerPairs,
     type SignerPin,
@@ -1208,7 +1218,12 @@ export type DriveSignedVersion = {
  * statement, and what the plaintexts showed (RekeyedVerdict). The record's
  * own verdict is its origin's.
  */
-export type RekeyCheck = { rekeyer: Integrity; bound: boolean | null };
+export type RekeyCheck = {
+    rekeyer: RowVerdict;
+    bound: boolean | null;
+    /* The same of this verdict as `waits` beside the record's own. */
+    waits?: true;
+};
 /*
  * `waits`: a record in version 2 that reads `unchecked` for one reason alone, that its lattice half, or its writer's
  * key for it, isn't here. The server may still bring those. Not said where anything else is missing too.
@@ -1600,6 +1615,16 @@ async function writersDigest(writers: readonly GroupWriter[]) {
 
 /* A record as its row is judged (RecordJudge), from the envelope it is served with. */
 type RecordToJudge = Omit<Parameters<RecordJudge>[0], 'rekeyed'>;
+/* A record as a key change kept it, the key it is under, and who made that change. */
+type KeptToJudge = NonNullable<Parameters<RecordJudge>[0]['rekeyed']>;
+/* Whether a record's writer, or whoever changed its keys, signed in version 2 (isKeptInVersion2). */
+const keptInVersion2 = ({ signature, origin }: ServedRekey) =>
+    [signature, origin.signature].some((each) => longerSignature(each) !== null);
+/* What is said of somebody outside a family is a listing's own word. */
+const ownWord = (integrity: GroupIntegrity): RowVerdict =>
+    integrity === 'key-conflict' || integrity === 'former-member' || integrity === 'untold'
+        ? 'unchecked'
+        : integrity;
 const metadataToJudge = (statement: MetadataStatement, envelope: string) => ({
     statements: async () => metadataStatements(statement, decode(envelope)),
     signed: () => recordOfRow('metadata', statement, decode(envelope)),
@@ -1947,6 +1972,48 @@ export function createCryptoSession() {
         known.set(me, { pairs: ownPairs(), seen: false });
         return known;
     }
+    /*
+     * Somebody with all that is known of their keys, each under its key version: this account as itself, anybody else
+     * by this person's pin of them and what `writers` brings to it. Null for nobody trusted. It is asked only for what
+     * is in version 2, and once for all of somebody's records, since links are checked for it.
+     */
+    function peopleKnown(
+        trusted: Map<string, TrustedSigner>,
+        signers: DriveSigners,
+        writers: readonly ServedWriter[] = [],
+    ) {
+        const { userId, keyVersion, signingPublicKey, mlDsa } = identityKey!;
+        const own: PersonKeys = {
+            current: { keyVersion, signingPublicKey, mlDsaPublicKey: mlDsa?.publicKey ?? null },
+            retired: identityHistory.map((earlier) => ({
+                keyVersion: earlier.keyVersion,
+                signingPublicKey: earlier.signingPublicKey,
+                mlDsaPublicKey: earlier.served?.mlDsaPublicKey ?? null,
+            })),
+        };
+        const pins = new Map(
+            Object.entries(signers).map(([id, { pin }]) => [id.toLowerCase(), pin]),
+        );
+        const brought = new Map(writers.map((writer) => [writer.id.toLowerCase(), writer]));
+        type Known = Vouched & { pinned?: true };
+        const found = new Map<string, Promise<Known | null>>();
+        const look = async (id: string): Promise<Known | null> => {
+            const signer = trusted.get(id);
+            if (!signer) return null;
+            if (id === userId.toLowerCase()) return { signer, keys: own };
+            const pin = pins.get(id);
+            if (!pin) return { signer, keys: null };
+            const served = brought.get(id) ?? { mlDsaPublicKey: null, links: [] };
+            return { signer, keys: await keysOfPin(id, pin, served), pinned: true };
+        };
+        return async (whose: string | null) => {
+            if (!whose) return null;
+            const id = whose.toLowerCase();
+            const known = found.get(id) ?? look(id);
+            found.set(id, known);
+            return known;
+        };
+    }
     /* What a helper is told beside the trust set: this account's keys, and whose never signed version 1. */
     function toldOf(known: Awaited<ReturnType<typeof pairsKnown>>): DriveOwnSigner {
         const { userId, current, retired } = ownSigner();
@@ -1992,13 +2059,19 @@ export function createCryptoSession() {
     /*
      * A record's own signature, in whichever version it is, against the people one person trusts: what a listing
      * shows, and what a copy or a key change of one's own goes by. `known` null: in a helper, which has no pairs.
+     *
+     * `kept` is the same of a record a key change locked again, where one of its two signatures is in version 2: who
+     * wrote it is then its origin's to say (docs/identity-v3-design.md 4), here as in a family folder. In version 1 a
+     * drive of one's own has no origins (rekeyedFor), and a row is read by its own columns.
      */
     function rowReader(
         trusted: Map<string, TrustedSigner>,
         known: Awaited<ReturnType<typeof pairsKnown>> | null,
         signers: DriveSigners,
         halves?: ServedHalves,
+        writers?: readonly ServedWriter[],
     ) {
+        const people = known && peopleKnown(trusted, signers, writers);
         const served = proofsIn(halves);
         const held = heldHalves;
         const inVersionTwo = async (
@@ -2071,7 +2144,93 @@ export function createCryptoSession() {
             if (half === 'bad-signature') return { integrity: half };
             return half === 'unchecked' ? { integrity } : { integrity, waits: true };
         };
-        return { read, readFor };
+        const keptBy = async ({ record, nodeKey, rekeyer }: KeptToJudge, proofOf: ProofOf) => {
+            if (!people) throw new CryptoError('A version 2 record is checked where its keys are.');
+            // No member list speaks for anybody here: each is who this person has them for. By the Ed25519 half alone
+            // a larger key that isn't here is no matter.
+            const named = async (id: string | null) => {
+                const known = await people(id);
+                const keys = known?.keys && proofOf === edAlone ? withAnyLarger(known.keys) : null;
+                return {
+                    trust: { trust: 'outside' as const },
+                    personal: known && keys ? { ...known, keys } : known,
+                };
+            };
+            const by = {
+                origin: await named(record.origin.signerId),
+                rekeyer: await named(rekeyer),
+            };
+            const id = rekeyer?.toLowerCase() ?? null;
+            const said = await groupKeptIntegrity(record, nodeKey, id, by, proofOf, held);
+            return {
+                origin: ownWord(said.origin.integrity),
+                rekeyer: ownWord(said.rekeyer.integrity),
+                bound: said.bound,
+            };
+        };
+        const kept = (of: KeptToJudge) => keptBy(of, served);
+        /* Whether a pin hasn't heard of the keys a signature names, which a link may lead to. */
+        const unheardOf = async (whose: string | null, keyVersion: number | null) => {
+            const known = await people?.(whose);
+            if (!known?.pinned || keyVersion === null) return false;
+            const all = known.keys ? [known.keys.current, ...known.keys.retired] : [];
+            return !all.some((keys) => keys.keyVersion === keyVersion);
+        };
+        /* The same with what each of the two leaves open, as `readFor` says it of a record's own signature. */
+        const keptFor = async (
+            of: KeptToJudge,
+        ): Promise<{ integrity: RowVerdict; waits?: true; rekey: RekeyCheck }> => {
+            const { origin, rekeyer, bound } = await kept(of);
+            const alone = [origin, rekeyer].includes('unchecked')
+                ? await keptBy(of, edAlone)
+                : null;
+            const { rekeySignature, origin: was } = of.record;
+            // A change of keys said to be somebody's work, which neither can be told of whatever comes.
+            const never = !!was.signature && isKeyChange(was.signature);
+            const open = async (
+                said: RowVerdict,
+                byHalf: RowVerdict | undefined,
+                whose: string | null,
+                signature: Uint8Array | null,
+                wrong: boolean,
+            ): Promise<{ integrity: RowVerdict; waits?: true }> => {
+                if (said !== 'unchecked') return { integrity: said };
+                // Wrong whatever comes.
+                if (byHalf === 'bad-signature' && wrong) return { integrity: byHalf };
+                const waits =
+                    !never &&
+                    (byHalf !== 'unchecked' ||
+                        (await unheardOf(whose, signature && namedVersion(signature))));
+                return { integrity: said, ...(waits ? { waits } : {}) };
+            };
+            const { integrity: by, ...waits } = await open(
+                rekeyer,
+                alone?.rekeyer,
+                of.rekeyer,
+                rekeySignature,
+                true,
+            );
+            // Of a record that isn't bound to the present one it isn't the writer's signature that is wrong: that whoever
+            // changed the keys kept it so is for their own half to say.
+            const wrong = alone?.bound === true;
+            return {
+                ...(await open(origin, alone?.origin, was.signerId, was.signature, wrong)),
+                rekey: { rekeyer: by, bound, ...waits },
+            };
+        };
+        /* How a list of version 2 is checked that closes a past key. */
+        const listsOf = async (userId: string) =>
+            listsInVersion2((await people?.(userId))?.keys, served, held);
+        /* The same by its Ed25519 half, which says only whether one waits: as `unchecked` where it doesn't. */
+        const listsAlone = async (userId: string): Promise<ListCheck> => {
+            const keys = (await people?.(userId))?.keys;
+            const check = listsInVersion2(keys && withAnyLarger(keys), edAlone);
+            return async (list, listed, signature) => {
+                if (await unheardOf(userId, list.signer.keyVersion)) return null;
+                return check ? check(list, listed, signature) : 'unchecked';
+            };
+        };
+        return { read, readFor, kept, keptFor, listsOf, listsAlone };
     }
     /* Whom `signers` trusts and the reader of what they signed, by all that is known of their keys. */
     async function trustedReader(input: {
@@ -2083,7 +2242,8 @@ export function createCryptoSession() {
         trustSet(input.signers);
         const known = await pairsKnown(input.signers, input.writers);
         const trusted = trustSet(input.signers, toldOf(known));
-        return { trusted, read: rowReader(trusted, known, input.signers, input.halves).read };
+        const reader = rowReader(trusted, known, input.signers, input.halves, input.writers);
+        return { trusted, ...reader };
     }
     /*
      * The identities a share sealed to this account may have been sealed to:
@@ -2706,14 +2866,31 @@ export function createCryptoSession() {
         };
     }
     /*
+     * The same for a copy, which waits for what can't be told. A record a key change kept is its writer's to say, where
+     * it holds what they wrote: anything else is never read as theirs.
+     */
+    function personalCopyJudge(
+        read: ReturnType<typeof rowReader>['read'],
+        kept: ReturnType<typeof rowReader>['kept'],
+    ): RecordJudge {
+        return async ({ rekeyed, ...record }) => {
+            if (!rekeyed) return copyForm(await read(record), false);
+            return copyForm((await kept(rekeyed)).origin, false);
+        };
+    }
+    /*
      * Whose signature is taken for the list of a past key that comes without its entry (ring.ts): of somebody who is
      * on the family's member list now, in a drive of one's own nobody's but the owner's.
      */
     type Closer = (userId: string) => ListSigner | Promise<ListSigner>;
-    function personalCloser(trusted: Map<string, TrustedSigner>): Closer {
+    function personalCloser(
+        trusted: Map<string, TrustedSigner>,
+        listsOf: ReturnType<typeof rowReader>['listsOf'],
+    ): Closer {
         const me = identityKey!.userId.toLowerCase();
         const own = trusted.get(me)!;
-        return (userId) => (userId.toLowerCase() === me ? listSignerOf(own, true) : null);
+        return async (userId) =>
+            userId.toLowerCase() === me ? listSignerOf(own, true, await listsOf(me)) : null;
     }
     function familyCloser(workspaceId: string, group: GroupRotationTrust): Closer {
         return (userId) => {
@@ -4047,7 +4224,7 @@ export function createCryptoSession() {
                 requireWritable(workspaceId);
                 // Every record is checked before it is signed again: without the trust
                 // set the whole batch stops, rather than re-sealing everything in it.
-                const { trusted, read } = await trustedReader(message.input);
+                const { trusted, read, listsOf } = await trustedReader(message.input);
                 // A group's area is always judged as its roster says (plan finding 6): never personally.
                 if (isArea(workspaceId) && !message.input.group)
                     throw new CryptoError(
@@ -4059,7 +4236,7 @@ export function createCryptoSession() {
                 const { group } = message.input;
                 const closer: Closer = group
                     ? familyCloser(workspaceId, group)
-                    : personalCloser(trusted);
+                    : personalCloser(trusted, listsOf);
                 // A family folder's shares and links: carried only when the record verifies and
                 // the folder's list names it (docs/family-sharing-design.md 3); the rest are left
                 // out, and end when the node moves to its new key.
@@ -4483,15 +4660,18 @@ export function createCryptoSession() {
                     message.input.signers,
                     message.operation === 'driveVerifyAs' ? message.input.self : toldOf(known!),
                 );
-                const { readFor } = rowReader(
+                const { readFor, keptFor, listsOf, listsAlone } = rowReader(
                     trusted,
                     known,
                     message.input.signers,
                     keyless ? undefined : message.input.halves,
+                    keyless ? undefined : message.input.writers,
                 );
-                // Never a family folder here: origins are read only where rekeyedFor reaches, so a
-                // personal row read as shipped apps read it, by its legacy columns, whatever is served.
-                const readsOrigins = rekeyedFor({ ownerKind: 'personal' });
+                // Never a family folder here. In version 1 origins are read only where rekeyedFor reaches, so a
+                // personal row is read as shipped apps read it, by its legacy columns, whatever is served. In
+                // version 2 a row has no such columns, and its origin is what there is to read.
+                const readsOrigin = (rekey: ServedRekey) =>
+                    rekeyedFor({ ownerKind: 'personal' }) || keptInVersion2(rekey);
                 const nodes: DriveVerifiedNode[] = [];
                 // A personal drive's key changes are its owner's. Somebody else's earlier keys may not all be
                 // known here, and a list under one of those is unchecked, never wrong.
@@ -4499,13 +4679,16 @@ export function createCryptoSession() {
                     keyless ? message.input.self.userId : identityKey!.userId
                 ).toLowerCase();
                 const owner = (keyless ? undefined : message.input.owner)?.toLowerCase() ?? me;
-                const closer = (userId: string): ListSigner => {
-                    const id = userId.toLowerCase();
-                    if (id !== owner) return null;
-                    const keys = trusted.get(id);
-                    if (!keys) return 'unchecked';
-                    return listSignerOf(keys, id === me);
-                };
+                const closerBy =
+                    (lists: (id: string) => Promise<ListCheck | undefined>) =>
+                    async (userId: string): Promise<ListSigner> => {
+                        const id = userId.toLowerCase();
+                        if (id !== owner) return null;
+                        const keys = trusted.get(id);
+                        if (!keys) return 'unchecked';
+                        return listSignerOf(keys, id === me, await lists(id));
+                    };
+                const [closer, closerAlone] = [closerBy(listsOf), closerBy(listsAlone)];
                 for (const node of message.input.nodes) {
                     if (
                         keyless &&
@@ -4519,10 +4702,17 @@ export function createCryptoSession() {
                             ? null
                             : keyAtEpoch(workspaceId, node.id, node.keyEpoch);
                     const rekeyed = async (
-                        record: RekeyedRecord,
+                        record: RekeyedRecord | null,
                         rekeyer: string | null,
                         sealedUnder: Uint8Array | null = key,
-                    ): Promise<{ integrity: Integrity; rekey: RekeyCheck }> => {
+                    ): Promise<{ integrity: RowVerdict; waits?: true; rekey: RekeyCheck }> => {
+                        if (!record)
+                            return {
+                                integrity: 'unchecked',
+                                rekey: { rekeyer: 'unchecked', bound: null },
+                            };
+                        if (isKeptInVersion2(record))
+                            return keptFor({ record, nodeKey: sealedUnder, rekeyer });
                         const origin = record.origin.signerId;
                         const verdict = await rekeyedIntegrityOf(record, sealedUnder, {
                             origin: origin ? (trusted.get(origin.toLowerCase()) ?? null) : null,
@@ -4541,9 +4731,9 @@ export function createCryptoSession() {
                     };
                     let metadata: { integrity: RowVerdict; waits?: true };
                     let metadataRekey: RekeyCheck | null = null;
-                    if (readsOrigins && node.metadataRekey) {
+                    if (node.metadataRekey && readsOrigin(node.metadataRekey)) {
                         const checked = await rekeyed(
-                            servedRekeyedRecord(
+                            readRekeyedRecord(
                                 'metadata',
                                 metadataStatement,
                                 node.keyEpoch ?? 0,
@@ -4552,8 +4742,7 @@ export function createCryptoSession() {
                             ),
                             node.metadataSigner,
                         );
-                        metadata = { integrity: checked.integrity };
-                        metadataRekey = checked.rekey;
+                        ({ rekey: metadataRekey, ...metadata } = checked);
                     } else
                         metadata = await readFor({
                             ...metadataToJudge(metadataStatement, node.metadataEnvelope),
@@ -4577,33 +4766,41 @@ export function createCryptoSession() {
                                   key,
                                   { ...version, pastKey: version.pastKey },
                                   closer,
+                                  closerAlone,
                               ).catch(pastUntold)
                             : null;
                         const under = past ? { listed: past.listed } : {};
-                        if (readsOrigins && version.rekey) {
-                            const checked = await rekeyed(
-                                servedRekeyedRecord(
-                                    'version',
-                                    statement,
-                                    past?.epoch ?? node.keyEpoch ?? 0,
-                                    version.contentKeyEnvelope,
-                                    version.rekey,
-                                ),
-                                version.signer,
-                                past?.key,
-                            );
-                            versions.push({ id: version.id, ...checked, ...under });
-                        } else
-                            versions.push({
-                                id: version.id,
-                                ...under,
-                                ...(await readFor({
+                        let its: Omit<DriveVerifiedNode['versions'][number], 'id' | 'listed'>;
+                        try {
+                            if (version.rekey && readsOrigin(version.rekey))
+                                its = await rekeyed(
+                                    readRekeyedRecord(
+                                        'version',
+                                        statement,
+                                        past?.epoch ?? node.keyEpoch ?? 0,
+                                        version.contentKeyEnvelope,
+                                        version.rekey,
+                                    ),
+                                    version.signer,
+                                    past?.key,
+                                );
+                            else
+                                its = await readFor({
                                     ...versionToJudge(statement, version.contentKeyEnvelope),
                                     signer: version.signer,
                                     signature: version.signature,
-                                })),
-                            });
-                        past?.key?.fill(0);
+                                });
+                        } finally {
+                            past?.key?.fill(0);
+                        }
+                        const open = waitsStill(its, past);
+                        const { waits: _own, ...said } = its;
+                        versions.push({
+                            id: version.id,
+                            ...said,
+                            ...(open ? { waits: true } : {}),
+                            ...under,
+                        });
                     }
                     nodes.push({
                         id: node.id,
@@ -4954,23 +5151,26 @@ export function createCryptoSession() {
                 if (!identityKey) throw new CryptoError('Open your identity first.');
                 // The source as a reading would check it: only what verified is vouched for again,
                 // and a copy of something saved from a link stays saved.
-                const { trusted, read } = await trustedReader(message.input);
+                const { trusted, read, kept } = await trustedReader(message.input);
                 // A re-keyed source served without its key epoch: its signature columns are the
                 // walker's, so nothing about its writer can be judged, and it is not copied.
-                if (
-                    group !== null &&
-                    source.keyEpoch === undefined &&
-                    (source.metadataRekey || source.rekey)
-                )
-                    throw new CryptoError(
+                const origins = [source.metadataRekey, source.rekey].filter((each) => !!each);
+                const untold = () =>
+                    new CryptoError(
                         'HushOS couldn’t check who wrote this, so it was not locked again. Try again.',
                     );
+                if (
+                    source.keyEpoch === undefined &&
+                    (group !== null ? origins.length > 0 : origins.some(keptInVersion2))
+                )
+                    throw untold();
                 // A re-keyed source is judged on its writer's record, where origins are read.
-                const readsOrigins =
-                    group !== null &&
+                const readsOrigin = (rekey: ServedRekey) =>
                     source.keyEpoch !== undefined &&
-                    rekeyedFor({ ownerKind: isArea(workspaceId) ? 'group' : 'personal' });
-                const originKey = readsOrigins
+                    (group !== null
+                        ? rekeyedFor({ ownerKind: isArea(workspaceId) ? 'group' : 'personal' })
+                        : keptInVersion2(rekey));
+                const originKey = origins.some(readsOrigin)
                     ? keyAtEpoch(workspaceId, source.nodeId, source.keyEpoch!)
                     : null;
                 const rekeyedOf = (
@@ -4979,22 +5179,18 @@ export function createCryptoSession() {
                     envelope: string,
                     rekey: ServedRekey | null | undefined,
                     rekeyer: string | null,
-                ) =>
-                    readsOrigins && rekey
-                        ? {
-                              rekeyed: {
-                                  record: servedRekeyedRecord(
-                                      record,
-                                      statement,
-                                      source.keyEpoch!,
-                                      envelope,
-                                      rekey,
-                                  ),
-                                  nodeKey: originKey,
-                                  rekeyer,
-                              },
-                          }
-                        : {};
+                ) => {
+                    if (!rekey || !readsOrigin(rekey)) return {};
+                    const kept = readRekeyedRecord(
+                        record,
+                        statement,
+                        source.keyEpoch!,
+                        envelope,
+                        rekey,
+                    );
+                    if (!kept) throw untold();
+                    return { rekeyed: { record: kept, nodeKey: originKey, rekeyer } };
+                };
                 const metadataStatement = {
                     workspaceId,
                     nodeId: source.nodeId,
@@ -5036,7 +5232,7 @@ export function createCryptoSession() {
                 // personal workspace); elsewhere this person's own pins.
                 const judge = group
                     ? await groups.copyJudge(workspaceId, group, trusted)
-                    : async (record: RecordToJudge) => copyForm(await read(record), false);
+                    : personalCopyJudge(read, kept);
                 const metadataForm = (await judge(metadataRecord)) ?? 'resealed';
                 const versionForm = (await judge(versionRecord)) ?? 'resealed';
                 const parentKey = wrapKeyFor(workspaceId, node.parentId, node.parentKeyEpoch);
