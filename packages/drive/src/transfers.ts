@@ -1852,6 +1852,12 @@ export function createTransferManager(options: TransferManagerOptions) {
     function checkHeld(u: Internal) {
         if (!u.held) throw new Error(HELD_ELSEWHERE);
     }
+    /* A request's last check, with the send: throws for one cancelled, locked or let go of meanwhile. */
+    function checkWanted(u: Internal, generation: number) {
+        if (u.generation !== generation || u.item.status === 'cancelled')
+            throw new Error('Cancelled.');
+        checkHeld(u);
+    }
     /*
      * A copy whose bytes this device no longer has: there is no file to ask for,
      * so the server's reservation is released and the person is told to save it
@@ -2588,8 +2594,15 @@ export function createTransferManager(options: TransferManagerOptions) {
                     ...(u.item.move && { moveOf: u.item.move.of }),
                 };
                 // Sent again as it is when its answer was lost: the server knows it for the same begin.
+                // One that is signed on its way may have been cancelled meanwhile.
                 const request = ask(u, generation, () =>
-                    api.beginUpload(workspaceId, input).catch((error: unknown) => {
+                    dispatch(
+                        async () => {},
+                        () => api.beginUpload(workspaceId, input),
+                        {
+                            check: () => checkWanted(u, generation),
+                        },
+                    ).catch((error: unknown) => {
                         u.unheard ||= passing(error) !== null && makingRoom(error) === null;
                         throw error;
                     }),
@@ -2968,11 +2981,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             }
             recorded = true;
         };
-        const check = () => {
-            if (u.generation !== generation || u.item.status === 'cancelled')
-                throw new Error('Cancelled.');
-            checkHeld(u);
-        };
+        const check = () => checkWanted(u, generation);
         try {
             for (;;) {
                 try {
@@ -3203,9 +3212,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         };
         // A cancel, a lock, or a family folder that may no longer be written sends nothing.
         const check = () => {
-            if (u.generation !== generation || u.item.status === 'cancelled')
-                throw new Error('Cancelled.');
-            checkHeld(u);
+            checkWanted(u, generation);
             const refused = options.refuseWrite?.(target);
             if (refused) throw new Error(refused);
         };

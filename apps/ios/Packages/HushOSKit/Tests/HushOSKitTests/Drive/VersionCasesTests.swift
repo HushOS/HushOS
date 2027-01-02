@@ -38,7 +38,7 @@ import Testing
             let parts = figures.parts(of: account.own, makeRoom: account.versionsMakeRoom)
             #expect([parts.files, parts.versions, parts.trash] == [number("files"), number("versions"), number("trash")], "\(name)")
             #expect(figures.removable.any == row["any"] as? Bool, "\(name)")
-            #expect((row["upTo"] as? String).map(StorageBreakdown.UpTo.time) == { if case .time = figures.removableUpTo { figures.removableUpTo } else { nil } }(), "\(name)")
+            #expect((row["upTo"] as? String).map(StorageBreakdown.UpTo.said) == { if case .said = figures.removableUpTo { figures.removableUpTo } else { nil } }(), "\(name)")
             if let says = row["says"] as? String {
                 let words = says.replacingOccurrences(of: "{size}", with: number("size").map(formatSpace) ?? "")
                 #expect(figures.asked(shown: parts.versions)?.words == words, "\(name)")

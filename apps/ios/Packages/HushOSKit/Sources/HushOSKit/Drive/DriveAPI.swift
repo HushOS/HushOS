@@ -737,8 +737,9 @@ public final class DriveAPI: Sendable {
         try await perform(try mutation("/workspaces/\(workspaceId)/versions/discard-superseded", body: upTo.map { ["upTo": $0] } ?? [:]), as: EmptyTrashResult.self, worded: true)
     }
 
-    public func emptyTrash(workspaceId: String) async throws -> EmptyTrashResult {
-        try await perform(try mutation("/workspaces/\(workspaceId)/trash/empty", body: [:]), as: EmptyTrashResult.self)
+    /* One batch of what was `shown` of the Trash. A page that isn't HushOS's is no answer here either. */
+    func emptyTrash(workspaceId: String, _ shown: TrashShown) async throws -> EmptyTrashResult {
+        try await perform(try mutation("/workspaces/\(workspaceId)/trash/empty", body: shown.upTo.map { ["upTo": $0] } ?? [:]), as: EmptyTrashResult.self, worded: true)
     }
 
     /* Deletes an earlier version now rather than when its time is over; the current one is never touched. */

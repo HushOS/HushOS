@@ -7,7 +7,9 @@ import {
     DRIVE_CLOSED,
     NOT_CAUGHT_UP,
     ROW_UNSETTLED,
+    sendAsGiven,
     WriteRefused,
+    type Sending,
 } from './write-gate';
 import { DriveApiError, type DriveApi } from './api';
 import type { DriveNode } from './client';
@@ -481,6 +483,27 @@ describe('transfer manager', () => {
         answerAbort();
         await cancelling;
         expect(h.server.aborted).toEqual(['up-1']);
+    });
+
+    /* Fails where an upload begins on the server, and room is taken for it, after it was cancelled. */
+    test('one cancelled while its begin is signed never begins', async () => {
+        const gate = createWriteGate();
+        let sign = () => {};
+        const signing: Sending = async (method, args, send, leaving) => {
+            if (method === 'beginUpload') await new Promise<void>((resolve) => (sign = resolve));
+            return sendAsGiven(method, args, send, leaving);
+        };
+        const h = harness({ gate: { ...gate, wrap: (api) => gate.wrap(api, signing) } });
+        const begin = vi.spyOn(h.api, 'beginUpload');
+        const [id] = h.manager.enqueue([{ file: fakeFile(CHUNK), parent: node('root', null) }]);
+        await settle(100);
+        expect(h.item(id!).status).toBe('preparing');
+        const cancelling = h.manager.cancel(id!);
+        sign();
+        await cancelling;
+        await settle(2_000);
+        expect(begin).not.toHaveBeenCalled();
+        expect(h.server.completed).toEqual([]);
     });
 
     test('a pause while preparing holds the file before a byte is sent, and a resume in either order sends it once', async () => {

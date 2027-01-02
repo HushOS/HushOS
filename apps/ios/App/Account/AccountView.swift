@@ -458,7 +458,7 @@ struct StorageFullSheet: View {
     /* What each question is about, as it was pressed: what goes is held to that. */
     @State private var emptying = DeletionAsk<EmptyTrashAsk>()
     @State private var removing: EarlierVersions.Asked?
-    /* Something pressed here didn't free all of it, or nobody can tell. */
+    /* Something pressed here didn't free all of it, nobody can tell, or it was freed elsewhere. */
     @State private var unsettled = false
 
     private var waiting: [TransferRowModel] { rows.filter(\.noRoom) }
@@ -476,7 +476,7 @@ struct StorageFullSheet: View {
 
     /* What was pressed, with what it said then. */
     private enum Way {
-        case trash
+        case trash(TrashShown)
         case versions(EarlierVersions.Asked)
     }
 
@@ -490,13 +490,13 @@ struct StorageFullSheet: View {
                     if trash > 0 {
                         Button { askToEmpty() } label: { option("trash", "Empty trash", busy == "trash" ? "Emptying…" : "Frees \(formatSpace(trash))") }
                             .disabled(busy != nil || loss == nil || loss == .failed)
-                            .confirmationDialog(emptying.what.map { TrashWords.emptyTitle($0.plan, in: .mine) } ?? "", isPresented: $emptying.shown, titleVisibility: .visible, presenting: emptying.what) { _ in
-                                Button("Empty Trash", role: .destructive) { free(.trash) }
+                            .confirmationDialog(TrashShown.asks, isPresented: $emptying.shown, titleVisibility: .visible, presenting: emptying.what) { asked in
+                                Button("Empty Trash", role: .destructive) { free(.trash(asked.shown)) }
                             } message: { asked in
-                                Text([TrashWords.emptying(asked.plan, in: .mine), WaitingLoss.known(asked.waiting).words(asked.plan.going.count == 1 ? "its link" : "their links")].compactMap(\.self).joined(separator: " "))
+                                Text([asked.shown.says, asked.waiting.flatMap { WaitingLoss.known($0).words(WaitingLoss.trashLinks) }].compactMap(\.self).joined(separator: " "))
                             }
                             .alpineRow()
-                        if let loss, loss != .known(0) { WaitingLossLine(loss: loss, through: "links to what’s in the Trash") { tries += 1 }.alpineRow() }
+                        if let loss, loss != .known(0) { WaitingLossLine(loss: loss, through: WaitingLoss.trashLinks) { tries += 1 }.alpineRow() }
                     }
                     if let versions, let removable = breakdown?.removable {
                         Button { removing = versions } label: { option("clock.arrow.circlepath", "Remove earlier versions", busy == "versions" ? "Removing…" : removable.bytes > 0 ? "Frees \(removable.all ? "" : "at least ")\(formatSpace(removable.bytes))" : "") }
@@ -565,7 +565,7 @@ struct StorageFullSheet: View {
         .contentShape(Rectangle())
     }
 
-    /* Both what is in it and what waits there are read for each question. Without the second nothing is asked, and its line offers another try. */
+    /* Its figures and what waits there are read for each question. Without the second nothing is asked, and its line offers another try. */
     private func askToEmpty() {
         let token = emptying.begin(), session = store.sessionKey
         busy = "asking"
@@ -573,8 +573,13 @@ struct StorageFullSheet: View {
             let asked = await store.askToEmptyTrash()
             busy = nil
             guard session == store.sessionKey else { return }
-            loss = asked.map { .known($0.waiting) } ?? .failed
-            if let asked { emptying.counted(asked, token) }
+            loss = asked?.waiting.map { .known($0) } ?? .failed
+            if asked?.shown.nothing == true {
+                // Emptied elsewhere, so there may be room by now: Try again is offered beside what could still be removed.
+                unsettled = true
+                breakdown = (try? await store.vault.storageBreakdown()) ?? breakdown
+                allowance = (try? await Auth.storage()) ?? allowance
+            } else if let asked, asked.waiting != nil { emptying.counted(asked, token) }
         }
     }
 
@@ -590,7 +595,7 @@ struct StorageFullSheet: View {
         Task { [store] in
             // Not all of it went: that was said, and the sheet stays to try again.
             let ok = switch way {
-            case .trash: await store.emptyTrash(whole: true)
+            case .trash(let shown): await store.emptyOwnTrash(shown, also: again)
             case .versions(let asked): await store.discardEarlierVersions(asked, also: again)
             }
             busy = nil
@@ -602,7 +607,6 @@ struct StorageFullSheet: View {
                 return
             }
             send(going)
-            if case .trash = way { store.notify("Trash emptied" + again) }
             dismiss()
         }
     }

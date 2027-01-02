@@ -18,7 +18,7 @@ extension StorageBreakdown {
         let any = switch removableUpTo {
         case .unsaid: bytes > 0 || !all
         case .nothing: false
-        case .time: true
+        case .said: true
         }
         return Removable(bytes: bytes, all: all, any: any)
     }
@@ -38,7 +38,7 @@ extension StorageBreakdown {
     /* A Remove pressed beside these figures; nil where they have nothing to remove. `shown`: the figure on its row. */
     public func asked(shown: Int64) -> EarlierVersions.Asked? {
         guard removable.any else { return nil }
-        let upTo: String? = if case .time(let time) = removableUpTo { time } else { nil }
+        let upTo: String? = if case .said(let time) = removableUpTo { time } else { nil }
         return EarlierVersions.Asked(words: EarlierVersions.asks(removable, shown: shown), upTo: upTo)
     }
 
@@ -75,7 +75,7 @@ public enum EarlierVersions {
 
         /* Whether every one there is by now was asked about. The times are the server's, all written alike to the microsecond. */
         fileprivate func covers(_ now: StorageBreakdown) -> Bool {
-            guard let upTo, case .time(let last) = now.removableUpTo else { return false }
+            guard let upTo, case .said(let last) = now.removableUpTo else { return false }
             return last <= upTo
         }
     }

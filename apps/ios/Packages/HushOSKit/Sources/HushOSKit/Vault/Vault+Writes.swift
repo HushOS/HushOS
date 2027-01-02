@@ -963,14 +963,17 @@ extension Vault {
         }
     }
 
-    /* One batch of this account's own Trash; `allowed` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
-    public func emptyTrash(allowed: @escaping @Sendable () async -> Bool) async throws -> EmptyTrashResult {
+    /* One batch of what was `shown` of this account's own Trash; `allowed` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
+    public func emptyTrash(_ shown: TrashShown, allowed: @escaping @Sendable () async -> Bool) async throws -> EmptyTrashResult {
         return try await writing {
             let own = try await workspaceId()
             defer { emptyings += 1 }
-            return try await SendPermit.$current.withValue(allowed) { try await api.emptyTrash(workspaceId: own) }
+            return try await SendPermit.$current.withValue(allowed) { try await api.emptyTrash(workspaceId: own, shown) }
         }
     }
+
+    /* The server's figures say that nothing is in this account's own Trash: what the catalogue lists there is asked of the server too, as after an emptying. */
+    public func trashFoundEmpty() { emptyings += 1 }
 
     /* What fills the space beside the files: the trash and earlier versions, as the server counts them. */
     public func storageBreakdown() async throws -> StorageBreakdown {

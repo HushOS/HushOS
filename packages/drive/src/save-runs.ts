@@ -471,9 +471,6 @@ export function trashFatesOf(results: readonly TrashBatchItem[]) {
     return fates;
 }
 
-/* A folder found whose items can't be counted (in the Trash): there, holding an unknown number. */
-export const UNCOUNTED = 'uncounted' as const;
-
 export type SaveRunDeps = {
     transfers: Pick<TransferManager, 'enqueue' | 'cancel'>;
     /* Every upload event (the app's fan-out of the transfer manager's onEvent). */
@@ -489,13 +486,14 @@ export type SaveRunDeps = {
     /* A new folder, signed as `signAs`; waits out a family folder's key change, refuses otherwise. */
     /*
      * `minted` hears the folder's id before its creation is sent (the run records it first);
-     * a throw from it sends nothing.
+     * a throw from it sends nothing. `stillWanted` is asked with the send, and throws once the run stops.
      */
     makeFolder: (
         parent: DriveNode,
         name: string,
         signAs: SignatureForm,
         minted: (id: string) => Promise<void>,
+        stillWanted: () => void,
     ) => Promise<DriveNode>;
     /* `id` as listed in `parent` now (asked fresh), or null: a creation answered 409 for its own id. */
     findChild?: (parent: DriveNode, id: string) => Promise<DriveNode | null>;
@@ -505,11 +503,10 @@ export type SaveRunDeps = {
      */
     lookFolderAgain?: (folder: DriveNode) => Promise<DriveNode>;
     /*
-     * How many items the folder `id` holds now, `uncounted` when it is there but its items can't
-     * be listed (in the Trash), or null when it isn't there; throws when there was no answer. Only
-     * looks: an answered "delete" waiting for a folder never deletes one found.
+     * Whether the folder `id` is there now, in the Trash included; throws when there was no answer.
+     * Only looks: an answered "delete" waiting for a folder never deletes one found.
      */
-    lookFolder?: (workspaceId: string, id: string) => Promise<number | typeof UNCOUNTED | null>;
+    isThere?: (workspaceId: string, id: string) => Promise<boolean>;
     /* Never throws: what the server said, or `unknown`. */
     abortUpload: (workspaceId: string, uploadId: string) => Promise<AbortFate>;
     /*
@@ -521,18 +518,15 @@ export type SaveRunDeps = {
         nodeIds: string[],
         /* Told of each item this very request moved, and when. */
         onTrashed: (id: string, at: string) => void,
-        /* It may wait a moment for the feed: only what the server deletes as the run made it. */
-        mayWait?: boolean,
     ) => Promise<Map<string, ItemFate>>;
     /*
      * `made`: what the run made of each and when it trashed it, which the server deletes only while
-     * both are still so (`changed` otherwise, the item left in the Trash whole). Null when the person
-     * asked for everything in them to go.
+     * both are still so (`changed` otherwise, the item left in the Trash whole).
      */
     purge: (
         workspaceId: string,
         nodeIds: string[],
-        made: Record<string, Made & { trashedAt: string }> | null,
+        made: Record<string, Made & { trashedAt: string }>,
     ) => Promise<Map<string, ItemFate>>;
     /*
      * Whether the person may delete forever in a workspace: the server lets
@@ -1399,9 +1393,12 @@ function createRun(
                 let sent: Promise<unknown> | null = null;
                 sentId = null;
                 mintedId = null;
-                const making = deps.makeFolder(parentNow, given, signAs, async (id) => {
-                    // Its id on disk before its creation is sent, or the creation is not sent.
+                const stillWanted = () => {
                     if (stopping || !current()) throw new Error('This save run is stopping.');
+                };
+                const noted = async (id: string) => {
+                    // Its id on disk before its creation is sent, or the creation is not sent.
+                    stillWanted();
                     if (recordIt) {
                         row.nodeIds.push(id);
                         note(id, asMade(id));
@@ -1416,7 +1413,8 @@ function createRun(
                     mintedId = id;
                     if (recordIt) sentId = id;
                     if (sent) creating.add(sent);
-                });
+                };
+                const making = deps.makeFolder(parentNow, given, signAs, noted, stillWanted);
                 // Settled before the stop it causes cleans up: an unanswered creation may exist.
                 // An answer settles it in the row too (written with the row's next write).
                 sent = making.then(
@@ -1676,8 +1674,6 @@ async function cleanUp(
         onFinished?: (uploadId: string) => void;
         /* What is in the Trash by this run's doing, for its row, before anything is deleted forever. */
         onTrashed: (trashed: Record<string, string>) => Promise<unknown>;
-        /* The person was told everything in what goes is deleted with it. */
-        everything?: boolean;
         /* Folders whose creation got no definite answer: one not found yet may still be made. */
         mayExist?: Set<string>;
         /* The run's session: once it ends (a sign-out) nothing more is asked or written. */
@@ -1783,7 +1779,7 @@ async function cleanUp(
         },
         {
             published: options.published,
-            made: options.everything ? null : (row.made ?? {}),
+            made: row.made,
             trashed: row.trashed,
             onTrashed: options.onTrashed,
             destinations: row.destinations,
@@ -1897,7 +1893,7 @@ function swapRow(
 
 /* Published results to the Trash, then deleted forever where the person may; anything refused is `left`. */
 async function discard(
-    deps: Pick<SaveRunDeps, 'trash' | 'purge' | 'mayPurge' | 'lookFolder'>,
+    deps: Pick<SaveRunDeps, 'trash' | 'purge' | 'mayPurge' | 'isThere'>,
     workspaceId: string,
     nodeIds: string[],
     /* Asked before every request: false (a sign-out) stops here, leaving the rest. */
@@ -1909,8 +1905,8 @@ async function discard(
     reach: {
         /* Nodes whose publication was sent; without it (an interrupted run), any may have been. */
         published?: Set<string>;
-        /* What each node is deleted as (RunRow `made`); null when the person was told all in it goes. */
-        made?: Record<string, Made> | null;
+        /* What each node is deleted as (RunRow `made`); one it doesn't name stays in the Trash. */
+        made?: Record<string, Made>;
         /* Those an earlier clean-up of this run put in the Trash, and when (RunRow `trashed`). */
         trashed?: Record<string, string>;
         onTrashed?: (trashed: Record<string, string>) => Promise<unknown>;
@@ -1928,12 +1924,7 @@ async function discard(
     let times = before;
     try {
         if (asked.length)
-            trashed = await deps.trash(
-                workspaceId,
-                asked,
-                (id, at) => void (moved[id] = at),
-                reach.made !== null,
-            );
+            trashed = await deps.trash(workspaceId, asked, (id, at) => void (moved[id] = at));
     } finally {
         // On disk before anything else, one batch's when the next got no answer too: a clean-up cut
         // short here is taken up from it by the next open.
@@ -1976,11 +1967,11 @@ async function discard(
     const { made = {} } = reach;
     const said: Record<string, Made & { trashedAt: string }> = {};
     for (const id of inTrash)
-        if (made?.[id] && times[id]) said[id] = { ...made[id], trashedAt: times[id] };
-    const going = inTrash.filter((id) => made === null || said[id]);
+        if (made[id] && times[id]) said[id] = { ...made[id], trashedAt: times[id] };
+    const going = inTrash.filter((id) => said[id]);
     if (!going.length) return 'kept-in-trash';
     if (!stillOn()) return 'left';
-    const purged = await deps.purge(workspaceId, going, made && said);
+    const purged = await deps.purge(workspaceId, going, said);
     if (going.some((id) => purged.get(id) === 'held')) {
         onHeld();
         return 'left';
@@ -1998,7 +1989,7 @@ async function discard(
  * every folder it saved into now. No answer, or a sign-out meanwhile, is not reaching it.
  */
 async function reaches(
-    deps: Pick<SaveRunDeps, 'mayPurge' | 'lookFolder'>,
+    deps: Pick<SaveRunDeps, 'mayPurge' | 'isThere'>,
     workspaceId: string,
     reach: { destinations?: string[] },
     stillOn: () => boolean,
@@ -2006,10 +1997,10 @@ async function reaches(
     try {
         if ((await deps.mayPurge(workspaceId)) === true) return true;
         const destinations = reach.destinations ?? [];
-        if (!destinations.length || !deps.lookFolder) return false;
+        if (!destinations.length || !deps.isThere) return false;
         for (const id of destinations) {
             if (!stillOn()) return false;
-            if ((await deps.lookFolder(workspaceId, id)) === null) return false;
+            if (!(await deps.isThere(workspaceId, id))) return false;
         }
         return stillOn();
     } catch {
@@ -2103,29 +2094,20 @@ async function settleQuietly(
 /*
  * An answered "delete" waiting for folders that may still land: only looked for. One found is
  * never deleted unasked, days later and perhaps filled since: the answer goes and the row is
- * offered again with what it holds. None found once CREATION_SETTLE_MS has passed: never made,
- * and the row goes.
+ * offered again. None found once CREATION_SETTLE_MS has passed: never made, and the row goes.
  */
 async function lookAgain(
     deps: Pick<SaveRunDeps, 'runs' | 'current' | 'account'> & Partial<SaveRunDeps>,
     row: RunRow,
     now: number,
 ) {
-    if (!deps.lookFolder) return;
-    let holds: number | null = null;
-    let uncounted = false;
+    if (!deps.isThere) return;
     for (const id of row.nodeIds) {
-        const items = await deps.lookFolder(row.workspaceId, id);
+        const there = await deps.isThere(row.workspaceId, id);
         if (!signedIn(deps)) return;
-        if (items === null) continue;
-        holds ??= 0;
-        // Found, its items not countable (in the Trash): never said to hold nothing.
-        if (items === UNCOUNTED) uncounted = true;
-        else holds += items;
-    }
-    if (holds !== null) {
-        const { chosen: _answer, uncounted: _before, ...rest } = row;
-        await swapRow(deps, row, { ...rest, holds, ...(uncounted ? { uncounted } : {}) });
+        if (!there) continue;
+        const { chosen: _answer, ...rest } = row;
+        await swapRow(deps, row, rest);
         return;
     }
     const settled = (row.uncertain ?? []).every((held) => now - held.at >= CREATION_SETTLE_MS);
@@ -2202,8 +2184,6 @@ async function cleanUpNow(deps: SaveRunDeps, row: RunRow) {
     const result = await cleanUp(deps, row, [], {
         mayExist,
         current,
-        // Offered as a folder found since, with how many items it holds: the answer was for them all.
-        everything: row.holds !== undefined || row.uncounted === true,
         onTrashed: async (trashed) => {
             const next = { ...row, trashed };
             if (await swapRow(deps, row, next)) row = next;
@@ -2213,9 +2193,8 @@ async function cleanUpNow(deps: SaveRunDeps, row: RunRow) {
     // with the person's answer, and later opens only look for them (interruptedRuns).
     const waitingOn = result.onlyWaitingOn;
     if (result.cleanup === 'left' && waitingOn && current()) {
-        const { holds: _seen, uncounted: _unseen, ...rest } = row;
         await swapRow(deps, row, {
-            ...rest,
+            ...row,
             nodeIds: waitingOn,
             uploadIds: [],
             uncertain: (row.uncertain ?? []).filter((held) => waitingOn.includes(held.id)),

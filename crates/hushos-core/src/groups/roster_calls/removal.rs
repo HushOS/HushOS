@@ -816,6 +816,13 @@ impl AreaLedger {
     /// folder the committed member list does not name as live ([`NOT_ON_LIST`]),
     /// and as [`AreaLedger::roles_body`].
     ///
+    /// `waiting`: what the person was told waits in the folder, sent through
+    /// links, link by link; the server deletes nothing if more waits by then.
+    /// It goes into the body as given, outside what is signed, and so into the
+    /// kept entry: every resend says the same. Empty when they were asked and
+    /// nothing waits; `None` from an app that doesn't ask, and the body is then
+    /// as before the server counted them.
+    ///
     /// ```
     /// use hushos_core::*;
     /// use std::collections::HashMap;
@@ -824,11 +831,12 @@ impl AreaLedger {
     /// let identity = identity_create(me.user_id.clone(), vec![7u8; 32], 1)?;
     /// let refused = ledger
     ///     .area_delete_body(me, identity, "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), 5,
-    ///         "f0f0f0f0-0000-4000-8000-00000000000f".into(), HashMap::new())
+    ///         "f0f0f0f0-0000-4000-8000-00000000000f".into(), None, HashMap::new())
     ///     .unwrap_err();
     /// assert_eq!(refused.to_string(), "Unlock your account first.");
     /// # Ok::<(), hushos_core::CoreError>(())
     /// ```
+    #[allow(clippy::too_many_arguments)]
     pub fn area_delete_body(
         &self,
         me: OwnIdentities,
@@ -836,6 +844,7 @@ impl AreaLedger {
         group_id: String,
         expected_revision: u64,
         workspace_id: String,
+        waiting: Option<Vec<WaitingTold>>,
         kems: HashMap<String, String>,
     ) -> CoreResult<RosterCall> {
         uuid(&workspace_id, "workspace id")?;
@@ -843,7 +852,7 @@ impl AreaLedger {
             Ok(caller) => caller,
             Err(first) => return Ok(first),
         };
-        self.stage(caller, &group_id, expected_revision, Change::Retire { workspace_id }, kems)
+        self.stage(caller, &group_id, expected_revision, Change::Retire { workspace_id, waiting }, kems)
     }
 
     /// A new family folder (route 21, New family folder), the worker's

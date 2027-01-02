@@ -307,6 +307,8 @@ pub fn removal_run(op: &Value) -> Result<StagedCall, String> {
             group,
             7,
             f.areas[op["area"].as_u64().unwrap() as usize].0.clone(),
+            // The worker's `retire` has no such list: the web adds it to the body afterwards (`stageChange`).
+            None,
             kems,
         ),
         "create" => ledger.area_create_body(me(1), envelope(1), group, 7, s(op, "folder"), ACCOUNT_KEY, kems),
