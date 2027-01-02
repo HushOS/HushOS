@@ -96,6 +96,11 @@ const NOT_THERE = new Set(['not-found', 'frozen', 'too-deep', 'policy']);
 /* Why one that wasn't opened is set aside. */
 const WHY = { link: 'unopened', file: 'damaged', later: 'later' } as const;
 
+/* What is left for the next round is said to nobody but whoever works on this: it may be a fault of ours. */
+export function unheard(error: unknown) {
+    if (import.meta.env.DEV) console.warn('Left for the next round of taking in.', error);
+}
+
 const objectOf = ({ file }: Pick<Aside, 'file'>) => file.file.objectId;
 /*
  * Those that are answered together: one folder's, for one reason, and where it is who can open it, for
@@ -257,7 +262,7 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
                     name: file.name ?? parts.freeName(file.sent.opened.name ?? NAMELESS, names),
                 };
             })
-            .catch(() => {});
+            .catch(unheard);
     }
     /* Who can open the folder whom none of this account's devices noted, and whom the person said nothing of. */
     const unasked = (folder: Into, openers: Opener[]) =>
@@ -289,8 +294,9 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
         if (fresh) adding(at.folderId, fresh);
         try {
             await take(parts, at, sound);
-        } catch {
+        } catch (error) {
             // No answer, or not now: at the next round.
+            unheard(error);
         } finally {
             if (fresh) adding(at.folderId, -fresh);
         }

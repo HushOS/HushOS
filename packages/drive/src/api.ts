@@ -1294,7 +1294,8 @@ export type AddLinkView = {
 };
 /*
  * Every link of a drive whose entry in its document is still needed: the live ones, and those that ended
- * with files that wait or that nobody has read back yet. Any other may be left out of the document.
+ * with files that wait or that nobody has read back yet. Any other may be left out of the document, so this
+ * is always all of them, in one answer and from one look: never a page, and never cut off at a number.
  */
 export type DriveAddLinksView = { links: AddLinkView[]; ended: { id: string; nodeId: string }[] };
 

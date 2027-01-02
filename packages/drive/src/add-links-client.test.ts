@@ -720,8 +720,11 @@ describe('in a family’s folder', () => {
         device.opens.anew = 'shut';
         expect(await links.readBack(AREA, [taken('a')], undefined, place)).toEqual(['wrong']);
         device.server.set('node-a', { changeSeq: 12, keyEnvelope: 'anew' });
+        device.checked = [];
         await links.readBack(AREA, [taken('a', { takenSeq: 12 })], undefined, place);
         expect([device.taken.length, device.closed]).toEqual([1, []]);
+        // And costs one look each time it is listed.
+        expect(device.checked).toHaveLength(1);
     });
 
     test.each([
@@ -755,6 +758,33 @@ describe('in a family’s folder', () => {
             'same',
         ]);
         expect([device.taken, device.closed]).toEqual([[], [['b']]]);
+    });
+
+    test('one that can’t be let go of once it is made again holds up none of the others, and that is said', async () => {
+        const { device, links } = broken();
+        const row = { changeSeq: 7, metadataVersion: 1, keyEnvelope: 'broken' };
+        device.rows.set('node-b', row);
+        device.server.set('node-b', row);
+        device.take = ({ id }) => {
+            const keyEnvelope = 'anew';
+            device.rows.set(`node-${id}`, {
+                changeSeq: 12,
+                metadataVersion: 1,
+                keyEnvelope,
+            } as never);
+            return { id, status: 'taken', takenSeq: 12, node: { id: `node-${id}`, keyEnvelope } };
+        };
+        device.close = async () => {
+            if (device.closed.length === 1) throw new TypeError('network');
+        };
+        const files = [taken('a'), taken('b')];
+        await expect(links.readBack(AREA, files, undefined, place)).rejects.toThrow('network');
+        expect(device.taken.map(({ id }) => id)).toEqual(['a', 'b']);
+        expect(device.closed).toEqual([['a'], ['b']]);
+        // Listed again, it opens as what was sent, and goes without being made once more.
+        const next = taken('a', { takenSeq: 12 });
+        expect(await links.readBack(AREA, [next], undefined, place)).toEqual(['same']);
+        expect([device.taken.length, device.closed.at(-1)]).toEqual([2, ['a']]);
     });
 
     const listed = (...ids: string[]) => ids.map((linkId) => ({ linkId, nodeId: 'folder' }));
@@ -824,6 +854,19 @@ describe('in a family’s folder', () => {
         ]);
         expect(device.put).toEqual([{ version: 4, envelope: 'next', keyVersion: 2 }]);
     });
+
+    test.each(['links', 'ended'])(
+        'an answer without its %s takes nothing off the list',
+        async (part) => {
+            const { device, links } = member();
+            device.read.links = listed('live', 'owed');
+            const whole = { links: [made('live', { maker: null })], ended: [made('owed')] };
+            device.made = { ...whole, [part]: undefined } as never;
+            await expect(links.tidyAddLinks(AREA, {})).rejects.toThrow();
+            await expect(links.createAddLink(folder, choices)).rejects.toThrow();
+            expect([device.writes, device.put]).toEqual([[], []]);
+        },
+    );
 
     const missing = { maker: null, madeById: 'ana' };
     test('a link nobody can open is shut by a manager’s device once whoever made it has gone', async () => {

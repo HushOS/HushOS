@@ -645,7 +645,8 @@ export function createMakersLinks(drive: {
      * device can't tell, nothing does, and somebody's device looks at it again later.
      *
      * One that isn't what was sent, asked of the server once more, is sealed anew in its place, once, where
-     * `mendAt` says how, and read back again.
+     * `mendAt` says how, and read back again. One that this fails for holds up none of the others: it stays, for
+     * the next time it is listed, and the error is thrown once all have been looked at.
      */
     async function readBack<F extends ReadBackFile>(
         workspaceId: string,
@@ -661,15 +662,20 @@ export function createMakersLinks(drive: {
                 files.filter((_, index) => first[index] === 'same'),
                 beforeSend,
             );
+            const failed: unknown[] = [];
             for (const [index, file] of files.entries()) {
                 if (first[index] !== 'wrong' || !mendAt) continue;
-                // No answer leaves it as it is, and holds up none of the others.
-                const again = await mend(workspaceId, file, beforeSend, mendAt).catch(() => null);
-                if (!again) continue;
-                const [now] = await compare(workspaceId, [again]);
-                if (now === 'same') await close(workspaceId, [again], beforeSend);
-                first[index] = now!;
+                try {
+                    const again = await mend(workspaceId, file, beforeSend, mendAt);
+                    if (!again) continue;
+                    const [now] = await compare(workspaceId, [again]);
+                    if (now === 'same') await close(workspaceId, [again], beforeSend);
+                    first[index] = now!;
+                } catch (error) {
+                    failed.push(error);
+                }
             }
+            if (failed.length) throw failed[0];
             return first;
         } finally {
             await forgetWaiting(files);

@@ -21,6 +21,7 @@ import {
     createTakingIn,
     deleteEach,
     NO_ARRIVALS,
+    unheard,
     type AsideFile,
     type TakingInParts,
 } from '@/lib/drive/taking-in';
@@ -132,7 +133,7 @@ async function keepLists(stands: () => boolean) {
                         throw new Error('This changed meanwhile.');
                 },
             })
-            .catch(() => {});
+            .catch(unheard);
     }
 }
 
@@ -160,7 +161,7 @@ export function watchArrivals(queryClient: QueryClient) {
         if (driveClient.catalogueState.phase !== 'ready' || Date.now() - last < EVERY_MS) return;
         last = Date.now();
         // No answer: at the next look.
-        void round(queryClient, false).catch(() => {});
+        void round(queryClient, false).catch(unheard);
     };
     const timer = window.setInterval(look, EVERY_MS / 10);
     document.addEventListener('visibilitychange', look);

@@ -782,6 +782,39 @@ describe('the document that goes with one', () => {
         await closeTaken(f.creator.userId, f.areaId, [read!]);
         expect(await needed()).toEqual([[live.id], [waiting.id]]);
     });
+
+    test('needs one until it has ended, and one that has takes nothing more in', async () => {
+        const ended = async () =>
+            (await listDriveAddLinks(f.areaId, f.creator.userId)).ended.map(({ id }) => id);
+        const [past, stopped] = [await to.made(f.member), await to.made(f.member)];
+        const under = await to.sending(stopped);
+        // Past its date by one server's clock, and maybe not by another's.
+        await db
+            .update(driveAddLinks)
+            .set({ expiresAt: new Date(Date.now() - 1000) })
+            .where(eq(driveAddLinks.id, past.id));
+        expect(await ended()).toEqual([past.id]);
+        // The file on its way through this one is nobody's to open: it doesn't come in any more.
+        await stopAddLink(f.areaId, stopped.id, f.creator.userId);
+        expect(await ended()).toEqual([past.id]);
+        expect((await under.finish()).status).not.toBe('received');
+        expect(await sentRows()).toEqual([]);
+    });
+
+    test('names every one of them in one answer, however many there are', async () => {
+        const first = await to.made(f.member);
+        const [row] = await db.select().from(driveAddLinks);
+        const more = Array.from({ length: 400 }, () => ({
+            ...row!,
+            id: randomUUID(),
+            tokenHash: randomBytes(32),
+        }));
+        await db.insert(driveAddLinks).values(more);
+        const { links } = await listDriveAddLinks(f.areaId, f.creator.userId);
+        expect(new Set(links.map(({ id }) => id))).toEqual(
+            new Set([first.id, ...more.map(({ id }) => id)]),
+        );
+    });
 });
 
 describe('what was sent to a family', () => {
