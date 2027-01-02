@@ -742,7 +742,7 @@ struct LinkBrowserView: View {
         case .failed:
             EmptyStateView(title: "This link couldn’t be opened",
                            message: "Check your connection, or ask for a new link.") {
-                Button("Try again") { self.problem = nil; Task { await start() } }.buttonStyle(PrimaryCapsuleStyle())
+                Button("Try again") { (self.problem, loaded) = (nil, false); Task { await start() } }.buttonStyle(PrimaryCapsuleStyle())
             }
         case .damaged:
             // The key opened and what it opens didn't: trying again, or another password, changes nothing.
@@ -802,6 +802,8 @@ struct LinkBrowserView: View {
     }
 
     private func start() async {
+        // Back on this page, from a folder in it or another tab: it stands as it was opened, and a password isn't asked for again.
+        guard !loaded else { return }
         if let vault, let folder {
             linkVault = vault
             root = folder
