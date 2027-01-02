@@ -1497,10 +1497,11 @@ extension OnFakeDrive {
          */
         @Test func whatTheSessionEndsUnderIsNeverSaidAsAGuardThatFailed() async throws {
             defer { done() }
-            let keys = try makeIdentity(maya).envelope
             var writes = 0
             while writes < 20 {
-                let phone = await phone(server(maya: keys))
+                // An account of its own each time: this phone keeps marks of every settings document it saw.
+                let one = try Self()
+                let phone = await one.phone(one.server(maya: try makeIdentity(one.maya).envelope))
                 let asked = HookLog<Bool>()
                 var store = phone.guardStore
                 let at = writes + 1
@@ -1520,13 +1521,13 @@ extension OnFakeDrive {
             }
             #expect((2 ..< 20).contains(writes), "the guard is written twice at least: the act left pending, and its end")
 
-            let last = self.server(maya: keys)
-            let vault = await phone(last).vault
+            let one = try Self(), last = one.server(maya: try makeIdentity(one.maya).envelope)
+            let vault = await one.phone(last).vault
             _ = try await vault.addContact(email: "maya@example.com")
             last.onSettingsPut = { vault.close() }
             await #expect(throws: SessionOver.self, "a save") { _ = try await vault.saveShare(node: "a", grantee: "b") }
             await vault.letGo()
-            await #expect(throws: SessionOver.self, "a read") { _ = try await vault.guardFor(maya, pin: nil, at: 0) }
+            await #expect(throws: SessionOver.self, "a read") { _ = try await vault.guardFor(one.maya, pin: nil, at: 0) }
         }
 
         @Test func aGuardWriteThatFailsStopsTheActAndTheNextOneSettlesIt() async throws {

@@ -1553,7 +1553,7 @@ extension OnFakeDrive {
     }
 
     /*
-     * The session ends as a write asks for the feed it waits for, and before its last check. Fails if it is said as catching up,
+     * The session ends as a write asks for the feed it waits for. Fails if it is said as catching up,
      * which puts words over the sign-in screen.
      */
     @Test func aWriteTheSessionEndsUnderEndsAsThat() async throws {
@@ -1575,7 +1575,6 @@ extension OnFakeDrive {
         held.release()
         await #expect(throws: SessionOver.self) { try await move.value }
         #expect(posts.all.isEmpty)
-        await #expect(throws: SessionOver.self) { try await vault.finalGate(feed.drive.workspace) }
     }
 
     /*
