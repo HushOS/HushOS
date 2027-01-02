@@ -1,4 +1,9 @@
-import { MAX_BATCH_PARTS, MAX_TRASH_BATCH, MAX_UPLOAD_BATCH } from '@hushos/drive/protocol';
+import {
+    MAX_BATCH_PARTS,
+    MAX_TRASH_BATCH,
+    MAX_UPLOAD_BATCH,
+    MAX_WAITING_LINKS,
+} from '@hushos/drive/protocol';
 import { describe, expect, test } from 'vitest';
 import {
     bodyCaps,
@@ -32,12 +37,12 @@ async function refused(answer: Request | Response, status: number) {
     expect((answer as Response).status).toBe(status);
 }
 
-describe('a batch trash, restore or purge body', () => {
+describe('a batch trash or restore body, and a purge’s', () => {
     test('past its cap is a 413', async () => {
         const huge = JSON.stringify({ nodeIds: Array.from({ length: 1_600 }, (_, n) => id(n)) });
         expect(huge.length).toBeGreaterThan(TRASH_BATCH_BODY_BYTES);
         expect(huge.length).toBeLessThan(DEFAULT_BODY_BYTES);
-        for (const route of ['trash-batch', 'restore-batch', 'purge-batch']) {
+        for (const route of ['trash-batch', 'restore-batch']) {
             const answer = await boundBody(
                 send('POST', `/api/drive/workspaces/${ID}/${route}`, huge),
                 signedIn,
@@ -67,11 +72,22 @@ describe('a batch trash, restore or purge body', () => {
                 digest: 'f'.repeat(64),
             })),
         });
-        const purge = await boundBody(
-            send('POST', `/api/drive/workspaces/${ID}/purge-batch`, made),
-            signedIn,
-        );
-        expect(purge).toBeInstanceOf(Request);
+        // And one that names all the links with files that wait it may.
+        const waiting = JSON.stringify({
+            nodeIds: Array.from({ length: MAX_TRASH_BATCH }, (_, n) => id(n)),
+            waiting: Array.from({ length: MAX_WAITING_LINKS }, (_, n) => ({
+                linkId: id(n),
+                files: 1_000,
+                until: '2026-12-31T09:00:00.000001Z',
+            })),
+        });
+        for (const purge of [made, waiting])
+            expect(
+                await boundBody(
+                    send('POST', `/api/drive/workspaces/${ID}/purge-batch`, purge),
+                    signedIn,
+                ),
+            ).toBeInstanceOf(Request);
     });
 });
 

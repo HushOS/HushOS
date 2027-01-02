@@ -1,7 +1,7 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { useQueryClient } from '@tanstack/react-query';
 import { cn } from 'cn';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useFamilyArea } from '@/components/drive/family-area';
 import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { Spinner } from '@/components/shared/motion';
@@ -19,7 +19,7 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { clientFor, clientHere, driveError, driveKeys } from '@/lib/drive/drive';
 import { tryAgain as tryItAgain } from '@/lib/drive/kept-items';
-import { useWaitingLoss, type WaitingLoss } from '@/lib/drive/waiting-loss';
+import { NO_LOSS, useWaitingLoss, type WaitingLoss } from '@/lib/drive/waiting-loss';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -54,14 +54,29 @@ export function FrozenLine({ id, className }: { id?: string; className?: string 
  * is now. A server's word that it doesn't open is not enough to have something deleted for good.
  */
 export function FrozenNote({ node }: { node: DriveNode }) {
+    // Its questions are about one item: Info follows the selection.
+    return <FrozenItem key={node.id} node={node} />;
+}
+function FrozenItem({ node: listed }: { node: DriveNode }) {
+    // As a refused delete left it, until the page has it newer: what the next answer is about.
+    const [back, setBack] = useState<DriveNode | null>(null);
+    const newer = back !== null && Number(back.changeSeq) > Number(listed.changeSeq);
+    const node = newer ? back : listed;
     const shown = useFrozen(node);
     const queryClient = useQueryClient();
     const [busy, setBusy] = useState<'trying' | 'deleting' | null>(null);
     const [asking, setAsking] = useState(false);
+    const here = useRef(false);
+    useEffect(() => {
+        here.current = true;
+        return () => void (here.current = false);
+    }, []);
     // Sent through links to it, or to what is in it, and not added yet: deleted with it.
     const folder = node.kind === 'folder';
-    const loss = useWaitingLoss(asking && folder, ({ path }) => path.includes(node.id));
-    const lost: WaitingLoss = folder ? loss : { state: 'known', files: 0 };
+    const { loss, refused } = useWaitingLoss(asking && folder, ({ path }) =>
+        path.includes(node.id),
+    );
+    const lost: WaitingLoss = folder ? loss : NO_LOSS;
     const client = clientHere(node.workspaceId);
     if (!shown || !client) return null;
     const deletable = client.opensNowhere(node);
@@ -102,10 +117,11 @@ export function FrozenNote({ node }: { node: DriveNode }) {
         }
     }
     async function deleteForever() {
+        if (lost.state !== 'known') return;
         setAsking(false);
         setBusy('deleting');
         try {
-            const outcome = await clientFor(node.workspaceId).deleteShut(node);
+            const outcome = await clientFor(node.workspaceId).deleteShut(node, lost.told, setBack);
             cue(outcome === 'deleted' ? 'close' : 'success');
             toast.add({
                 type: 'success',
@@ -117,6 +133,8 @@ export function FrozenNote({ node }: { node: DriveNode }) {
                           : 'It opens again. It’s in the Trash.',
             });
         } catch (error) {
+            // With another item in Info by now, it is said as any failure is.
+            if ((await refused(error)) && here.current) return setAsking(true);
             cue('error');
             toast.add({
                 type: 'error',
@@ -162,7 +180,7 @@ export function FrozenNote({ node }: { node: DriveNode }) {
                             It and everything in it are deleted. This can’t be undone.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
-                    <WaitingLossLine loss={lost} through="its links" />
+                    <WaitingLossLine loss={lost} />
                     <AlertDialogFooter>
                         <AlertDialogCancel>Cancel</AlertDialogCancel>
                         <AlertDialogAction

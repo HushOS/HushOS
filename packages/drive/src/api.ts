@@ -1351,6 +1351,32 @@ export type WaitingFilesView = {
     files: WaitingFileView[];
     after: string | null;
 };
+/*
+ * How many files wait that were sent through one link, anybody's, for the question before its folder is deleted
+ * for good. `path` is that folder and those above it, and `trashed` those of them in the Trash.
+ */
+export type WaitingLinkView = {
+    workspaceId: string;
+    nodeId: string;
+    path: string[];
+    trashed: string[];
+} & WaitingTold;
+/*
+ * What a person was told of one link, sent with the delete: how many wait, and when the last came, the server's own
+ * text, to the microsecond, never made into a date and back. They are told the sum; the delete carries every link of
+ * it, MAX_WAITING_LINKS at most, and every request of one answer carries all of them. None: an empty list.
+ */
+export type WaitingTold = { linkId: string; files: number; until: string };
+/*
+ * The data of a refusal `files-waiting`: what waits now, by link, in what was to be deleted. `planStopped`: of a leave or an
+ * account's deletion that had stopped its plan by then, as its words say.
+ */
+export type WaitingNow = { waiting: WaitingTold[]; planStopped?: true };
+/* That data, of any client's error; null for every other error. */
+export function waitingNow(error: unknown): WaitingTold[] | null {
+    const { code, data } = (error ?? {}) as { code?: unknown; data?: Partial<WaitingNow> | null };
+    return code === 'files-waiting' && Array.isArray(data?.waiting) ? data.waiting : null;
+}
 export type WaitingFileView = {
     id: string;
     linkId: string;
@@ -1850,12 +1876,29 @@ export interface DriveApi {
     ): Promise<{ node: NodeView }>;
     trashBatch(workspaceId: string, nodeIds: string[]): Promise<{ results: TrashBatchItem[] }>;
     restoreBatch(workspaceId: string, nodeIds: string[]): Promise<{ results: RestoreBatchItem[] }>;
-    purgeBatch(workspaceId: string, nodeIds: string[]): Promise<{ results: PurgeBatchItem[] }>;
+    /* `waiting`: with more than that in them, none goes, 409 `files-waiting`. The same of the three below. */
+    purgeBatch(
+        workspaceId: string,
+        nodeIds: string[],
+        waiting?: WaitingTold[],
+    ): Promise<{ results: PurgeBatchItem[] }>;
     purgeMade(workspaceId: string, made: MadeNode[]): Promise<{ results: PurgeBatchItem[] }>;
-    purgeFrozen(workspaceId: string, frozen: FrozenNode): Promise<{ results: PurgeBatchItem[] }>;
+    purgeFrozen(
+        workspaceId: string,
+        frozen: FrozenNode,
+        waiting?: WaitingTold[],
+    ): Promise<{ results: PurgeBatchItem[] }>;
     trashListing(workspaceId: string, after?: string): Promise<TrashListing>;
-    purge(workspaceId: string, nodeId: string): Promise<{ purged: boolean }>;
-    emptyTrash(workspaceId: string): Promise<{ purged: number; remaining: number }>;
+    purge(
+        workspaceId: string,
+        nodeId: string,
+        waiting?: WaitingTold[],
+    ): Promise<{ purged: boolean }>;
+    /* `upTo`: only what was counted at that reading (StorageBreakdown's `trashUpTo`), `remaining` too. */
+    emptyTrash(
+        workspaceId: string,
+        counted: { upTo?: string; waiting?: WaitingTold[] },
+    ): Promise<{ purged: number; remaining: number }>;
     storageBreakdown(workspaceId: string): Promise<StorageBreakdown>;
     /*
      * `remaining` leaves out those of files in the Trash: the released phone apps stop at 0, and show a size
@@ -2061,11 +2104,16 @@ export interface DriveApi {
         options?: { frozen?: boolean; repair?: boolean },
     ): Promise<{ rotation: RotationView }>;
     /* The lattice halves by these ids, up to MAX_HALVES_ASKED: one it hasn't got is left out. */
-    signatureHalves(workspaceId: string, ids: string[]): Promise<SignatureHalves>;
+    signatureHalves(
+        workspaceId: string,
+        ids: string[],
+        signal?: AbortSignal,
+    ): Promise<SignatureHalves>;
     /* Whom these records name, up to MAX_WRITER_RECORDS of both kinds together. */
     writers(
         workspaceId: string,
         records: { nodeIds: string[]; versionIds: string[] },
+        signal?: AbortSignal,
     ): Promise<RecordWriters>;
     /* A family folder's items whose share or link ended and that still need new keys. */
     rekeysDue(workspaceId: string): Promise<{ nodes: { nodeId: string }[] }>;
@@ -2118,6 +2166,14 @@ export interface DriveApi {
     ): Promise<{ trashed: number; deleted: number }>;
     /* What waits for this account in every drive, and taking it in, up to MAX_UPLOAD_BATCH at once. */
     waitingFiles(after?: string): Promise<WaitingFilesView>;
+    /*
+     * In every drive this account holds: the links with some on folders it may delete for good. `trash`: only what
+     * emptying that drive's Trash takes, with the `upTo` the emptying is to have.
+     */
+    waitingCounts(trash?: {
+        workspaceId: string;
+        upTo?: string;
+    }): Promise<{ links: WaitingLinkView[] }>;
     takeIn(workspaceId: string, files: TakeInInput[]): Promise<{ results: TakenInView[] }>;
     deleteWaiting(workspaceId: string, linkId: string, id: string): Promise<{ deleted: boolean }>;
     /* Everything the caller shares out, by account and by link, with the nodes to name them. */

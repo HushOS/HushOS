@@ -822,10 +822,12 @@ private fun guardCovers(groupId: String, stored: GroupPin, owed: GroupPin, histo
 
 /*
  * The family guard for the core: what this phone holds, or Unreadable when its store could not be read, which the core
- * refuses (never first use). Read afresh for every call.
+ * refuses (never first use). An ended session is thrown on: it says nothing of the guard. Read afresh for every call.
  */
 internal fun Vault.heldFamilyGuard(groupId: String): FamilyGuard = try {
     familyGuard.family(groupId)?.let { FamilyGuard.Held(it) } ?: FamilyGuard.Absent
+} catch (ended: SessionEnded) {
+    throw ended
 } catch (_: Exception) {
     FamilyGuard.Unreadable
 }
@@ -839,6 +841,8 @@ internal fun Vault.keepFamilyGuard(groupId: String, pin: GroupPin, history: PinH
         familyGuard.keep(groupId, pin, history)
     } catch (error: FamilyGuardConflict) {
         throw error
+    } catch (ended: SessionEnded) {
+        throw ended
     } catch (_: Exception) {
         throw GuardUnsaved()
     }

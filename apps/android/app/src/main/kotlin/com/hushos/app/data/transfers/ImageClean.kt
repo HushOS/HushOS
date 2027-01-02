@@ -1,10 +1,14 @@
 package com.hushos.app.data.transfers
 
-import com.hushos.app.data.drive.VersionListView
+import com.hushos.app.data.vault.ChangesShown
 import com.hushos.app.data.editor.TextSave
 import com.hushos.app.data.families.requireShareableNow
+import com.hushos.app.data.vault.FileHistory
+import com.hushos.app.data.vault.FileVersions
+import com.hushos.app.data.vault.HistoryPurge
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.VaultHistory
 import com.hushos.app.data.vault.versionsNow
 import com.hushos.core.ImageFormat
 import com.hushos.core.PlannedResult
@@ -108,13 +112,28 @@ object ImageClean {
      * included, is theirs to delete. Otherwise the original would stay in the file's history after they were told it goes. Null:
      * the server doesn't tell this account of every version, and never then.
      */
-    fun mayReplaceOriginal(versions: List<VersionListView>?): Boolean = !versions.isNullOrEmpty() && versions.all { it.mayDelete }
+    fun mayReplaceOriginal(now: FileVersions?): Boolean = now != null && now.versions.isNotEmpty() && now.versions.all { it.mayDelete }
+
+    /*
+     * Asked as "Replace and delete the original?" opens: every version is this person's to delete, or it says no, and the file's
+     * changes as they are then, null where the server doesn't say. The answer to the question is good for those alone (`make`), so
+     * without them there is none to give.
+     */
+    fun asks(now: FileVersions?, name: String): ChangesShown? {
+        if (!mayReplaceOriginal(now)) throw ImageConvertRefused(notYoursToReplaceWords(name))
+        return ChangesShown.of(now)
+    }
+
+    const val UNCOUNTED = "Couldn’t check its earlier versions."
 
     fun notYoursToReplaceWords(name: String) =
         "Only a family manager can delete the original of “$name”. Save a new file instead."
 
     fun purgeWords(name: String) =
         "“$name” was cleaned but not shared: earlier versions are still there. Delete them in Versions, then try again."
+
+    /* The same for whoever may not delete them there either. */
+    fun purgeNotYoursWords(name: String) = "“$name” was cleaned but not shared: earlier versions are still there."
 
     fun purgeUnsupportedWords(name: String) =
         "“$name” was cleaned but not shared: this server can’t delete its earlier versions until it’s updated."
@@ -317,9 +336,10 @@ object ImageClean {
         fun sources(item: Opened): SaveSources
         fun start(targets: List<Opened>, results: List<PlannedResult>): Run
         /* Every version the file has now; null where the server doesn't tell of all of them. */
-        fun versionsNow(item: Opened): List<VersionListView>?
-        /* Deleted only while `whileCurrent` is the file's current version; the server's 409 `stale` is VersionMovedOn. */
-        fun discard(version: VersionListView, item: Opened, whileCurrent: String)
+        fun versionsNow(item: Opened): FileVersions?
+        fun history(item: Opened): FileHistory
+        /* Whether the original may still be deleted for good for this, asked again as the request goes. */
+        fun mayDelete(): Boolean
         /* The copy removed only while it is as it was saved, `versionId` its one version, into the folder `madeIn` (Vault.removeCopy). */
         fun removeCopy(copy: Opened, versionId: String, madeIn: String): com.hushos.app.data.vault.CopyRemoval
     }
@@ -405,11 +425,12 @@ object ImageClean {
      * Makes the cleaned image and saves it as `mode` asks; returns what to share. `startedFrom` is the version the sheet
      * opened: what is read and what a replacement saves on top of, never one a refresh brought in since. Throws when
      * nothing may be shared: a cancel, a refusal (in words), a moving image, a stale original, a version that can't be
-     * told, or earlier versions that couldn't all be deleted. On a throw, any new file it made is gone again; one stopped
+     * told, or earlier versions that couldn't all be deleted. `asked`: for a replacement, the file's changes as `asks` gave
+     * them for the question. On a throw, any new file it made is gone again; one stopped
      * once it was published is handed back, for `grant` to take away. Blocking
      * but for the clean; call it on Dispatchers.IO.
      */
-    suspend fun make(drive: Drive, item: Opened, mode: Mode, startedFrom: String): Cleaned {
+    suspend fun make(drive: Drive, item: Opened, mode: Mode, startedFrom: String, asked: ChangesShown? = null): Cleaned {
         val plan = plan(item)
         if (plan == null) throw ImageConvertRefused(cantWords(item.name))
         if (mode == Mode.REPLACE && !plan.replaceable) throw ImageConvertRefused(toolFailedMessage())
@@ -423,7 +444,13 @@ object ImageClean {
         if ((file.size ?: 0L).toULong() > imageConvertLimits(0uL).maxBytes)
             throw ImageConvertRefused("“${item.name}” is over 64 MB, too large to clean.")
         // Before anything is saved: a replacement whose original can't be deleted is never made.
-        if (mode == Mode.REPLACE && !mayReplaceOriginal(drive.versionsNow(file))) throw ImageConvertRefused(notYoursToReplaceWords(item.name))
+        // Nor one over a version that came since the question, though it isn't the current one any more.
+        // Without a count nothing could be deleted, so nothing is replaced.
+        if (mode == Mode.REPLACE) {
+            val now = asks(drive.versionsNow(file), item.name)
+            if (asked == null) throw ImageConvertRefused(UNCOUNTED)
+            if (now?.number != asked.number) throw ImageConvertRefused(staleWords(item.name))
+        }
         val sources = drive.sources(file)
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         val stillOn = { job?.isActive != false }
@@ -466,7 +493,7 @@ object ImageClean {
                                 // Asked again, after an upload that may have taken a while: nothing is deleted for good for a
                                 // share that won't be made. The cleaned version stays.
                                 drive.requireShareable(item)
-                                Cleaned(purgeEarlier(drive, saved.item, versionId, item.name, stillOn), versionId, null)
+                                Cleaned(purgeEarlier(drive, saved.item, versionId, asked, item.name, stillOn), versionId, null)
                             }
                         }
                     }
@@ -482,26 +509,22 @@ object ImageClean {
     }
 
     /*
-     * Deletes every version of the file but `kept` (the one this save minted) by the image editor's own purge
-     * (`ImageSave.purgeEarlier`): nothing unless the listing names `kept` current, and each deletion only while `kept` is
-     * still current (`whileCurrent`), so a save or a restore since stops it at the server's first `stale`. A stop (the
-     * sheet closed) ends it before the next deletion. The list is read again after: only `kept` may be left.
+     * Deletes every version of the file but `kept` (the one this save minted), as the image editor does (`FileHistory.purgeAfterSave`):
+     * all of them in one request or none, and nothing once a save or a restore came since `asked`, or the sheet closed before it
+     * went. The history is read again after: only `kept` may be left.
      */
-    internal fun purgeEarlier(drive: Drive, landed: Opened, kept: String, name: String, stillOn: () -> Boolean = { true }): Opened {
-        var listed: List<VersionListView> = emptyList()
-        val history = object : com.hushos.app.data.editor.ImageVersions {
-            override fun list() = drive.versionsNow(landed).also { listed = it.orEmpty() }
-            override fun discard(versionId: String, whileCurrent: String?) {
-                val version = listed.firstOrNull { it.id == versionId } ?: return
-                drive.discard(version, landed, whileCurrent ?: kept)
-            }
-        }
-        val purged = com.hushos.app.data.editor.ImageSave.purgeEarlier(kept, history, stillOn)
+    internal fun purgeEarlier(drive: Drive, landed: Opened, kept: String, asked: ChangesShown?, name: String, stillOn: () -> Boolean = { true }): Opened {
+        val history = drive.history(landed)
+        val purged = history.purgeAfterSave(kept, asked) { stillOn() && drive.mayDelete() }
         if (!stillOn()) throw kotlinx.coroutines.CancellationException("Stopped.")
-        if (purged == com.hushos.app.data.editor.Purged.UNSUPPORTED) throw ImageConvertRefused(purgeUnsupportedWords(name))
-        if (purged != com.hushos.app.data.editor.Purged.ALL) throw ImageConvertRefused(purgeWords(name))
-        val left = drive.versionsNow(landed)
-        if (left == null || left.size != 1 || left[0].id != kept || !left[0].current) throw ImageConvertRefused(purgeWords(name))
+        when (purged) {
+            HistoryPurge.DELETED -> {}
+            HistoryPurge.UNSUPPORTED -> throw ImageConvertRefused(purgeUnsupportedWords(name))
+            HistoryPurge.NOT_YOURS -> throw ImageConvertRefused(purgeNotYoursWords(name))
+            HistoryPurge.CHANGED, HistoryPurge.LEFT -> throw ImageConvertRefused(purgeWords(name))
+        }
+        val left = history.now()
+        if (left?.alone != true || left.currentVersionId != kept) throw ImageConvertRefused(purgeWords(name))
         return landed
     }
 }
@@ -513,6 +536,8 @@ class VaultCleanDrive(
     private val journal: SaveRunJournal,
     private val deviceMemory: Long,
     private val heapBytes: Long,
+    /* Whether something may still be deleted for good for this (`Vault.deletingForGood`). */
+    private val deletes: () -> Boolean,
 ) : ImageClean.Drive {
     override fun requireShareable(item: Opened) = vault.requireShareableNow(item)
     override fun target(item: Opened): Pair<Opened, Opened?> = writer.editTarget(item)
@@ -552,14 +577,7 @@ class VaultCleanDrive(
         }
     }
     override fun removeCopy(copy: Opened, versionId: String, madeIn: String) = vault.removeCopy(copy, versionId, madeIn)
-    override fun versionsNow(item: Opened): List<VersionListView>? = vault.versionsNow(item)
-    override fun discard(version: VersionListView, item: Opened, whileCurrent: String) {
-        // Through the vault (its family write gate first), only while the cleaned version is current.
-        try {
-            vault.discardVersion(item, version, whileCurrent)
-        } catch (error: com.hushos.app.data.drive.ApiError) {
-            if (error.status == 409 && error.code == "stale") throw com.hushos.app.data.editor.VersionMovedOn()
-            throw error
-        }
-    }
+    override fun versionsNow(item: Opened): FileVersions? = vault.versionsNow(item)
+    override fun history(item: Opened): FileHistory = VaultHistory(vault, item)
+    override fun mayDelete() = deletes()
 }

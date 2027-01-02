@@ -269,7 +269,7 @@ describe('who a dissolving owes an email', () => {
         const open = await invite(family.groupId, organizer.userId, 'sam@hushos.test');
         // As deleteAccount does it: every group departed, then the account row, in one transaction.
         await db.transaction(async (tx) => {
-            expect(await groups.departAllForDeletion(tx, organizer.userId)).toEqual({
+            expect(await groups.departAllForDeletion(tx, organizer.userId, null)).toEqual({
                 status: 'ok',
             });
             await tx.delete(s.users).where(eq(s.users.id, organizer.userId));
@@ -361,7 +361,7 @@ describe('a departure that is refused or rolled back', () => {
         class Holder extends Error {}
         await expect(
             db.transaction(async (tx) => {
-                const result = await groups.departAllForDeletion(tx, person.userId);
+                const result = await groups.departAllForDeletion(tx, person.userId, null);
                 expect(result).toEqual({ status: 'organizer', groupId: company });
                 throw new Holder();
             }),

@@ -265,6 +265,23 @@ public struct EmptyTrashPlan: Sendable {
     func unreadInside(_ ids: Set<String>) -> Int { unread.filter { !$0.above.isDisjoint(with: ids) }.count }
 }
 
+/*
+ * What Empty trash asks about where the Trash isn't on screen: its list and what waits there from links, both read for this question.
+ * `read` is nil where the list couldn't be read now, whatever an earlier read left: the question names no number then, as all of it
+ * goes. Without an answer on what waits there is no question, and nothing is deleted.
+ */
+public struct EmptyTrashAsk: Sendable {
+    public let plan: EmptyTrashPlan
+    public let waiting: Int
+
+    @MainActor public static func of(read: () async -> TrashList?, waiting: () async -> Int?, refused: (TrashRow) -> TrashRefused?) async -> EmptyTrashAsk? {
+        let list = await read() ?? TrashList()
+        // After the list: what waits in a folder that came meanwhile counts too.
+        guard let files = await waiting() else { return nil }
+        return EmptyTrashAsk(plan: EmptyTrashPlan(list, refused: refused), waiting: files)
+    }
+}
+
 // MARK: - Words
 
 /* The words that differ between the two, and those about what stays (the web's, with "this phone"; Android says the same). */
@@ -317,6 +334,7 @@ public enum TrashWords {
 
     public static func emptyTitle(_ plan: EmptyTrashPlan, in place: TrashPlace) -> String {
         let count = plan.going.count + (place == .mine ? plan.unread.count : 0)
+        if place == .mine, count == 0 { return "Empty the Trash?" }
         if count == 1 { return "Delete this item forever?" }
         if place == .mine { return "Delete all \(count) items forever?" }
         return plan.stays == 0 && !plan.unopened && plan.unread.isEmpty ? "Delete all \(count) items forever?" : "Delete \(count) items forever?"
@@ -324,6 +342,8 @@ public enum TrashWords {
 
     /* What Delete All says: what goes and for whom, and what stays. */
     public static func emptying(_ plan: EmptyTrashPlan, in place: TrashPlace) -> String {
+        // Asked where its list isn't on screen, before it was read.
+        if place == .mine, plan.going.isEmpty, plan.unread.isEmpty { return "Everything in the Trash is deleted for good. This can’t be undone." }
         // My files' is emptied by the server whole, with what this phone can't list.
         if place == .mine, !plan.unread.isEmpty {
             let one = plan.unread.count == 1, shut = "\(items(plan.unread.count)) this phone couldn’t open"

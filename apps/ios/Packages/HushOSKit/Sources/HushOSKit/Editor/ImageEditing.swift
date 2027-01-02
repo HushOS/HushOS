@@ -548,10 +548,14 @@ extension ImageEditing {
         (kept || image && (size ?? 0) <= maxBytes) && !earlierVersion && editTools
     }
 
-    public static let savedPurged = "Saved. Earlier versions deleted."
-    public static let savedNotPurged = "Saved, but earlier versions are still there. Delete them in Versions."
-    public static let savedServerTooOld =
-        "Saved, but earlier versions are still there. Delete them in Versions."
+    /* What the editor says once a Replace and delete's version landed. Whoever may not delete them there isn't sent to Versions. */
+    public static func saved(_ purge: HistoryPurge?) -> String {
+        switch purge {
+        case .deleted: "Saved. Earlier versions deleted."
+        case .notYours: "Saved, but earlier versions are still there."
+        case .changed, .left, .unsupported, nil: "Saved, but earlier versions are still there. Delete them in Versions."
+        }
+    }
 }
 
 /* What a save renders: the operations, and whether the photo's details go. An opened image as it is: none, kept. */
@@ -662,7 +666,7 @@ public struct ImageSaveState: Equatable, Sendable {
         case version
         case newFile
         /* Replace and delete: the new version, and what its purge did. */
-        case replaced(ImagePurge?)
+        case replaced(HistoryPurge?)
     }
 
     /* A save of `edit` landed as `versionId` (nil when it can't be told: never known then), and the editor writes its result from here. */
@@ -673,16 +677,18 @@ public struct ImageSaveState: Equatable, Sendable {
         case .newFile:
             known = [:]
             apart = false
-        case .replaced(let purge): owesPurgeNotice = purge == .notAll || purge == .unsupported
+        case .replaced(let purge): (self.purge, owesPurgeNotice) = (purge, purge != nil && purge != .deleted)
         }
         if let versionId { known[versionId] = ImageShown(operations: edit.operations, location: hasLocation && !edit.removeDetails) }
     }
 
     /*
-     * A Replace and delete whose new version landed and whose purge left an earlier version (`notAll`: one refused, or
-     * stopped by someone else's newer version): the person is told, and the editor never closes before they acknowledged it.
+     * A Replace and delete whose new version landed and whose earlier versions are still there: the person is told, and the
+     * editor never closes before they acknowledged it.
      */
     public private(set) var owesPurgeNotice = false
+    /* What became of the last Replace and delete's earlier versions: the notice's words, for an editor built again too. */
+    public private(set) var purge: HistoryPurge?
 
     public mutating func acknowledged() { owesPurgeNotice = false }
 
@@ -696,14 +702,6 @@ public struct ImageSaveState: Equatable, Sendable {
 }
 
 // MARK: Saving through the save path
-
-/* What a replace-and-delete did once its version landed: every earlier version deleted, or not all. */
-public enum ImagePurge: Sendable, Equatable {
-    case deleted
-    case notAll
-    /* The server is from before deletes held to a version (404 on their route): nothing was deleted. */
-    case unsupported
-}
 
 public enum ImageSave {
     /*
@@ -762,72 +760,24 @@ public enum ImageSave {
     }
 
     /*
-     * A file's history as Replace and delete reads and deletes it: the versions listing, and one earlier version
-     * deleted while the version named (`whileCurrent`) is still the current one (the server refuses with 409 `stale`
-     * in the deletion's own transaction otherwise). No list where the server doesn't tell of every version: nothing is
-     * deleted by such a one, and nothing said to be.
-     */
-    public struct History: Sendable {
-        public let versions: @Sendable () async throws -> [VersionListView]?
-        public let discard: @Sendable (_ version: VersionListView, _ whileCurrent: String) async throws -> Void
-        public init(versions: @escaping @Sendable () async throws -> [VersionListView]?,
-                    discard: @escaping @Sendable (_ version: VersionListView, _ whileCurrent: String) async throws -> Void) {
-            self.versions = versions
-            self.discard = discard
-        }
-
-        /* Through the vault, as the Versions screen deletes: its family guard checked before every request. */
-        public static func vault(_ vault: Vault, file: Opened) -> History {
-            History(versions: { try await vault.versionsNow(of: file.ref) },
-                    discard: { version, current in try await vault.discardVersion(version, of: file, whileCurrent: current) })
-        }
-    }
-
-    /*
      * Replace and delete the original (docs/editing-design.md, "Redaction"): asked first (`confirm`, the
      * "Delete the original for good?" question), and nothing is drawn, saved or deleted unless it answers
      * yes. Then the edit drawn (`render`, its charge given back once the save has it) and saved as a new
-     * version (`version`'s rules), then every earlier version purged (`purge`).
+     * version (`version`'s rules), then every earlier version deleted (`VersionHistory.purge`), held to `asked`, the
+     * file's changes as they were for the question.
      */
     public static func replace(_ render: @Sendable () async throws -> RenderedEdit, of file: Opened, in folder: Opened, startedFrom: String?,
                                start: TextSave.Start, session: EditSessionSave? = nil,
-                               confirm: @Sendable () async -> Bool, history: History,
-                               stillOn: @escaping @Sendable () async -> Bool = { true }) async throws -> (saved: TextSaved, purge: ImagePurge?) {
+                               confirm: @Sendable () async -> Bool, history: VersionHistory, asked: Int?,
+                               stillOn: @escaping @Sendable () async -> Bool = { true }) async throws -> (saved: TextSaved, purge: HistoryPurge?) {
         guard await confirm() else { throw CancellationError() }
         let rendered = try await render()
         defer { rendered.release() }
         let saved = try await version(rendered.edited, of: file, in: folder, startedFrom: startedFrom, start: start, session: session,
                                       stillOn: stillOn)
         guard case .saved(_, let versionId) = saved else { return (saved, nil) }
-        guard let versionId else { return (saved, .notAll) }
-        return (saved, await purge(keeping: versionId, history: history, stillOn: stillOn))
-    }
-
-    /*
-     * Every earlier version deleted, as the Versions screen deletes one, each only while `versionId` (the version the
-     * save just made) is current: nothing when the listing names another current, and no more once the server answers
-     * that another is (`stale`), or that it has no such delete (a server from before them: `unsupported`, nothing
-     * deleted). A version that won't go for any other reason leaves the rest to go on; then the history is read again,
-     * and a delete that landed with its answer lost counts as done: only `versionId` left, and current, is `deleted`.
-     */
-    public static func purge(keeping versionId: String, history: History, stillOn: @Sendable () async -> Bool = { true }) async -> ImagePurge {
-        guard let listed = try? await history.versions(), listed.first(where: \.current)?.id == versionId else { return .notAll }
-        var failed = false
-        for earlier in listed where !earlier.current && earlier.status == "ready" {
-            guard await stillOn() else { return .notAll }
-            do {
-                try await history.discard(earlier, versionId)
-            } catch DriveAPIError.stale {
-                return .notAll
-            } catch is HeldDeleteUnsupported {
-                return .unsupported
-            } catch {
-                failed = true
-            }
-        }
-        guard failed else { return .deleted }
-        guard await stillOn(), let now = try? await history.versions() else { return .notAll }
-        return now.count == 1 && now[0].id == versionId && now[0].current ? .deleted : .notAll
+        guard let versionId else { return (saved, .left) }
+        return (saved, await history.purge(keeping: versionId, asked: asked, allowed: stillOn))
     }
 
     /*

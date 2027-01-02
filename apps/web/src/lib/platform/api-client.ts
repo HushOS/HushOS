@@ -20,7 +20,14 @@ function createClient(credentials: RequestCredentials) {
         // any text that looks like one: Date.parse drops a Date's milliseconds, so what was made in
         // the same second was listed in the wrong order, and a name such as "2026-12-22" was a Date.
         parseDate: false,
-        onRequest: () => ({ signal: AbortSignal.timeout(30_000) }),
+        // Beside a call's own signal, which this would otherwise take the place of. Safari before
+        // 17.4 can't have both: there the call isn't called off, and only the time limit holds.
+        onRequest: (_path, { signal }) => {
+            const late = AbortSignal.timeout(30_000);
+            return {
+                signal: signal && 'any' in AbortSignal ? AbortSignal.any([signal, late]) : late,
+            };
+        },
     });
 }
 let client: ReturnType<typeof createClient> | undefined;
@@ -78,6 +85,8 @@ export async function unwrapUnread<R extends { data: unknown; error: unknown }>(
         throw Object.assign(
             new Error(message),
             code ? { code } : {},
+            // What the refusal says beside its words, where it says anything (`files-waiting`).
+            value && typeof value === 'object' && 'data' in value ? { data: value.data } : {},
             typeof status === 'number' ? { status } : {},
             answered ? { answered: true } : {},
             // What `fetch` threw, or a network's own page: nobody answered (`passing`, @hushos/drive/api).

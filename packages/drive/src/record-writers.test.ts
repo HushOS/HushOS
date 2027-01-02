@@ -275,6 +275,66 @@ test('a request that was given up on is nothing to wait for, and what fails of i
     expect(ask).toHaveBeenCalledTimes(2);
 });
 
+test('one that is called off ends at once, and asks no more; whoever waited with it has its answer', async () => {
+    ask.mockImplementationOnce(
+        (...asked: unknown[]) =>
+            new Promise((_, refuse) => {
+                const signal = asked[2] as AbortSignal;
+                signal.addEventListener('abort', () => refuse(new Error('Aborted.')));
+            }),
+    );
+    const page = [record('one', [GONE])];
+    const [closed, other] = [new AbortController(), new AbortController()];
+    const first = look(page, { ...newWait(), signal: closed.signal });
+    const [listing, beside] = [look(page), look(page, newWait())];
+    closed.abort();
+    expect((await first).get(GONE)).toBe('no answer');
+    expect([await listing, await beside].map((known) => known.get(GONE))).toEqual([
+        good(GONE),
+        good(GONE),
+    ]);
+    expect(ask).toHaveBeenCalledTimes(2);
+
+    // Nor does one that only waits for what somebody else asked have that asked again.
+    writers.clear();
+    let answer = () => {};
+    ask.mockImplementationOnce(async () => {
+        await new Promise<void>((done) => (answer = done));
+        return { people: [person(GONE)] };
+    });
+    const asks = look(page, newWait());
+    const waits = look(page, { ...newWait(), signal: other.signal });
+    other.abort();
+    expect((await waits).get(GONE)).toBe('no answer');
+    const third = look(page, newWait());
+    answer();
+    expect((await asks).get(GONE)).toEqual(good(GONE));
+    expect((await third).get(GONE)).toEqual(good(GONE));
+    expect(ask).toHaveBeenCalledTimes(3);
+});
+
+test('what came for an item somebody looked at stays with it, whatever becomes of it here', async () => {
+    const page = [record('one', [GONE, OTHER])];
+    const item = { halves: new Map(), leftOut: new Set<string>(), people: new Map() };
+    has = [GONE];
+    await look(page, { ...newWait(), look: item });
+    // Too old for anything else by then, and asked about by somebody without an answer.
+    seconds(11 * 60);
+    has = null;
+    await look(page, newWait());
+    expect(writers.held(WS, GONE)).toBeNull();
+    const asked = ask.mock.calls.length;
+    const later = await look(page, { ...newWait(0), look: item });
+    expect([later.get(GONE), later.get(OTHER)]).toEqual([good(GONE), 'nothing']);
+    expect(ask).toHaveBeenCalledTimes(asked);
+    // Once there is a later answer, that counts.
+    seconds(1);
+    has = [GONE, OTHER];
+    const now = await look(page, { ...newWait(), look: item });
+    expect(now.get(OTHER)).toEqual(good(OTHER));
+    expect(item.people.get(OTHER)).toEqual(good(OTHER));
+});
+
 test('a late answer never takes the place of what was asked after it, and counts where nothing was', async () => {
     const answers: ((people: RecordWriters['people']) => void)[] = [];
     ask.mockImplementation(

@@ -101,6 +101,20 @@ class SettingsReuseTest {
         assertEquals("this phone", looked.json.optString("mine"))
     }
 
+    /*
+     * The session ends as a save is answered, before its mark is kept: the save ends as that. Fails if it is said as a record
+     * of the account that couldn't be saved.
+     */
+    @Test
+    fun aSaveTheSessionEndsUnderEndsAsThat() {
+        usedBefore()
+        var closed = false
+        server.beforeAnswer = { method, path -> if (method == "PUT" && path == "auth/settings") { closed = true; vault.close() } }
+        val ended = runCatching { vault.updateSettings { it.json.put("mine", "this phone") } }.exceptionOrNull()
+        assertTrue("the session never ended", closed)
+        assertTrue("$ended", ended is com.hushos.app.data.vault.SessionEnded)
+    }
+
     /* Later settings another vault of this phone read (the Files app's, a transfer's) are met at once, by the marks. */
     @Test
     fun anotherVaultsLaterReadIsMetByTheMarks() {

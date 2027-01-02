@@ -16,8 +16,8 @@ const MiB = 1024 * KiB;
 export const DEFAULT_BODY_BYTES = 64 * KiB;
 
 /*
- * MAX_TRASH_BATCH ids are about 7.8 KB of JSON (`{"nodeIds":[...]}`, 39 bytes an id); a clean-up's
- * purge, with what it made of each, about 51 KB (`{"made":[...]}`, 254 bytes an item at most).
+ * MAX_TRASH_BATCH ids are about 7.8 KB of JSON (`{"nodeIds":[...]}`, 39 bytes an id). A purge has the default: with
+ * MAX_WAITING_LINKS links (107 bytes each) it is about 62 KB, and a clean-up's, with what it made of each, 51 KB.
  */
 export const TRASH_BATCH_BODY_BYTES = 56 * KiB;
 
@@ -53,7 +53,7 @@ const REPORT_KEYS_BODY_BYTES = 1.5 * MiB;
 export const BODY_CAPS: readonly Cap[] = [
     {
         method: 'POST',
-        path: /^\/drive\/workspaces\/[^/]+\/(trash|restore|purge)-batch$/,
+        path: /^\/drive\/workspaces\/[^/]+\/(trash|restore)-batch$/,
         bytes: TRASH_BATCH_BODY_BYTES,
     },
     // 64 folders of a folder upload, about 1.2 KB each; the schema allows about 404 KB.
