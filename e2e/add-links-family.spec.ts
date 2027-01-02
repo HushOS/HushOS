@@ -64,7 +64,8 @@ test.describe.serial('what a link brings to a family’s folder', () => {
         'This server has no links for adding files, or no families.',
     );
     const family = 'Holm family';
-    const db = new SQL(e2eDatabase().url);
+    /* Opened by the run: where these are skipped there may be no database named. */
+    let db: SQL;
     let maya: Person;
     let sam: Person;
     let samples: Samples;
@@ -102,6 +103,7 @@ test.describe.serial('what a link brings to a family’s folder', () => {
 
     test.beforeAll(async ({ browser }) => {
         test.setTimeout(360_000);
+        db = new SQL(e2eDatabase().url);
         samples = sampleFiles().files;
         [maya, sam] = await Promise.all([
             person(browser, 'Maya Holm'),
@@ -147,7 +149,7 @@ test.describe.serial('what a link brings to a family’s folder', () => {
         groupId = await familyIdFromSidebar(maya.page);
     });
     test.afterAll(async () => {
-        await db.close();
+        await db?.close();
         for (const who of [maya, sam]) await who?.page.context().close();
     });
 
