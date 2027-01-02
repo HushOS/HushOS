@@ -23,6 +23,15 @@ public struct MakingRoom: WordedError, Equatable {
         wait = min(max(seconds, 1), Self.longest)
     }
 
+    /*
+     * Whether a look after the wait told nothing, so the wait goes on. Never a failure of this phone's own: what it no longer holds (a
+     * share proven a family's meanwhile) isn't there a minute later either.
+     */
+    static func waitsOn(_ error: any Error) -> Bool {
+        if case GuardError.late = error { return true }
+        return error is CatchingUp || Offline.unanswered(error)
+    }
+
     /* When something that waits is asked about again. */
     public func next(after now: Date = Date()) -> Date { now.addingTimeInterval(wait) }
 

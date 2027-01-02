@@ -634,7 +634,7 @@ extension Vault {
                     try await lookAgain([folder], changedIn: source.node.workspaceId)
                 }
                 return
-            } catch where !(error is SessionOver) && Resumable.retryable(error) {}
+            } catch where MakingRoom.waitsOn(error) {}
         }
     }
 

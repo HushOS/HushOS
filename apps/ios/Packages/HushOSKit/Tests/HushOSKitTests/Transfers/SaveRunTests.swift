@@ -1896,6 +1896,17 @@ let own = SaveSources.ownWriting
         #expect(await writer.waits == ["a true", "a false", "a true", "a false", "a true", "a false"])
     }
 
+    /* Fails if a save waits on for good though this phone no longer holds its folder. */
+    @Test func aWaitingSaveWhoseFolderIsNotHeldAnyMoreStops() async throws {
+        let writer = FakeWriter()
+        await writer.set(full: 1)
+        await writer.refreshAnswer { throw DriveAPIError.server(DriveAPIError.own, "Open this item again, then try again.") }
+        let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: journal())
+        await #expect(throws: SaveRunStopped.self) { _ = try await run.file(Data([1]), name: "a", mime: nil, sources: own) }
+        #expect(await writer.uploads.count == 1)
+        #expect(await writer.live.isEmpty)
+    }
+
     /* Fails if Cancel, or a sign-out, is only heard once there is room, or if the file goes all the same. */
     @Test(arguments: [true, false]) func aWaitingSaveCanBeStopped(signedOut: Bool) async throws {
         let writer = FakeWriter(), session = SaveRunJournal.Epoch()

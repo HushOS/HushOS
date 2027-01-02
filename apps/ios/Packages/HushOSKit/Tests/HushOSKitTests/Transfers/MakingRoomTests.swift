@@ -240,9 +240,9 @@ extension OnFakeDrive {
 
     /*
      * A file somebody shared, copied into one's own. Fails if it is given up, fetched again for the second look, or copied twice; or if it
-     * still goes once its folder is proven a family's in the wait.
+     * still goes, or waits on for good, once its folder is proven a family's in the wait.
      */
-    @Test(arguments: [false, true]) func aCopyFromAShareGoesOnceThereIsRoom(proven: Bool) async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true]) func aCopyFromAShareGoesOnceThereIsRoom(proven: Bool) async throws {
         let family = try FamilyFixture()
         let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
         let phone = try await family.phone(server)

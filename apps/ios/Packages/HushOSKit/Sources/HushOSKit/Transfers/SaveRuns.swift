@@ -1774,7 +1774,7 @@ public actor SaveRun {
             } catch let stopped as SaveRunStopped {
                 throw stopped
             } catch {
-                if let (full, name) = waited, !(error is SessionOver), Resumable.retryable(error) {
+                if let (full, name) = waited, MakingRoom.waitsOn(error) {
                     try await waitOut(full, name)
                     continue
                 }
