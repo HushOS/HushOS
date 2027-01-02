@@ -786,6 +786,17 @@ export async function holdFirstLanded(page: Page) {
         async cancel(name: string) {
             const transfers = page.locator('section[aria-label=Transfers]');
             const id = await landed;
+            // The feed names the file before its own answer does, and is still bringing it in as
+            // the run is cancelled.
+            const filing = (url: URL) =>
+                url.pathname.endsWith('/changes') && url.searchParams.has('limit');
+            await page.route(filing, async (route) => {
+                await new Promise((done) => setTimeout(done, 2_000));
+                await route.continue().catch(() => {});
+            });
+            await page.waitForRequest((request) => filing(new URL(request.url())), {
+                timeout: 30_000,
+            });
             await transfers.getByRole('button', { name: `Cancel ${name}` }).click();
             await page.getByRole('alertdialog').getByRole('button', { name: 'Stop' }).click();
             await expect(page.getByRole('alertdialog')).toHaveCount(0);
