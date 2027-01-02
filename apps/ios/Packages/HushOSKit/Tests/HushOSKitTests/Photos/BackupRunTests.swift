@@ -3696,7 +3696,12 @@ extension OnFakeDrive {
             return (503, ["message": "Down."])
         }
         let turn = BackupTurn { if answered, aborts.withLock({ $0 }) == 1 { run.withLock { $0?.cancel() }; throw CancellationError() } }
-        run.withLock { $0 = Task { try await here.made().run({ here.gallery.listed() }, turn: turn) } }
+        run.withLock {
+            $0 = Task {
+                let ran = try await here.made().run({ here.gallery.listed() }, turn: turn)
+                return try #require(ran)
+            }
+        }
         _ = await run.withLock { $0 }!.result
         #expect(aborts.withLock { $0 } == 1)
         let rows = try here.rows()
@@ -4736,7 +4741,8 @@ extension OnFakeDrive {
      * gets no answer. Fails if the photos that run begins are taken for the answer, and nobody lets go of the first any more.
      */
     @Test func whatIsListedSaysNothingOfAnEarlierRun() async throws {
-        let here = try await Here(), list = try await PhotoList.open(for: here.vault, key: here.key), down = Mutex(true)
+        let here = try await Here(), down = Mutex(true)
+        nonisolated(unsafe) let list = try await PhotoList.open(for: here.vault, key: here.key)
         defer { here.done() }
         here.gallery.take("1", "photo 1", 1)
         let file = AppGroup.temporary.appendingPathComponent("never listed \(UUID().uuidString)")
