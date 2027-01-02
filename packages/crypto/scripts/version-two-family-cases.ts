@@ -947,6 +947,76 @@ again('with a pin of other keys', 'kim3 by maya3', list3, { ...there, pinned: 's
 ]);
 
 /* ------------------------------------------------------------------------- */
+/* Without a half asked for                                                   */
+/* ------------------------------------------------------------------------- */
+
+/*
+ * What some of them read as where nobody asked for a half, as in a list: `unasked` where that is all that is missing.
+ * Of a record locked again, its writer's answer, its changer's, and whether it holds what was written.
+ */
+const unasked: Record<string, string> = {
+    'a member’s': 'unasked',
+    'a member’s, from a link': 'unasked',
+    'a member’s, locked again': 'unasked',
+    'somebody’s who has left': 'unasked',
+    'with another’s half, on “kim3”': 'unasked',
+    'nobody’s name on it': 'unknown-signer',
+    'under new keys before the list has them, with no link': 'unchecked',
+    'by the keys between': 'unasked',
+    'by keys from before she joined': 'unchecked',
+    'by the old keys in the name of the new ones': 'bad-signature',
+    'while the lists aren’t here': 'unchecked',
+    'while her keys aren’t here': 'unchecked',
+    'gone, and no answer yet': 'unchecked',
+    'gone, and nothing kept': 'untold',
+    'cut short': 'bad-signature',
+    'where her pin has other keys': 'key-conflict',
+    'a later form': 'newer-app',
+    'version 1, gone, with the keys kept': 'verified',
+    'this account’s own, on “kim3”': 'unasked',
+    'somebody’s the list doesn’t name': 'unknown-signer',
+    'a contact’s the list doesn’t name': 'unasked',
+    'the same without keys, nothing said of them': 'unchecked',
+};
+const keptUnasked: Record<string, KeptCase['expected']> = {
+    'its writer’s, whoever locked it': ['unasked', 'unasked', true],
+    'of somebody who has left': ['unasked', 'unasked', true],
+    'locked by somebody who has left': ['unasked', 'unasked', true],
+    'of other content than what was written': ['bad-signature', 'unasked', false],
+    'version 2 in version 1': ['unasked', 'verified', true],
+    'version 1 in version 2, by the key her upgrade kept': ['verified', 'unasked', true],
+    'version 1 under a key that never signed it': ['bad-signature', 'unasked', true],
+    'whose version is the list’s alone': ['unchecked', 'unasked', true],
+    'by other keys than those of the version she says': ['bad-signature', 'unasked', true],
+    gone: ['untold', 'verified', true],
+    'gone, no answer yet': ['unchecked', 'verified', true],
+    'while her keys aren’t here': ['unchecked', 'unasked', true],
+    'while the changer’s aren’t': ['unasked', 'unchecked', true],
+    'nobody named as its writer': ['unknown-signer', 'unchecked', null],
+    'nobody named as its changer': ['unchecked', 'unchecked', null],
+    'a change that names another version than its record': ['unchecked', 'bad-signature', null],
+    'kim3 by maya3, a later change': ['newer-app', 'newer-app', null],
+    'with a pin of other keys': ['key-conflict', 'unasked', true],
+    'maya3 by kim4, 2 in 1: changed by keys nobody knows as hers, gone, nothing said of them': [
+        'unasked',
+        'bad-signature',
+        true,
+    ],
+};
+/* Each to the one case of that name. */
+function withUnasked<Case extends { name: string }, Answer>(
+    all: Case[],
+    answers: Record<string, Answer>,
+) {
+    for (const said of Object.keys(answers))
+        if (all.filter((one) => one.name === said).length !== 1)
+            throw new Error(`Expected one case: ${said}`);
+    return all.map((one) =>
+        answers[one.name] === undefined ? one : { ...one, unasked: answers[one.name] },
+    );
+}
+
+/* ------------------------------------------------------------------------- */
 
 /* A lattice signature is long: each is written once, and named by its place. */
 const latticeSignatures: string[] = [];
@@ -997,8 +1067,8 @@ const out = {
         ]),
     ),
     latticeSignatures,
-    cases,
-    keptCases,
+    cases: withUnasked(cases, unasked),
+    keptCases: withUnasked(keptCases, keptUnasked),
 };
 await writeFile(
     new URL('../../../crates/hushos-core/fixtures/version-two-family-cases.json', import.meta.url),

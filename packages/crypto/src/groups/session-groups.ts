@@ -63,7 +63,7 @@ import type { SignerPin } from '../trust/writer-keys';
 import { createHeldHalves } from '../drive/held-halves';
 import {
     edAlone,
-    longerSignature,
+    leavesOpen,
     proofsIn,
     type ProofOf,
     type ServedHalves,
@@ -4767,13 +4767,12 @@ export function createGroupSession(host: GroupHost) {
             again: (verdict: RecordVerdicts) => Promise<{ integrity: GroupIntegrity }>,
             ...signatures: (string | null | undefined)[]
         ): Promise<{ waits?: true }> => {
-            if (
-                integrity !== 'unchecked' ||
-                !signatures.some((one) => longerSignature(one ?? null))
-            )
-                return {};
-            const half = await again((alone ??= by(edAlone)));
-            return half.integrity === 'unchecked' ? {} : { waits: true };
+            const open = await leavesOpen(
+                integrity,
+                signatures,
+                async () => (await again((alone ??= by(edAlone)))).integrity,
+            );
+            return open ? { waits: true } : {};
         };
         /* Both verdicts of a record a key change locked again, each with what it alone waits for. */
         const rekeyed = async (
