@@ -710,6 +710,7 @@ extension DriveStore {
         familyIndexed = familyIndexed.filter { !gone($0.value) }
         recents.removeAll(where: gone)
         latest.removeAll(where: gone)
+        if let open = openFromByMe, gone(open) { openFromByMe = nil }
         catalogueVersion += 1
     }
 

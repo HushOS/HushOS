@@ -101,6 +101,8 @@ final class DriveStore {
     @ObservationIgnored private var loadingAgain: Session?
     /* The newest changes as they are (every type, nothing folded in): what search falls back on before the catalogue. */
     var latest: [Opened] = []
+    /* The folder open from Shared's By me. A family's may be in no list drawn here yet, and what it takes is told by its row (`known`). */
+    var openFromByMe: Opened?
     /*
      * The Trash, one for My files and one for the folders of the family this person is in (TrashPlace), each with its
      * rows and what is under way in it. A family's goes with its family (`clearFamily`, `resetFamilies`).
@@ -507,6 +509,7 @@ final class DriveStore {
     func empty() {
         (folders, unreadable, names, folderProblems, refusedFolders) = ([:], [:], [:], [:], RefusedFolders())
         (recents, latest, searchShown, deepSiblings) = ([], [], [], [])
+        openFromByMe = nil
         (catalogue, familyIndexed, thumbnails, opening) = ([:], [:], [:], [:])
         (trashes, tagLists, sharing, pins) = ([:], TagLists(), [:], [:])
         (mounts, sharesEnded, sharedFoldersOnScreen, sharedOnScreen) = ([], [], [], nil)
@@ -1487,7 +1490,7 @@ final class DriveStore {
         if let item = catalogue[id] { return item }
         if let item = familyIndexed[id] { return item }
         for list in folders.values { if let item = list.first(where: { $0.id == id }) { return item } }
-        return latest.first { $0.id == id } ?? recents.first { $0.id == id } ?? createdFolders.row(id)
+        return latest.first { $0.id == id } ?? recents.first { $0.id == id } ?? createdFolders.row(id) ?? openFromByMe.flatMap { $0.id == id ? $0 : nil }
     }
 
     /* Everything inside a folder at any depth, as far as this phone knows it: "Search in Lisbon 2026". */
@@ -1551,7 +1554,7 @@ final class DriveStore {
         if let row = catalogue[id], matches(row) { return row }
         for list in folders.values { if let row = list.first(where: matches) { return row } }
         for mount in mounts { if let root = mount.root, matches(root) { return root } }
-        return latest.first(where: matches) ?? recents.first(where: matches)
+        return latest.first(where: matches) ?? recents.first(where: matches) ?? openFromByMe.flatMap { matches($0) ? $0 : nil }
     }
 
     /* Every row of an item this phone holds, a mount's last: also a family's as its feed brought it (search), and never another workspace's. */
@@ -3424,6 +3427,7 @@ final class DriveStore {
         for (id, rows) in folders where rows.contains(where: { ids.contains($0.id) }) { folders[id] = rows.filter { !ids.contains($0.id) } }
         recents.removeAll { ids.contains($0.id) }
         latest.removeAll { ids.contains($0.id) }
+        if let open = openFromByMe, ids.contains(open.id) { openFromByMe = nil }
         for id in ids { catalogue[id] = nil; familyIndexed[id] = nil }
         catalogueVersion += 1
     }

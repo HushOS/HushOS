@@ -117,7 +117,11 @@ struct SharedView: View {
                 Text(stopMessage)
             }
             // A link pushes its page once Shared has finished appearing, as a tap would (Appeared.swift).
-            .onFinishedAppearing { onScreen = true }
+            .onFinishedAppearing {
+                onScreen = true
+                // Back on the list: no folder is open over it.
+                store.openFromByMe = nil
+            }
             .onChange(of: onScreen) { _, _ in handle(store.route) }
             .onChange(of: store.route, initial: true) { _, link in handle(link) }
             .refreshable { await load() }
@@ -386,7 +390,9 @@ struct SharedView: View {
 
     /* A folder goes onto Shared's own stack, so Back leads to By me where it was left. */
     private func open(_ item: Opened) {
-        if item.isFolder { path.append(item) } else { Opener.open(item, store: store) { viewingMine = $0 } }
+        guard item.isFolder else { Opener.open(item, store: store) { viewingMine = $0 }; return }
+        store.openFromByMe = item
+        path.append(item)
     }
 
     /* What a tap on a row does, for VoiceOver. */
