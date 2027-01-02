@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { MAX_SIGNATURE_BATCHES } from './protocol';
 import { rotationParts } from './rotation-parts';
 
 /*
@@ -49,6 +50,42 @@ describe('rotationParts', () => {
         const limit = body(nodes) - 1;
         expect(JSON.stringify({ workspaceId: WS, nodes }).length).toBeLessThan(limit);
         expect(rotationParts(WS, nodes, limit)).toHaveLength(2);
+    });
+
+    test('no part has more signatures than a request takes halves of, and the halves count as its bytes', () => {
+        const signed = (id: number, signatures: number) => ({
+            id: String(id),
+            rotated: {
+                metadataSignature: null,
+                versions: Array.from({ length: signatures }, () => ({
+                    signature: Buffer.concat([Buffer.from([2]), Buffer.alloc(75, 1)]).toString(
+                        'base64url',
+                    ),
+                })),
+            },
+        });
+        const most = MAX_SIGNATURE_BATCHES * 256;
+        const roomy = Number.MAX_SAFE_INTEGER;
+        const full = [signed(1, most - 1), signed(2, 1)];
+        expect(rotationParts(WS, full, roomy)).toEqual([full]);
+        const over = [signed(1, most), signed(2, 1)];
+        expect(rotationParts(WS, over, roomy)).toEqual([[over[0]], [over[1]]]);
+
+        // As heavy as one signature of each makes its part, by what the server takes for them.
+        const two = [signed(1, 1), signed(2, 1)];
+        const halves = {
+            batches: [{ count: 2, signature: 'x'.repeat(Math.ceil((4627 * 4) / 3)) }],
+            records: two.map((_, index) => ({
+                id: 'x'.repeat(43),
+                batch: 0,
+                index,
+                path: 'x'.repeat(Math.ceil((8 * 32 * 4) / 3)),
+            })),
+        };
+        const sent = new TextEncoder().encode(
+            JSON.stringify({ workspaceId: WS, nodes: two, halves }),
+        ).length;
+        expect(rotationParts(WS, two, sent - 1)).toHaveLength(2);
     });
 
     test('a typical page is one request at the default limit, an empty one none', () => {

@@ -17,6 +17,7 @@ import { authClient } from '@/lib/auth/auth-client';
 import {
     marksKeyReady,
     identityInUse,
+    signsVersion2,
     openIdentity,
     renewIdentity,
     resealAll,
@@ -97,6 +98,8 @@ export function onKeptSaid(listener: KeptSaid) {
 
 signWith({
     asNow: (signatures) => authClient.rpc('driveSignatures', { signatures }),
+    ofKeyChange: async (signatures) =>
+        (await authClient.rpc('driveRotateHalves', { signatures })).halves,
     renew: () => renewIdentity(unlockedUser()),
     keep: (signatures) => authClient.rpc('driveSignaturesKeep', { signatures }),
 });
@@ -124,6 +127,7 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     openIdentity: (userId) => openIdentity(userId),
     renewIdentity: (userId) => renewIdentity(userId),
     identityInUse: (userId) => identityInUse(userId),
+    signsVersion2: (userId) => signsVersion2(userId),
     resealPending: async () => resealPending(unlockedUser()),
     resealedTo: async (ids) => resealedTo(unlockedUser(), ids),
     resealAll: async () => resealAll(unlockedUser()),
