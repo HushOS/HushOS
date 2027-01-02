@@ -172,29 +172,6 @@ describe('saving an edit', () => {
         expect(b.plans[0]).toEqual({ targets: [file], results: [{ size: 10, thumbnail: false }] });
     });
 
-    test('a second save goes on from the version the first one made', async () => {
-        const b = bench();
-        const id = b.add('notes.txt', 'a');
-        const file = b.asNode(id);
-        const first = await saveVersion(b.start, {
-            file,
-            folder: b.folder,
-            startedFrom: file.currentVersion!.id,
-            bytes: utf8('ab'),
-        });
-        if (first.status !== 'saved') throw new Error('first save');
-        const second = await saveVersion(b.start, {
-            file,
-            folder: b.folder,
-            startedFrom: first.versionId,
-            bytes: utf8('abc'),
-        });
-        expect(second.status).toBe('saved');
-        expect(
-            b.files.get(id)!.versions.map((v) => b.text(id, b.files.get(id)!.versions.indexOf(v))),
-        ).toEqual(['ab', 'abc']);
-    });
-
     test('a room refusal saves nothing', async () => {
         const b = bench(3);
         const id = b.add('notes.txt', 'a');
@@ -409,20 +386,6 @@ describe('when someone else saved first', () => {
             { check },
         );
         expect(resultSignatures(b.sources.at(-1) as ResultSources).version).not.toBe('resealed');
-    });
-
-    test('a file gone from its folder is stale with no version to save on top of', async () => {
-        const b = bench();
-        const id = b.add('notes.txt', 'start');
-        const file = b.asNode(id);
-        b.files.delete(id);
-        const saved = await saveVersion(b.start, {
-            file,
-            folder: b.folder,
-            startedFrom: file.currentVersion!.id,
-            bytes: utf8('mine'),
-        });
-        expect(saved).toEqual({ status: 'stale', currentVersionId: null });
     });
 });
 

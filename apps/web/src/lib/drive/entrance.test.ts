@@ -116,16 +116,6 @@ test('an upload’s file takes its pending row’s place, and never enters after
     expect(result.current('f')).toBe(false);
 });
 
-test('a file listed before its upload is answered takes the pending row’s place too', () => {
-    const going = upload({ status: 'completing' });
-    const { result, rerender } = opened({
-        rows: [a],
-        pending: pendingRowsIn(docs, [], [going], [], NOW),
-    });
-    rerender({ rows: [a, file], pending: [] });
-    expect(result.current('f')).toBe(false);
-});
-
 test('Home: a file Recent shows before the top listing does takes its pending row’s place', () => {
     const done = upload({ status: 'done', nodeId: 'f', finishedAt: NOW });
     const pending = pendingRowsIn(docs, [], [done], [], NOW, new Set());

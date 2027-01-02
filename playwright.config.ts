@@ -21,7 +21,12 @@ export default defineConfig({
     outputDir: 'test-results',
     use: {
         baseURL: process.env.E2E_BASE_URL ?? 'http://localhost:5173',
-        trace: 'retain-on-failure',
+        // Without `screenshots`, the film of the page while it runs: every test was filmed and a
+        // passing one's film thrown away, a third of the suite's time on GitHub's Macs. The trace
+        // keeps the page after every step, its requests and its console; the picture is of each
+        // open page as the test failed.
+        trace: { mode: 'retain-on-failure', screenshots: false },
+        screenshot: 'only-on-failure',
         acceptDownloads: true,
         ...devices['Desktop Chrome'],
     },

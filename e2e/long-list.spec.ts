@@ -20,7 +20,7 @@ import {
  *
  * Everything goes through the app as it ships, so the file runs against a production build
  * as CI's does: another tab on the same account stands in for another device, and its changes
- * reach this tab as a sync does, when this tab next polls for changes.
+ * reach this tab as a sync does, when this tab asks for changes.
  */
 
 let page: Page;
@@ -83,15 +83,30 @@ const under = (p: Page) =>
             : null;
     });
 
-/* Another tab on the same account, on the folder this one shows: another device, in effect. */
+/*
+ * Another tab on the same account, on the folder this one shows: another device, in effect. One for
+ * every test that needs it.
+ */
+let other: Page | undefined;
 async function otherTab(p: Page) {
-    const other = await p.context().newPage();
+    if (other) {
+        await other.keyboard.press('Escape');
+        return other;
+    }
+    other = await p.context().newPage();
     await other.goto(p.url());
     await expect(other.locator('table')).toBeVisible({ timeout: 60_000 });
     await listSettled(other);
     await other.keyboard.press('Escape');
     return other;
 }
+
+/*
+ * `p` asks for changes now rather than at its next poll, as it does when it comes into view. The event
+ * doesn't bubble, so nothing but the sync hears it.
+ */
+const asksForChanges = (p: Page) =>
+    p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
 
 /* Makes a folder in the folder `p` shows, through the New folder dialog. */
 async function makeFolder(p: Page, folder: string) {
@@ -155,6 +170,8 @@ async function trashRange(p: Page, first: string, last: string, end: 'top' | 'fo
     await named(first).click(grip);
     await expect(named(last)).toBeVisible();
     await named(last).click({ ...grip, modifiers: ['Shift'] });
+    // What the last one moved has been said and is gone.
+    await expect(p.getByText(/moved to Trash/)).toHaveCount(0, { timeout: 30_000 });
     await p.keyboard.press('Delete');
     await expect(p.getByText(/moved to Trash/).first()).toBeVisible({ timeout: 60_000 });
 }
@@ -266,20 +283,6 @@ test('the arrows move past the drawn rows, and the row with the keys stays drawn
     await expect(row(page, 41)).toHaveAttribute('aria-selected', 'true');
     await expect(row(page, 41)).toBeInViewport();
     await expect(nameOf(page, 41)).toBeFocused();
-});
-
-test('a Shift-click range spans rows that were never drawn together', async () => {
-    await reset(page);
-    await row(page, 2).click(grip);
-    await expect(selection(page)).toContainText('1 selected');
-    await scrollToRow(page, 245);
-    await expect(row(page, 250)).toBeVisible();
-    // The rows between were never drawn with these two (row-002 stays drawn: it has the keys).
-    await expect(row(page, 120)).toHaveCount(0);
-    await row(page, 250).click({ ...grip, modifiers: ['Shift'] });
-    await expect(selection(page)).toContainText('249 selected');
-    await expect(row(page, 250)).toHaveAttribute('aria-selected', 'true');
-    await expect(row(page, 249)).toHaveAttribute('aria-selected', 'true');
 });
 
 /*
@@ -891,8 +894,11 @@ test('a range that was never drawn together goes to the Trash whole', async () =
     await reset(page);
     const before = await rowCount(page);
     await row(page, 2).click(grip);
+    await expect(selection(page)).toContainText('1 selected');
     await scrollToRow(page, 245);
     await expect(row(page, 250)).toBeVisible();
+    // The rows between were never drawn with these two (row-002 stays drawn: it has the keys).
+    await expect(row(page, 120)).toHaveCount(0);
     await row(page, 250).click({ ...grip, modifiers: ['Shift'] });
     // From row-002 to row-250, less the row the drag moved away. Read once the bar has the range,
     // not as it stood the moment the click returned.
@@ -922,10 +928,10 @@ test('rows that arrive above the screen leave the rows on it where they were', a
     const still = await under(page);
     expect(still).not.toBeNull();
     // Three folders that sort above everything on screen, made in another tab: this one hears
-    // of them when it next polls for changes, as with any sync.
+    // of them when it asks for changes, as with any sync.
     const other = await otherTab(page);
     for (const folder of ['aa-0', 'aa-1', 'aa-2']) await makeFolder(other, folder);
-    await other.close();
+    await asksForChanges(page);
     await expect(page.locator('table')).toHaveAttribute('aria-rowcount', String(before + 3), {
         timeout: 90_000,
     });
@@ -954,7 +960,7 @@ test('rows that leave above the screen at the foot of the list leave the last ro
     // much, as the list got shorter, and the list must not pull it in again.
     const other = await otherTab(page);
     await trashRange(other, 'aa-0', 'aa-2', 'top');
-    await other.close();
+    await asksForChanges(page);
     await expect(page.locator('table')).toHaveAttribute('aria-rowcount', String(before - 3), {
         timeout: 90_000,
     });
@@ -972,6 +978,7 @@ test('as many rows arriving above the screen as leave below it, in one sync, lea
     // Three rows at the foot of the list, to leave below the screen.
     const other = await otherTab(page);
     await upload(other, ['zz-0', 'zz-1', 'zz-2']);
+    await asksForChanges(page);
     await expect(page.locator('table')).toHaveAttribute('aria-rowcount', String(before + 3), {
         timeout: 90_000,
     });
@@ -1004,8 +1011,8 @@ test('as many rows arriving above the screen as leave below it, in one sync, lea
         await page.evaluate(
             () => delete (document as { visibilityState?: unknown }).visibilityState,
         );
-        await other.close();
     }
+    await asksForChanges(page);
     // The count is the same; the row that was under the point is three further down the list.
     await expect(held).toHaveAttribute('aria-rowindex', String(index + 3), { timeout: 90_000 });
     await expect(page.locator('table')).toHaveAttribute('aria-rowcount', String(before + 3));
@@ -1053,9 +1060,10 @@ test('when every row drawn leaves at once, the first row after them takes the pl
     await named(firstName).click(grip);
     await scrollToRow(other, last - 4);
     await named(lastName).click({ ...grip, modifiers: ['Shift'] });
+    await expect(other.getByText(/moved to Trash/)).toHaveCount(0, { timeout: 30_000 });
     await other.keyboard.press('Delete');
     await expect(other.getByText(/moved to Trash/).first()).toBeVisible({ timeout: 60_000 });
-    await other.close();
+    await asksForChanges(page);
     await expect(page.locator('table')).toHaveAttribute(
         'aria-rowcount',
         String(before - drawn.length),

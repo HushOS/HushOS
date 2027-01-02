@@ -288,12 +288,10 @@ test.describe.serial('sharing from a family folder', () => {
                 timeout: 90_000,
             });
         }
-        await sam.page.screenshot({ path: test.info().outputPath('01-sam-shared.png') });
         const shared = await shareRow(db, ana.email);
         expect(shared.recorded).toBe(true);
         expect(shared.shared_by).toBe(await userIdOf(db, sam.email));
         await opensShared(ana, 'plan.txt', text);
-        await ana.page.screenshot({ path: test.info().outputPath('02-ana-opens.png') });
         // Shared with, in the family folder's list, for a member who shared nothing.
         await openFamilyFolder(maya, 'Family');
         await expect(maya.page.getByRole('columnheader', { name: 'Shared with' })).toBeVisible({
@@ -302,7 +300,6 @@ test.describe.serial('sharing from a family folder', () => {
         await expect(fileRow(maya.page, 'plan.txt')).toContainText('2 people', {
             timeout: 60_000,
         });
-        await maya.page.screenshot({ path: test.info().outputPath('02b-maya-who-can-open.png') });
     });
 
     test('Maya ends Lee’s share: the file gets new keys, Lee loses it, and Ana’s share is carried', async () => {
@@ -360,7 +357,6 @@ test.describe.serial('sharing from a family folder', () => {
         // The sheet goes on as the copy's, which is what was shared.
         await expect(sheet).toContainText(CLEANED, { timeout: 180_000 });
         await expect(sheet.locator(`[data-share="${lee.email}"]`)).toBeVisible({ timeout: 90_000 });
-        await sam.page.screenshot({ path: test.info().outputPath('06-sam-shared-clean.png') });
         expect((await shareRow(db, lee.email)).recorded).toBe(true);
         await expectCleaned(await downloadsShared(lee, CLEANED));
 
@@ -378,7 +374,6 @@ test.describe.serial('sharing from a family folder', () => {
             `Everyone in ${family} and Lee Park could already have opened or kept it.`,
             { timeout: 60_000 },
         );
-        await maya.page.screenshot({ path: test.info().outputPath('07-maya-replace.png') });
         await ask.getByRole('button', { name: 'Cancel' }).click();
         await expect(ask).toContainText('Who can open this?');
         await maya.page.keyboard.press('Escape');
@@ -442,7 +437,6 @@ test.describe.serial('sharing from a family folder', () => {
             `“${copy}” was changed or shared meanwhile, so it was kept.`,
             { timeout: 60_000 },
         );
-        await sam.page.screenshot({ path: test.info().outputPath('08-sam-kept.png') });
         await sam.page.unrouteAll({ behavior: 'ignoreErrors' });
         // Nothing of Maya's went with Sam's clean-up, and Lee got nothing.
         await openFamilyFolder(maya, 'Family');
@@ -479,7 +473,6 @@ test.describe.serial('sharing from a family folder', () => {
         await expect(sam.page.locator('[data-family-trash-stays]')).toContainText(
             'Only a family manager can delete what others added or changed.',
         );
-        await sam.page.screenshot({ path: test.info().outputPath('09-sam-trash.png') });
         await sam.page.getByRole('button', { name: 'Delete “harbour.jpg” forever' }).click();
         await sam.page
             .getByRole('alertdialog')
@@ -549,7 +542,6 @@ test.describe.serial('sharing from a family folder', () => {
         expect(after.revoked_at).toBeNull();
         expect(after.granter_user_id).toBe(await userIdOf(db, maya.email));
         expect(after.shared_by).toBe(await userIdOf(db, sam.email));
-        await maya.page.screenshot({ path: test.info().outputPath('03-maya-removed.png') });
         // The cleaned photo's share is on the family's list like any other: carried, and still clean.
         const photo = await shareRow(db, lee.email);
         expect(photo.revoked_at).toBeNull();
@@ -562,9 +554,6 @@ test.describe.serial('sharing from a family folder', () => {
         const item = ana.page.locator('[data-shared="plan.txt"]');
         await expect(item).toContainText(`From Sam in ${family}`);
         await expect(item.locator('[data-family-unverified]')).toHaveCount(0);
-        await ana.page.screenshot({
-            path: test.info().outputPath('04-ana-opens-after-removal.png'),
-        });
         // Back in My files, where all Sam's browser hears is a list of families without this one: it
         // asks about it, and lets go of what it kept.
         await sam.page.goto('/app/drive');
@@ -585,6 +574,5 @@ test.describe.serial('sharing from a family folder', () => {
         await expect(ana.page.locator('[data-shared="plan.txt"]')).toHaveCount(0, {
             timeout: 60_000,
         });
-        await ana.page.screenshot({ path: test.info().outputPath('05-ana-lost-it.png') });
     });
 });

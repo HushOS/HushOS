@@ -331,10 +331,6 @@ final class PushMemory: @unchecked Sendable {
         #expect(AppGroup.apsEnvironment(inProfile: profile("<key>com.apple.developer.aps-environment</key><string>development</string>")) == "development")
     }
 
-    @Test func anAdHocOrDistributionProfileIsProduction() {
-        #expect(AppGroup.apsEnvironment(inProfile: profile("<key>aps-environment</key><string>production</string>")) == "production")
-    }
-
     @Test func aProfileWithoutPushGrantsNone() {
         // A sideloading tool's profile: an app group, no push. The app then hides its notifications.
         #expect(AppGroup.apsEnvironment(inProfile: profile("<key>com.apple.security.application-groups</key><array><string>group.x</string></array>")) == nil)

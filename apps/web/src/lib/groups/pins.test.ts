@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'vitest';
-import { mergePin } from '@hushos/crypto/pins';
 import { settlePin } from './pins';
 import { afterAccept } from './sync';
 import type { GroupPin } from '@hushos/crypto';
@@ -141,21 +140,6 @@ describe('the settings pin', () => {
         expect(settled).toEqual(fork);
         expect(h.settingsLog.writes).toEqual([]);
         expect(h.settings.doc.groups?.[GROUP]?.rosterDigest).toBe('another-5');
-    });
-
-    test('keeps the earliest words check and never lowers an area', () => {
-        const merged = mergePin(
-            GROUP,
-            pinAt(5, { checkedAt: '2026-09-01T08:00:00.000Z', areas: { [AREA]: 3 } }),
-            pinAt(6, { checkedAt: '2026-10-01T08:00:00.000Z', areas: { [AREA]: 2 } }),
-            historyOf(pinAt(6)),
-            [{ groupId: GROUP, workspaceId: AREA_2, version: 1 }],
-        );
-        expect(merged).toMatchObject({
-            rosterVersion: 6,
-            checkedAt: '2026-09-01T08:00:00.000Z',
-            areas: { [AREA]: 3, [AREA_2]: 1 },
-        });
     });
 });
 

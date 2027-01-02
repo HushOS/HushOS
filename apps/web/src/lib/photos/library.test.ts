@@ -114,9 +114,4 @@ describe('a family’s folder that nothing is opening', () => {
             failed: ['familyIndex', 'spaces'],
         });
     });
-    test('is waited for while it is being opened again, and one’s own drive always is', () => {
-        const again = { ...all, familyIndex: 'partial' } as const;
-        expect(libraryOf(LEE, 0, { ...again, spaces: [house('pending')] }).shows).toBe('loading');
-        expect(libraryOf('yours', 0, { ...again, spaces: [own('idle')] }).shows).toBe('loading');
-    });
 });

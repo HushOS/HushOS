@@ -26,13 +26,17 @@ const core = JSON.parse(
     readFileSync(new URL('../__fixtures__/core-roster-calls.json', import.meta.url), 'utf8'),
 );
 
+// This twin's own document, built once for the two that read it.
+let built: ReturnType<typeof fixture> | undefined;
+const own = () => (built ??= fixture());
+
 describe('roster calls the core built', () => {
     test('every body lands as every member would take it, every refusal is the same sentence, and every join code and outbox entry reads alike', async () => {
         await expect(check(core)).resolves.toBeUndefined();
     }, 120_000);
 
     test('the web’s own calls say what they declare, and read here as the core reads them', async () => {
-        await expect(check(await fixture())).resolves.toBeUndefined();
+        await expect(check(await own())).resolves.toBeUndefined();
     }, 120_000);
 });
 
@@ -42,7 +46,7 @@ describe('removals, key replacements and folder deletions (Core 5b)', () => {
     }, 120_000);
 
     test('the web’s own calls say what they declare, and read here as the core reads them', async () => {
-        const doc = await fixture();
+        const doc = await own();
         await expect(checkRemovals({ ...doc, ...(await removals(doc)) })).resolves.toBeUndefined();
     }, 120_000);
 });

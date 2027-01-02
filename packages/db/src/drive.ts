@@ -7021,6 +7021,9 @@ export async function auditUsage(sample = 50) {
 /* Audit, the orphan sweep, and tiering                                       */
 /* ------------------------------------------------------------------------- */
 
+/* What is known of an object's two copies. As text: a Date would lose the microseconds. */
+export const knownOfCopies = sql<string>`jsonb_build_array(${driveObjects.damagedAt}, ${driveObjects.replicatedAt}, ${driveObjects.copyFits})::text`;
+
 export type AuditTarget = 'primary' | 'replica';
 
 /*
@@ -7039,6 +7042,7 @@ export async function listObjectsForAudit(target: AuditTarget, limit = 200) {
             contentSuite: driveObjects.contentSuite,
             damagedAt: driveObjects.damagedAt,
             copyFits: driveObjects.copyFits,
+            known: knownOfCopies,
         })
         .from(driveObjects)
         .where(
@@ -7065,12 +7069,14 @@ export type AuditOutcome =
  * clears `replicated_at`, which re-enqueues the copy; a copy that is there says
  * nothing of the primary's. `copyFits`: what a copy that compared every part on
  * its way back found the replica's to be. One that isn't what was signed is none,
- * and isn't tried again.
+ * and isn't tried again. `known`: a miss or a recovery is written only while this
+ * still stands, as a repair may have put the file right since it was listed.
+ * False where it doesn't.
  */
 export async function recordObjectAudit(
     objectId: string,
     outcome: AuditOutcome,
-    copyFits?: boolean,
+    { copyFits, known }: { copyFits?: boolean; known?: string } = {},
 ) {
     const now = new Date();
     if (outcome === 'replica-missing' || outcome === 'replica-present') {
@@ -7079,19 +7085,27 @@ export async function recordObjectAudit(
             .update(driveObjects)
             .set({ ...gone, auditedAt: now })
             .where(eq(driveObjects.id, objectId));
-        return;
+        return true;
     }
-    await db
+    const rows = await db
         .update(driveObjects)
         .set({
             status: outcome === 'missing' ? 'missing' : 'ready',
             auditedAt: now,
             copyFits,
             ...(copyFits === false ? { replicatedAt: null } : {}),
+            // Written anew, and so not in the cold class any more.
+            ...(outcome === 'recovered' ? { storageClass: 'standard' as const } : {}),
         })
         .where(
-            and(eq(driveObjects.id, objectId), inArray(driveObjects.status, ['ready', 'missing'])),
-        );
+            and(
+                eq(driveObjects.id, objectId),
+                inArray(driveObjects.status, ['ready', 'missing']),
+                known === undefined ? undefined : eq(knownOfCopies, known),
+            ),
+        )
+        .returning({ id: driveObjects.id });
+    return rows.length > 0;
 }
 
 /* The database's time, whole, to compare with times it wrote itself: a worker's clock may be another. */
