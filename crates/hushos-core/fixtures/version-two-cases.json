@@ -790,7 +790,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "verified"
+            "expected": "verified",
+            "unasked": "unasked"
         },
         {
             "name": "good of a file",
@@ -815,7 +816,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "verified"
+            "expected": "verified",
+            "unasked": "unasked"
         },
         {
             "name": "good by a first-seen contact",
@@ -840,7 +842,8 @@
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
             "seen": true,
-            "expected": "seen"
+            "expected": "seen",
+            "unasked": "unasked"
         },
         {
             "name": "taken in from a link",
@@ -864,7 +867,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "saved-from-link"
+            "expected": "saved-from-link",
+            "unasked": "unasked"
         },
         {
             "name": "locked again without a word on its writer",
@@ -888,7 +892,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "resealed"
+            "expected": "resealed",
+            "unasked": "unasked"
         },
         {
             "name": "by keys replaced since",
@@ -912,7 +917,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "retired-key"
+            "expected": "retired-key",
+            "unasked": "unasked"
         },
         {
             "name": "good whichever case the server names people in",
@@ -936,7 +942,8 @@
             },
             "signer": "A1A1A1A1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "verified"
+            "expected": "verified",
+            "unasked": "unasked"
         },
         {
             "name": "the first of three",
@@ -960,7 +967,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "verified"
+            "expected": "verified",
+            "unasked": "unasked"
         },
         {
             "name": "the second of three",
@@ -984,7 +992,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "verified"
+            "expected": "verified",
+            "unasked": "unasked"
         },
         {
             "name": "the odd one of three",
@@ -1008,7 +1017,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "verified"
+            "expected": "verified",
+            "unasked": "unasked"
         },
         {
             "name": "without its half",
@@ -1027,7 +1037,8 @@
             "half": null,
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "unchecked"
+            "expected": "unchecked",
+            "unasked": "unasked"
         },
         {
             "name": "with another’s half",
@@ -1051,7 +1062,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "bad-signature"
+            "expected": "bad-signature",
+            "unasked": "unasked"
         },
         {
             "name": "with another’s place in its own batch",
@@ -1075,7 +1087,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "bad-signature"
+            "expected": "bad-signature",
+            "unasked": "unasked"
         },
         {
             "name": "with a half that was garbled on its way",
@@ -1099,7 +1112,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "unchecked"
+            "expected": "unchecked",
+            "unasked": "unasked"
         },
         {
             "name": "with a path of another length than its place has",
@@ -1123,7 +1137,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "unchecked"
+            "expected": "unchecked",
+            "unasked": "unasked"
         },
         {
             "name": "with a place its batch doesn’t have",
@@ -1147,7 +1162,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "unchecked"
+            "expected": "unchecked",
+            "unasked": "unasked"
         },
         {
             "name": "with another’s signature",
@@ -1171,7 +1187,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "bad-signature"
+            "expected": "bad-signature",
+            "unasked": "bad-signature"
         },
         {
             "name": "with another’s signature and without a half",
@@ -1190,7 +1207,8 @@
             "half": null,
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "bad-signature"
+            "expected": "bad-signature",
+            "unasked": "bad-signature"
         },
         {
             "name": "the present keys in the name of the earlier ones",
@@ -1214,7 +1232,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "bad-signature"
+            "expected": "bad-signature",
+            "unasked": "bad-signature"
         },
         {
             "name": "the earlier keys in the name of the present ones",
@@ -1238,7 +1257,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "bad-signature"
+            "expected": "bad-signature",
+            "unasked": "bad-signature"
         },
         {
             "name": "by a version the reader hasn’t heard of",
@@ -1262,7 +1282,9 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "unchecked"
+            "expected": "unchecked",
+            "unasked": "unasked",
+            "unaskedWithKeys": "unchecked"
         },
         {
             "name": "by a contact whose pair isn’t here",
@@ -1286,7 +1308,34 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "nothingServed",
-            "expected": "unchecked"
+            "expected": "unchecked",
+            "unasked": "unasked"
+        },
+        {
+            "name": "by a contact whose pin doesn’t say its version",
+            "record": {
+                "record": "metadata",
+                "statement": {
+                    "workspaceId": "d4d4d4d4-0000-4000-8000-000000000004",
+                    "nodeId": "e5e5e5e5-0000-4000-8000-000000000005",
+                    "kind": "file",
+                    "metadataVersion": 1
+                },
+                "envelope": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"
+            },
+            "signature": "AgEBAAAAAAMAAAAADAJe6FpsBPxkdWgyT5HEvBVxi1BOYlivy7bRw-0SC-BZlfLLgqz4fWT63ZHVs5YyorKgo0mXHENQJDp4GRmLAw",
+            "id": "P3k2uxTHi5f76qa3fj89ShIb4hmMuCb_KcNfPXl7cps",
+            "half": {
+                "count": 1,
+                "signature": 0,
+                "index": 0,
+                "path": ""
+            },
+            "signer": "a1a1a1a1-0000-4000-8000-000000000001",
+            "by": "unversioned",
+            "expected": "unchecked",
+            "unasked": "unasked",
+            "unaskedWithKeys": "unchecked"
         },
         {
             "name": "by nobody the reader knows",
@@ -1310,7 +1359,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": null,
-            "expected": "unknown-signer"
+            "expected": "unknown-signer",
+            "unasked": "unknown-signer"
         },
         {
             "name": "whose signer is gone",
@@ -1334,7 +1384,8 @@
             },
             "signer": null,
             "by": "maya",
-            "expected": "unknown-signer"
+            "expected": "unknown-signer",
+            "unasked": "unknown-signer"
         },
         {
             "name": "by a link, whoever the row names",
@@ -1358,7 +1409,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "unknown-signer"
+            "expected": "unknown-signer",
+            "unasked": "unknown-signer"
         },
         {
             "name": "of a later version",
@@ -1382,7 +1434,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "newer-app"
+            "expected": "newer-app",
+            "unasked": "newer-app"
         },
         {
             "name": "in a later form",
@@ -1406,7 +1459,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "newer-app"
+            "expected": "newer-app",
+            "unasked": "newer-app"
         },
         {
             "name": "by a later kind of writer",
@@ -1430,7 +1484,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "newer-app"
+            "expected": "newer-app",
+            "unasked": "newer-app"
         },
         {
             "name": "of a later version by nobody known",
@@ -1454,7 +1509,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": null,
-            "expected": "newer-app"
+            "expected": "newer-app",
+            "unasked": "newer-app"
         },
         {
             "name": "a file in suite 4",
@@ -1480,7 +1536,8 @@
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "contentRoot": "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws",
             "by": "maya",
-            "expected": "verified"
+            "expected": "verified",
+            "unasked": "unasked"
         },
         {
             "name": "a file in suite 4 with another root on its row",
@@ -1506,7 +1563,8 @@
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "contentRoot": "DAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAw",
             "by": "maya",
-            "expected": "bad-signature"
+            "expected": "bad-signature",
+            "unasked": "bad-signature"
         },
         {
             "name": "a file in suite 4 with something on its row that is no root",
@@ -1532,7 +1590,8 @@
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "contentRoot": "AAAA",
             "by": "maya",
-            "expected": "bad-signature"
+            "expected": "bad-signature",
+            "unasked": "bad-signature"
         },
         {
             "name": "a file in suite 4 with an empty text for its root",
@@ -1558,7 +1617,8 @@
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "contentRoot": "",
             "by": "maya",
-            "expected": "bad-signature"
+            "expected": "bad-signature",
+            "unasked": "bad-signature"
         },
         {
             "name": "a file in suite 4 whose row brings no root",
@@ -1583,7 +1643,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "newer-app"
+            "expected": "newer-app",
+            "unasked": "newer-app"
         },
         {
             "name": "a file in a later suite, whatever its row brings",
@@ -1609,7 +1670,8 @@
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "contentRoot": "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws",
             "by": "maya",
-            "expected": "newer-app"
+            "expected": "newer-app",
+            "unasked": "newer-app"
         },
         {
             "name": "a file from before suite 4, whatever its row brings",
@@ -1635,7 +1697,8 @@
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "contentRoot": "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws",
             "by": "maya",
-            "expected": "verified"
+            "expected": "verified",
+            "unasked": "unasked"
         },
         {
             "name": "cut short",
@@ -1659,7 +1722,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "bad-signature"
+            "expected": "bad-signature",
+            "unasked": "bad-signature"
         },
         {
             "name": "cut short, by nobody known",
@@ -1683,7 +1747,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": null,
-            "expected": "unknown-signer"
+            "expected": "unknown-signer",
+            "unasked": "unknown-signer"
         },
         {
             "name": "of a key change, which doesn’t say who wrote it",
@@ -1707,7 +1772,8 @@
             },
             "signer": "a1a1a1a1-0000-4000-8000-000000000001",
             "by": "maya",
-            "expected": "unchecked"
+            "expected": "unchecked",
+            "unasked": "unchecked"
         },
         {
             "name": "in version 1 by the key an upgrade kept",

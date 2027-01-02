@@ -4,13 +4,15 @@
 //! `trust.ts`.
 
 use crate::account::identity_v3::IdentityLink;
-use crate::drive::row_verdict::{version_two_integrity, RowVerdict};
-use crate::drive::signature_halves::{is_longer, signatures_of, word_on, SignatureHalves};
+use crate::drive::row_verdict::{named_version, version_two_integrity, RowVerdict};
+use crate::drive::signature_halves::{is_longer, is_unasked, signatures_of, word_on, SignatureHalves};
+use crate::drive::signed_records::{Asked, TrustedWriter};
 use crate::groups::group_trust::{GroupIntegrity, GroupVerdict};
 use crate::groups::group_verdicts::{
     copy_prior, JudgedRecord, RecordReader, RecordStatement, RecordVerdict, ServedRecord,
 };
 use crate::primitives::error::{input, CoreResult};
+use crate::primitives::signature_batch::RecordWriter;
 use crate::primitives::signatures::{metadata_integrity, version_integrity, Integrity, TrustedKeys};
 use crate::trust::only_version2::only_version2_noted;
 use crate::trust::writer_keys::{pairs_of, PersonKeys, SignerPin};
@@ -34,9 +36,16 @@ pub struct DrivePerson {
     pub links: Vec<IdentityLink>,
 }
 
+struct KnownPerson {
+    trusted: TrustedKeys,
+    keys: Option<PersonKeys>,
+    /* Whether what the server says of their keys was given, or they are this account's own. */
+    is_told: bool,
+}
+
 /* Everybody this account knows here, itself among them, by their id. */
 pub(crate) struct Known {
-    people: HashMap<String, (TrustedKeys, Option<PersonKeys>)>,
+    people: HashMap<String, KnownPerson>,
     halves: Option<Arc<SignatureHalves>>,
 }
 
@@ -58,12 +67,15 @@ impl Known {
                 let pairs = pairs_of(&id, &person.pin, served, &person.links);
                 // Of every pair that is told, whether or not the present one is.
                 let never = vec![pairs.only_version2(), person.pin.keys.only_version2.clone()];
-                (id, (noted(person.keys, never), PersonKeys::of_pin(&person.pin, pairs)))
+                let trusted = noted(person.keys, never);
+                let is_told = served.is_some() || !person.links.is_empty();
+                (id, KnownPerson { trusted, keys: PersonKeys::of_pin(&person.pin, pairs), is_told })
             })
             .collect();
         // Over whatever is said of this account.
         let own = PersonKeys::own(&reader.identities);
-        known.insert(reader.user_id.to_lowercase(), (reader.trusted(), own));
+        let own = KnownPerson { trusted: reader.trusted(), keys: own, is_told: true };
+        known.insert(reader.user_id.to_lowercase(), own);
         Known { people: known, halves }
     }
 
@@ -84,12 +96,9 @@ impl Known {
         let id = signer.map(str::to_lowercase);
         let known = id.as_ref().and_then(|id| self.people.get(id));
         if let Some(signature) = signature.filter(|signature| is_longer(signature)) {
-            let proof = self.halves.as_ref().and_then(|halves| halves.proof(signature));
-            let pairs = known.map(|(trusted, keys)| keys.as_ref()?.writer(id.as_deref()?, trusted.seen));
-            let pairs = pairs.as_ref().map(Option::as_ref);
-            return version_two_integrity(statement, envelope, id.as_deref(), signature, proof, pairs);
+            return self.in_version_two(statement, envelope, id.as_deref(), signature);
         }
-        let (trusted, envelope) = (known.map(|(trusted, _)| trusted.clone()), envelope.to_vec());
+        let (trusted, envelope) = (known.map(|who| who.trusted.clone()), envelope.to_vec());
         let signature = signature.map(<[u8]>::to_vec);
         RowVerdict::Of(match statement {
             RecordStatement::Metadata { statement } => {
@@ -100,12 +109,56 @@ impl Known {
             }
         })
     }
+
+    /*
+     * One that lacks nothing but its half, where nobody asked for that, is `Unasked`. Somebody whose keys weren't asked
+     * for either, as in a list, is then checked by the Ed25519 key their pin has for the version it names: what fails
+     * there is wrong whatever comes, and a version the pin hasn't heard of may come yet. The twin of `readFor`.
+     */
+    fn in_version_two(
+        &self,
+        statement: &RecordStatement,
+        envelope: &[u8],
+        user_id: Option<&str>,
+        signature: &[u8],
+    ) -> RowVerdict {
+        let known = user_id.and_then(|id| Some((id, self.people.get(id)?)));
+        let pair = known.and_then(|(id, who)| who.keys.as_ref()?.writer(id, who.trusted.seen));
+        let read = |asked: Asked<'_>, by: Option<&TrustedWriter>| {
+            version_two_integrity(statement, envelope, user_id, signature, asked, known.map(|_| by))
+        };
+        let proof = self.halves.as_ref().and_then(|halves| halves.proof(signature));
+        let found = read(Asked::Proof(proof.as_ref()), pair.as_ref());
+        let is_open = found == RowVerdict::Of(Integrity::Unchecked);
+        let Some((id, who)) = known.filter(|_| is_open && is_unasked(self.halves.as_deref(), &[signature]))
+        else {
+            return found;
+        };
+        let by = if who.is_told {
+            pair
+        } else {
+            let named = named_version(signature)
+                .map(|key_version| RecordWriter::Account { user_id: id.to_string(), key_version });
+            let keys = who.keys.as_ref().zip(named);
+            let Some(pair) = keys.and_then(|(keys, by)| keys.version_one(&by, who.trusted.seen, vec![]))
+            else {
+                return RowVerdict::Unasked;
+            };
+            Some(pair)
+        };
+        match read(Asked::Not, by.as_ref()) {
+            RowVerdict::Of(Integrity::BadSignature) => RowVerdict::Of(Integrity::BadSignature),
+            RowVerdict::Of(Integrity::Unchecked) => found,
+            _ => RowVerdict::Unasked,
+        }
+    }
 }
 
 /// Who wrote each of `records` in a drive that is no family's, in their order.
 /// `reader` is this account, whatever `people` says of it, and `halves` what
 /// the app was given of [`crate::signature_half_ids`]: a record in version 2
-/// whose half isn't there is unchecked. Each is read by its own signature: a
+/// whose half the server left out is `Unchecked`, and one whose half nobody
+/// asked for `Unasked`. Each is read by its own signature: a
 /// key change here signs it again as the owner's device found it, so `rekey`
 /// isn't looked at. With each comes what a file in content suite 4 is opened by
 /// ([`crate::content_checked`]). In a family folder,
@@ -178,7 +231,8 @@ impl RecordVerdict {
 
 /* Whether a verdict is no word on the record at all. It may be had later. */
 pub(crate) fn is_untold(verdict: GroupVerdict) -> bool {
-    matches!(verdict, GroupVerdict::Unchecked | GroupVerdict::NewerApp | GroupVerdict::Untold)
+    use GroupVerdict::{NewerApp, Unasked, Unchecked, Untold};
+    matches!(verdict, Unchecked | Unasked | NewerApp | Untold)
 }
 
 /* Whether what this verdict on it goes by is signed in version 2, or after it. */

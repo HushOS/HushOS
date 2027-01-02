@@ -19,6 +19,7 @@ use crate::groups::group_verdicts::RecordStatement;
 use crate::groups::rotation_records::ServedRekey;
 use crate::primitives::signature_batch::{BatchProof, RecordWriter};
 use crate::primitives::signatures::Integrity;
+use std::cell::OnceCell;
 use zeroize::Zeroizing;
 
 /* A re-keyed record of a row, with the key epoch it is under. */
@@ -48,7 +49,22 @@ pub(crate) fn group_kept_integrity(
 ) -> GroupRekeyedVerdict {
     let people = Named { origin, rekeyer: rekeyer.into_rekeyer() };
     let proof = |signature: &[u8]| halves.and_then(|halves| halves.proof(signature));
-    let found = joined(&row, node_key, &people, &proof);
+    let change = row.rekey.signature.as_slice();
+    // Whether the record holds what was written may hang on the change's half, so its writer's verdict does too.
+    let both: Vec<&[u8]> =
+        [Some(change), row.rekey.origin.signature.as_deref()].into_iter().flatten().collect();
+    // What the Ed25519 halves say by themselves, once, where that is asked for.
+    let (again, alone) = (node_key.clone(), OnceCell::new());
+    let alone = || alone.get_or_init(|| verdicts(&people, joined(&row, again.clone(), &people, None)));
+    let found = verdicts(&people, joined(&row, node_key, &people, Some(&proof)));
+    GroupRekeyedVerdict {
+        origin: found.origin.or_unasked(halves, &both, || alone().origin.verdict),
+        rekeyer: found.rekeyer.or_unasked(halves, &[change], || alone().rekeyer.verdict),
+        bound: found.bound,
+    }
+}
+
+fn verdicts(people: &Named, found: OriginVerdicts) -> GroupRekeyedVerdict {
     GroupRekeyedVerdict {
         // What isn't bound to the present record says nothing of its writer, whoever they are.
         origin: match found.bound {
@@ -118,11 +134,14 @@ fn held(
     }
 }
 
+type ProofOf<'a> = &'a dyn Fn(&[u8]) -> Option<BatchProof>;
+
+/* `proof`: the half that goes with a signature; none for what the Ed25519 halves say by themselves. */
 fn joined(
     row: &KeptRow<'_>,
     node_key: Option<Zeroizing<Vec<u8>>>,
     people: &Named,
-    proof: &dyn Fn(&[u8]) -> Option<BatchProof>,
+    proof: Option<ProofOf<'_>>,
 ) -> OriginVerdicts {
     let Some(record) = signed_record(row.statement, row.envelope) else {
         return nothing(SignedVerdict::NewerApp);
@@ -140,7 +159,8 @@ fn joined(
             Ok(ServedSignature::V2 { signed: RecordSignature { form: SignatureForm::Rekeyed, .. } })
         );
         let version = if is_key_change { None } else { named_version(&signature) };
-        let half = proof(&signature);
+        let half = proof.and_then(|proof| proof(&signature));
+        let asked = if proof.is_some() { Asked::Proof(half.as_ref()) } else { Asked::Not };
         let found = mixed_integrity(
             MixedRow {
                 record,
@@ -151,7 +171,7 @@ fn joined(
                 origin_signature: signature,
                 origin_key_envelope: origin.key_envelope.clone(),
             },
-            Asked::Proof(half.as_ref()),
+            asked,
             given(node_key),
             Some(MixedTrust {
                 rekeyer: people.rekeyer.known().map(|(signer, _)| signer.clone()),
@@ -218,7 +238,7 @@ fn joined(
             held: by.held,
         },
         form,
-        proofs: Some(KeptProofs {
+        proofs: proof.map(|proof| KeptProofs {
             rekeyer: proof(&by.signature),
             origin: own.as_ref().and_then(|own| proof(&own.signature)),
         }),
