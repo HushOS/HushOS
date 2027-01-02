@@ -1,0 +1,67 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_4b186ee0203ba1 1402
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveRuns.kt
+  s_4677cab5ae2f49::t_a0bdc304322202 78,122,124,404-405,407,415-416,672-673,680,682-684,721,731,782,786,846,871,874,915-916,941,1735-1740,1742,1744-1745,1931,1933
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/ImageEditingTest.kt
+  s_4677cab5ae2f49::t_d6c8535068974c 484,493
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/TextEditingTest.kt
+  s_4677cab5ae2f49::t_3f707aee136931 291,295
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ImagesPdfTest.kt
+  s_4677cab5ae2f49::t_50fd5e192755db 139,143
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunFaultTest.kt
+  s_4677cab5ae2f49::t_160b662b8f6b43 146-147,151,164,241,249
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunTest.kt
+  s_4677cab5ae2f49::t_d3a2b719d64472 155,265,268,315,320,322,760,763-766,775,1277-1278,1281,1304,1306,1313-1315,1317,1429,1431,2757,2761,2763-2765
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_c2879abf2c1ffd 1366
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveRuns.swift
+  s_4677cab5ae2f49::t_d449f0aa193f66 522-523,525,542-543,850-851,871-872,874-875,917,998,1002,1070,1097,1100,1149-1152,1179,2089-2091,2093-2094,2096,2098,2233,2236
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/TextEditingTests.swift
+  s_4677cab5ae2f49::t_83359ca8168d62 375,382
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyTrashTests.swift
+  s_4677cab5ae2f49::t_7020acd90b97e7 308-309
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunFaultTests.swift
+  s_4677cab5ae2f49::t_9a545fcf570212 170-171,176,196,288-289,304
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunTests.swift
+  s_4677cab5ae2f49::t_c5ce66fa757823 236,239-243,245,250,253,297,303,308,997,999-1000,1010,1545-1546,1548,1572,1574,1580-1584,1685,2819,2823,2826,2828-2829,2831
+apps/web/src/components/drive/interrupted-runs.tsx
+  s_4677cab5ae2f49::t_193d4decd9f30e 30-32,83
+apps/web/src/lib/drive/runs/save-run-sends.test.ts
+  s_4677cab5ae2f49::t_52f4dc0bade8f3 263
+apps/web/src/lib/drive/runs/save-run-sends.ts
+  s_4677cab5ae2f49::t_d1ccb45e5c1f6a 102-106
+apps/web/src/lib/drive/runs/save-runs.ts
+  s_4677cab5ae2f49::t_440eebd3c63dfa 176-179,181,183-184,187
+docs/file-tools-design.md
+  s_4677cab5ae2f49::t_42340a5b613122 308,322
+packages/drive/src/journal.ts
+  s_4677cab5ae2f49::t_490cadc9eddd53 227-228
+packages/drive/src/save-runs.engine.test.ts
+  s_4677cab5ae2f49::t_339001af39b336 438,450,738-739
+packages/drive/src/save-runs.faults.test.ts
+  s_4677cab5ae2f49::t_611d6039bcb3b4 210,217,429-430
+packages/drive/src/save-runs.journal.test.ts
+  s_4677cab5ae2f49::t_2332636618013a 112,114,137-138,145,147,151
+packages/drive/src/save-runs.made.harness.ts
+  s_4677cab5ae2f49::t_dbbffa9a8e0c19 13,19
+packages/drive/src/save-runs.test.ts
+  s_4677cab5ae2f49::t_5f5ed61be7d485 570,582,584,1416,1434-1443,2340,2366-2368,2373,2375-2379,2382,2396,2398,2487-2488,2490,2492,2499
+packages/drive/src/save-runs.ts
+  s_4677cab5ae2f49::t_5d51c075243695 505-506,508,523,528,1777,1891,1903-1904,1965-1966,1969,1987,1995,1998,2092,2099,2101,2103-2105,2192
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bb7f1db72e24e22db0a9787bf0867b485de177ce",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
