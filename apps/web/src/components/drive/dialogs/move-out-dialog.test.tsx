@@ -195,6 +195,7 @@ test('what came to stay since is said at the press, before anything moves', asyn
 test('nobody is said to see the photos of a backup folder that stays', async () => {
     const camera = node('Camera', 'family-root', 'family-ws', 'folder');
     const photo = node('photo.jpg', 'Camera');
+    const trips = node('Trips', 'family-root', 'family-ws', 'folder');
     world.settled = { Camera: [photo] };
     said.mockImplementation(async (nodes: DriveNode[]) =>
         nodes.includes(camera)
@@ -211,12 +212,12 @@ test('nobody is said to see the photos of a backup folder that stays', async () 
               }
             : null,
     );
-    const user = await toMyFiles([camera, his]);
+    const user = await toMyFiles([camera, trips]);
     await screen.findByText('“Camera” stays. Only a family manager can move it out.');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Move here' })).toBeEnabled());
     expect(screen.queryByText(/photos, and new ones/)).toBeNull();
     await press(user, 'Move here');
-    await waitFor(() => expect(sent(moveAcross)).toEqual([[his.id]]));
+    await waitFor(() => expect(sent(moveAcross)).toEqual([[trips.id]]));
 });
 
 test('what came to stay is still said when the dialog was closed meanwhile', async () => {
