@@ -1,6 +1,7 @@
 package com.hushos.app.data.families
 
 import com.hushos.app.data.account.Auth
+import com.hushos.app.data.drive.ADD_LINKS_KIND
 import com.hushos.app.data.drive.FilesWaiting
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.transfers.rethrowIfCancelled
@@ -32,6 +33,7 @@ import com.hushos.core.PreviousRootRepair
 import com.hushos.core.ReplacedDocument
 import com.hushos.core.RosterCall
 import com.hushos.core.ServedDocument
+import com.hushos.core.StagedCall
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import org.json.JSONObject
@@ -47,7 +49,7 @@ import org.json.JSONObject
  */
 
 /* The workspace documents this client knows (the web's DOCUMENT_KINDS): read for every rotation, with any a 409 names. */
-private val DOCUMENT_KINDS = listOf("tags", FAMILY_SHARES_KIND)
+private val DOCUMENT_KINDS = listOf("tags", FAMILY_SHARES_KIND, ADD_LINKS_KIND)
 private val KIND = Regex("^[a-z][a-z0-9-]{0,31}$")
 
 /* A key epoch drawn for a family folder's roster rotation: a write into the folder, decided at its entry as every family write is. */
@@ -65,6 +67,8 @@ internal fun Vault.drawFamilyEpoch(workspaceId: String): ULong = writing {
  */
 internal fun FamilySync.gather(groupId: String, workspaceId: String, kinds: FolderKinds): AreaRotation {
     val ws = workspaceId.lowercase()
+    // Before anything is asked of the server: a list of links read here meanwhile is newer than the one this call gets, and no reason to drop that.
+    val linksSeen = vault.linksSeen.read(userId, ws)
     // The list first: one written out of turn is written again now, so the call vouches for the top folder's shares by it,
     // and its mark is read after. The core never refuses the call over the list: what it can't vouch for ends.
     vault.settleFamilyList(ws, groupId)
@@ -77,7 +81,7 @@ internal fun FamilySync.gather(groupId: String, workspaceId: String, kinds: Fold
     // As a walk takes the top folder, then put under the folder's next key version (the worker checks it against the roster).
     val root = rotating(served, node.parentKeyEpoch, ws, whole = true).copy(parentKeyEpoch = node.parentKeyEpoch + 1uL)
     val carries = if (root.shareIds.isEmpty() && root.linkIds.isEmpty()) null else vault.familySharesRotation(ws, groupId)
-    return AreaRotation(ws, target, root, (node.changeSeq ?: 0).toULong(), documents, carries)
+    return AreaRotation(ws, target, root, (node.changeSeq ?: 0).toULong(), documents, carries, linksSeen)
 }
 
 /*
@@ -150,6 +154,13 @@ internal fun FamilySync.rebuildKept(summary: GroupSummary, kept: FamilyOutbox.Ke
     return Rebuilt.Kept(rebuildWith(summary.id, kept, areas.mapValues { (ws, named) -> folderKinds(body, ws, named) }))
 }
 
+/* The kept call made again by the core with these rotations; what it read of the folders' links is kept, also where it fails. */
+private fun FamilySync.built(groupId: String, kept: FamilyOutbox.Kept, rotations: List<AreaRotation>): StagedCall = try {
+    ledger.outboxRebuild(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, kept.outboxId, kept.entry, rotations)
+} finally {
+    vault.linksSeen.raise(userId, ledger.linksReadHere())
+}
+
 /*
  * The kept call's rotations of `areas`' folders (with the kinds named, or all) made again by the core, kept over the old
  * entry under the same id. Documents that didn't open are read again once and the rotations of their folders made again
@@ -159,7 +170,7 @@ internal fun FamilySync.rebuildKept(summary: GroupSummary, kept: FamilyOutbox.Ke
  */
 private fun FamilySync.rebuildWith(groupId: String, kept: FamilyOutbox.Kept, areas: Map<String, FolderKinds>): FamilyOutbox.Kept {
     val rotations = areas.map { (ws, kinds) -> gather(groupId, ws, kinds) }
-    val first = ledger.outboxRebuild(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, kept.outboxId, kept.entry, rotations)
+    val first = built(groupId, kept, rotations)
     val recheck = FamilyOutbox.Recheck(areas.keys.map { it.lowercase() }.toSet(), first.replaced)
     // The rebuilt entry and its marker, in one write: no crash leaves the marker describing the call it replaced.
     outbox.put(userId, groupId, first.outboxId, first.entry, recheck)
@@ -180,7 +191,7 @@ internal fun FamilySync.finishRecheck(groupId: String, kept: FamilyOutbox.Kept, 
         // Each folder gathered with every kind its rotation carries (folderKinds), not only the ones read again: a kind
         // dropped here would be refused `document-stale` at every send.
         val again = still.groupBy({ it.workspaceId.lowercase() }, { it.kind }).map { (ws, kinds) -> gather(groupId, ws, folderKinds(body, ws, kinds)) }
-        val call = ledger.outboxRebuild(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, kept.outboxId, kept.entry, again)
+        val call = built(groupId, kept, again)
         still = call.replaced
         current = FamilyOutbox.Kept(call.outboxId, call.entry)
         holdCarries(call.outboxId, call.carries)
@@ -247,7 +258,10 @@ private fun FamilySync.rotatingCall(summary: GroupSummary, names: (String) -> St
         Staged.Waiting -> Rotated.Waiting
     }
 
-/* The web's documents-cleared words: a folder's document that didn't open during a key change is empty now. */
+/*
+ * The web's documents-cleared words: a folder's document that didn't open during a key change is empty now. Never said of
+ * the folder's links, which their makers' devices put back.
+ */
 fun clearedWords(kind: String): String =
     "A family folder’s ${if (kind == "tags") "tags" else "settings"} couldn’t be opened during a key change, and are now empty."
 

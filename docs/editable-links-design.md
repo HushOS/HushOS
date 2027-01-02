@@ -1115,7 +1115,7 @@ The sender's page needs no other words: "People with access to the folder can op
     - A document left empty by a key change is no notice to anybody, since the entries come back by themselves.
     - What can't be added is said to the link's maker and the managers. Who can open the folder is asked of whoever has it open, and not on Home.
     - Managers copy any link's address from the document. A link that takes nothing until a manager has chosen says "Not taking files" until 6.
-4. **iPhone and Android take in.**
+4. **iPhone and Android take in.** **As built so far:** both carry the document in every key change and hand it the highest version they read, as the web does (`docs/families-clients.md`), and the core can hold a file read back against what was sent. Taking in others' files comes next.
 5. **Shown at once**, all clients.
 6. **A link whose maker has gone**, all clients: the choices in the removal, New address, a manager's changes.
 

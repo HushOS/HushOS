@@ -155,6 +155,7 @@ fn gather(index: usize) -> AreaRotation {
         change_seq: CHANGE_SEQS[index],
         documents,
         family_shares: None,
+        links_seen: 0,
     }
 }
 

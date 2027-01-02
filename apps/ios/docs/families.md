@@ -278,6 +278,7 @@ See `docs/optional-verification.md` 3.4, 7.2.
     - the documents to read once more before it is sent (`recheck`);
     - those it carries on empty, said once it lands (`UnsaidEnd` kind `cleared`, `KeptEnd.cleared`, `DriveStore.sayKeptEnds`), beside whatever else the call came to;
     - this phone's marks of the folders' lists of shares, kept once it lands.
+- The folder's list of its links goes along by [the shared rule](../../../docs/families-clients.md#the-folders-links-for-adding-files). The version kept is `LinksSeen` (`local/groups/<user>.links-seen.json`, `Vault.linksSeen`), read first in `areaRotation`, raised after each `build` of the staging gate and by `rebuilt`, a failed one too.
 - Tests: `FamilyRebuildTests`.
 - What a full call left owed is `fillDueGrants`, best effort (`GroupDetail.due`); a not-member from routes 3, 6 or 22 lets go of the family (`.wiped`). `resumeOutbox` fills `due.grants` at every open too, so a fill that got no answer (or a kill between the landing and it) finishes then. Test: `FullCallTests`.
 - `not-member` is `removedInTurn`, published.
