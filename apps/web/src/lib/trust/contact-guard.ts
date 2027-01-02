@@ -494,12 +494,8 @@ export function createIndexedDbContactGuard(
         },
         async commit(userId, contactId, entry, revision, keep) {
             const write = open.writing();
-            // Rows that can't be read are no full disk: whoever goes on without a write still stops for them.
-            const held = await migrate(userId)
-                .then(() => keyHolds(userId))
-                .catch((error: unknown) => {
-                    throw new GuardUnreadableError(error);
-                });
+            await migrate(userId);
+            const held = await keyHolds(userId);
             // Sealed first: nothing may await the worker inside the transaction below.
             const [{ id, envelope }, kept] = (await sealer.seal(userId, [
                 { contactId, kind: 'entry', value: checkGuardEntry(entry) },

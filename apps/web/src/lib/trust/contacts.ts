@@ -134,6 +134,7 @@ authClient.store.subscribe((state, previous) => {
         settingsKeyOpened = undefined;
         consentBackfilled = undefined;
         withoutRoom.clear();
+        notesUnsaved.clear();
         upgradesAsked.clear();
         // The worker forgot the settings it opened: they are fetched and opened again.
         forgetSettingsRead();
@@ -991,7 +992,7 @@ async function commitGuard(
     try {
         await contactGuard().store.commit(userId, contactId, entry, revision, keep ?? undefined);
     } catch (error) {
-        if (error instanceof GuardRacedError || error instanceof GuardUnreadableError) throw error;
+        if (error instanceof GuardRacedError) throw error;
         throw new GuardUnsavedError(error);
     }
     guardMoved({ userId, contactId });
@@ -1092,9 +1093,13 @@ async function rememberKeys(
     );
 }
 
+/* By account and contact, the notes this browser couldn't write that what it judges goes by already. */
+const notesUnsaved = new Map<string, string>();
 /*
  * The same for an entry of these keys that only learns a note (withOnlyVersion2). Nobody waits for
- * one: where this browser can't write it, it is missing, and the next look tries again.
+ * one: where this browser can't write it, it is missing, and the next look tries again. What was
+ * judged without it is judged again all the same, once for each note. An entry that can't be read
+ * any more either is another matter, and stops the caller.
  */
 async function rememberNotes(
     userId: string,
@@ -1106,8 +1111,16 @@ async function rememberNotes(
     try {
         return await rememberKeys(userId, contactId, entry, pin, keep);
     } catch (error) {
-        if (error instanceof GuardUnsavedError) return entry;
-        throw error;
+        if (!(error instanceof GuardUnsavedError)) throw error;
+        const [stored] = await readGuard(userId, contactId);
+        if (stored === null) throw error;
+        const looked = `${userId} ${contactId}`;
+        const notes = withOnlyVersion2(entry.onlyVersion2, pin.onlyVersion2).join(' ');
+        if (notesUnsaved.get(looked) !== notes) {
+            notesUnsaved.set(looked, notes);
+            guardMoved(null);
+        }
+        return stored;
     }
 }
 
@@ -1453,13 +1466,8 @@ async function stand(
         if (act) {
             if (entry === null || (trust === 'verified' && !entry.verified))
                 entry = await rememberKeys(userId, contactId, entry, pin, kept);
-            else if (notesLeft(entry, pin.onlyVersion2)) {
+            else if (notesLeft(entry, pin.onlyVersion2))
                 entry = await rememberNotes(userId, contactId, entry, pin, kept);
-                // What was judged from settings without the note is judged again, also where this
-                // browser couldn't keep it. Once: what is judged next is from these or later ones.
-                const judged = heldSettings(userId)?.version;
-                if (judged !== undefined && judged < loaded.version) forgetSettingsRead();
-            }
         }
         return { kind: 'ok', pin, entry, followed: false };
     }

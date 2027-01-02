@@ -99,7 +99,10 @@ const {
     AccountChangedError,
     addContact,
     bindContactsToQueries,
+    contactStandings,
     continueWith,
+    granteeKeys,
+    guardRevision,
     GranterWaitingError,
     lookupContact,
     pinContact,
@@ -916,7 +919,7 @@ describe('a contact who began on version 3', () => {
     );
 
     test('is trusted and judged by what the settings note where this browser can’t keep it', async () => {
-        const { serve, stored, replace, disk } = await world();
+        const { serve, stored, replace, pin, disk } = await world();
         const contact = (await began()).served();
         serve(contact);
         const held = await stored();
@@ -930,10 +933,20 @@ describe('a contact who began on version 3', () => {
         bindContactsToQueries(new QueryClient());
         try {
             expect((await signers()).onlyVersion2).toBeUndefined();
-            await save({ ...older, onlyVersion2: [contact.signingPublicKey] });
             disk.full = true;
-            expect(await trustGrantee(ME, MAYA, contact)).toEqual(keysOf(contact));
+            // Opening Contacts finds the first note: what is judged next goes by it.
+            const noted = (await began()).served().signingPublicKey;
+            await save({ ...older, onlyVersion2: [noted] });
+            await contactStandings(ME);
+            expect((await signers()).onlyVersion2).toEqual([noted]);
+            await save({ ...older, onlyVersion2: [contact.signingPublicKey] });
+            // Sharing with her says that what is drawn has to be judged again.
+            expect(await granteeKeys(ME, await pin())).toMatchObject({ trustChanged: true });
             expect((await signers()).onlyVersion2).toEqual([contact.signingPublicKey]);
+            // Once: a list of what she shared reads the settings no more often for it.
+            const revision = guardRevision();
+            for (let item = 0; item < 3; item++) await trustGrantee(ME, MAYA, contact);
+            expect(guardRevision()).toBe(revision);
         } finally {
             bindContactsToQueries(undefined as never);
         }
