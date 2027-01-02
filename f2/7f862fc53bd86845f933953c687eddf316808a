@@ -1,0 +1,49 @@
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_cacea9059b915f 146,517,526-529,535-536
+crates/hushos-core/src/drive.rs
+  s_01f69efdba56ca::t_466e2f67d6f3e1 55
+crates/hushos-core/src/lib.rs
+  s_01f69efdba56ca::t_e1eadebee3c108 85
+crates/hushos-core/src/primitives/signature_batch.rs
+  s_4677cab5ae2f49::t_a8cd326471b9ec 24
+crates/hushos-core/src/drive/upload_sealing.rs
+  s_4677cab5ae2f49::t_64ab873c45dc59 533,556-557,562-644,1266,1271,1276,1279-1282,1291
+  s_4ae54c57250ce2::t_429af805040b0a 34,39,86,108,123,129-130,143,151,162,167,212,262,265,362,423,437,441,521,526,536,645,653,655,657-662,666,673-699,768-772,844,851,896,898,950,958,984,986,997,1024-1054
+  s_4677cab5ae2f49::t_3213f43ef0995f 527-532,534-535,537-555,558-561,646-652,654,656
+crates/hushos-core/src/drive/signed_records.rs
+  s_4677cab5ae2f49::t_755d8ed474189f 50,64
+crates/hushos-core/src/drive/upload_steps.rs
+  s_01f69efdba56ca::t_7ce4b670a70c8f 1-158,161-163,167-230,232-233,236-242,244,246-260,263-290,292-296,312-336,339-342,346-351,410-411,482-496,500-505,507-524,526-527,532-562,564-579,584,586-590,593,596,598-600,602,611-617,618-622,624-666,691,693,702-703,706-707,717-718,721-722,737,754,759,787-788,790-793,808,811,819-820,823-827,839-840,842-843,854,859,868,891,896,898,925,926,934-936,940,986,989,995,1013,1014,1094,1114,1118,1119,1159,1162,1188,1189,1205,1206,1260,1266-1270,1272,1287-1289,1293-1294,1296-1297,1300-1301,1355-1362,1364-1423,1428-1440,1449-1460,1467-1472,1474,1476-1486,1488-1492,1494-1506,1512-1520,1522-1525,1532-1535,1537-1539,1541-1544,1546-1556,1558,1560-1571,1573-1581,1583-1588,1590,1592-1614,1616-1661,1662-1670,1672-1710
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f27f862fc53bd86845f933953c687eddf316808a",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4ae54c57250ce2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c88f-66cc-7450-823c-681fb4f45783",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
