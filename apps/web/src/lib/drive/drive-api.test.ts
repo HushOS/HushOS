@@ -126,6 +126,8 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     revokeLink: ['w', 'l'],
     createAddLink: ['w', 'n', {} as never],
     addLinks: ['w', 'n'],
+    driveAddLinks: ['w'],
+    loseAddLink: ['w', 'l', 1],
     updateAddLink: ['w', 'l', { generation: 1 }],
     stopAddLink: ['w', 'l'],
     undoAddLink: ['w', 'l', null],

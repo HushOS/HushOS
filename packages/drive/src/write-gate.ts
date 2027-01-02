@@ -73,7 +73,7 @@ export function markUnsent<E>(error: E) {
 /*
  * Writes the gate brings no news in for before they resolve: none changes an item (an upload begun
  * changes nothing until it completes; documents, a rotation started, an earlier version discarded, a
- * share or link ended, a link for adding files made, changed or stopped, what waits deleted, a report), or the caller does it once its own work settles (a rotation's batch
+ * share or link ended, a link for adding files made, changed, shut or stopped, what waits deleted, a report), or the caller does it once its own work settles (a rotation's batch
  * its keys, a new share or link its ledger entry: DriveClient `fileOwn`).
  */
 const UNFILED: ReadonlySet<string> = new Set<keyof DriveApi>([
@@ -92,6 +92,7 @@ const UNFILED: ReadonlySet<string> = new Set<keyof DriveApi>([
     'createAddLink',
     'updateAddLink',
     'stopAddLink',
+    'loseAddLink',
     'deleteWaiting',
     'report',
 ]);
@@ -181,6 +182,7 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     nodeShares: read,
     nodeLinks: read,
     addLinks: read,
+    driveAddLinks: read,
     myAddLinks: read,
     waitingFiles: read,
     waitingCounts: read,
@@ -245,6 +247,7 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     createAddLink: whole,
     updateAddLink: whole,
     stopAddLink: whole,
+    loseAddLink: whole,
     undoAddLink: whole,
     takeIn: whole,
     closeTaken: whole,

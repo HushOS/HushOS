@@ -180,6 +180,8 @@ export const refusedNow = spaces.refusedNow;
 /* Whether this person may share `node`, by its family's member list asked for now (always, outside a family). */
 export const mayShareNow = (node: Pick<DriveNode, 'workspaceId'>) =>
     spaces.mayShareNow(node.workspaceId);
+/* Who isn't in a family folder's family any more, by its member list asked for now: for its managers' devices. */
+export const goneNow = spaces.goneNow;
 /*
  * Whether a folder is in someone else's drive, reached through a share: neither this account's own
  * workspace nor a family folder's, open here or forgotten. Not known while Drive is shut.

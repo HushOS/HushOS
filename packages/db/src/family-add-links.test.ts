@@ -45,6 +45,7 @@ import {
     notificationEvents,
     users,
     workspaces,
+    workspaceStorage,
 } from './schema';
 import { createPageReport } from './reports';
 import { listUnfinishedSentFiles, releaseSentFile, startReceiving } from './sent-files';
@@ -998,6 +999,22 @@ describe('a file that was taken in and is read back', () => {
         expect(await db.$count(driveObjects)).toBe(1);
         expect(await space()).toEqual({ used: size, reserved: 0n });
         expect(await drive.auditUsage()).toEqual([]);
+    });
+
+    test('goes in with the family’s storage full, as what was sent has counted since it came', async () => {
+        const link = await to.made(f.member, { spaceLimit: null });
+        const file = await to.sent(link, { size: 1_048_576n });
+        const { used } = await space();
+        // As when a plan has ended: nothing is left for anything new.
+        await db
+            .update(workspaceStorage)
+            .set({ baseQuotaBytes: used })
+            .where(eq(workspaceStorage.workspaceId, f.areaId));
+        expect((await drive.getStorage(f.areaId))!.free).toBe(0n);
+        await expect(to.sent(link, { size: 1n })).rejects.toThrow('full');
+        const { read } = await to.takenIn(f.creator, file, true);
+        expect(await closeTaken(f.creator.userId, f.areaId, [read!])).toBe(1);
+        expect(await space()).toEqual({ used, reserved: 0n });
     });
 
     test('counts once towards the space of its link', async () => {

@@ -21,6 +21,7 @@ import type { Rpc } from './client';
 /* A client of somebody's own drive, where nothing is read back. */
 const MINE = {
     rows: () => Promise.reject(new Error('Nothing is read back here.')),
+    rowNow: () => Promise.reject(new Error('Nothing is read back here.')),
     account: () => 'maker',
     own: () => WS,
     seen: undefined,
@@ -413,6 +414,27 @@ describe('in a family’s folder', () => {
             settingsKey: 0,
             page: { links: [] as object[], files: [] as object[], after: null },
             asked: [] as unknown[][],
+            /* The rows as the server would answer for them, where that is asked apart. */
+            server: new Map<string, { changeSeq: number; keyEnvelope: string }>(),
+            /* What the worker says of a row, by its key envelope, before it says it by object. */
+            opens: {} as Record<string, string>,
+            sealed: [] as string[],
+            taken: [] as (TakeInInput & { readBack?: boolean })[],
+            take: (input: TakeInInput): unknown => ({ id: input.id, status: 'gone' }),
+            /* In what order the list and the links were asked for and changed. */
+            did: [] as string[],
+            made: { links: [] as object[], ended: [] as object[] },
+            read: { state: 'here', links: [] as { linkId: string; nodeId: string }[] },
+            writes: [] as { over: string[]; own?: { links: object[] } }[],
+            put: [] as object[],
+            stale: 0,
+            lost: [] as [string, number][],
+        };
+        /* Another device was first: what this one made of the older list is refused, and the next list is newer. */
+        const first = () => {
+            if (!device.stale) return;
+            device.stale--;
+            throw new DriveApiError('Changed.', 'stale', 409);
         };
         const rpc = (async (operation: string, input: never) => {
             const { objectId, name, objectIds, links, families, files, row } = input as {
@@ -426,11 +448,41 @@ describe('in a family’s folder', () => {
             };
             if (operation === 'driveSentCheck') {
                 device.checked.push({ id: objectId, ...(name === undefined ? {} : { name }) });
-                return { is: device.is[objectId] ?? 'same' };
+                const { keyEnvelope } = (input as { node: { keyEnvelope?: string } }).node;
+                return { is: device.opens[keyEnvelope ?? ''] ?? device.is[objectId] ?? 'same' };
             }
+            if (operation === 'driveSentTakeIn') {
+                device.sealed.push(name!);
+                const idOf = (kind: string) => ({ id: `${kind}-${objectId.slice(7)}`, seed: '' });
+                return { node: idOf('node'), version: idOf('version'), keyEnvelope: 'anew' };
+            }
+            if (operation === 'driveAddLinksWrite') {
+                const { over, own } = input as unknown as (typeof device.writes)[number];
+                device.writes.push({ over, own });
+                const changes = over.length || own?.links.length;
+                return {
+                    write: changes
+                        ? { over: row.version, envelope: 'next', workspaceKeyVersion: 2 }
+                        : null,
+                };
+            }
+            if (operation === 'driveAddLinkMake') {
+                const { links: list } = input as unknown as {
+                    links?: { row: { version: number } | null; over: string[] };
+                };
+                device.did.push(`make over ${list?.over.join() ?? 'nothing'}`);
+                const over = list?.row?.version ?? 0;
+                return {
+                    token: 'token',
+                    secret: 'secret',
+                    ...(list ? { links: { over, envelope: 'next', workspaceKeyVersion: 2 } } : {}),
+                };
+            }
+            if (operation === 'driveAddLinkSecret') return { token: 'own', secret: 'record' };
+            if (operation === 'driveAddLinkAddress') return { token: 'any', secret: 'list' };
             if (operation === 'driveSentForget') device.forgotten.push(...objectIds);
             if (operation === 'driveAddLinksRead')
-                return { state: 'here', seen: row.version, links: [] };
+                return { ...device.read, seen: row?.version ?? 0 };
             if (operation === 'driveSentOpen') {
                 device.opened.push({ links, families });
                 return { files: files.map(() => ({ name: 'a.jpg', size: 1 })) };
@@ -447,7 +499,31 @@ describe('in a family’s folder', () => {
                 device.asked.push(asked);
                 return device.page;
             },
-            document: () => device.list(),
+            document: () => {
+                device.did.push('list');
+                return device.list();
+            },
+            driveAddLinks: async () => {
+                device.did.push('links');
+                return device.made;
+            },
+            putDocument: async (_ws: string, _kind: string, input: object) => {
+                first();
+                device.put.push(input);
+            },
+            createAddLink: async (_ws: string, _node: string, input: { document?: object }) => {
+                first();
+                device.put.push(input.document ?? {});
+                return { link: { id: 'new' } };
+            },
+            loseAddLink: async (_ws: string, linkId: string, version: number) => {
+                first();
+                device.lost.push([linkId, version]);
+            },
+            takeIn: async (_ws: string, files: TakeInInput[], readBack?: boolean) => {
+                device.taken.push(...files.map((one) => ({ ...one, readBack })));
+                return { results: files.map(device.take) };
+            },
         } as unknown as DriveApi;
         const links = createMakersLinks({
             worker: rpc,
@@ -470,6 +546,12 @@ describe('in a family’s folder', () => {
                     const row = device.rows.get(nodeId);
                     return row ? ({ changeSeq: row.changeSeq, row } as never) : null;
                 };
+            },
+            rowNow: async (_ws, nodeId, changeSeq) => {
+                const row = device.server.get(nodeId);
+                return row?.changeSeq === changeSeq
+                    ? { parentId: 'folder', row: { metadataVersion: 1, ...row } as never }
+                    : null;
             },
             account: () => 'bob',
             own: () => 'mine',
@@ -591,5 +673,203 @@ describe('in a family’s folder', () => {
         expect(device.opened[0]!.families).toEqual([]);
         expect(files).toHaveLength(1);
         expect(device.seen).toBe(0);
+    });
+
+    const place = async () => ({
+        folder: { id: 'folder', workspaceId: AREA, keyEpoch: 1 },
+        audience: 'audience' as never,
+        name: 'a.jpg',
+        photo,
+    });
+    /* A file whose row, here and on the server, opens for nobody. */
+    function broken() {
+        const { device, links } = member();
+        const row = { changeSeq: 7, metadataVersion: 1, keyEnvelope: 'broken' };
+        device.rows.set('node-a', row);
+        device.server.set('node-a', row);
+        device.opens = { broken: 'shut', anew: 'same' };
+        device.take = ({ id }) => {
+            const next = { changeSeq: 12, metadataVersion: 1, keyEnvelope: 'anew' };
+            device.rows.set('node-a', next);
+            return {
+                id,
+                status: 'taken',
+                takenSeq: 12,
+                node: { id: 'node-a', keyEnvelope: 'anew' },
+            };
+        };
+        return { device, links };
+    }
+
+    test('a file that opens for nobody is made again in its place, and what was sent goes once that opens', async () => {
+        const { device, links } = broken();
+        expect(await links.readBack(AREA, [taken('a')], undefined, place)).toEqual(['same']);
+        expect(device.taken).toMatchObject([
+            {
+                id: 'a',
+                mends: 'broken',
+                readBack: true,
+                node: { parentId: 'folder', keyEpoch: 10 },
+            },
+        ]);
+        expect(device.closed).toEqual([['a']]);
+    });
+
+    test('one made again that still doesn’t open stays, and isn’t made again and again', async () => {
+        const { device, links } = broken();
+        device.opens.anew = 'shut';
+        expect(await links.readBack(AREA, [taken('a')], undefined, place)).toEqual(['wrong']);
+        device.server.set('node-a', { changeSeq: 12, keyEnvelope: 'anew' });
+        await links.readBack(AREA, [taken('a', { takenSeq: 12 })], undefined, place);
+        expect([device.taken.length, device.closed]).toEqual([1, []]);
+    });
+
+    test.each([
+        [
+            'this device’s own copy of it is what is broken',
+            (device: ReturnType<typeof broken>['device']) =>
+                device.server.set('node-a', { changeSeq: 7, keyEnvelope: 'anew' }),
+        ],
+        [
+            'somebody has changed it since',
+            (device: ReturnType<typeof broken>['device']) =>
+                device.server.set('node-a', { changeSeq: 9, keyEnvelope: 'broken' }),
+        ],
+        [
+            'its folder’s key isn’t here',
+            (device: ReturnType<typeof broken>['device']) => (device.opens.broken = 'unknown'),
+        ],
+    ])('nothing is made again where %s', async (_, arrange) => {
+        const { device, links } = broken();
+        arrange(device);
+        await links.readBack(AREA, [taken('a')], undefined, place);
+        expect([device.taken, device.closed]).toEqual([[], []]);
+    });
+
+    test('nor where the folder can’t take it, and that holds up none of the others', async () => {
+        const { device, links } = broken();
+        device.rows.set('node-b', { changeSeq: 7, metadataVersion: 1 });
+        const files = [taken('a'), taken('b')];
+        expect(await links.readBack(AREA, files, undefined, async () => null)).toEqual([
+            'wrong',
+            'same',
+        ]);
+        expect([device.taken, device.closed]).toEqual([[], [['b']]]);
+    });
+
+    const listed = (...ids: string[]) => ids.map((linkId) => ({ linkId, nodeId: 'folder' }));
+    const made = (id: string, over: object = {}) => ({ id, nodeId: 'folder', ...over });
+    const choices = { title: '', password: null, spaceLimit: null, expiresAt: '' };
+    const folder = { id: 'folder', workspaceId: AREA } as Parameters<
+        ReturnType<typeof createMakersLinks>['createAddLink']
+    >[0];
+
+    test('a link there goes with the folder’s list, without those that need it no more', async () => {
+        const { device, links } = member();
+        device.read.links = listed('live', 'owed', 'over');
+        device.made = { links: [made('live')], ended: [made('owed')] };
+        await links.createAddLink(folder, choices);
+        // The links after the list: one made in between would look as if it were over.
+        expect(device.did).toEqual(['list', 'links', 'make over over']);
+        expect(device.put).toEqual([{ over: 4, envelope: 'next', workspaceKeyVersion: 2 }]);
+        // From then on an older list is refused here.
+        expect(device.seen).toBe(5);
+    });
+
+    test('with another device first, the link is made again on the newer list', async () => {
+        const { device, links } = member();
+        device.stale = 2;
+        await links.createAddLink(folder, choices);
+        expect(device.did.filter((what) => what === 'list')).toHaveLength(3);
+        // And not for ever.
+        device.stale = 9;
+        await expect(links.createAddLink(folder, choices)).rejects.toThrow('Changed.');
+    });
+
+    test('in My files there is no list', async () => {
+        const { device, links } = member();
+        await links.createAddLink({ ...folder, workspaceId: 'mine' }, choices);
+        expect([device.did, device.put]).toEqual([['make over nothing'], [{}]]);
+    });
+
+    test('a list of a later version is neither changed nor taken for an empty one', async () => {
+        const { device, links } = member();
+        device.list = async () => ({ document: { version: 5, envelope: 'x', envelopeSuite: 2 } });
+        device.made.links = [made('ana', { madeById: 'ana', maker: null })];
+        await expect(links.createAddLink(folder, choices)).rejects.toThrow('Update HushOS');
+        await links.tidyAddLinks(AREA, { gone: async () => () => true });
+        expect([device.writes, device.put, device.lost]).toEqual([[], [], []]);
+    });
+
+    test('one’s own links come back onto the list, by the password their record is of', async () => {
+        const { device, links } = member();
+        device.read.links = listed('over');
+        const maker = { generation: 3, record: 'record', title: '' };
+        device.made.links = [
+            made('one', { maker }),
+            made('two', { maker: { ...maker, recordGeneration: 2 } }),
+            made('ana', { maker: null, madeById: 'ana' }),
+        ];
+        await links.tidyAddLinks(AREA, {});
+        expect(device.writes).toMatchObject([
+            {
+                over: ['over'],
+                own: {
+                    links: [
+                        { linkId: 'one', generation: 3 },
+                        { linkId: 'two', generation: 2 },
+                    ],
+                },
+            },
+        ]);
+        expect(device.put).toEqual([{ version: 4, envelope: 'next', keyVersion: 2 }]);
+    });
+
+    const missing = { maker: null, madeById: 'ana' };
+    test('a link nobody can open is shut by a manager’s device once whoever made it has gone', async () => {
+        const { device, links } = member();
+        device.read.links = listed('there');
+        device.made.links = [
+            made('there', missing),
+            made('missing', missing),
+            made('sams', { maker: null, madeById: 'sam' }),
+            made('shut', { ...missing, choice: { after: 'lost', since: '' } }),
+        ];
+        // Somebody who doesn't manage the family shuts none.
+        await links.tidyAddLinks(AREA, {});
+        expect(device.lost).toEqual([]);
+        await links.tidyAddLinks(AREA, { gone: async () => (userId) => userId === 'ana' });
+        // At the version it read, so that one with the link on it since refuses this.
+        expect(device.lost).toEqual([['missing', 4]]);
+    });
+
+    test.each([
+        ['that opens for nobody', 'unreadable'],
+        ['that isn’t there', 'none'],
+    ])('by a list %s no link is shut', async (_, state) => {
+        const { device, links } = member();
+        device.read.state = state;
+        device.made.links = [made('missing', missing)];
+        await links.tidyAddLinks(AREA, { gone: async () => () => true });
+        expect(device.lost).toEqual([]);
+    });
+
+    test('nor while the family’s member list gives no answer', async () => {
+        const { device, links } = member();
+        device.made.links = [made('missing', missing)];
+        const gone = () => Promise.reject(new TypeError('network'));
+        await expect(links.tidyAddLinks(AREA, { gone })).rejects.toThrow('network');
+        expect(device.lost).toEqual([]);
+    });
+
+    test('the address of another’s link, and of one’s own under a manager’s password, is the list’s', async () => {
+        const { links } = member();
+        const maker = { generation: 1, record: 'record', title: '' };
+        const urlOf = (ws: string, over: object) =>
+            links.addLinkUrl(ws, made('link', over) as unknown as AddLinkView, 'https://hush.test');
+        expect(await urlOf(AREA, { maker: null })).toContain('/any');
+        expect(await urlOf(AREA, { maker: { ...maker, recordGeneration: 1 } })).toContain('/any');
+        expect(await urlOf(AREA, { maker })).toContain('/own');
+        expect(await urlOf('mine', { maker })).toContain('/own');
     });
 });

@@ -12,6 +12,8 @@ const server = vi.hoisted(() => ({
     lapsed: true,
     billing: true,
     asked: [] as unknown[],
+    /* The folders they made links for adding files on. */
+    links: [] as string[],
     leave: async (): Promise<{ wiped: boolean }> => ({ wiped: true }),
 }));
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => async () => {} }));
@@ -41,6 +43,11 @@ vi.mock('@/lib/drive/backup-here', () => ({
 vi.mock('@/lib/drive/drive', () => ({
     driveKeys: { all: ['drive'], trash: ['drive', 'trash'] },
     driveClient: { waitingCounts: async () => [] },
+    groupOfSpace: (workspaceId: string) => (workspaceId.startsWith('lees') ? 'lees' : null),
+    myAddLinksQueryOptions: {
+        queryKey: ['mine', 'add'],
+        queryFn: async () => server.links.map((workspaceId) => ({ node: { workspaceId } })),
+    },
 }));
 vi.mock('@/lib/families/families-shell', () => ({
     capabilitiesQueryOptions: { queryKey: ['can'], queryFn: async () => ({ addLinks: true }) },
@@ -63,7 +70,7 @@ vi.mock('@/lib/groups/sync', () => ({
 const { LeaveDialog } = await import('./leave-dialog');
 
 beforeEach(() => {
-    Object.assign(server, { lapsed: true, billing: true, asked: [] });
+    Object.assign(server, { lapsed: true, billing: true, asked: [], links: [] });
     server.leave = async () => ({ wiped: true });
 });
 
@@ -106,5 +113,35 @@ test.each([
             { endsLapsed: ['sub'], waiting: [] },
             { endsLapsed: [], waiting, endLinks: true },
         ]);
+    },
+);
+
+test.each([
+    [['lees-1', 'lees-2', 'mine'], 'Your 2 links for adding files go on.'],
+    [['lees-1'], 'Your link for adding files goes on.'],
+])(
+    'somebody who leaves others there is told that their links in this family go on',
+    async (links, said) => {
+        server.links = links;
+        const dialog = (alone: boolean) => (
+            <QueryClientProvider client={new QueryClient()}>
+                <LeaveDialog
+                    userId="maya"
+                    groupId="lees"
+                    family="Lee family"
+                    alone={alone}
+                    open
+                    onOpenChange={() => {}}
+                />
+            </QueryClientProvider>
+        );
+        const shown = render(dialog(false));
+        expect(await screen.findByText(said)).toBeVisible();
+        // The last one takes the folders with them, and every link there.
+        shown.unmount();
+        render(dialog(true));
+        await screen.findByText(/^You’re the only one in Lee family/);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(screen.queryByText(said)).toBeNull();
     },
 );

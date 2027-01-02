@@ -369,6 +369,10 @@ const serverApi: DriveApi = {
         ),
     addLinks: (workspaceId, nodeId) =>
         unwrapDrive(api().nodes({ id: nodeId })['add-links'].get({ query: { workspaceId } })),
+    driveAddLinks: (workspaceId) =>
+        unwrapDrive(api().workspaces({ id: workspaceId })['add-links'].get()),
+    loseAddLink: (workspaceId, linkId, documentVersion) =>
+        unwrapDrive(api()['add-links']({ id: linkId }).lost.post({ workspaceId, documentVersion })),
     myAddLinks: () => unwrapDrive(api()['add-links'].mine.get()),
     updateAddLink: (workspaceId, linkId, input) =>
         unwrapDrive(

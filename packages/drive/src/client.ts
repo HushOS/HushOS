@@ -1371,6 +1371,7 @@ const READS: ReadonlySet<string> = new Set([
     'changes',
     'children',
     'document',
+    'driveAddLinks',
     'nodeLinks',
     'nodeShares',
     'kept',
@@ -9193,6 +9194,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     ? { changeSeq: node.changeSeq, row: envelopesOf(node, version) }
                     : null;
             };
+        },
+        async rowNow(workspaceId, nodeId, changeSeq) {
+            const { changes } = await api.changes(workspaceId, changeSeq - 1, 1);
+            const [first] = changes;
+            if (first?.kind !== 'node' || first.changeSeq !== changeSeq || first.node.id !== nodeId)
+                return null;
+            const { node } = first;
+            return { parentId: node.parentId, row: envelopesOf(node, node.currentVersion) };
         },
         account() {
             if (!currentUserId) throw new Error('Open Drive first.');

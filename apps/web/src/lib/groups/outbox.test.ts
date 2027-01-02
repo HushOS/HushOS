@@ -1180,7 +1180,10 @@ describe('review round 1', () => {
             const restage = h.results.groupRestage!;
             h.results.groupRestage = (input) => ({
                 ...(restage(input) as object),
-                replaced: stillJunk ? [{ workspaceId: AREA, kind: 'tags' }] : [],
+                // The folder's links come back by themselves, so nobody is told of those.
+                replaced: stillJunk
+                    ? ['tags', 'add-links'].map((kind) => ({ workspaceId: AREA, kind }))
+                    : [],
             });
             const documentsCleared = vi.fn();
             const staged = await stageChange({ ...h.ctx, documentsCleared }, GROUP, {

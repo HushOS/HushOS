@@ -52,6 +52,7 @@ import {
     standingFolder,
     stands,
 } from '@/lib/families/families-keys';
+import { canManage } from '@/lib/families/families-shell';
 import type { DeviceFamily } from '@/lib/families/device-family-state';
 import { familyIndexed, forgetFamilyIndex } from '@/lib/families/family-index-state';
 import { countFinishedRotation } from '@/lib/drive/rotation';
@@ -329,6 +330,16 @@ function register(area: Area) {
         mayShareNow: async () => {
             const now = await syncGroup(familyContext(area.userId), area.groupId);
             return now.status === 'accepted' && maySharePer(now.view, area.userId);
+        },
+        goneNow: async () => {
+            const now = await syncGroup(familyContext(area.userId), area.groupId);
+            if (now.status !== 'accepted') throw new Error(FAMILY_NOT_ACCEPTED);
+            const { members } = now.view;
+            const named = (userId: string) =>
+                members.find((member) => member.userId.toLowerCase() === userId.toLowerCase());
+            const me = named(area.userId);
+            if (!me || !canManage(me.roles)) throw new Error(FAMILY_NOT_ACCEPTED);
+            return (userId) => !named(userId);
         },
     });
 }

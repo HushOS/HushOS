@@ -58,6 +58,9 @@ function drive() {
         here: true,
         decides: true,
         readBack: [] as ReadBackFile[][],
+        /* The folder in which the next file read back doesn't open, and how it is to be made again. */
+        brokenIn: '',
+        again: [] as ({ audience: string; name: string } | null)[],
     };
     let shown: Arrivals = NO_ARRIVALS;
     const takingIn = createTakingIn((now) => (shown = now));
@@ -87,8 +90,9 @@ function drive() {
         openers: async () => server.openers,
         groupOf: () => null,
         decides: () => server.decides,
-        readBack: async (_workspaceId, files, beforeSend) => {
+        readBack: async (_workspaceId, files, beforeSend, again) => {
             beforeSend();
+            if (server.brokenIn) server.again.push(await again(files[0]!, server.brokenIn));
             if (server.silent) throw new TypeError('network');
             server.readBack.push(files);
             return files.map(() => 'same');
@@ -442,4 +446,24 @@ test('a family’s other members are told nothing of a file that can’t be adde
             .map(({ why }) => why)
             .sort(),
     ).toEqual(['damaged', 'seen']);
+});
+
+test('a file that is to be made again goes where it is, as its folder’s openers stand, or not at all', async () => {
+    const { server, round } = drive();
+    const left = { nodeId: 'node-a', versionId: 'version-a', takenSeq: 7 };
+    const one = file('a');
+    server.files = [{ ...one, file: { ...one.file, taken: left } } as WaitingFile];
+    server.brokenIn = INBOX;
+    await round();
+    // By the name its sender gave it, as far as that is free: nobody here can read the one it has.
+    expect(server.again).toMatchObject([{ folder: { id: INBOX }, name: '2-a.pdf' }]);
+
+    // Somebody new can open the folder: that is asked about before anything of theirs is sealed for it.
+    server.openers = [opener('eve', { noted: false })];
+    await round();
+    // And never one whose sizes don't hold.
+    server.openers = [];
+    server.damaged = ['a'];
+    await round();
+    expect(server.again.slice(1)).toEqual([null, null]);
 });

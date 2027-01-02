@@ -7,6 +7,8 @@ import { isLeaving } from '@/lib/auth/auth-view';
 import {
     clientFor,
     driveClient,
+    spaceEntries,
+    goneNow,
     groupOfSpace,
     invalidateFolders,
     nextName,
@@ -47,7 +49,9 @@ export const useArrivals = () =>
         () => NO_ARRIVALS,
     );
 authClient.store.subscribe((state, previous) => {
-    if (state.unlockedUserId !== previous.unlockedUserId) takingIn.forget();
+    if (state.unlockedUserId === previous.unlockedUserId) return;
+    takingIn.forget();
+    kept.clear();
 });
 
 onSpaceForgotten((workspaceId) => takingIn.left(workspaceId));
@@ -97,11 +101,40 @@ const partsOf = (queryClient: QueryClient, stands: () => boolean): TakingInParts
             audience,
             beforeSend,
         ),
-    readBack: (workspaceId, files, beforeSend) =>
-        clientFor(workspaceId).readBack(workspaceId, files, beforeSend),
+    readBack: (workspaceId, files, beforeSend, again) =>
+        clientFor(workspaceId).readBack(workspaceId, files, beforeSend, async (file, folderId) => {
+            const at = await again(file, folderId);
+            const type = file.sent.opened.mime ?? '';
+            return at && { ...at, photo: await readPhoto({ name: at.name, type }, null) };
+        }),
     freeName: nextName,
     landed: (folder) => void invalidateFolders(queryClient, folder.id),
 });
+
+/*
+ * Keeps the list of each family folder's links that may be changed here (`tidyAddLinks`), every ten minutes.
+ * What goes wrong with one is for the next time, or for another member's device.
+ */
+const LISTS_MS = 10 * 60_000;
+const kept = new Map<string, number>();
+async function keepLists(stands: () => boolean) {
+    for (const { workspaceId } of spaceEntries()) {
+        if (!stands()) return;
+        if (!writable(workspaceId) || Date.now() - (kept.get(workspaceId) ?? 0) < LISTS_MS)
+            continue;
+        kept.set(workspaceId, Date.now());
+        const client = clientFor(workspaceId);
+        await client
+            .tidyAddLinks(workspaceId, {
+                gone: client.manages() ? () => goneNow(workspaceId) : undefined,
+                beforeSend() {
+                    if (!stands() || !writable(workspaceId))
+                        throw new Error('This changed meanwhile.');
+                },
+            })
+            .catch(() => {});
+    }
+}
 
 /* One tab at a time. `asked` by the person: it waits for its turn, where a round of its own is skipped. */
 async function round(queryClient: QueryClient, asked: boolean) {
@@ -109,9 +142,13 @@ async function round(queryClient: QueryClient, asked: boolean) {
     const { addLinks } = await queryClient.fetchQuery(capabilitiesQueryOptions);
     if (!addLinks || !session()) return;
     const parts = partsOf(queryClient, () => session() && !isLeaving());
-    if (!navigator.locks) return takingIn.round(parts);
+    const look = async () => {
+        await takingIn.round(parts);
+        await keepLists(parts.stands);
+    };
+    if (!navigator.locks) return look();
     await navigator.locks.request('taking-in', { ifAvailable: !asked }, async (lock) => {
-        if (lock && parts.stands()) await takingIn.round(parts);
+        if (lock && parts.stands()) await look();
     });
 }
 

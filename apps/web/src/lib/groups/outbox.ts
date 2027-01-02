@@ -1,3 +1,4 @@
+import { ADD_LINKS_DOCUMENT } from '@hushos/crypto/add-links-document';
 import {
     admittedKeys,
     outboxStep,
@@ -465,12 +466,15 @@ async function refetchReplaced(
     );
 }
 
+/* The list of a folder's links comes back by itself (`tidyAddLinks`): nobody has anything to do. */
 const cleared = (replaced: { workspaceId: string; kind: string }[]): GroupNotice[] =>
-    replaced.map(({ workspaceId, kind }) => ({
-        kind: 'documents-cleared',
-        workspaceId,
-        document: kind,
-    }));
+    replaced
+        .filter(({ kind }) => kind !== ADD_LINKS_DOCUMENT)
+        .map(({ workspaceId, kind }) => ({
+            kind: 'documents-cleared',
+            workspaceId,
+            document: kind,
+        }));
 
 /*
  * Rebuilds the rotation parts of an entry (same roster, same area and root

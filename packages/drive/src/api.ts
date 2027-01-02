@@ -2150,6 +2150,17 @@ export interface DriveApi {
         input: AddLinkInput,
     ): Promise<{ link: AddLinkView }>;
     addLinks(workspaceId: string, nodeId: string): Promise<AddLinksView>;
+    /* Every one of a drive, for keeping its document. */
+    driveAddLinks(workspaceId: string): Promise<DriveAddLinksView>;
+    /*
+     * A manager's: this live link has no entry in the folder's document, read at `documentVersion`, and whoever
+     * made it is in the family no more. It takes nothing from then on. `stale` where either has changed.
+     */
+    loseAddLink(
+        workspaceId: string,
+        linkId: string,
+        documentVersion: number,
+    ): Promise<{ link: AddLinkView }>;
     /* Every one the caller made that is live, with its folder to name it. */
     myAddLinks(): Promise<{ links: (AddLinkView & { node: NodeView })[] }>;
     updateAddLink(

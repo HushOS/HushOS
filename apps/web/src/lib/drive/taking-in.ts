@@ -43,6 +43,8 @@ export const NO_ARRIVALS: Arrivals = { adding: new Map(), aside: [] };
 
 type Opened = Extract<WaitingFile, { error?: undefined }>;
 type Page = { files: WaitingFile[]; links: WaitingFilesView['links']; after: string | null };
+/* A file made of one that waited, with what was sent, which it may have to be made of again. */
+export type Made = ReadBackFile & { sent: Opened };
 type Into = Pick<DriveNode, 'id' | 'workspaceId' | 'keyEpoch' | 'frozen'>;
 export type TakingInParts = {
     /* The session the round began in is still the one here. */
@@ -65,11 +67,18 @@ export type TakingInParts = {
         /* Throws where nothing may be sent any more: asked as the request leaves. */
         beforeSend: () => void,
     ) => Promise<TakenIn[]>;
-    /* Reads files back that were made of what was sent, and lets go of what was sent for those that are the same. */
+    /*
+     * Reads files back that were made of what was sent, and lets go of what was sent for those that are the same.
+     * One that isn't is made again in its place, as `again` says: null to leave it.
+     */
     readBack: (
         workspaceId: string,
-        files: ReadBackFile[],
+        files: Made[],
         beforeSend: () => void,
+        again: (
+            file: Made,
+            folderId: string,
+        ) => Promise<{ folder: Into; audience: string; name: string } | null>,
     ) => Promise<ReadBack[]>;
     freeName: (name: string, taken: Set<string>) => string;
     /* Files landed in it. */
@@ -188,7 +197,7 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
             if (!parts.stands()) return;
             const links = new Map(page.links.map((link) => [link.id, link]));
             const places = new Map<string, { at: FolderAt; files: Aside[] }>();
-            const made = new Map<string, ReadBackFile[]>();
+            const made = new Map<string, Made[]>();
             for (const file of page.files) {
                 const link = links.get(file.file.linkId);
                 // A file of the folder already, which whoever made it never read back.
@@ -196,7 +205,7 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
                     if (file.error === undefined)
                         made.set(file.workspaceId, [
                             ...(made.get(file.workspaceId) ?? []),
-                            { file: file.file, ...file.file.taken },
+                            { file: file.file, ...file.file.taken, sent: file },
                         ]);
                     continue;
                 }
@@ -228,15 +237,36 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
     }
 
     /* Reads these back. One that isn't what was sent, and one without an answer, is for another time. */
-    async function back(parts: TakingInParts, workspaceId: string, files: ReadBackFile[]) {
+    async function back(parts: TakingInParts, workspaceId: string, files: Made[]) {
         if (!files.length || !parts.writable(workspaceId)) return;
+        const check = () => {
+            if (!parts.stands() || !parts.writable(workspaceId))
+                throw new Error('This changed meanwhile.');
+        };
         await parts
-            .readBack(workspaceId, files, () => {
-                if (!parts.stands() || !parts.writable(workspaceId))
-                    throw new Error('This changed meanwhile.');
+            .readBack(workspaceId, files, check, async (file, folderId) => {
+                const { folder, opens, names } = await parts.folder({ workspaceId, folderId });
+                if (folder.frozen || !opens) return null;
+                const openers = await parts.openers(folder);
+                // Asked about where files wait for that folder, never here.
+                if (unasked(folder, openers).length || !(await parts.prove(file.sent))) return null;
+                check();
+                return {
+                    folder,
+                    audience: audienceOf(parts, folder, openers),
+                    name: file.name ?? parts.freeName(file.sent.opened.name ?? NAMELESS, names),
+                };
             })
             .catch(() => {});
     }
+    /* Who can open the folder whom none of this account's devices noted, and whom the person said nothing of. */
+    const unasked = (folder: Into, openers: Opener[]) =>
+        openers.filter(
+            (opener) =>
+                opener.served && !opener.noted && !agreed.get(folder.id)?.has(openerEntry(opener)),
+        );
+    const audienceOf = (parts: TakingInParts, folder: Into, openers: Opener[]) =>
+        uploadAudienceDigest(audienceSaid(openers, parts.groupOf(folder.workspaceId)));
     /* One folder's share of a page. */
     async function into(parts: TakingInParts, at: FolderAt, files: Aside[]) {
         // Not to be changed from here now: nothing is done with them, nor asked about them.
@@ -285,10 +315,7 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
 
         const openers = await parts.openers(folder);
         if (!parts.stands()) return;
-        const by = openers.filter(
-            (opener) =>
-                opener.served && !opener.noted && !agreed.get(folder.id)?.has(openerEntry(opener)),
-        );
+        const by = unasked(folder, openers);
         if (by.length)
             return setAside(files.filter(stillHere).map((one) => ({ ...one, why: 'seen', by })));
 
@@ -308,7 +335,7 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
         const answers = await parts.takeIn(
             folder,
             whole.map(({ file, name }) => ({ file, name })),
-            uploadAudienceDigest(audienceSaid(openers, parts.groupOf(folder.workspaceId))),
+            audienceOf(parts, folder, openers),
             () => {
                 if (!parts.stands() || !parts.writable(at.workspaceId) || !whole.every(stillHere))
                     throw new Error('This changed meanwhile.');
@@ -326,12 +353,14 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
         }
         settled(done);
         if (refused.length) setAside(refused);
-        const taken = answers.flatMap((answer, index): ReadBackFile[] => {
+        const taken = answers.flatMap((answer, index): Made[] => {
             if (answer.status !== 'taken' || answer.takenSeq === undefined) return [];
             const { node, takenSeq, name } = answer;
-            const { file } = whole[index]!.file;
+            const { file: sent } = whole[index]!;
             const versionId = node.currentVersion?.id;
-            return versionId ? [{ file, nodeId: node.id, versionId, takenSeq, name }] : [];
+            return versionId
+                ? [{ file: sent.file, nodeId: node.id, versionId, takenSeq, name, sent }]
+                : [];
         });
         if (answers.some(({ status }) => status === 'taken')) parts.landed(folder);
         await back(parts, at.workspaceId, taken);
