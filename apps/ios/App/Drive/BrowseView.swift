@@ -397,7 +397,7 @@ struct FolderView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         // A list's section header sets the headline font on what has none (the search field); so does this.
                         // Only with something in it, as over rows, so the first card starts where the list's does.
-                        if headerShown { header.font(Theme.Text.headline).padding(.top, Alpine.Space.s2).padding(.bottom, Alpine.Space.s3) }
+                        if headerShown { header.font(Theme.Text.headline).padding(.bottom, Alpine.Space.s3) }
                         if !places.isEmpty { placesCard.padding(.bottom, Alpine.Space.s4) }
                         grid
                     }
@@ -579,10 +579,10 @@ struct FolderView: View {
         .background(Alpine.surface, in: RoundedRectangle(cornerRadius: Theme.listCorner, style: .continuous))
     }
 
-    /* The header over a list's first card, only with something in it, so the first row starts at the list's own
+    /* The header over a list's first card, only with something in it. It starts where a first row does, at the list's own
        first-section margin, as on Home, Shared and Account. */
     @ViewBuilder private var listHeader: some View {
-        if headerShown { header.listRowInsets(EdgeInsets(top: Alpine.Space.s2, leading: 0, bottom: Alpine.Space.s3, trailing: 0)) }
+        if headerShown { header.listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: Alpine.Space.s3, trailing: 0)) }
     }
 
     /* Whether `header` has anything to show (it is the offline line, who can open the folder and the tag filter). */

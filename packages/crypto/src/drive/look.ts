@@ -2,12 +2,11 @@ import { CryptoError } from '../primitives/errors';
 import { decode } from '../primitives/keys';
 import {
     KEY_ENVELOPE_BYTES,
-    LEGACY_CONTENT_SUITE,
     openNodeKey,
     READABLE_CONTENT_SUITES,
-    VERSION_ENVELOPE_BYTES,
     contentKeyContext,
     openEnvelopeBytes,
+    versionEnvelopeBytes,
 } from './drive';
 import {
     judgeKept,
@@ -96,12 +95,7 @@ async function versionOpens(
     key: Uint8Array,
 ) {
     try {
-        const bytes = decode(
-            envelope,
-            version.contentSuite === LEGACY_CONTENT_SUITE
-                ? KEY_ENVELOPE_BYTES
-                : VERSION_ENVELOPE_BYTES,
-        );
+        const bytes = decode(envelope, versionEnvelopeBytes(version.contentSuite));
         const context = contentKeyContext({
             ...at,
             versionId: version.id,
