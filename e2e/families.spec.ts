@@ -4077,7 +4077,10 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         await expect(page).toHaveURL(/\/app\/settings\/profile$/);
         // The checkout answers after they've gone: no checkout opens, their page stays.
         answer('/app/settings/storage#checkout');
-        await expect(page.getByText(`${family} created`)).toBeVisible({ timeout: 30_000 });
+        // Exact: the notice of a checkout that didn't open begins the same.
+        await expect(page.getByText(`${family} created`, { exact: true })).toBeVisible({
+            timeout: 30_000,
+        });
         await page.waitForTimeout(2_000);
         await expect(page).toHaveURL(/\/app\/settings\/profile$/);
         // Nothing is left to send Plans to the family's page later.
@@ -4114,7 +4117,10 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         await page.goBack();
         await expect(page).toHaveURL(new RegExp(`&people=${fewer}$`));
         answer(`${address(fewer)}#checkout`);
-        await expect(page.getByText(`${family} created`)).toBeVisible({ timeout: 30_000 });
+        // Exact: the notice of a checkout that didn't open begins the same.
+        await expect(page.getByText(`${family} created`, { exact: true })).toBeVisible({
+            timeout: 30_000,
+        });
         await page.waitForTimeout(2_000);
         await expect(page).not.toHaveURL(/#checkout$/);
         // The family is made, and its plan is chosen on its page.
