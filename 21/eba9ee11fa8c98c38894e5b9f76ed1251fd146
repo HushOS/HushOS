@@ -1,0 +1,25 @@
+apps/web/src/lib/families/family-trust.ts
+  s_4677cab5ae2f49::t_4ae27f391025df 3,200-202
+apps/web/src/lib/families/upgrade.db.test.ts
+  s_4677cab5ae2f49::t_c59be36ae7a639 608-619
+packages/crypto/src/asked.test.ts
+  s_4677cab5ae2f49::t_8ab56ddccb7248 118-123,1159-1197,1200-1214,1276
+packages/crypto/src/groups/invitation.ts
+  s_4677cab5ae2f49::t_80e6cb453797bf 12,186-194,196-197,200-201,203,205
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "21eba9ee11fa8c98c38894e5b9f76ed1251fd146",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
